@@ -63,7 +63,10 @@ pub use angle::{
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
 };
-pub use mesh::{MeshBindingError, MeshDraw, mesh_drawables, skin_mesh_slot};
+pub use mesh::{
+    MeshBindingError, MeshDeformSample, MeshDraw, mesh_drawables, sample_mesh_deform_offsets,
+    skin_mesh_slot,
+};
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
     mix,
@@ -1773,7 +1776,7 @@ fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
 
 /// Map normalized segment time `u` in `[0, 1]` to the eased interpolation
 /// parameter. Rotation channels interpolate raw radians with no wrap.
-fn eased_parameter(interpolation: Interpolation, u: f64) -> f64 {
+pub(crate) fn eased_parameter(interpolation: Interpolation, u: f64) -> f64 {
     match interpolation {
         Interpolation::Stepped => 0.0,
         Interpolation::Linear => u,
