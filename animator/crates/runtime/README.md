@@ -33,9 +33,9 @@ Implemented in this slice:
   iterations, tolerance stop and componentwise local blend;
 - `transform` world-component copy for selected `translation`/`rotation`/`scale`
   flags, local `offset` application and componentwise local blend;
-- `look_at`, `rotation_limit`, `copy_transform`, `two_bone_ik`, `foot_lock`
-  and `spring_bone` modifier solvers (schema v2) with the same ordered stack,
-  influence weighting and local blend (conventions below);
+- `look_at`, `rotation_limit`, `copy_transform`, `two_bone_ik`, `foot_lock`,
+  `bone_path` and `spring_bone` modifier solvers (schema v2) with the same
+  ordered stack, influence weighting and local blend (conventions below);
 - slot attachment and draw-order tracks (discrete `<= t` selection), active-skin
   attachment resolution, pivot `bone_world * T(pivot.offset) * R(pivot.rotation)`
   attachment matrices, layer visibility/mask filtering, and deterministic
@@ -62,7 +62,8 @@ Implemented in this slice:
   collapsed and inverted triangles in the evaluated mesh draws of one clip with
   bounded findings (see below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
-  paths, ready for a future bone path constraint (see below).
+  paths and the `bone_path` constraint that places a bone chain along one (see
+  below).
 
 Not implemented in this slice (separate follow-ups):
 
@@ -649,6 +650,34 @@ All constraint math is deterministic and platform independent.
   points at the anchor on its fixed radius. Unreachable anchors extend or fold
   the fixed links as far as they allow, and a root foot, singular parent world,
   non-uniform joint scale or zero-length link leaves the pose unchanged.
+- **Bone path.** `bone_path` pins a contiguous root-to-tip chain to an authored
+  open or closed path, with joint `i` at arc length `start + i * spacing` rig
+  units. Both channels are written: the joint's world origin becomes the
+  sampled position and its world rotation becomes the sampled unit tangent's
+  angle (`atan2(tangent.y, tangent.x)`), so the chain follows the shape and the
+  direction of travel. `spacing` must be positive and `start` finite (any sign
+  is legal), both checked by document validation as well as at sampling time.
+  - **Clamp and wrap.** An open path clamps every distance into `[0, length]`,
+    so joints past the end stack on the last point with the end tangent; a
+    closed path wraps with `rem_euclid`, so a chain can keep walking around the
+    loop and a joint at exactly `length` samples the start again.
+  - **Chain order.** Each joint is solved against the world its parent has
+    after the earlier joints of the same chain were placed inside this pass, so
+    a transformed parent above the chain root (rotation, translation, scale) is
+    fully removed before the local translation is written, and the chain stays
+    consistent within one entry. Document validation requires each node after
+    the first to be the direct child of its predecessor and rejects duplicate
+    nodes; the runtime repeats that check and reports
+    `SampleError::InvalidConstraint`.
+  - **Nothing stretches.** Only local translation and rotation change; every
+    local scale and every bone `length` is preserved. Solved rotations land on
+    the nearest `2*pi`-equivalent branch to the incoming local.
+  - **Failure.** An unresolvable path (non-finite points, empty or fully
+    zero-length path, too many segments or knots), a non-positive or non-finite
+    `spacing`, a non-finite `start`, a singular parent world or a non-contiguous
+    chain is an invalid constraint. Sampling is a pure function of the resolved
+    path and the incoming pose, so repeated evaluation of one document at one
+    time is bit-identical.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's
@@ -1277,13 +1306,15 @@ variants and limitations.
 ## Path geometry
 
 `PathGeometry` resolves an open or closed path of line and cubic Bezier
-segments into arc-length sampling of position and unit tangent. It is pure
-geometry: it never touches a document and is not part of the schema contract.
-The intended consumer is a future bone path constraint, which is why the model
-reuses `Vec2`, rig units, radians and the `+X` right / `+Y` up document space.
+segments into arc-length sampling of position and unit tangent. The authored
+shape `PathSpec`/`PathSegment` is owned by the schema crate, because a
+`bone_path` constraint stores it in the document; the runtime resolves it and
+samples it, and re-exports both types for convenience. Sampling itself is pure
+geometry: it never touches a document. The whole model reuses `Vec2`, rig
+units, radians and the `+X` right / `+Y` up document space.
 
 ```rust
-use avengine_animator_runtime::{PathSegment, PathSpec};
+use avengine_animator_runtime::{PathGeometry, PathSegment, PathSpec};
 use avengine_animator_schema::Vec2;
 
 let spec = PathSpec::new(
@@ -1298,7 +1329,7 @@ let spec = PathSpec::new(
     ],
     false,
 );
-let path = spec.resolve()?;
+let path = PathGeometry::resolve(&spec)?;
 let sample = path.sample_at_length(2.5)?;
 // sample.position, sample.tangent (unit), sample.segment_index,
 // sample.segment_parameter
@@ -1337,7 +1368,7 @@ let sample = path.sample_at_length(2.5)?;
   (4096) and `PATH_MAX_SUBDIVISION_DEPTH` (14).
 - `PathSpec`, `PathSegment`, `PathSample` and `PathError` are serde types, and
   `PathGeometry::spec` returns a description that resolves back to the same
-  path.
+  path through `PathGeometry::resolve`.
 
 `PathError` rejects a non-finite start or segment point, a non-finite sample
 distance or normalized parameter, an empty or fully zero-length path, too many
@@ -1493,3 +1524,16 @@ total length, dropped zero-length segments, non-finite points/parameters and
 size limits, cusp and loop tangent fallbacks, finite unit tangents over a
 closed mixed path with repeated-call identity, and `PathSpec`/`PathSample`/
 `PathError` JSON roundtrips.
+
+`bone_path` checks cover even spacing along an open path with matching world
+tangents, the exact join where the outgoing leg takes over position and
+tangent, open clamping past the end and from a negative start, closed wrapping
+including a joint at full perimeter sampling the start, exact path positions
+under a rotated, translated and scaled parent, preserved local scale and bone
+length, bit-identical repeated sampling, influence blending from the incoming
+pose, a disabled entry leaving the pose untouched, and rejected non-contiguous
+chains, degenerate paths and non-positive spacing. Schema contract tests cover
+the v1 version gate, empty, over-long, unknown, duplicate and non-contiguous
+chains, non-positive or non-finite spacing and start, empty or non-finite
+paths, a path that collapses to one point, a bulging closed cubic that stays
+valid, and `PathSpec` JSON roundtrips.

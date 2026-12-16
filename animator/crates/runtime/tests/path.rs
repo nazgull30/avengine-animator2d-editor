@@ -1,8 +1,8 @@
 //! Focused checks for deterministic arc-length path sampling.
 
 use avengine_animator_runtime::{
-    PATH_MAX_SEGMENTS, PATH_ZERO_LENGTH_EPSILON, PathError, PathGeometry, PathSample, PathSegment,
-    PathSpec,
+    PathError, PathGeometry, PathSample, PathSegment, PathSpec, PATH_MAX_SEGMENTS,
+    PATH_ZERO_LENGTH_EPSILON,
 };
 use avengine_animator_schema::Vec2;
 
@@ -485,7 +485,7 @@ fn spec_round_trips_and_resolves() {
     let parsed: PathSpec = serde_json::from_str(&json).expect("spec parses");
     assert_eq!(parsed, spec);
 
-    let geometry = spec.resolve().expect("spec resolves");
+    let geometry = PathGeometry::resolve(&spec).expect("spec resolves");
     let resolved = geometry.spec();
     assert_eq!(resolved.start, spec.start);
     assert_eq!(resolved.closed, spec.closed);
@@ -497,11 +497,14 @@ fn spec_round_trips_and_resolves() {
         resolved.segments.last(),
         Some(&PathSegment::Line { to: spec.start })
     );
-    let parsed_geometry = parsed.resolve().expect("parsed spec resolves");
+    let parsed_geometry = PathGeometry::resolve(&parsed).expect("parsed spec resolves");
     close_to(geometry.length(), parsed_geometry.length(), 0.0);
 
     let legacy: PathSpec = serde_json::from_str(r#"{"start":{"x":0.0,"y":0.0},"segments":[]}"#)
         .expect("legacy spec parses without closed");
     assert!(!legacy.closed);
-    assert!(matches!(legacy.resolve(), Err(PathError::ZeroLength)));
+    assert!(matches!(
+        PathGeometry::resolve(&legacy),
+        Err(PathError::ZeroLength)
+    ));
 }

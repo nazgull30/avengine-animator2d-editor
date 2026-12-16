@@ -171,6 +171,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'locks',
     'offset',
     'optional_locks',
+    'path',
+    'path_segment',
     'transform2d',
     'u16',
     'unit',
@@ -305,9 +307,49 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'foot_lock',
     'two_bone_ik',
     'copy_transform',
+    'bone_path',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
 
+  // The bone path constraint is closed and bounded: a contiguous chain, an
+  // authored open or closed path, positive spacing and a finite start. The
+  // nested path keeps the same closed shape Rust deserializes.
+  const bonePath = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'bone_path',
+  );
+  assert.ok(bonePath !== undefined, 'tools.json is missing the bone_path kind');
+  assert.equal(bonePath.additionalProperties, false);
+  assert.deepEqual(bonePath.required, ['kind', 'chain', 'path', 'spacing', 'start']);
+  assert.deepEqual(Object.keys(bonePath.properties).sort(), [
+    'chain',
+    'kind',
+    'path',
+    'spacing',
+    'start',
+  ]);
+  assert.equal(bonePath.properties.chain.minItems, 1);
+  assert.equal(bonePath.properties.chain.maxItems, 256);
+  assert.deepEqual(bonePath.properties.chain.items, { type: 'string' });
+  assert.equal(bonePath.properties.spacing.exclusiveMinimum, 0);
+  assert.deepEqual(bonePath.properties.path, { $ref: '#/$defs/path' });
+  const path = defs.path;
+  assert.equal(path.additionalProperties, false);
+  assert.deepEqual(path.required, ['start', 'segments']);
+  assert.deepEqual(Object.keys(path.properties).sort(), ['closed', 'segments', 'start']);
+  assert.deepEqual(path.properties.start, { $ref: '#/$defs/vec2' });
+  assert.equal(path.properties.segments.minItems, 1);
+  assert.equal(path.properties.segments.maxItems, 4096);
+  assert.deepEqual(path.properties.segments.items, { $ref: '#/$defs/path_segment' });
+  const segments = defs.path_segment.oneOf;
+  assert.deepEqual(
+    segments.map((variant) => variant.properties.kind.const),
+    ['line', 'cubic'],
+  );
+  for (const segment of segments) {
+    assert.equal(segment.type, 'object');
+    assert.equal(segment.additionalProperties, false);
+    assert.ok(segment.required.includes('to'));
+  }
   // Spring mass is an optional positive number: authored values are bounded and
   // documents that omit it keep the unit-mass default.
   const springBone = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'spring_bone');
@@ -552,15 +594,16 @@ test('the advertised list stays inside its size budget', () => {
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
   // The nine legacy tools keep one compact shared `$defs` block with every
-  // command variant closed and bounded. It now carries the mesh weight, linked
+  // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
-  // triangle diagnostic families together, which measures 19832 B. That is 376
-  // B over the previous 19 KiB ceiling, and the excess is exactly the linked
-  // mesh and diagonal documentation the two branches needed, so the ceiling
-  // moves to the next whole KiB, 20 KiB (20480 B), rather than dropping
-  // behaviour descriptions. The additive projection stays inside 10 KiB and
-  // the bridge projection stays inside 40 KiB.
-  const standaloneKiB = 20;
+  // triangle diagnostic families together with the bone path constraint and
+  // its nested authored path. That measures 21274 B, 1078 B over the 20 KiB
+  // ceiling, because the closed path schema (start, line and cubic segments,
+  // bounded chain, spacing) needs its own `$defs` shapes. The ceiling moves to
+  // the next whole KiB, 21 KiB (21504 B), rather than dropping the nested path
+  // validation or the readable descriptions. The additive projection stays
+  // inside 10 KiB and the bridge projection stays inside 40 KiB.
+  const standaloneKiB = 21;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

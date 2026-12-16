@@ -1294,6 +1294,41 @@
                 "target"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Pin a contiguous root-to-tip bone chain to an authored path: joint i sits at arc length start + i * spacing and takes the path tangent as its world rotation. An open path clamps, a closed path wraps.",
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 256,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "bone_path"
+                },
+                "path": {
+                  "$ref": "#/$defs/path"
+                },
+                "spacing": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "start": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "path",
+                "spacing",
+                "start"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -1343,6 +1378,77 @@
           },
           "maxItems": 65536,
           "type": "array"
+        },
+        "path": {
+          "additionalProperties": false,
+          "description": "Authored path: a start point, ordered line or cubic segments, and an implicit closing line when closed.",
+          "properties": {
+            "closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "segments": {
+              "items": {
+                "$ref": "#/$defs/path_segment"
+              },
+              "maxItems": 4096,
+              "minItems": 1,
+              "type": "array"
+            },
+            "start": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "start",
+            "segments"
+          ],
+          "type": "object"
+        },
+        "path_segment": {
+          "description": "One authored line or cubic path segment.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "line"
+                },
+                "to": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "kind",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "control2": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "kind": {
+                  "const": "cubic"
+                },
+                "to": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "kind",
+                "control1",
+                "control2",
+                "to"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "transform2d": {
           "additionalProperties": false,
