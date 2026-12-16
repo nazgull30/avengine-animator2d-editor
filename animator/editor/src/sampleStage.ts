@@ -1,5 +1,5 @@
 import { Container, Graphics, Matrix, Mesh, MeshGeometry, Sprite, Texture } from "pixi.js";
-import type { MeshDraw } from "./session/types";
+import type { MeshBoneInfluence, MeshBoneWeightLock, MeshDraw } from "./session/types";
 import type { AssetId, ImageAssets, ImageRegion } from "./imageAssets";
 
 type Point = { x: number; y: number };
@@ -23,6 +23,8 @@ type Shape =
       vertices: Point[];
       uvs: Point[];
       triangles: number[][];
+      bone_influences?: MeshBoneInfluence[];
+      bone_weight_locks?: MeshBoneWeightLock[];
     }
   | {
       kind: "linked_mesh";
