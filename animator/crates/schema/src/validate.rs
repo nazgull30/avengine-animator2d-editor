@@ -611,7 +611,7 @@ fn validate_attachment(
                 validate_triangle(
                     &format!("{path}.kind.triangles[{i}]"),
                     *triangle,
-                    vertices.len(),
+                    vertices,
                 )?;
             }
         }
@@ -646,13 +646,21 @@ fn check_unit_uv(path: &str, uv: Vec2) -> Result<(), ValidationError> {
     }
 }
 
-/// Validate one mesh triangle: indices must reference known vertices and be
-/// distinct, so the triangle has a non-zero area.
+/// Validate one mesh triangle: indices must reference distinct known vertices
+/// and describe a counter-clockwise triangle with positive finite signed area.
+///
+/// The signed area is computed from coordinates relative to the first vertex
+/// in `f64`, then the edge vectors are scaled by their largest component
+/// before forming the cross product. This avoids the cancellation of a direct
+/// shoelace formula and keeps the intermediate products finite. Collinear or
+/// coincident vertices (zero area), clockwise winding (negative area) and
+/// non-finite areas (overflow from huge coordinates) are rejected.
 fn validate_triangle(
     path: &str,
     triangle: [u16; 3],
-    vertex_count: usize,
+    vertices: &[Vec2],
 ) -> Result<(), ValidationError> {
+    let vertex_count = vertices.len();
     for index in triangle {
         if usize::from(index) >= vertex_count {
             return Err(ValidationError::InvalidValue {
@@ -665,6 +673,51 @@ fn validate_triangle(
         return Err(ValidationError::InvalidValue {
             path: path.to_owned(),
             message: "triangle indices must be distinct".to_owned(),
+        });
+    }
+
+    let a = vertices[usize::from(triangle[0])];
+    let b = vertices[usize::from(triangle[1])];
+    let c = vertices[usize::from(triangle[2])];
+    let ab_x = b.x - a.x;
+    let ab_y = b.y - a.y;
+    let ac_x = c.x - a.x;
+    let ac_y = c.y - a.y;
+    let scale = ab_x
+        .abs()
+        .max(ab_y.abs())
+        .max(ac_x.abs())
+        .max(ac_y.abs());
+    if !scale.is_finite() {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "triangle signed area must be finite".to_owned(),
+        });
+    }
+    if scale == 0.0 {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "triangle vertices must not be collinear or coincident".to_owned(),
+        });
+    }
+    let cross = (ab_x / scale) * (ac_y / scale) - (ab_y / scale) * (ac_x / scale);
+    let signed_area = 0.5 * cross * scale * scale;
+    if !signed_area.is_finite() {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "triangle signed area must be finite".to_owned(),
+        });
+    }
+    if signed_area == 0.0 {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "triangle vertices must not be collinear or coincident".to_owned(),
+        });
+    }
+    if signed_area < 0.0 {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "triangle must be counter-clockwise".to_owned(),
         });
     }
     Ok(())

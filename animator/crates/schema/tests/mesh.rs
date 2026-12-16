@@ -275,6 +275,21 @@ fn rejects_malformed_meshes() {
         Err(ValidationError::InvalidNumber { .. })
     ));
 
+    // UV components must be finite, including NaN.
+    for (uv, component) in [
+        (Vec2::new(f64::NAN, 0.5), "x"),
+        (Vec2::new(0.5, f64::NAN), "y"),
+    ] {
+        let mut uvs = quad_uvs();
+        uvs[1] = uv;
+        assert_eq!(
+            mesh_document(quad_vertices(), uvs, quad_triangles(), None).validate(),
+            Err(ValidationError::InvalidNumber {
+                path: format!("{KIND_PATH}.uvs[1].{component}"),
+            })
+        );
+    }
+
     // The image asset reference keeps the identifier grammar.
     let mut doc = quad_document();
     if let AttachmentKind::Mesh { asset, .. } = attachment_kind_mut(&mut doc) {
@@ -284,6 +299,81 @@ fn rejects_malformed_meshes() {
         doc.validate(),
         Err(ValidationError::InvalidId { kind: "asset", .. })
     ));
+}
+
+#[test]
+fn rejects_clockwise_collinear_and_coincident_triangles() {
+    // Clockwise winding has negative signed area.
+    let mut triangles = quad_triangles();
+    triangles[0] = [0, 2, 1];
+    assert_invalid(
+        &mesh_document(quad_vertices(), quad_uvs(), triangles, None),
+        &format!("{KIND_PATH}.triangles[0]"),
+    );
+
+    // Three distinct collinear vertices have zero signed area.
+    let collinear = vec![
+        Vec2::new(0.0, 0.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(2.0, 0.0),
+    ];
+    assert_invalid(
+        &mesh_document(
+            collinear,
+            vec![Vec2::ZERO, Vec2::ZERO, Vec2::ZERO],
+            vec![[0, 1, 2]],
+            None,
+        ),
+        &format!("{KIND_PATH}.triangles[0]"),
+    );
+
+    // Distinct indices may still point at coincident vertices.
+    let coincident = vec![
+        Vec2::new(0.0, 0.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(1.0, 0.0),
+    ];
+    assert_invalid(
+        &mesh_document(
+            coincident,
+            vec![Vec2::ZERO, Vec2::ZERO, Vec2::ZERO],
+            vec![[0, 1, 2]],
+            None,
+        ),
+        &format!("{KIND_PATH}.triangles[0]"),
+    );
+
+    // Finite coordinates whose signed area overflows are rejected.
+    let huge = vec![
+        Vec2::new(-1.0e308, 0.0),
+        Vec2::new(1.0e308, 0.0),
+        Vec2::new(0.0, 1.0e308),
+    ];
+    assert_invalid(
+        &mesh_document(
+            huge,
+            vec![Vec2::ZERO, Vec2::ZERO, Vec2::ZERO],
+            vec![[0, 1, 2]],
+            None,
+        ),
+        &format!("{KIND_PATH}.triangles[0]"),
+    );
+
+    // The area is translation-stable at large coordinates.
+    let offset = 1.0e12;
+    let shifted = vec![
+        Vec2::new(offset, offset),
+        Vec2::new(offset + 1.0, offset),
+        Vec2::new(offset, offset + 1.0),
+    ];
+    mesh_document(
+        shifted,
+        vec![Vec2::ZERO, Vec2::ZERO, Vec2::ZERO],
+        vec![[0, 1, 2]],
+        None,
+    )
+    .validate()
+    .expect("a CCW triangle at large coordinates validates");
 }
 
 #[test]

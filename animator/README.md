@@ -341,8 +341,10 @@ deforms, samples or draws anything.
   index, with both components finite and within `0..=1`.
 - `triangles` lists counter-clockwise vertex-index triples into `vertices`. At
   least one triangle is required; every index must resolve and the three indices
-  of a triangle must be distinct, so a degenerate triangle is rejected rather
-  than dropped.
+  of a triangle must be distinct. Each triangle must have a positive finite
+  signed area (computed in `f64` relative to its first vertex), so clockwise
+  winding, collinear vertices and coincident vertices are rejected rather than
+  dropped.
 - All vertex coordinates must be finite. Malformed meshes fail validation with
   `ValidationError::InvalidValue { path, .. }` naming the offending member, or
   `InvalidNumber` for non-finite coordinates.

@@ -184,7 +184,8 @@ pub enum AttachmentKind {
     /// must remap every triangle index in the same change. `uvs` holds one
     /// normalized `0..=1` texture coordinate per vertex, in `vertices` order.
     /// `triangles` lists counter-clockwise vertex index triples whose three
-    /// indices are distinct.
+    /// indices are distinct and whose signed area is positive and finite;
+    /// clockwise, collinear and coincident-vertex triangles are rejected.
     Mesh {
         asset: AssetId,
         region: Option<[u16; 4]>,
