@@ -314,6 +314,17 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
   assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
   assert.equal(springBone.additionalProperties, false);
+
+  // Two-bone IK limits are optional bounds on the uniform chain scale: an
+  // omitted limit keeps the chain rigid, so legacy documents and reachable
+  // targets are unaffected.
+  const twoBoneIk = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'two_bone_ik');
+  assert.deepEqual(twoBoneIk.properties.stretch_limit, { minimum: 0, type: 'number' });
+  assert.deepEqual(twoBoneIk.properties.squash_limit, { maximum: 1, minimum: 0, type: 'number' });
+  assert.ok(!twoBoneIk.required.includes('stretch_limit'), 'stretch limit must stay optional');
+  assert.ok(!twoBoneIk.required.includes('squash_limit'), 'squash limit must stay optional');
+  assert.deepEqual(twoBoneIk.required, ['kind', 'root', 'mid', 'tip', 'target', 'pole']);
+  assert.equal(twoBoneIk.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -554,12 +565,11 @@ test('the advertised list stays inside its size budget', () => {
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It now carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
-  // triangle diagnostic families together, which measures 19832 B. That is 376
-  // B over the previous 19 KiB ceiling, and the excess is exactly the linked
-  // mesh and diagonal documentation the two branches needed, so the ceiling
-  // moves to the next whole KiB, 20 KiB (20480 B), rather than dropping
-  // behaviour descriptions. The additive projection stays inside 10 KiB and
-  // the bridge projection stays inside 40 KiB.
+  // triangle diagnostic families together, which measures 19981 B including
+  // the optional two-bone IK stretch and squash limits. The ceiling stays at
+  // the next whole KiB, 20 KiB (20480 B), rather than dropping behaviour
+  // descriptions. The additive projection stays inside 10 KiB and the bridge
+  // projection stays inside 40 KiB.
   const standaloneKiB = 20;
   assert.ok(
     standalone.length < standaloneKiB * 1024,

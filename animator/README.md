@@ -576,7 +576,10 @@ v2 kinds, each requiring `schema_version: 2`:
   out-of-reach target scale the chain uniformly up to `1 + stretch_limit`;
   `squash_limit` is a fraction within `0..1` that lets a too-close target scale
   it down to `1 - squash_limit`. The scale is applied to both axes of `root`'s
-  local scale, so links stretch or squash uniformly. Reachable targets and
+  local scale, so links stretch or squash uniformly: the chain gains or loses
+  volume instead of preserving area. A singular or non-uniform parent world of
+  `root` leaves the chain unchanged, because the solver only scales a uniform
+  root local scale. Reachable targets and
   documents that omit the fields sample exactly as before.
 - `copy_transform { source, target, coefficients }` — copies transform channels
   from `source` onto `target`, each scaled by a coefficient in `0..=1`.

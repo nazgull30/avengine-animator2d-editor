@@ -286,7 +286,12 @@ baking in
 | `bake_modifiers` | `clip`, `fps` (`1..=120`) |
 
 `commands` is one atomic batch committed as a single revision; `command` sends a
-single one. Recorded against the schema v1 fixture
+single one. A `two_bone_ik` kind advertises the same optional `stretch_limit`
+(`>= 0`) and `squash_limit` (`0..=1`) the document crate validates, so agents
+author bounded chain scaling directly and read the authored values back from
+the `animator_inspect` snapshot; omitting both keeps the chain rigid and stays
+absent on the wire, so legacy documents round-trip unchanged. Recorded against
+the schema v1 fixture
 [`../crates/schema/tests/fixtures/rig_v1.json`](../crates/schema/tests/fixtures/rig_v1.json):
 
 ```json
@@ -337,19 +342,19 @@ names, required and optional fields, defaults (`name: ""`, `blend: 1`, linear
 `interpolation`, unit `coefficients`) and the limits the document crate
 enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
 `value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, optional
-positive spring `mass` (default `1`), positive `tolerance`/`max_offset`) are
+positive spring `mass` (default `1`), positive `tolerance`/`max_offset`,
+optional `stretch_limit >= 0` and `squash_limit 0..=1` for `two_bone_ik`) are
 visible there; the document crate remains the
 authority on validation. The nine legacy tools keep one compact `$defs` block
 with every variant closed and bounded, but the combined mesh weight, linked
 mesh, mesh vertex, sparse mesh deformation, mesh diagonal and mesh triangle
 diagnostic surface no longer fits the original 17 KiB standalone projection.
 Sharing every repeated shape and shortening the internal definition names paid
-for most of the growth; the merged surface measures 19832 B, 376 B over the
-19 KiB ceiling the linked mesh branch had reached, and that excess is the linked
-mesh plus diagonal documentation neither branch could share. The standalone
-regression ceiling is therefore the next whole KiB, 20 KiB (20480 B). The
+for most of the growth; the merged surface measures 19981 B, 149 B more than the
+19832 B the linked mesh branch reached, and the standalone
+regression ceiling stays the next whole KiB, 20 KiB (20480 B). The
 additive projection measures 8863 B inside its 10 KiB budget and the bridge
-projection measures 39489 B inside its 40 KiB budget.
+projection measures 39638 B inside its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
