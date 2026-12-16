@@ -18,7 +18,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use avengine_animator_schema::{AnimDocument, AttachmentKind, NodeId, SlotId, Vec2};
+use avengine_animator_schema::{
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, LayerId, NodeId, SlotId, Vec2,
+};
 
 use crate::{Affine2, Sample};
 
@@ -192,6 +194,88 @@ pub fn skin_mesh_slot(
         } else {
             output.push(rest_point);
         }
+    }
+    Ok(output)
+}
+
+/// One sampled mesh ready for a renderer, with explicit coordinate spaces.
+///
+/// `positions` are document-space points in rig units, Y-up, already resolved
+/// by [`skin_mesh_slot`]: rigid meshes carry the sampled attachment world and
+/// weighted meshes carry the skinned result. A renderer must therefore place
+/// this geometry under an identity document transform and never re-apply the
+/// slot's `attachment_world` to it.
+///
+/// `uvs` are region-relative normalized texture coordinates in `0..=1` with the
+/// region's top-left at `(0, 0)` and Y down, parallel to `positions`. They are
+/// relative to `region` when it is `Some`, and to the whole asset otherwise, so
+/// a renderer binds the source texture and samples it with the region frame,
+/// without adding the region offset again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshDraw {
+    /// Slot that resolved this mesh.
+    pub slot: SlotId,
+    /// Mesh attachment id in the active skin.
+    pub attachment: AttachmentId,
+    /// Layer owning the slot, used for back-to-front ordering.
+    pub layer: LayerId,
+    /// Slot draw order within its layer.
+    pub draw_order: i32,
+    /// Image asset holding the source texture.
+    pub asset: AssetId,
+    /// Source-pixel region `[x, y, width, height]`, or `None` for whole asset.
+    pub region: Option<[u16; 4]>,
+    /// Document-space vertices in rig units, Y-up, already skinned.
+    pub positions: Vec<Vec2>,
+    /// Region-relative `0..=1` texture coordinates, parallel to `positions`.
+    pub uvs: Vec<Vec2>,
+    /// Flattened counter-clockwise triangle index triples.
+    pub indices: Vec<u32>,
+}
+
+/// Resolve every visible mesh drawable of one sample for rendering.
+///
+/// Drawables keep the sample's `(layer index, draw_order, slot index)` order, so
+/// the result is already back-to-front. Non-mesh drawables are skipped. Position
+/// resolution reuses [`skin_mesh_slot`] for both rigid and weighted meshes, while
+/// `uvs`, `indices`, `asset` and `region` are carried through unchanged from the
+/// validated attachment so no mesh data is dropped.
+///
+/// # Errors
+///
+/// Returns the underlying [`MeshBindingError`] when a visible mesh slot cannot be
+/// resolved, which for a validated document only happens after an invalid edit.
+pub fn mesh_drawables(
+    document: &AnimDocument,
+    sample: &Sample,
+) -> Result<Vec<MeshDraw>, MeshBindingError> {
+    let mut output = Vec::new();
+    for drawable in &sample.drawables {
+        let AttachmentKind::Mesh {
+            asset,
+            region,
+            uvs,
+            triangles,
+            ..
+        } = &drawable.kind
+        else {
+            continue;
+        };
+        let positions = skin_mesh_slot(document, sample, &drawable.slot)?;
+        output.push(MeshDraw {
+            slot: drawable.slot.clone(),
+            attachment: drawable.attachment_id.clone(),
+            layer: drawable.layer.clone(),
+            draw_order: drawable.draw_order,
+            asset: asset.clone(),
+            region: *region,
+            positions,
+            uvs: uvs.clone(),
+            indices: triangles
+                .iter()
+                .flat_map(|triangle| triangle.iter().map(|index| u32::from(*index)))
+                .collect(),
+        });
     }
     Ok(output)
 }

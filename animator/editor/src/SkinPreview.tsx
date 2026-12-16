@@ -53,6 +53,14 @@ export function SkinPreview({
         path.lineTo(p.x, -p.y);
       }
       path.closePath();
+    } else if (shape.kind === "mesh") {
+      // Preview only the attachment-local vertex outline; resolved mesh
+      // geometry comes from the session mesh contract.
+      for (const p of shape.vertices) {
+        corner(p.x, p.y);
+        path.lineTo(p.x, -p.y);
+      }
+      if (shape.vertices.length > 1) path.closePath();
     } else {
       const w = shape.size.x / 2,
         h = shape.size.y / 2;

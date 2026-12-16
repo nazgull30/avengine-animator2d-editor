@@ -10,6 +10,7 @@ import type {
   KeyframeEdit,
   KeyframeTarget,
   LoadEnvelope,
+  MeshEnvelope,
   MixEnvelope,
   MixRequest,
   MixResult,
@@ -42,6 +43,7 @@ import type {
   AnimDocument,
   ExportFormat,
   ExportResult,
+  MeshDraw,
   Sample,
   SampleRequest,
   Snapshot,
@@ -64,6 +66,7 @@ export type SessionErrorCode =
   | "unsupported_schema_version"
   | "not_loaded"
   | "sample_error"
+  | "mesh_error"
   | "playback_error"
   | "motion_error"
   | "mix_error"
@@ -355,6 +358,23 @@ export class AnimatorSession {
     );
     if (!response.ok) throw fromFailure(response);
     return response.sample;
+  }
+
+  /**
+   * Sample render-ready mesh geometry; never mutates the store or revision.
+   *
+   * Positions come back in document rig units (Y-up) already skinned, so the
+   * caller must not apply the slot attachment world again. UVs are
+   * region-relative 0..=1 and `region` selects the source texture frame.
+   */
+  mesh(request: SampleRequest): MeshDraw[] {
+    const backend = this.alive();
+    const response = parseEnvelope<MeshEnvelope>(
+      backend.mesh_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return response.meshes;
   }
 
   sampleAngle(sample: SampleRequest, preset: AnglePreset, angle_deg: number): Sample {

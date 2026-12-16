@@ -45,6 +45,9 @@ const request: SampleRequest = {
   time_s: 18 / 24,
 };
 const sample = session.sample(request);
+// Render-ready mesh geometry in document space (Y-up, already skinned); never
+// re-apply the slot attachment world. UVs are region-relative 0..=1.
+const meshes = session.mesh(request);
 const started = session.startEvents({ clip: "wave", base_revision: snapshot.revision });
 const advanced = session.advanceEvents({
   clip: "wave",

@@ -7,7 +7,9 @@
 //! matrices. Expected coordinates below are computed independently from the
 //! fixture's simple 90-degree transforms rather than from helper algebra.
 
-use avengine_animator_runtime::{MeshBindingError, SampleRequest, sample, skin_mesh_slot};
+use avengine_animator_runtime::{
+    MeshBindingError, SampleRequest, mesh_drawables, sample, skin_mesh_slot,
+};
 use avengine_animator_schema::{
     AnimDocument, AttachmentKind, Clip, Interpolation, MeshBoneInfluence, NodeTransformTrack,
     ScalarKey, Transform2d, Vec2, Vec2Key,
@@ -420,4 +422,48 @@ fn unweighted_mesh_keeps_rigid_sampled_attachment_transform() {
     // At the named rest pose the rigid attachment matrix equals A_rest.
     let rest = skin_vertices(&doc, Some("rest"));
     assert_points(&rest, &REST_POINTS);
+}
+
+fn kind_mut(doc: &mut AnimDocument) -> &mut AttachmentKind {
+    &mut doc.skins[0].slots[0].attachments[0].kind
+}
+
+#[test]
+fn mesh_drawables_carries_uvs_indices_region_and_skinned_positions() {
+    let mut doc = fixture();
+    influences_mut(&mut doc).clear();
+    // Region is metadata only for geometry, so setting one proves pass-through.
+    if let AttachmentKind::Mesh { region, .. } = kind_mut(&mut doc) {
+        *region = Some([4, 8, 16, 32]);
+    }
+    doc.validate().expect("region edit validates");
+
+    let sampled = sample(&doc, &request(None)).expect("fixture samples");
+    let draws = mesh_drawables(&doc, &sampled).expect("meshes resolve");
+    assert_eq!(draws.len(), 1);
+    let draw = &draws[0];
+    assert_eq!(draw.slot.as_str(), "body");
+    assert_eq!(draw.attachment.as_str(), "skin");
+    assert_eq!(draw.layer.as_str(), "base");
+    assert_eq!(draw.draw_order, 0);
+    assert_eq!(draw.asset.as_str(), "hero");
+    assert_eq!(draw.region, Some([4, 8, 16, 32]));
+    assert_eq!(
+        draw.uvs,
+        vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]
+    );
+    assert_eq!(draw.indices, vec![0, 1, 2]);
+    // Rigid vertices reuse skin_mesh_slot exactly.
+    let rigid = skin_mesh_slot(&doc, &sampled, &"body".into()).expect("mesh slot binds");
+    assert_eq!(draw.positions, rigid);
+    assert_points(&draw.positions, &[(1.0, 4.0), (1.0, 5.0), (-1.0, 4.0)]);
+
+    // The weighted variant of the same attachment reuses the same helper.
+    let weighted = fixture();
+    let sampled = sample(&weighted, &request(Some("rest"))).expect("fixture samples");
+    let draws = mesh_drawables(&weighted, &sampled).expect("meshes resolve");
+    assert_eq!(draws.len(), 1);
+    assert_points(&draws[0].positions, &REST_POINTS);
+    assert_eq!(draws[0].indices, vec![0, 1, 2]);
+    assert_eq!(draws[0].region, None);
 }
