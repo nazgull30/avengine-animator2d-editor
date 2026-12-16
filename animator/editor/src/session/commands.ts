@@ -93,6 +93,7 @@ export type MeshVertexCommand = { slot: SlotId; attachment: AttachmentId } & (
   | { type: "insert_mesh_vertex"; triangle: number; position: Vec2 }
   | { type: "move_mesh_vertex"; vertex: number; position: Vec2 }
   | { type: "remove_mesh_vertex"; vertex: number }
+  | { type: "flip_mesh_diagonal"; edge: [number, number] }
 );
 
 export type SetMeshVertexWeights = {
