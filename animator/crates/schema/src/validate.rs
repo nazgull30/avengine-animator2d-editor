@@ -5,8 +5,8 @@ use std::fmt;
 
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
-    FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, Mask, Pose, ScalarKey, Skin, Slot,
-    SpringHistory, Vec2Key,
+    FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
+    Mask, MeshBoneInfluence, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{NodeId, is_valid_id};
@@ -520,6 +520,7 @@ fn validate_attachment(
     attachment: &Attachment,
     path: &str,
     version: u32,
+    node_ids: &HashSet<&str>,
 ) -> Result<(), ValidationError> {
     check_id("attachment", attachment.id.as_str())?;
     if !attachment.pivot.is_finite() {
@@ -573,6 +574,7 @@ fn validate_attachment(
             vertices,
             uvs,
             triangles,
+            bone_influences,
         } => {
             require_version(version, &format!("{path}.kind"), "mesh attachment")?;
             check_id("asset", asset.as_str())?;
@@ -614,6 +616,74 @@ fn validate_attachment(
                     vertices,
                 )?;
             }
+            validate_mesh_bone_influences(
+                &format!("{path}.kind.bone_influences"),
+                bone_influences,
+                vertices.len(),
+                node_ids,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate optional per-bone mesh weights. An empty list keeps the mesh
+/// unweighted. A non-empty list must name distinct existing skeleton bones and
+/// carry one finite weight in `0..=1` per mesh vertex, normalized to sum to 1
+/// at every vertex.
+fn validate_mesh_bone_influences(
+    path: &str,
+    influences: &[MeshBoneInfluence],
+    vertex_count: usize,
+    node_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    if influences.is_empty() {
+        return Ok(());
+    }
+    let mut bones = HashSet::new();
+    for (i, influence) in influences.iter().enumerate() {
+        let item_path = format!("{path}[{i}]");
+        let bone_path = format!("{item_path}.bone");
+        check_reference(
+            "node",
+            &bone_path,
+            influence.bone.as_str(),
+            node_ids.contains(influence.bone.as_str()),
+        )?;
+        if !bones.insert(influence.bone.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: bone_path,
+                target: influence.bone.0.clone(),
+            });
+        }
+        if influence.weights.len() != vertex_count {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{item_path}.weights"),
+                message: "mesh bone influence needs exactly one weight per vertex".to_owned(),
+            });
+        }
+        for (vertex, weight) in influence.weights.iter().enumerate() {
+            let weight_path = format!("{item_path}.weights[{vertex}]");
+            check_finite(&weight_path, *weight)?;
+            if !(0.0..=1.0).contains(weight) {
+                return Err(ValidationError::InvalidValue {
+                    path: weight_path,
+                    message: "mesh bone influence weight must be within 0..=1".to_owned(),
+                });
+            }
+        }
+    }
+    for vertex in 0..vertex_count {
+        let total: f64 = influences
+            .iter()
+            .map(|influence| influence.weights[vertex])
+            .sum();
+        if !total.is_finite() || (total - 1.0).abs() > MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+            return Err(ValidationError::InvalidValue {
+                path: path.to_owned(),
+                message: format!("mesh bone influence weights for vertex {vertex} must sum to 1"),
+            });
         }
     }
     Ok(())
@@ -731,6 +801,7 @@ struct SkinSummary {
 fn validate_skins(
     doc: &AnimDocument,
     slot_ids: &HashSet<&str>,
+    node_ids: &HashSet<&str>,
 ) -> Result<SkinSummary, ValidationError> {
     let mut skin_seen = HashSet::new();
     let mut skin_ids = HashSet::new();
@@ -759,7 +830,7 @@ fn validate_skins(
             }
             for (k, attachment) in slot_skin.attachments.iter().enumerate() {
                 let item_path = format!("{path}.attachments[{k}]");
-                validate_attachment(attachment, &item_path, doc.schema_version)?;
+                validate_attachment(attachment, &item_path, doc.schema_version, node_ids)?;
                 check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
                 attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
                 if skin.id == doc.default_skin {
@@ -1587,7 +1658,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         }
     }
 
-    let summary = validate_skins(doc, &slot_ids)?;
+    let summary = validate_skins(doc, &slot_ids, &node_ids)?;
     validate_slot_defaults(doc, &summary)?;
     let attachment_ids: HashSet<&str> = summary
         .attachment_slots

@@ -42,6 +42,10 @@ pub const MAX_SPRING_HISTORY_CAPACITY: u32 = 256;
 /// must fit the `u16` index space (`0..=65535`).
 pub const MAX_MESH_VERTICES: usize = u16::MAX as usize + 1;
 
+/// Largest accepted absolute error when checking that one mesh vertex's bone
+/// influence weights sum to 1.
+pub const MESH_BONE_INFLUENCE_SUM_TOLERANCE: f64 = 1e-6;
+
 /// Default `Constraint::blend` used when a document omits the field.
 pub const DEFAULT_BLEND: f64 = 1.0;
 
@@ -192,7 +196,43 @@ pub enum AttachmentKind {
         vertices: Vec<Vec2>,
         uvs: Vec<Vec2>,
         triangles: Vec<[u16; 3]>,
+        /// Optional rest-pose skin binding; omitted when empty so unweighted
+        /// meshes serialize exactly as before.
+        ///
+        /// A vertex is bound to one or more skeleton bones by stable `NodeId`,
+        /// with one weight per vertex. When the list is non-empty every
+        /// vertex's weights across the listed bones are non-negative and sum
+        /// to 1; missing bones and duplicate bones are rejected.
+        ///
+        /// Rest bind math (for later skinning, not evaluated by the schema):
+        /// `vertices` are attachment-local rest points. Let `A_rest =
+        /// W_rest(slot.bone) * T(pivot.offset) * R(pivot.rotation_rad)` be the
+        /// attachment's rest world matrix, `W_rest(b)` the accumulated world
+        /// matrix of a bone from its `rest` transforms, and `W_pose(b)` its
+        /// world matrix in a pose. A vertex's rest document point is
+        /// `p = A_rest * v`; its skinned document point is
+        /// `sum_b weight(b, v) * (W_pose(b) * inverse(W_rest(b))) * p`.
+        /// Because `W_pose == W_rest` at rest, every per-bone skin matrix is
+        /// identity, so rest pose leaves every weighted vertex stationary.
+        /// Unweighted meshes keep the existing rigid attachment behavior
+        /// through `A_pose * v`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "influences")]
+        bone_influences: Vec<MeshBoneInfluence>,
     },
+}
+
+/// One skeleton bone's weights over every vertex of a [`AttachmentKind::Mesh`].
+///
+/// `bone` is a stable reference to a skeleton node. `weights` is parallel to
+/// the mesh's `vertices` array, so inserting or removing a vertex must update
+/// every influence's weights in the same change. Weights are finite, within
+/// `0..=1`, and sum to 1 at each vertex across a non-empty influence list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshBoneInfluence {
+    pub bone: NodeId,
+    #[serde(alias = "vertex_weights")]
+    pub weights: Vec<f64>,
 }
 
 /// A layer groups slots and may reference a mask. Array order in
