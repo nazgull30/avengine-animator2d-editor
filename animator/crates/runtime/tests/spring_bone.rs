@@ -1313,3 +1313,103 @@ fn a_discontinuous_loop_seam_is_not_same_frame_drift() {
 
     assert_eq!(doc, before, "sampling mutated the document");
 }
+
+/// Largest absolute difference over the fields a whole-period shift must
+/// preserve: local translation/rotation and the resulting world translation.
+fn max_node_difference(left: &Sample, right: &Sample) -> f64 {
+    let mut largest: f64 = 0.0;
+    for (a, b) in left.nodes.iter().zip(&right.nodes) {
+        assert_eq!(a.id, b.id);
+        for (value, reference) in [
+            (a.local.translation.x, b.local.translation.x),
+            (a.local.translation.y, b.local.translation.y),
+            (a.local.rotation_rad, b.local.rotation_rad),
+            (a.world.tx, b.world.tx),
+            (a.world.ty, b.world.ty),
+        ] {
+            largest = largest.max((value - reference).abs());
+        }
+    }
+    largest
+}
+
+/// The same fixture as [`seam_chain_doc`] but with an authored end rotation.
+///
+/// `0.6` is the discontinuous seam used by the seam test; `0.0` makes the loop
+/// endpoint match the start, so the only difference between the two documents is
+/// the authored jump, not the replay.
+fn seam_chain_doc_with_end(end_rotation: f64) -> AnimDocument {
+    let mut doc = seam_chain_doc();
+    let clip = clip_mut(&mut doc, "aim_cycle");
+    clip.transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.3),
+            scalar_key(1.0, end_rotation),
+        ],
+    )];
+    doc.validate().unwrap();
+    doc
+}
+
+/// A whole-period shift repeats the clip phase, so any difference at a shifted
+/// frame is either the authored loop discontinuity or hidden replay state.
+///
+/// A `root` track whose end matches its start is exactly whole-period invariant:
+/// all `121` frame times agree within `1e-12` under `+1`, `+2`, `+3` and `+5`
+/// periods, so the replay carries no live state into a later loop. The
+/// discontinuous fixture differs only where the one authored jump crosses a
+/// replay instant: `24` of `121` frames under `+3.0`, up to `4.4e-2`, while
+/// every request repeated at the same `f64` stays bit-identical. That count and
+/// magnitude are the seam itself, never drift at an equivalent frame.
+#[test]
+fn whole_period_shifts_only_differ_across_an_authored_seam() {
+    let continuous = seam_chain_doc_with_end(0.0);
+    for shift in [1.0f64, 2.0, 3.0, 5.0] {
+        for frame in 0..=120usize {
+            let time_s = frame as f64 * FRAME_S;
+            let base = sample(&continuous, &request(Some("aim_cycle"), time_s)).unwrap();
+            let shifted =
+                sample(&continuous, &request(Some("aim_cycle"), time_s + shift)).unwrap();
+            let difference = max_node_difference(&base, &shifted);
+            assert!(
+                difference <= 1e-12,
+                "continuous loop drifted by {difference} at frame {frame} under +{shift}"
+            );
+        }
+    }
+
+    let discontinuous = seam_chain_doc();
+    let mut differing = 0usize;
+    let mut furthest: f64 = 0.0;
+    for frame in 0..=120usize {
+        let time_s = frame as f64 * FRAME_S;
+        let shifted = time_s + 3.0;
+        let base = sample(&discontinuous, &request(Some("aim_cycle"), time_s)).unwrap();
+        let moved = sample(&discontinuous, &request(Some("aim_cycle"), shifted)).unwrap();
+        // Same requested `f64` => bit-identical, shifted or not.
+        assert_eq!(
+            base.nodes,
+            sample(&discontinuous, &request(Some("aim_cycle"), time_s))
+                .unwrap()
+                .nodes
+        );
+        assert_eq!(
+            moved.nodes,
+            sample(&discontinuous, &request(Some("aim_cycle"), shifted))
+                .unwrap()
+                .nodes
+        );
+        let difference = max_node_difference(&base, &moved);
+        if difference > 1e-12 {
+            differing += 1;
+            furthest = furthest.max(difference);
+        }
+    }
+    assert_eq!(differing, 24, "the seam-neighbour count changed");
+    assert!(
+        (4.0e-2..=4.4e-2).contains(&furthest),
+        "the seam-neighbour magnitude changed: {furthest}"
+    );
+}
