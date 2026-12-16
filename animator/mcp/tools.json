@@ -1,7 +1,7 @@
 [
   {
     "name": "animator_open",
-    "description": "Parse and validate one animator document (RON or JSON by content), replacing the store on success; failures change nothing.",
+    "description": "Parse and validate one RON or JSON document; failures change nothing.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -18,7 +18,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect the document: mode=summary returns counts and ids, mode=snapshot the document.",
+    "description": "Inspect: mode=summary returns counts and ids, mode=snapshot the document.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -36,17 +36,15 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or an atomic batch. Returns {ok:true,revision} or the canonical failure envelope; a failed batch rolls back.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh traces a mesh from explicit alpha coverage.",
     "inputSchema": {
       "$defs": {
         "command": {
-          "description": "Command tagged by type.",
           "oneOf": [
             {
               "additionalProperties": false,
               "properties": {
                 "document": {
-                  "description": "Complete validated document object.",
                   "type": "object"
                 },
                 "type": {
@@ -357,6 +355,31 @@
             },
             {
               "additionalProperties": false,
+              "description": "Mesh from explicit alpha coverage.",
+              "properties": {
+                "alpha": {
+                  "$ref": "#/$defs/image_alpha"
+                },
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "convert_image_attachment_to_mesh"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "alpha"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "properties": {
                 "attachment": {
                   "type": "string"
@@ -553,7 +576,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Apply commands in order as one atomic revision.",
+              "description": "Commands applied in order atomically.",
               "properties": {
                 "commands": {
                   "items": {
@@ -583,7 +606,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "Inverse kinematics over chain, root to tip.",
+              "description": "Inverse kinematics over a chain.",
               "properties": {
                 "chain": {
                   "items": {
@@ -863,7 +886,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Copy source channels onto target, scaled by 0..=1.",
+              "description": "Copy channels scaled by 0..=1.",
               "properties": {
                 "coefficients": {
                   "additionalProperties": false,
@@ -905,8 +928,43 @@
             }
           ]
         },
+        "image_alpha": {
+          "additionalProperties": false,
+          "description": "Bounded row-major alpha coverage in 0..1.",
+          "properties": {
+            "coverage": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "grid_step": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "height": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "threshold": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "width": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height",
+            "coverage"
+          ],
+          "type": "object"
+        },
         "interpolation": {
-          "description": "Key interpolation; linear by default.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -955,7 +1013,7 @@
           ]
         },
         "mesh_bone_influences": {
-          "description": "Rows per bone with weights parallel to the selected vertices and within 0..=1.",
+          "description": "Weights per bone, parallel to vertices.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -984,7 +1042,7 @@
           "type": "array"
         },
         "mesh_locks": {
-          "description": "Locks parallel to influence rows and vertices: true pins that weight. Persistent bone_weight_locks combine too.",
+          "description": "Boolean locks per influence row.",
           "items": {
             "items": {
               "type": "boolean"
@@ -996,7 +1054,7 @@
           "type": "array"
         },
         "mesh_optional_locks": {
-          "description": "Locks parallel to chain and vertices: a number in 0..=1 pins that weight, null assigns it from geometry.",
+          "description": "Numeric locks per chain cell.",
           "items": {
             "items": {
               "maximum": 1,
@@ -1013,7 +1071,7 @@
           "type": "array"
         },
         "mesh_vertex_locks": {
-          "description": "Persistent lock set keyed by bone id, each row naming its vertices; empty unlocks the mesh.",
+          "description": "Persistent locks per bone.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1034,7 +1092,7 @@
           "type": "array"
         },
         "mesh_vertices": {
-          "description": "Mesh vertex indices: non-empty, distinct and 0..=65535.",
+          "description": "Mesh vertex indices in 0..=65535.",
           "items": {
             "maximum": 65535,
             "minimum": 0,
@@ -1103,7 +1161,6 @@
           "$ref": "#/$defs/command"
         },
         "commands": {
-          "description": "One atomic batch shorthand.",
           "items": {
             "$ref": "#/$defs/command"
           },
@@ -1118,7 +1175,7 @@
   },
   {
     "name": "animator_undo",
-    "description": "Undo the last accepted mutation when base_revision matches.",
+    "description": "Undo the last mutation when base_revision matches.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1135,7 +1192,7 @@
   },
   {
     "name": "animator_redo",
-    "description": "Redo the last undone mutation when base_revision matches.",
+    "description": "Redo the last undone change when base_revision matches.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1152,7 +1209,7 @@
   },
   {
     "name": "animator_sample",
-    "description": "Sample the document at time_s; optional nodes filters samples in document order.",
+    "description": "Sample at time_s; optional nodes filters samples in document order.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1194,7 +1251,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Run read-only runtime motion diagnostics for one clip; mode=\"full\" adds the bounded issues list. Issue thresholds are opt-in.",
+    "description": "Read-only motion diagnostics; mode=\"full\" adds the bounded issues list.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1303,7 +1360,7 @@
   },
   {
     "name": "animator_export",
-    "description": "Export the document as RON or pretty JSON with its revision.",
+    "description": "Export the document as RON or JSON with its revision.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1321,7 +1378,7 @@
   },
   {
     "name": "animator_generate",
-    "description": "Generate a looping breathing or walk-cycle clip as one undoable replace_document revision; a rejected request changes nothing.",
+    "description": "Generate a looping breathing or walk-cycle clip as one revision.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2614,7 +2671,7 @@
   },
   {
     "name": "animator_assets",
-    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
+    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, convert an image attachment to a mesh from its bound pixels, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
     "inputSchema": {
       "type": "object",
       "description": "Browser only. list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs.",
@@ -2623,6 +2680,7 @@
         "action": {
           "enum": [
             "list",
+            "convert",
             "export",
             "import",
             "bind",
@@ -2646,6 +2704,24 @@
         "asset": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "attachment": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "grid_step": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
         },
         "size": {
           "type": "integer",
@@ -2714,6 +2790,20 @@
             "asset"
           ],
           "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "convert"
+            }
+          },
+          "required": [
+            "revision",
+            "state",
+            "slot",
+            "attachment"
+          ],
+          "maxProperties": 7
         },
         {
           "properties": {

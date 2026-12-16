@@ -158,6 +158,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'command',
     'coefficient',
     'constraint_kind',
+    'image_alpha',
     'interpolation',
     'mesh_bone_influences',
     'mesh_locks',
@@ -188,6 +189,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_influence_key',
     'remove_influence_key',
     'bake_modifiers',
+    'convert_image_attachment_to_mesh',
     'set_mesh_vertex_weights',
     'assign_automatic_mesh_weights',
     'normalize_mesh_weights',
@@ -201,6 +203,29 @@ test('animator_apply advertises the document command and constraint shapes', () 
     assert.equal(variant.additionalProperties, false, 'command variants must be closed');
     assert.ok(variant.required.includes('type'), 'every command variant requires type');
   }
+
+  // The alpha command is discoverable: its description names the explicit
+  // coverage and the alpha shape proves it is required, not a bound file.
+  const convert = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'convert_image_attachment_to_mesh',
+  );
+  assert.deepEqual(convert.required, ['type', 'slot', 'attachment', 'alpha']);
+  assert.deepEqual(convert.properties.alpha, { $ref: '#/$defs/image_alpha' });
+  assert.deepEqual(defs.image_alpha.required, ['width', 'height', 'coverage']);
+  assert.match(defs.image_alpha.description, /row-major alpha coverage/i);
+  assert.deepEqual(defs.image_alpha.properties.threshold, {
+    maximum: 1,
+    minimum: 0,
+    type: 'number',
+  });
+  assert.equal(defs.image_alpha.additionalProperties, false);
+  assert.match(apply.description, /convert_image_attachment_to_mesh/);
+  assert.match(apply.description, /alpha coverage/);
+
+  const assets = tools.find((tool) => tool.name === 'animator_assets');
+  assert.ok(assets.inputSchema.properties.action.enum.includes('convert'));
+  assert.ok(assets.inputSchema.oneOf.some((branch) => branch.properties.action.const === 'convert'));
+  assert.match(assets.description, /convert an image attachment to a mesh/);
 
   const kinds = defs.constraint_kind.oneOf.map((variant) => variant.properties.kind.const);
   assert.deepEqual(kinds, [
