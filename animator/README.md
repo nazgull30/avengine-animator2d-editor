@@ -1,8 +1,8 @@
 # Avengine Animator
 
 Standalone Cargo workspace and desktop editor for the **v1 animatable rig
-document**, with an opt-in **v2 modifier-stack extension**. It defines one
-canonical data model with RON and JSON encodings.
+document**, with an opt-in **v2 extension** for the modifier stack and mesh
+attachments. It defines one canonical data model with RON and JSON encodings.
 The Rust crates own parsing, validation, revisioning and sampling. WASM, MCP,
 the CLI and the editor consume that one implementation and must not add a second
 validation, command or sampling path. The editor is a separate npm project and
@@ -246,8 +246,8 @@ suites live in `animator/mcp/tests` and are listed in the
   as before, and v2-only fields are omitted from v1 output rather than emitted
   empty. Leaving `schema_version` at `1` is therefore never a lossy round trip.
 - v2 is strictly additive. Only a document declaring `schema_version: 2` may use
-  the extended constraint kinds or `clip.influence_tracks`; a v1 document that
-  carries any of them fails validation with
+  the extended constraint kinds, `clip.influence_tracks` or a `mesh` attachment;
+  a v1 document that carries any of them fails validation with
   `ValidationError::VersionRestricted { path, feature, minimum_version,
   found_version }` (`path` names the offending member, `feature` the construct).
   The restriction is a schema-ownership rule, not a sampling rule.
@@ -315,9 +315,37 @@ local `Transform2d` replacements for a subset of nodes.
   - `circle { radius }` — centered at the pivot;
   - `polygon { points: Vec<Vec2> }` — closed polygon, at least three points;
   - `image { asset: AssetId, region: Option<[u16; 4]>, size: Vec2 }` — external
-    asset reference; `region` is `[x, y, width, height]` in source pixels.
+    asset reference; `region` is `[x, y, width, height]` in source pixels;
+  - `mesh { asset: AssetId, region: Option<[u16; 4]>, vertices: Vec<Vec2>,
+    uvs: Vec<Vec2>, triangles: Vec<[u16; 3]> }` — external asset reference plus
+    deformable geometry; v2 only, see [Mesh attachments](#mesh-attachments).
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
+
+### Mesh attachments
+
+A `mesh` attachment is a v2-only, additive attachment kind. It is geometry plus
+an image reference, not a rendering instruction: the schema never triangulates,
+deforms, samples or draws anything.
+
+- `asset` and `region` mean exactly what they mean for an `image` attachment: a
+  source image `AssetId` and an optional `[x, y, width, height]` source-pixel
+  sub-region. The mesh has no `size`; its vertices carry the geometry.
+- `vertices` are attachment-local points in rig units, in array order. That order
+  is the **stable vertex identity** every triangle index refers to. A consumer
+  must not reorder vertices, and an edit that inserts or removes a vertex must
+  remap all triangle indices in the same atomic change. A mesh needs at least
+  three vertices and at most `MAX_MESH_VERTICES` (`65_536`), so every vertex fits
+  the `u16` index space.
+- `uvs` holds exactly one normalized texture coordinate per vertex, at the same
+  index, with both components finite and within `0..=1`.
+- `triangles` lists counter-clockwise vertex-index triples into `vertices`. At
+  least one triangle is required; every index must resolve and the three indices
+  of a triangle must be distinct, so a degenerate triangle is rejected rather
+  than dropped.
+- All vertex coordinates must be finite. Malformed meshes fail validation with
+  `ValidationError::InvalidValue { path, .. }` naming the offending member, or
+  `InvalidNumber` for non-finite coordinates.
 
 ### Texture references
 
@@ -454,8 +482,9 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 - skeleton non-empty, known parents, no self-parent, no cycle, exactly one root;
 - every node, layer, mask, slot, skin, attachment, constraint, clip, pose,
   track and event reference, including `clip.influence_tracks.constraint`;
-- attachment geometry invariants, default-skin `slot.default_attachment`,
-  constraint ranges, key time ordering/range and Bezier control-x bounds;
+- attachment geometry invariants (including mesh vertex/UV/triangle
+  consistency), default-skin `slot.default_attachment`, constraint ranges, key
+  time ordering/range and Bezier control-x bounds;
 - the v2 extension rules above: version gating (`VersionRestricted`), the
   two-bone parent chain, distinct node/target sets, rotation-limit spans, spring
   history capacity and sample ordering, foot-lock window ordering and clip

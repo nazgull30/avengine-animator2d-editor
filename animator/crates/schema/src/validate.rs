@@ -5,7 +5,8 @@ use std::fmt;
 
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
-    FootLockWindow, Interpolation, Layer, Mask, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+    FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, Mask, Pose, ScalarKey, Skin, Slot,
+    SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{NodeId, is_valid_id};
@@ -515,7 +516,11 @@ fn validate_slot_shape<'a>(
     Ok(())
 }
 
-fn validate_attachment(attachment: &Attachment, path: &str) -> Result<(), ValidationError> {
+fn validate_attachment(
+    attachment: &Attachment,
+    path: &str,
+    version: u32,
+) -> Result<(), ValidationError> {
     check_id("attachment", attachment.id.as_str())?;
     if !attachment.pivot.is_finite() {
         return Err(ValidationError::InvalidNumber {
@@ -560,15 +565,107 @@ fn validate_attachment(attachment: &Attachment, path: &str) -> Result<(), Valida
         } => {
             check_id("asset", asset.as_str())?;
             check_positive_vec2(&format!("{path}.kind.size"), *size)?;
-            if let Some([_, _, width, height]) = region {
-                if *width == 0 || *height == 0 {
-                    return Err(ValidationError::InvalidValue {
-                        path: format!("{path}.kind.region"),
-                        message: "region width and height must be greater than zero".to_owned(),
-                    });
-                }
+            validate_image_region(&format!("{path}.kind.region"), *region)?;
+        }
+        AttachmentKind::Mesh {
+            asset,
+            region,
+            vertices,
+            uvs,
+            triangles,
+        } => {
+            require_version(version, &format!("{path}.kind"), "mesh attachment")?;
+            check_id("asset", asset.as_str())?;
+            validate_image_region(&format!("{path}.kind.region"), *region)?;
+            if vertices.len() < 3 {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.vertices"),
+                    message: "mesh needs at least three vertices".to_owned(),
+                });
+            }
+            if vertices.len() > MAX_MESH_VERTICES {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.vertices"),
+                    message: format!("mesh supports at most {MAX_MESH_VERTICES} vertices"),
+                });
+            }
+            for (i, vertex) in vertices.iter().enumerate() {
+                check_vec2(&format!("{path}.kind.vertices[{i}]"), *vertex)?;
+            }
+            if uvs.len() != vertices.len() {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.uvs"),
+                    message: "mesh needs exactly one uv per vertex".to_owned(),
+                });
+            }
+            for (i, uv) in uvs.iter().enumerate() {
+                check_unit_uv(&format!("{path}.kind.uvs[{i}]"), *uv)?;
+            }
+            if triangles.is_empty() {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.triangles"),
+                    message: "mesh needs at least one triangle".to_owned(),
+                });
+            }
+            for (i, triangle) in triangles.iter().enumerate() {
+                validate_triangle(
+                    &format!("{path}.kind.triangles[{i}]"),
+                    *triangle,
+                    vertices.len(),
+                )?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Validate the optional `[x, y, width, height]` source-pixel region shared by
+/// image and mesh attachments.
+fn validate_image_region(path: &str, region: Option<[u16; 4]>) -> Result<(), ValidationError> {
+    if let Some([_, _, width, height]) = region {
+        if width == 0 || height == 0 {
+            return Err(ValidationError::InvalidValue {
+                path: path.to_owned(),
+                message: "region width and height must be greater than zero".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate one normalized mesh texture coordinate: finite and within `0..=1`.
+fn check_unit_uv(path: &str, uv: Vec2) -> Result<(), ValidationError> {
+    check_vec2(path, uv)?;
+    if (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y) {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "uv components must be normalized within 0..=1".to_owned(),
+        })
+    }
+}
+
+/// Validate one mesh triangle: indices must reference known vertices and be
+/// distinct, so the triangle has a non-zero area.
+fn validate_triangle(
+    path: &str,
+    triangle: [u16; 3],
+    vertex_count: usize,
+) -> Result<(), ValidationError> {
+    for index in triangle {
+        if usize::from(index) >= vertex_count {
+            return Err(ValidationError::InvalidValue {
+                path: path.to_owned(),
+                message: format!("triangle index {index} is out of range"),
+            });
+        }
+    }
+    if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[0] == triangle[2] {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "triangle indices must be distinct".to_owned(),
+        });
     }
     Ok(())
 }
@@ -609,7 +706,7 @@ fn validate_skins(
             }
             for (k, attachment) in slot_skin.attachments.iter().enumerate() {
                 let item_path = format!("{path}.attachments[{k}]");
-                validate_attachment(attachment, &item_path)?;
+                validate_attachment(attachment, &item_path, doc.schema_version)?;
                 check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
                 attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
                 if skin.id == doc.default_skin {

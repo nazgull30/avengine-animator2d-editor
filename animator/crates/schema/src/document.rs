@@ -36,6 +36,12 @@ pub const MIN_SPRING_HISTORY_CAPACITY: u32 = 1;
 /// an unbounded persisted sample list is rejected rather than truncated.
 pub const MAX_SPRING_HISTORY_CAPACITY: u32 = 256;
 
+/// Largest accepted `AttachmentKind::Mesh` vertex count.
+///
+/// Mesh triangles reference vertices with `u16` indices, so the vertex array
+/// must fit the `u16` index space (`0..=65535`).
+pub const MAX_MESH_VERTICES: usize = u16::MAX as usize + 1;
+
 /// Default `Constraint::blend` used when a document omits the field.
 pub const DEFAULT_BLEND: f64 = 1.0;
 
@@ -167,6 +173,24 @@ pub enum AttachmentKind {
         asset: AssetId,
         region: Option<[u16; 4]>,
         size: Vec2,
+    },
+    /// Deformable textured mesh attachment. `asset` and `region` reference a
+    /// source image exactly like [`AttachmentKind::Image`]; the mesh carries its
+    /// own geometry instead of a displayed size. Requires schema v2.
+    ///
+    /// `vertices` are attachment-local points in rig units. Array order is the
+    /// stable vertex identity that `triangles` reference by index: consumers
+    /// must not reorder vertices, and an edit that removes or inserts a vertex
+    /// must remap every triangle index in the same change. `uvs` holds one
+    /// normalized `0..=1` texture coordinate per vertex, in `vertices` order.
+    /// `triangles` lists counter-clockwise vertex index triples whose three
+    /// indices are distinct.
+    Mesh {
+        asset: AssetId,
+        region: Option<[u16; 4]>,
+        vertices: Vec<Vec2>,
+        uvs: Vec<Vec2>,
+        triangles: Vec<[u16; 3]>,
     },
 }
 
