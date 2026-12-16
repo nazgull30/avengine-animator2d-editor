@@ -332,6 +332,102 @@ describe("standalone surface", () => {
     assert.deepEqual(editedTrack.translation.find((key) => key.time_s === 0.3).value, edited);
   });
 
+  test("spring mass is configurable, validated and preserved through baking", async () => {
+    const spring = (id, mass) => {
+      const kind = {
+        kind: "spring_bone",
+        node: "head",
+        stiffness: 20,
+        damping: 0.6,
+        gravity: { x: 0, y: -9.8 },
+        max_offset: 20,
+        history: { capacity: 64 },
+      };
+      if (mass !== undefined) kind.mass = mass;
+      return { type: "add_constraint", id, name: id, enabled: true, kind };
+    };
+    const head = (sample) => sample.nodes.find((node) => node.id === "head").local.translation;
+    const sampleAt = async (time_s) =>
+      envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s })).sample;
+    const headSeries = async (times) => {
+      const series = [];
+      for (const time_s of times) series.push(head(await sampleAt(time_s)));
+      return series;
+    };
+    const constraints = async () =>
+      envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document.constraints;
+    const constraint = async (id) => (await constraints()).find((item) => item.id === id);
+    const times = Array.from({ length: 41 }, (_, index) => index / 20);
+
+    // Default compatibility: an omitted mass keeps the legacy unit-mass solve
+    // and stays absent on the wire, so older documents replay exactly.
+    await openOrbit(tools);
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 0, command: spring("spring_default") })),
+      { ok: true, revision: 1 },
+    );
+    const defaultSeries = await headSeries(times);
+    const defaultConstraint = await constraint("spring_default");
+    assert.equal(Object.hasOwn(defaultConstraint.kind, "mass"), false);
+
+    // An explicit unit mass is the same tuning and serialises the same way.
+    await openOrbit(tools);
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 0, command: spring("spring_unit", 1) })),
+      { ok: true, revision: 1 },
+    );
+    assert.deepEqual(await headSeries(times), defaultSeries);
+    assert.equal(Object.hasOwn((await constraint("spring_unit")).kind, "mass"), false);
+
+    // A non-unit mass changes the response and survives the round trip.
+    await openOrbit(tools);
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 0, command: spring("spring_heavy", 2.5) })),
+      { ok: true, revision: 1 },
+    );
+    const heavySeries = await headSeries(times);
+    assert.notDeepEqual(heavySeries, defaultSeries);
+    assert.equal((await constraint("spring_heavy")).kind.mass, 2.5);
+
+    // Baking a non-unit mass keeps every sampled key equal to the live solve
+    // and keeps the authored mass on the recorded constraint.
+    assert.deepEqual(
+      envelope(
+        await tools.call("animator_apply", { base_revision: 1, command: { type: "bake_modifiers", clip: "wave", fps: 20 } }),
+      ),
+      { ok: true, revision: 2 },
+    );
+    const bakedSeries = await headSeries(times);
+    for (const [index, value] of bakedSeries.entries()) {
+      assert.deepEqual(value, heavySeries[index], `head at ${times[index]}`);
+    }
+    const bakedSnapshot = envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document;
+    assert.equal(bakedSnapshot.constraints.find((item) => item.id === "spring_heavy").kind.mass, 2.5);
+    const bakedTrack = bakedSnapshot.clips
+      .find((clip) => clip.id === "wave")
+      .transform_tracks.find((track) => track.node === "head");
+    assert.equal(bakedTrack.translation.length, times.length);
+    assert.deepEqual(
+      bakedSnapshot.clips
+        .find((clip) => clip.id === "wave")
+        .influence_tracks.map((track) => [track.constraint, track.keys.map((key) => key.value)]),
+      [["ik_1", [0]], ["spring_heavy", [0]]],
+    );
+
+    // Non-positive or non-finite masses are rejected and leave no constraint.
+    for (const mass of [0, -2.5]) {
+      await openOrbit(tools);
+      const rejected = envelope(
+        await tools.call("animator_apply", { base_revision: 0, command: spring("spring_bad", mass) }),
+      );
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.error.code, "invalid_document");
+      assert.match(rejected.error.message, /mass/);
+      assert.match(rejected.error.message, /greater than zero/);
+      assert.equal((await constraints()).some((item) => item.id === "spring_bad"), false);
+    }
+  });
+
   test("analyze reports a summary, a full report and honours base_revision", async () => {
     await openOrbit(tools);
     const summary = envelope(await tools.call("animator_analyze", { clip: "wave", skin: "orbit", sample_count: 5 }));
