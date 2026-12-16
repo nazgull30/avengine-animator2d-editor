@@ -481,10 +481,13 @@ v2 kinds, each requiring `schema_version: 2`:
   that rotation.
 - `rotation_limit { node, min_rad, max_rad }` — clamps the node's local
   rotation; `min_rad <= max_rad` and the span may not exceed one full turn.
-- `spring_bone { node, stiffness >= 0, damping in 0..=1, gravity: Vec2,
-  max_offset > 0, history }` — secondary motion over a bounded history buffer.
-  The integrated mass is fixed at one unit; `stiffness` (`omega^2`) and
-  `damping` (ratio) are the authored tuning knobs.
+- `spring_bone { node, stiffness >= 0, damping in 0..=1, mass > 0,
+  gravity: Vec2, max_offset > 0, history }` — secondary motion over a bounded
+  history buffer. `mass` is the integrated point mass in kilograms: finite and
+  strictly positive, `1.0` by default and omitted from serialized documents at
+  that default, so older projects keep their exact replay. A heavier mass
+  responds more slowly for the same `stiffness` (`omega^2`) and `damping`
+  (ratio) and settles farther under the same `gravity` acceleration.
   `history { capacity, samples }` retains `1..=256` slots; `samples` holds at
   most `capacity` entries with strictly increasing non-negative `time_s`,
   each `{ time_s, offset: Vec2, velocity: Vec2 = 0 }`. History is a bounded

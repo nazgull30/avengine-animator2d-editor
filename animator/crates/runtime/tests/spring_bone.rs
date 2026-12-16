@@ -115,6 +115,7 @@ struct SpringSpec {
     node: &'static str,
     stiffness: f64,
     damping: f64,
+    mass: f64,
     gravity: Vec2,
     max_offset: f64,
     capacity: u32,
@@ -130,6 +131,7 @@ impl SpringSpec {
             node: "forearm",
             stiffness: 12.0,
             damping: 0.4,
+            mass: 1.0,
             gravity: Vec2::new(0.0, 0.0),
             max_offset: 0.5,
             capacity: 256,
@@ -149,6 +151,7 @@ impl SpringSpec {
                 node: NodeId::from(self.node),
                 stiffness: self.stiffness,
                 damping: self.damping,
+                mass: self.mass,
                 gravity: self.gravity,
                 max_offset: self.max_offset,
                 history: SpringHistory {
@@ -423,7 +426,7 @@ fn zero_influence_is_an_exact_noop_and_never_mutates_the_document() {
 }
 
 /// Without a clip the drive is the constant animated pose, so the replay
-/// settles on the analytic equilibrium `gravity / stiffness`.
+/// settles on the analytic equilibrium `mass * gravity / stiffness`.
 #[test]
 fn no_clip_settles_on_the_static_equilibrium() {
     let mut doc = v2_base();
@@ -445,6 +448,113 @@ fn no_clip_settles_on_the_static_equilibrium() {
     let later_offset = offset(&later, "forearm");
     approx(later_offset.x, settled.x, 1e-9);
     approx(later_offset.y, settled.y, 1e-9);
+}
+
+/// A unit mass is the legacy behavior: it must reproduce the original
+/// integration exactly, and an authored `1.0` is indistinguishable from the
+/// field's default.
+#[test]
+fn a_unit_mass_preserves_the_original_replay() {
+    let moving = |mass: Option<f64>| {
+        let mut doc = v2_base();
+        bare_clip(&mut doc, 10.0, false).transform_tracks = vec![translation_track(
+            "body",
+            vec![vec2_key(0.0, 0.0, 1.5), vec2_key(0.5, 2.0, 1.5)],
+        )];
+        let mut spec = SpringSpec::new();
+        if let Some(mass) = mass {
+            spec.mass = mass;
+        }
+        doc.constraints.push(spec.create());
+        doc.validate().unwrap();
+        doc
+    };
+    let defaulted = moving(None);
+    let authored = moving(Some(1.0));
+
+    for time_s in [0.1, 0.25, 0.5, 1.0] {
+        let a = sample(&defaulted, &request(Some("aim_cycle"), time_s)).unwrap();
+        let b = sample(&authored, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(a.nodes, b.nodes, "unit mass at {time_s}");
+    }
+}
+
+/// A heavier mass responds more slowly for the same stiffness and damping, so
+/// its lag is measurably larger, while the unit mass stays bounded.
+#[test]
+fn a_non_unit_mass_changes_the_response_measurably() {
+    let moving = |mass: f64| {
+        let mut doc = v2_base();
+        bare_clip(&mut doc, 10.0, false).transform_tracks = vec![translation_track(
+            "body",
+            vec![vec2_key(0.0, 0.0, 1.5), vec2_key(0.5, 2.0, 1.5)],
+        )];
+        let mut spec = SpringSpec::new();
+        spec.mass = mass;
+        doc.constraints.push(spec.create());
+        doc.validate().unwrap();
+        doc
+    };
+    let light = moving(1.0);
+    let heavy = moving(4.0);
+
+    let light_lag = length(offset(
+        &sample(&light, &request(Some("aim_cycle"), 0.1)).unwrap(),
+        "forearm",
+    ));
+    let heavy_lag = length(offset(
+        &sample(&heavy, &request(Some("aim_cycle"), 0.1)).unwrap(),
+        "forearm",
+    ));
+    assert!(
+        heavy_lag > light_lag + 1e-3,
+        "a heavier mass must lag more: light {light_lag}, heavy {heavy_lag}"
+    );
+    assert!(heavy_lag <= 0.5 + 1e-9, "mass must not escape max_offset");
+
+    // Under the same gravity acceleration the equilibrium offset scales with
+    // mass: `mass * gravity / stiffness`.
+    let settled = |mass: f64| {
+        let mut doc = v2_base();
+        bare_clip(&mut doc, 10.0, false);
+        let mut spec = SpringSpec::new();
+        spec.stiffness = 4.0;
+        spec.damping = 1.0;
+        spec.mass = mass;
+        spec.gravity = Vec2::new(0.0, -1.0);
+        doc.constraints.push(spec.create());
+        doc.validate().unwrap();
+        offset(&sample(&doc, &request(None, 0.0)).unwrap(), "forearm")
+    };
+    approx(settled(1.0).y, -0.25, 1e-3);
+    approx(settled(1.5).y, -0.375, 5e-3);
+}
+
+/// The solver keeps the incoming local for a hand-built document that bypasses
+/// validation with a non-positive or non-finite mass, instead of producing NaN.
+#[test]
+fn an_invalid_mass_leaves_the_incoming_pose_unchanged() {
+    let plain = v2_base();
+    let baseline = sample(&plain, &request(Some("aim_cycle"), 0.25)).unwrap();
+
+    for mass in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+        let mut doc = v2_base();
+        bare_clip(&mut doc, 10.0, false).transform_tracks = vec![translation_track(
+            "body",
+            vec![vec2_key(0.0, 0.0, 1.5), vec2_key(0.5, 2.0, 1.5)],
+        )];
+        let mut spec = SpringSpec::new();
+        spec.mass = mass;
+        doc.constraints.push(spec.create());
+        // Deliberately skip `validate` to exercise the solver's own guard.
+        let sampled = sample(&doc, &request(Some("aim_cycle"), 0.25)).unwrap();
+        assert_finite_sample(&sampled);
+        assert_eq!(
+            offset(&sampled, "forearm"),
+            offset(&baseline, "forearm"),
+            "mass {mass} must keep the incoming local"
+        );
+    }
 }
 
 #[test]
@@ -631,9 +741,9 @@ fn individual_lag_stays_tunable_along_a_fed_chain() {
     assert_eq!(arm_displacement(&soft), arm_displacement(&stiff));
 }
 
-/// The solver has a fixed unit point mass, so `stiffness` and `damping` are the
-/// authored tuning knobs of a chain link. Repeatability must hold for tuned
-/// parameters, and damping must decide how long a fed tip keeps settling.
+/// `mass` shapes the same point-mass integration rather than selecting a
+/// different solver. `stiffness` and `damping` remain per-entry tuning knobs,
+/// and repeatability must hold for every authored mass.
 #[test]
 fn a_tuned_chain_repeats_identically_and_damping_tunes_the_settle() {
     let chain_with_tip = |damping: f64| {
@@ -674,6 +784,39 @@ fn a_tuned_chain_repeats_identically_and_damping_tunes_the_settle() {
             "damping must tune the settle at {time_s}: light {light_trail}, heavy {heavy_trail}"
         );
         assert!(light_trail <= 0.5 + 1e-9);
+    }
+}
+
+#[test]
+fn non_unit_masses_stay_repeatable_along_a_chain() {
+    let tuned_chain = |masses: [f64; 2]| {
+        let mut doc = chain_doc(&["arm", "forearm"]);
+        for (constraint, mass) in doc.constraints.iter_mut().zip(masses) {
+            if let ConstraintKind::SpringBone { mass: value, .. } = &mut constraint.kind {
+                *value = mass;
+            }
+        }
+        doc.validate().unwrap();
+        doc
+    };
+    let heavy = tuned_chain([2.0, 3.0]);
+    let rebuilt = tuned_chain([2.0, 3.0]);
+    let unit = tuned_chain([1.0, 1.0]);
+
+    for time_s in [0.1, 0.25, 0.5, 1.0] {
+        let first = sample(&heavy, &request(Some("aim_cycle"), time_s)).unwrap();
+        let second = sample(&heavy, &request(Some("aim_cycle"), time_s)).unwrap();
+        let twin = sample(&rebuilt, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(first.nodes, second.nodes, "repeat at {time_s}");
+        assert_eq!(first.nodes, twin.nodes, "rebuild at {time_s}");
+        assert_finite_sample(&first);
+
+        let unit_sample = sample(&unit, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_ne!(
+            offset(&first, "forearm"),
+            offset(&unit_sample, "forearm"),
+            "a non-unit mass must change the fed tip at {time_s}"
+        );
     }
 }
 

@@ -632,8 +632,12 @@ All constraint math is deterministic and platform independent.
   `stiffness` is `omega^2` (`omega = min(sqrt(stiffness), 30)`), `damping` is a
   damping ratio in `0..=1` (`2 * damping * omega`), `gravity` is a document-space
   acceleration and `max_offset` bounds the displacement in the node's parent
-  space. The integrated mass is fixed at one unit and is not an authored field;
-  `stiffness` and `damping` are the two per-entry tuning knobs. Only local
+  space. `mass` is the integrated point mass in kilograms: finite and strictly
+  positive, `1.0` by default and omitted on the wire at that default. The
+  acceleration is `(stiffness * lag + mass * gravity - damping_force) / mass`,
+  so `mass = 1` reproduces the original unit-mass replay exactly and a heavier
+  mass responds more slowly for the same force while settling farther under the
+  same `gravity` acceleration. Only local
   translation changes; the node keeps its authored rotation and
   scale. The solving rules:
   - **Bounded fixed-step replay.** Exactly `history.capacity` steps of `1/60 s`
@@ -667,7 +671,7 @@ All constraint math is deterministic and platform independent.
     exact and needs no extra forward pass. Each link therefore costs exactly one
     bounded replay: the pass is `springs * (capacity + 1)` forward passes with or
     without chains, never `capacity ^ depth`.
-  - **Individual lag.** Each link keeps its own `stiffness`, `damping`,
+  - **Individual lag.** Each link keeps its own `stiffness`, `damping`, `mass`,
     `gravity` and `max_offset`, and those parameters alone decide how far that
     link trails the feed it receives. Identical parameters down a chain are a
     resonant case — the parent's decaying lag drives the child at the child's own
@@ -688,8 +692,8 @@ All constraint math is deterministic and platform independent.
     replay.
   - **No-clip and mix semantics.** Without a clip the drive is the constant
     animated pose, so the node settles on the analytic equilibrium
-    `gravity / stiffness` instead of sampling a moving lag; under layered mixing
-    the same rule applies, because a composite pose has no single clip time.
+    `mass * gravity / stiffness` instead of sampling a moving lag; under layered
+    mixing the same rule applies, because a composite pose has no single clip time.
     The result stays time-independent there, so `mix` remains deterministic.
   - **Stretch and stability.** The mass is held inside `max_offset` in parent
     space, outward radial velocity is removed on that boundary, velocity is
