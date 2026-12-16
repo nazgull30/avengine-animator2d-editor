@@ -241,6 +241,42 @@ export class Animator {
         }
     }
     /**
+     * Sample the current document into render-ready mesh drawables.
+     *
+     * The request is an ordinary [`SampleRequest`]. Success returns
+     * `{ ok, revision, meshes }` with one entry per visible mesh drawable in
+     * the sample's back-to-front order, failures carry the unchanged revision.
+     *
+     * Each entry carries `slot`, `attachment`, `layer`, `draw_order`, `asset`,
+     * `region`, `positions`, `uvs`, `indices` and the explicit
+     * `position_space: "document"` and `uv_space: "region"` labels.
+     * `positions` are document-space rig units, Y-up, already resolved by the
+     * runtime `skin_mesh_slot` helper for rigid and weighted meshes, so a
+     * renderer must not apply `attachment_world` again. `uvs` are
+     * region-relative `0..=1` coordinates, Y down from the region's top-left,
+     * and `indices` are flattened counter-clockwise triangle triples. Non-mesh
+     * drawables are omitted; their existing wire format is unchanged.
+     *
+     * Read-only: the store, revision and history are unchanged. A sampling or
+     * binding failure returns a `sample_error` or `mesh_error` envelope.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    mesh_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_mesh_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Compose ordered clip layers with a `{ pose?, skin, layers,
      * discrete_policy, base_revision? }` JSON request. Read-only: the store,
      * revision and history are unchanged. Success returns

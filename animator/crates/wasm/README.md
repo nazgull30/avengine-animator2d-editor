@@ -144,6 +144,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
 | `sample_json(request)` | `{ ok: true, revision, sample }` |
+| `mesh_json(request)` | `{ ok: true, revision, meshes }` |
 | `sample_angle_json(request)` | `{ ok: true, revision, sample }` |
 | `start_events_json(request)` | `{ ok: true, revision, batch }` |
 | `advance_events_json(request)` | `{ ok: true, revision, batch }` |
@@ -174,6 +175,20 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `reason`). `unsupported_constraint` remains as a serialized compatibility
   variant in the runtime and is no longer emitted; IK and transform constraints
   are solved by the shared runtime sampler.
+- `mesh_json` takes the same `{ clip, pose, skin, time_s }` request as
+  `sample_json` and returns one entry per visible mesh drawable in the sample's
+  back-to-front order: `{ slot, attachment, layer, draw_order, asset, region,
+  position_space, uv_space, positions, uvs, indices }`.
+  `positions` are document-space rig units, Y-up, already resolved by the
+  runtime `skin_mesh_slot` helper for rigid and weighted meshes, so the renderer
+  must place them under an identity document transform and never re-apply
+  `attachment_world`. `uvs` are region-relative `0..=1` coordinates, Y down from
+  the region's top-left, parallel to `positions`; `region` selects the source
+  texture frame and adds no offset. `indices` are flattened counter-clockwise
+  vertex triples. Non-mesh drawables are omitted and their existing wire format
+  is unchanged. `position_space` is always `"document"` and `uv_space` always
+  `"region"`. Failures return `sample_error` for sampling problems or
+  `mesh_error` for an unresolvable mesh binding, with the unchanged revision.
 - `sample_angle_json` takes `{ sample, preset, angle_deg }`, where `sample` is
   the ordinary `SampleRequest`, `preset` is a standalone
   `{ version: 1, clip, fade_fraction?, joints: [{ node, weight, min_deg, max_deg }] }`
