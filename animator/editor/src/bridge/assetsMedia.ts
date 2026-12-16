@@ -1,3 +1,4 @@
+import { imageHeaderPixels } from "../imageHeader";
 import { ImageAssets } from "../imageAssets";
 import { openProjectZip } from "../portable/io";
 import { readImages } from "../projectUi/transfer";
@@ -8,35 +9,8 @@ export const imageLimit = 16 * 1024 * 1024;
 export const textureLimit = 512;
 
 // Check dimensions before giving untrusted compressed bytes to the bitmap decoder.
-function pixels(bytes: Uint8Array, mime: string) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const tag = (i: number) => String.fromCharCode(...bytes.subarray(i, i + 4));
-  let width = 0, height = 0;
-  if (mime === "image/png" && tag(0) === "\x89PNG" && tag(4) === "\r\n\x1a\n" &&
-      view.getUint32(8) === 13 && tag(12) === "IHDR") {
-    width = view.getUint32(16);
-    height = view.getUint32(20);
-  } else if (mime === "image/webp" && tag(0) === "RIFF" && tag(8) === "WEBP") {
-    const kind = tag(12);
-    if (kind === "VP8X") {
-      width = 1 + (view.getUint32(24, true) & 0xffffff);
-      height = 1 + (view.getUint32(26, true) >>> 8);
-    } else if (kind === "VP8L" && bytes[20] === 0x2f) {
-      const packed = view.getUint32(21, true);
-      width = 1 + (packed & 0x3fff);
-      height = 1 + ((packed >>> 14) & 0x3fff);
-    } else if (kind === "VP8 ") {
-      width = view.getUint16(26, true) & 0x3fff;
-      height = view.getUint16(28, true) & 0x3fff;
-    }
-  }
-  if (!width || !height || width > 8192 || height > 8192 || width * height > 16777216)
-    throw Error("Invalid image format or dimensions");
-  return width * height;
-}
-
 export function imageFile(bytes: Uint8Array<ArrayBuffer>, mime: string) {
-  pixels(bytes, mime);
+  imageHeaderPixels(bytes, mime);
   return new File([bytes], mime === "image/png" ? "asset.png" : "asset.webp", { type: mime });
 }
 
@@ -54,7 +28,7 @@ export async function withBinding(current: ImageAssets, id: string, file: File, 
       if (input.size > imageLimit || totalBytes > packageLimit) throw Error("Texture byte limit exceeded");
       const header = new Uint8Array(await input.slice(0, 30).arrayBuffer());
       // Local files may lack a MIME label; ImageAssets already verified their signatures.
-      totalPixels += pixels(header, header[0] === 0x89 ? "image/png" : "image/webp");
+      totalPixels += imageHeaderPixels(header);
       if (totalPixels > 67108864) throw Error("Texture pixel limit exceeded");
       check();
       if (!(await next.load(key, input))) throw Error("Texture changed");
@@ -85,7 +59,10 @@ export async function stageProject(bytes: Uint8Array<ArrayBuffer>, check: () => 
     for (const id of bound.paths.keys()) {
       check();
       const blob = await bound.blob(id);
-      total += pixels(new Uint8Array(await blob.slice(0, 30).arrayBuffer()), blob.type);
+      total += imageHeaderPixels(
+        new Uint8Array(await blob.slice(0, 30).arrayBuffer()),
+        blob.type || undefined,
+      );
       if (total > 67108864) throw Error("Texture pixel limit exceeded");
     }
     check();

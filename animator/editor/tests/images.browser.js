@@ -8,6 +8,33 @@ function check(ok, label) {
   if (!ok) throw Error(label);
 }
 
+// Tiny headers only: the declared dimensions exceed the limit, so a decoder
+// must never be reached and no real allocation is needed.
+function pngHeader(width, height) {
+  const bytes = new Uint8Array(30);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(8, 13);
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return bytes;
+}
+
+function webpHeader(width, height) {
+  const bytes = new Uint8Array(30);
+  bytes.set([0x52, 0x49, 0x46, 0x46], 0);
+  bytes.set([0x57, 0x45, 0x42, 0x50], 8);
+  bytes.set([0x56, 0x50, 0x38, 0x58], 12);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, 10, true);
+  const w = width - 1;
+  const h = height - 1;
+  bytes.set([w & 0xff, (w >> 8) & 0xff, (w >> 16) & 0xff], 24);
+  bytes.set([h & 0xff, (h >> 8) & 0xff, (h >> 16) & 0xff], 27);
+  return bytes;
+}
+
 async function fixture(type) {
   const canvas = document.createElement("canvas");
   canvas.width = 64;
@@ -145,6 +172,29 @@ export async function test() {
     pixel(770, 235, yellow);
     pixel(790, 370, [0, 0, 255]);
     const texture = assets.resolve("sheet");
+    for (const [name, bytes] of [
+      ["oversize.png", pngHeader(8193, 1)],
+      ["pixels.png", pngHeader(8192, 4097)],
+      ["oversize.webp", webpHeader(8193, 1)],
+      ["pixels.webp", webpHeader(8192, 4097)],
+    ]) {
+      const original = window.createImageBitmap;
+      let decoded = 0;
+      window.createImageBitmap = (...args) => {
+        decoded++;
+        return original.apply(window, args);
+      };
+      try {
+        await assets.load("sheet", new File([bytes], name)).then(
+          () => check(false, name),
+          (error) => check(error.message.includes("invalid"), name),
+        );
+      } finally {
+        window.createImageBitmap = original;
+      }
+      check(decoded === 0, `${name} must not reach the decoder`);
+      check(assets.resolve("sheet") === texture, `${name} preserves the texture`);
+    }
     const bitmap = texture.source.resource;
     const frame = assets.resolve("sheet", crop.kind.region);
     check(frame === assets.resolve("sheet", crop.kind.region), "reuse frame");

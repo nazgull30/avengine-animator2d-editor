@@ -1,4 +1,5 @@
 import { ImageSource, Rectangle, Texture } from "pixi.js";
+import { imageHeaderPixels } from "./imageHeader";
 
 export type AssetId = string;
 export type ImageRegion = readonly [number, number, number, number];
@@ -17,14 +18,9 @@ function release(entry: Entry) {
 
 async function decode(file: File) {
   // File names and MIME labels are not authoritative. Never load a URL.
-  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  const magic = String.fromCharCode(...header);
-  if (
-    !magic.startsWith("\x89PNG\r\n\x1a\n") &&
-    !(magic.startsWith("RIFF") && magic.slice(8) === "WEBP")
-  ) {
-    throw Error("expected PNG or WebP");
-  }
+  const header = new Uint8Array(await file.slice(0, 30).arrayBuffer());
+  // Dimensions are bounded before untrusted bytes reach the bitmap decoder.
+  imageHeaderPixels(header);
   return createImageBitmap(file, { premultiplyAlpha: "premultiply" });
 }
 
