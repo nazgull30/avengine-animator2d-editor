@@ -13,7 +13,7 @@ const slots = ["left", "right"].map((id, draw_order) => ({
   id, name: id, bone: "base", layer: "art", default_attachment: id, draw_order,
 }));
 const fixture = {
-  schema_version: 2, name: "Two pennants", units: { pixels_per_unit: 1 },
+  schema_version: 3, name: "Two pennants", units: { pixels_per_unit: 1 },
   skeleton: { nodes: ["base", "end", "unused"].map((id, i) => ({
     id, name: id, parent: i ? "base" : null, rest: transform, local: transform, length: null,
   })) },
@@ -31,6 +31,12 @@ const fixture = {
   clips: [{ id: "still", name: "Still", duration_s: 1, looping: false, mask: null,
     transform_tracks: [], attachment_tracks: [], draw_order_tracks: [], events: [] }],
 };
+fixture.skins.push({ id: "alternate", name: "Alternate", slots: [{ slot: "left", attachments: [{
+  id: "banner", name: "Banner", pivot: { offset: point(50, 0), rotation_rad: 0 },
+  kind: { kind: "linked_mesh", source: "left", asset: "stripe", region: null },
+}] }] });
+fixture.clips.push({ ...fixture.clips[0], id: "swap", name: "Swap",
+  attachment_tracks: [{ slot: "left", keys: [{ time_s: 0, attachment: "banner" }] }] });
 const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
 let browser;
 try {
@@ -62,7 +68,7 @@ try {
   const yellowVertices = async locked => {
     const png = await canvas.screenshot();
     const { xs, square } = await page.evaluate(async data => {
-      const image = await createImageBitmap(new Blob([data], { type: "image/png" }));
+      const image = await createImageBitmap(await (await fetch(data)).blob());
       const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
       ctx.drawImage(image, 0, 0);
       const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
@@ -82,7 +88,7 @@ try {
           return { xs, square: i / 4 % image.width };
       }
       return { xs, square: null };
-    }, new Uint8Array(png));
+    }, `data:image/png;base64,${png.toString("base64")}`);
     if (locked) assert(square !== null && Math.abs(square + 7 - xs[0]) <= 5, "white lock around vertex");
     else assert.equal(square, null, "no lock outline");
     return xs;
@@ -94,6 +100,18 @@ try {
   assert.match(await legend.innerText(), /□ Locked/);
   const left = await yellowVertices(true);
   assert(left.length > 30);
+  const skin = page.getByLabel("Skin", { exact: true });
+  const clip = page.getByLabel("Clip", { exact: true });
+  await skin.selectOption("alternate");
+  await clip.selectOption("swap");
+  assert.equal(await page.getByLabel("Influence mesh").inputValue(), "banner");
+  assert.match(await legend.innerText(), /□ Locked/);
+  const linked = await yellowVertices(true);
+  assert(linked.length > 30 && Math.min(...linked) > Math.max(...left), "source lock follows link pivot");
+  await page.screenshot({ path: `${dir}/linked.png` });
+  await clip.selectOption("still");
+  await skin.selectOption("default");
+  assert.deepEqual(await yellowVertices(true), left);
   await toggle.click();
   assert.equal((await yellowVertices(false)).length, 0);
   await toggle.click();

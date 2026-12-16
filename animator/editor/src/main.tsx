@@ -45,7 +45,7 @@ import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./referenc
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler } from "./overlays";
 import { createAnimatorSession } from "./session";
-import { weightColors } from "./influence";
+import { influenceTargets, weightColors } from "./influence";
 import { angleForStage, sampleForStage } from "./sampleForStage";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
@@ -349,11 +349,9 @@ function AnimatorEditor({
         : undefined,
     [mode, onion, trail, sample, neighbors, frame, loop],
   );
-  const weighted = React.useMemo(() => doc.skins.find(s => s.id === skin)?.slots
-    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences.length)) ?? [],
-    [doc, skin]);
+  const weighted = React.useMemo(() => influenceTargets(doc, skin), [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
-  const influenceMesh = !preview && influence ? target?.id : undefined;
+  const influenceMesh = !preview && influence ? target : undefined;
   const local = sample?.nodes.find((n) => n.id === selected)?.local;
   function mutate(action: () => void) {
     play(false);
@@ -876,13 +874,13 @@ function AnimatorEditor({
           </div>
           {influenceMesh && (
             <div className="influenceLegend">
-              <select aria-label="Influence mesh" value={influenceMesh} onChange={e => setMeshId(e.target.value)}>
+              <select aria-label="Influence mesh" value={influenceMesh.id} onChange={e => setMeshId(e.target.value)}>
                 {weighted.map(a => <option key={a.id} value={a.id}>{a.name} · {a.id}</option>)}
               </select>
               <strong>{j?.name} · {selected}</strong>
-              {!sample?.meshes?.some(m => m.attachment === influenceMesh && sample.slots.some(s => s.id === m.slot && s.visible))
+              {!sample?.meshes?.some(m => m.attachment === influenceMesh.id && sample.slots.some(s => s.id === m.slot && s.visible))
                 ? <span>Mesh hidden or inactive</span>
-                : target?.kind.kind !== "mesh" || !target.kind.bone_influences.some(row => row.bone === selected)
+                : !influenceMesh.kind.bone_influences.some(row => row.bone === selected)
                 ? <span>No influence for this bone</span>
                 : <><span>0%</span><i style={{ background: `linear-gradient(to right, ${weightColors.join(",")})` }} /><span>100%</span><span>□ Locked</span></>}
             </div>

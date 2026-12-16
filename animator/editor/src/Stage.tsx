@@ -5,7 +5,7 @@ import { rig, held, type Transform } from "./model";
 import { Gizmos } from "./gizmo/Gizmos";
 import type { Posing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
-import { drawInfluence } from "./influence";
+import { drawInfluence, type InfluenceTarget } from "./influence";
 import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
@@ -180,7 +180,7 @@ type Props = (
       posing?: Posing;
       images?: ImageAssets;
       overlays?: Overlays;
-      influenceMesh?: string;
+      influenceMesh?: InfluenceTarget;
       selected: string;
       select: (id: string) => void;
     }
