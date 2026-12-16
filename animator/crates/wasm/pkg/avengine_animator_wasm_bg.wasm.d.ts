@@ -13,7 +13,10 @@ export const animator_generate_walk_cycle_json: (a: number, b: number, c: number
 export const animator_is_loaded: (a: number) => number;
 export const animator_load_json: (a: number, b: number, c: number) => [number, number];
 export const animator_load_ron: (a: number, b: number, c: number) => [number, number];
+export const animator_mesh_angle_json: (a: number, b: number, c: number) => [number, number];
+export const animator_mesh_crossfade_json: (a: number, b: number, c: number) => [number, number];
 export const animator_mesh_json: (a: number, b: number, c: number) => [number, number];
+export const animator_mesh_mix_json: (a: number, b: number, c: number) => [number, number];
 export const animator_mix_json: (a: number, b: number, c: number) => [number, number];
 export const animator_new: () => number;
 export const animator_redo: (a: number, b: number) => [number, number];

@@ -8,6 +8,7 @@
  * `./render/fit`; the stage and encoder are imported lazily at the point of use.
  */
 import { toStageSample, type AnimatorSession } from "../session";
+import { sampleForStage } from "../sampleForStage";
 import type { ImageAssets } from "../imageAssets";
 import type { EncodedVideo } from "./encode";
 import { fitCamera, unionBounds, unionPoint, type BoundsRect } from "./render/fit";
@@ -108,7 +109,7 @@ export async function exportVideo(
   const sampleOf = (clip: string, time_s: number) =>
     toStageSample(evaluate
       ? evaluate(skin, time_s)
-      : session.sample({ clip, skin, pose: null, time_s }));
+      : sampleForStage(session, { clip, skin, pose: null, time_s }));
 
   const { openStage } = await import("./render/stage");
   const stage = await openStage(size, images);

@@ -44,6 +44,7 @@ import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./referenc
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler } from "./overlays";
 import { createAnimatorSession } from "./session";
+import { angleForStage, sampleForStage } from "./sampleForStage";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
 import { ConstraintSetup } from "./modifiers/Host";
@@ -310,9 +311,10 @@ function AnimatorEditor({
       mirrored: active && mirrored,
       sample(skin: string, time_s: number) {
         const request = { clip: id, pose: null, skin, time_s };
-        if (preset?.joints.length) return session.sampleAngle(request, preset, degrees);
+        if (preset?.joints.length)
+          return angleForStage(session, request, preset, degrees);
         if (!active && mix.second) return mixSample(session, id, skin, time_s, mix);
-        return session.sample(request);
+        return sampleForStage(session, request);
       },
     };
   }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
@@ -320,7 +322,7 @@ function AnimatorEditor({
     try {
       if (previewPose) return { sample: previewPose.sample(skin, time_s) };
       return {
-        sample: session.sample({
+        sample: sampleForStage(session, {
           clip: setup ? null : clip?.id ?? null,
           pose: null,
           skin,
