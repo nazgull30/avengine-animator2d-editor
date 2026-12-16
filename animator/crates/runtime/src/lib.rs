@@ -19,6 +19,9 @@
 //! Alpha contour extraction ([`trace_alpha_contours`]) turns a raw coverage
 //! mask into deterministic closed polygons with clockwise outer and
 //! counter-clockwise hole winding, independent of the document format.
+//! Contour triangulation ([`triangulate_alpha_contours`]) validates their
+//! rectilinear topology and produces a deterministic positively wound mesh
+//! covering the same solid area.
 //!
 //! See `README.md` in this crate for the matrix layout, interpolation rules,
 //! constraint conventions, slot resolution and playback event contract.
@@ -34,6 +37,7 @@ use avengine_animator_schema::{
 use serde::{Deserialize, Serialize};
 
 mod alpha_contours;
+mod alpha_triangulation;
 mod angle;
 mod mix;
 mod modifier;
@@ -46,6 +50,9 @@ pub use alpha_contours::{
     AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
     DEFAULT_ALPHA_CONTOUR_THRESHOLD, MAX_ALPHA_MASK_DIMENSION, MAX_ALPHA_MASK_PIXELS, Winding,
     trace_alpha_contours,
+};
+pub use alpha_triangulation::{
+    AlphaTriangulation, AlphaTriangulationError, triangulate_alpha_contours,
 };
 pub use angle::{
     ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,
@@ -71,8 +78,8 @@ pub use procedural::{
     WalkCyclePhases, WalkCycleRequest, generate_breathing_clip, generate_walk_cycle_clip,
 };
 pub use retarget::{
-    MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest, TargetStack,
-    required_schema_version, retarget_clip,
+    MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
+    TargetStack, required_schema_version, retarget_clip,
 };
 
 /// Deterministic bisection tolerance on the Bezier parameter `s`.
