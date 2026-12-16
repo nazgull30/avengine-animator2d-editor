@@ -140,8 +140,12 @@ function displayLabels(items: readonly { name: string; id: string }[]) {
   }
   return labels.map((label, i) => repeated.has(label) ? `${label} · ${items[i].id}` : label);
 }
+// Choose the hook at build time, never from a URL or launcher metadata.
+const pages = import.meta.env.MODE === "pages";
+const useEditorConnection = pages ? () => null : useConnection;
+
 function Workspace({ initial }: { initial: Project }) {
-  const connection = useConnection();
+  const connection = useEditorConnection();
   const [{ project, generation }, setProject] = useState({
     project: initial,
     generation: 0,
@@ -168,7 +172,7 @@ function AnimatorEditor({
   opened,
   connection,
 }: {
-  connection: ReturnType<typeof useConnection>;
+  connection: ReturnType<typeof useEditorConnection>;
   project: Project;
   opened: (next: Project) => void;
 }) {
@@ -332,6 +336,7 @@ function AnimatorEditor({
     refresh(session.snapshot());
   }
   React.useLayoutEffect(() => {
+    if (!connection) return;
     connection.active.current = {
       session,
       images,
@@ -553,7 +558,7 @@ function AnimatorEditor({
             <path d="m7 22 7-10 5 10" fill="currentColor" />
           </svg>
           Avengine <span>Animator</span>
-          <Connection {...connection} />
+          {!pages && connection && <Connection {...connection} />}
         </div>
         <nav>
           {modes.map((m, i) => {
@@ -574,7 +579,7 @@ function AnimatorEditor({
           })}
         </nav>
         <ProjectFiles
-          disconnectForRecovery={connection.disconnect}
+          disconnectForRecovery={connection?.disconnect ?? (() => {})}
           project={project}
           dirty={dirty}
           pauseForHelp={pauseForHelp}

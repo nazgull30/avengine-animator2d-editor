@@ -2,7 +2,16 @@
 
 Turn layered artwork into an animated character in your browser. Build a skeleton, attach PNG or WebP parts, then pose the rig and fine-tune the timing of each movement. Preview the result as you work and export a GIF or video to share.
 
-**Edit animations with your AI assistant.** Connect an MCP client to the local editor to diagnose abrupt motion, adjust keyframes and compare poses before and after an edit.
+**[Launch Online Editor](https://nazgull30.github.io/avengine-animator2d-editor./)** — no installation needed. Use a desktop browser with WebGL.
+
+| Feature | Online (GitHub Pages) | Local |
+| --- | :---: | :---: |
+| Rigging, posing and keyframe editing | ✅ | ✅ |
+| Orbit example and in-app Help | ✅ | ✅ |
+| Project files, GIF and video export | ✅ | ✅ |
+| MCP and AI assistant control | ❌ | ✅ |
+
+GitHub Pages serves static files without the local MCP bridge. To edit animations with an AI assistant, [run the editor locally](#quick-start) and [connect an MCP client](#ai-assisted-editing).
 
 [Quick start](#quick-start) · [AI-assisted editing](#ai-assisted-editing) · [Try Orbit](#try-orbit) · [Editor guide](animator/editor/README.md) · [Developer tools](#developer-tools)
 
@@ -10,10 +19,12 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 
 ## Quick start
 
-Install **Git LFS**, **Node.js 22.12+** with npm and **Rust** through rustup. Use a desktop browser with WebGL. From the repository root, run these commands to fetch the artwork, install the matching WebAssembly tools and launch the editor.
+For MCP, install **Git LFS**, **Node.js 22.12+** with npm and **Rust** through rustup. Clone the repository with Git LFS, install the matching WebAssembly tools and start the local editor:
 
 ```sh
 git lfs install
+git clone https://github.com/nazgull30/avengine-animator2d-editor..git animator-editor
+cd animator-editor
 git lfs pull
 rustup toolchain install 1.99.1 --target wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -21,6 +32,20 @@ npm run animator
 ```
 
 The first launch downloads dependencies, builds the editor and opens a browser tab. Later launches reuse up-to-date builds. Keep the terminal open while editing. Press **Ctrl+C** there to stop the server.
+
+### Build the static site
+
+Follow the quick start through `cargo install`, then run these commands from the repository root instead of starting the launcher:
+
+```sh
+CARGO_TARGET_DIR="$PWD/runs/animator/target" \
+AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+  animator/crates/wasm/build.sh animator/crates/wasm/pkg
+npm --prefix animator/editor ci
+npm run build:pages
+```
+
+Serve the contents of `animator/editor/dist/` over HTTP or HTTPS, including `.nojekyll`. The Pages build type-checks the editor, uses relative asset URLs (`./`) and omits the MCP connection controls and bridge startup. No application server is needed.
 
 ## AI-assisted editing
 
