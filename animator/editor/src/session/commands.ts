@@ -12,6 +12,7 @@ import type {
   Interpolation,
   JointAngleLimit,
   MaskId,
+  MeshBoneInfluence,
   MotionDiagnosticsReport,
   NodeId,
   PoseId,
@@ -88,7 +89,16 @@ export type StackCommand =
       value: number; interpolation?: Interpolation }
   | { type: "remove_influence_key"; clip: ClipId; constraint: ConstraintId; time_s: number };
 
+export type SetMeshVertexWeights = {
+  type: "set_mesh_vertex_weights";
+  slot: SlotId;
+  attachment: AttachmentId;
+  vertices: number[];
+  bone_influences: MeshBoneInfluence[];
+};
+
 export type Command =
+  | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand
   | SetKeyframeCommand
