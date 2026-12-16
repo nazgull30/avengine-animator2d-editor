@@ -855,7 +855,7 @@ test("a missing descendant of a symlinked parent canonicalizes through the link"
   const aliasBase = await fsp.mkdtemp(path.join(os.tmpdir(), "anim canonical "));
   t.after(() => fsp.rm(aliasBase, { recursive: true, force: true }));
   const alias = path.join(aliasBase, "checkout");
-  await fsp.symlink(root, alias, "dir");
+  await fsp.symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
 
   const canonicalRoot = fs.realpathSync(root);
   const future = path.join(alias, "not", "created", "yet");
@@ -975,7 +975,14 @@ test("a symbolic-link manifest never establishes an identity", async (t) => {
   const manifest = path.join(root, PORTABLE_MANIFEST_NAME);
   const elsewhere = path.join(root, "manifest.json");
   await fsp.rename(manifest, elsewhere);
-  await fsp.symlink(elsewhere, manifest);
+  try {
+    await fsp.symlink(elsewhere, manifest);
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      return t.skip("creating file symlinks on Windows requires Developer Mode or elevation");
+    }
+    throw error;
+  }
   const identity = launcherIdentity(root);
   assert.equal(identity.root, null);
   assert.match(identity.rejected[0].reason, /is a symbolic link/);
