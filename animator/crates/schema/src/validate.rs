@@ -6,7 +6,7 @@ use std::fmt;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    Mask, MeshBoneInfluence, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+    Mask, MeshBoneInfluence, MeshDeformKey, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{NodeId, is_valid_id};
@@ -795,6 +795,10 @@ fn validate_triangle(
 
 struct SkinSummary {
     attachment_slots: HashMap<String, String>,
+    /// Vertex count of every attachment whose kind is `mesh`, keyed by
+    /// attachment id. Clip deform tracks reference attachments by id, so this
+    /// is what proves a track still addresses the same topology.
+    mesh_vertex_counts: HashMap<String, usize>,
     default_skin_attachments: HashSet<(String, String)>,
 }
 
@@ -807,6 +811,7 @@ fn validate_skins(
     let mut skin_ids = HashSet::new();
     let mut attachment_ids = HashSet::new();
     let mut attachment_slots: HashMap<String, String> = HashMap::new();
+    let mut mesh_vertex_counts: HashMap<String, usize> = HashMap::new();
     let mut default_skin_attachments: HashSet<(String, String)> = HashSet::new();
 
     for (i, skin) in doc.skins.iter().enumerate() {
@@ -833,6 +838,9 @@ fn validate_skins(
                 validate_attachment(attachment, &item_path, doc.schema_version, node_ids)?;
                 check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
                 attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
+                if let AttachmentKind::Mesh { vertices, .. } = &attachment.kind {
+                    mesh_vertex_counts.insert(attachment.id.0.clone(), vertices.len());
+                }
                 if skin.id == doc.default_skin {
                     default_skin_attachments
                         .insert((slot_skin.slot.0.clone(), attachment.id.0.clone()));
@@ -850,6 +858,7 @@ fn validate_skins(
 
     Ok(SkinSummary {
         attachment_slots,
+        mesh_vertex_counts,
         default_skin_attachments,
     })
 }
@@ -1397,6 +1406,60 @@ fn validate_influence_keys(
     Ok(())
 }
 
+fn validate_mesh_deform_keys(
+    keys: &[MeshDeformKey],
+    path: &str,
+    duration_s: f64,
+    vertex_count: usize,
+) -> Result<(), ValidationError> {
+    let mut previous_time: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(prev) = previous_time {
+            if key.time_s <= prev {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous_time = Some(key.time_s);
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+        let mut previous_vertex: Option<u16> = None;
+        for (k, entry) in key.offsets.iter().enumerate() {
+            let offset_path = format!("{key_path}.offsets[{k}]");
+            let vertex = usize::from(entry.vertex);
+            if vertex >= vertex_count {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{offset_path}.vertex"),
+                    message: format!(
+                        "vertex index {vertex} is outside the mesh's {vertex_count} vertices"
+                    ),
+                });
+            }
+            match previous_vertex {
+                Some(prev) if entry.vertex == prev => {
+                    return Err(ValidationError::InvalidKeys {
+                        path: offset_path.clone(),
+                        message: "duplicate vertex index".to_owned(),
+                    });
+                }
+                Some(prev) if entry.vertex < prev => {
+                    return Err(ValidationError::InvalidKeys {
+                        path: offset_path,
+                        message: "vertex indices must be strictly increasing".to_owned(),
+                    });
+                }
+                _ => {}
+            }
+            previous_vertex = Some(entry.vertex);
+            check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_clips(
     doc: &AnimDocument,
     version: u32,
@@ -1404,6 +1467,7 @@ fn validate_clips(
     slot_ids: &HashSet<&str>,
     mask_ids: &HashSet<&str>,
     attachment_ids: &HashSet<&str>,
+    mesh_vertex_counts: &HashMap<String, usize>,
     constraint_ids: &HashSet<String>,
 ) -> Result<(), ValidationError> {
     let mut clip_seen = HashSet::new();
@@ -1560,6 +1624,44 @@ fn validate_clips(
             )?;
         }
 
+        let mut deform_attachments = HashSet::new();
+        for (j, track) in clip.mesh_deform_tracks.iter().enumerate() {
+            let track_path = format!("{path}.mesh_deform_tracks[{j}]");
+            require_version(version, &track_path, "clip mesh_deform_tracks")?;
+            let attachment_path = format!("{track_path}.attachment");
+            check_reference(
+                "attachment",
+                &attachment_path,
+                track.attachment.as_str(),
+                attachment_ids.contains(track.attachment.as_str()),
+            )?;
+            let vertex_count = mesh_vertex_counts
+                .get(track.attachment.as_str())
+                .copied()
+                .ok_or(ValidationError::InvalidValue {
+                    path: attachment_path,
+                    message: "mesh deform tracks require a mesh attachment".to_owned(),
+                })?;
+            if !deform_attachments.insert(track.attachment.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "attachment",
+                    path: track_path,
+                    target: track.attachment.0.clone(),
+                });
+            }
+            if track.keys.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.keys"),
+                });
+            }
+            validate_mesh_deform_keys(
+                &track.keys,
+                &format!("{track_path}.keys"),
+                clip.duration_s,
+                vertex_count,
+            )?;
+        }
+
         for (j, event) in clip.events.iter().enumerate() {
             let event_path = format!("{path}.events[{j}]");
             check_id("event", event.id.as_str())?;
@@ -1694,6 +1796,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
             &slot_ids,
             &mask_ids,
             &attachment_ids,
+            &summary.mesh_vertex_counts,
             &constraint_ids,
         )
     })?;

@@ -248,7 +248,8 @@ suites live in `animator/mcp/tests` and are listed in the
   as before, and v2-only fields are omitted from v1 output rather than emitted
   empty. Leaving `schema_version` at `1` is therefore never a lossy round trip.
 - v2 is strictly additive. Only a document declaring `schema_version: 2` may use
-  the extended constraint kinds, `clip.influence_tracks` or a `mesh` attachment;
+  the extended constraint kinds, `clip.influence_tracks`, `clip.mesh_deform_tracks`
+  or a `mesh` attachment;
   a v1 document that carries any of them fails validation with
   `ValidationError::VersionRestricted { path, feature, minimum_version,
   found_version }` (`path` names the offending member, `feature` the construct).
@@ -265,8 +266,8 @@ suites live in `animator/mcp/tests` and are listed in the
   and maps empty, `Interpolation::Linear`, `Constraint::blend = 1.0`,
   `CopyCoefficients` channels = `1.0`). Omitted optional/default fields
   deserialize to those values; emitted output includes every field except
-  `clip.influence_tracks` and `textures`, which are skipped when empty so v1
-  and v2 output are unchanged.
+  `clip.influence_tracks`, `clip.mesh_deform_tracks` and `textures`, which are
+  skipped when empty so v1 and v2 output are unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -534,6 +535,52 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 - All referenced nodes, slots, masks and attachments must exist. Attachment IDs
   in tracks may belong to any skin; resolution uses the active skin.
 
+#### Sparse mesh deformation tracks (v2)
+
+`Clip.mesh_deform_tracks: Vec<MeshDeformTrack>` is additive v2 content, absent
+from output when empty, so clips without deformation serialize exactly as
+before. `MeshDeformTrack { attachment: AttachmentId, keys: Vec<MeshDeformKey> }`
+holds `MeshDeformKey { time_s, offsets: Vec<MeshVertexOffset>, interpolation }`
+with `MeshVertexOffset { vertex: u16, offset: Vec2 }`.
+
+- A track addresses the mesh attachment by its **document-unique
+  `AttachmentId`**, never by slot, skin or array index. The owning slot is
+  resolved through the active skin at sample time, exactly like attachment
+  tracks, so the reference stays stable when slots, skins or array order change.
+  At most one track per attachment per clip; the attachment must exist and its
+  kind must be `mesh` (an `image` or shape attachment has no vertices to
+  deform).
+- Offsets are sparse per key: a vertex absent from `offsets` has a zero offset at
+  that key, so a track costs one entry per moving vertex per key rather than one
+  entry per vertex. A key with no offsets is a valid all-zero state.
+- **Coordinate convention.** An offset is a displacement in attachment-local rig
+  units in the same frame as `AttachmentKind::Mesh::vertices`: +X right, +Y up,
+  not pixel-scaled and not pre-flipped for a Y-down renderer. The deformed rest
+  vertex is `p = A_rest * (vertices[v] + offset)` with `A_rest` the attachment
+  rest world matrix defined in
+  [Mesh attachments](#mesh-attachments). A later interpolation or skinning pass
+  must therefore interpolate offsets in that frame (zero where a vertex is
+  absent from a key), add them to the rest vertices, and only then apply the
+  pivot, bone and skin transforms exactly as for an undeformed mesh. Offsets are
+  not deltas of document-space points and must not be pre-multiplied by the
+  pivot or bone matrix.
+- `offsets` is ordered by strictly increasing `vertex` with no repeats. That
+  order is the canonical encoding, so a reordered list is rejected rather than
+  sorted, and a repeated vertex index is rejected. Every `vertex` must index an
+  existing `vertices` entry of the referenced mesh; because vertex order is the
+  stable identity, a removed, inserted or reordered vertex surfaces as an
+  out-of-range index or a reordered key rather than silently deforming the wrong
+  vertex. `InvalidKeys` reports the ordering and duplicate failures;
+  `InvalidValue { path: "…offsets[n].vertex", .. }` reports an index past the
+  mesh.
+- `time_s` follows the same rule as other channels: finite, within
+  `0..=duration_s` and strictly increasing across a track's keys.
+  `interpolation` (`stepped`, `linear`, `cubic_bezier`) describes the segment to
+  the next key with the same bounds as every other channel.
+- Every offset component must be finite (`InvalidNumber` otherwise). No
+  interpolation, skinning or rendering is specified here: the schema stores the
+  data only.
+
 ## Validation guarantees
 
 `validate_document` is total and checks:
@@ -542,7 +589,8 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 - identifier grammar and uniqueness in each namespace;
 - skeleton non-empty, known parents, no self-parent, no cycle, exactly one root;
 - every node, layer, mask, slot, skin, attachment, constraint, clip, pose,
-  track and event reference, including `clip.influence_tracks.constraint`;
+  track and event reference, including `clip.influence_tracks.constraint` and
+  `clip.mesh_deform_tracks.attachment`;
 - attachment geometry invariants (including mesh vertex/UV/triangle
   consistency), default-skin `slot.default_attachment`, constraint ranges, key
   time ordering/range and Bezier control-x bounds;
@@ -550,7 +598,10 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
   two-bone parent chain, distinct node/target sets, rotation-limit spans, spring
   history capacity and sample ordering, foot-lock window ordering and clip
   range, copy coefficients in `0..=1`, influence key ranges and one track per
-  constraint per clip.
+  constraint per clip;
+- the sparse mesh deformation rules above: a v2 mesh attachment, one track per
+  attachment, non-empty strictly increasing keys inside the clip range,
+  strictly increasing unique in-range vertex indices and finite offsets.
 
 Errors are `ValidationError` enum variants, not string parsing.
 
