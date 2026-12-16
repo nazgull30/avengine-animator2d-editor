@@ -164,6 +164,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'mesh_locks',
     'mesh_optional_locks',
     'mesh_vertex_locks',
+    'mesh_vertex_offset',
     'mesh_vertices',
     'transform2d',
     'vec2',
@@ -196,6 +197,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'smooth_mesh_weights',
     'prune_mesh_weights',
     'set_mesh_weight_locks',
+    'set_mesh_deform_key',
+    'move_mesh_deform_key',
+    'remove_mesh_deform_key',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -239,6 +243,41 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'copy_transform',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
+});
+
+test('the mesh deform command variants stay closed and bounded', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const expected = {
+    set_mesh_deform_key: ['type', 'clip', 'attachment', 'time_s'],
+    move_mesh_deform_key: ['type', 'clip', 'attachment', 'from_time_s', 'to_time_s'],
+    remove_mesh_deform_key: ['type', 'clip', 'attachment', 'time_s'],
+  };
+  for (const [tag, required] of Object.entries(expected)) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.equal(typeof variant.description, 'string', `${tag} must stay discoverable`);
+  }
+
+  // `offsets` is optional (an empty list authors an all-zero key) and bounded
+  // like every other mesh list; each entry names one sparse vertex offset.
+  const set = variants.get('set_mesh_deform_key');
+  assert.deepEqual(set.properties.offsets, {
+    items: { $ref: '#/$defs/mesh_vertex_offset' },
+    maxItems: 65536,
+    type: 'array',
+  });
+  assert.deepEqual(defs.mesh_vertex_offset.required, ['offset', 'vertex']);
+  assert.deepEqual(defs.mesh_vertex_offset.properties.offset, { $ref: '#/$defs/vec2' });
+  assert.deepEqual(defs.mesh_vertex_offset.properties.vertex, {
+    maximum: 65535,
+    minimum: 0,
+    type: 'integer',
+  });
+  assert.equal(defs.mesh_vertex_offset.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -367,9 +406,10 @@ test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
-  // The legacy nine tools stay inside their original 17 KiB standalone
-  // projection, and the bridge projection keeps its own 40 KiB budget.
-  assert.ok(standalone.length < 17 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // The legacy nine tools stay inside a 17 KiB projection plus a 1 KiB
+  // allowance for the sparse mesh deformation authoring commands, and the
+  // bridge projection keeps its own 40 KiB budget.
+  assert.ok(standalone.length < 18 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });

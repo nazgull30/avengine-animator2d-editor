@@ -576,6 +576,92 @@
             },
             {
               "additionalProperties": false,
+              "description": "Upsert sparse mesh deformation offsets at one time.",
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "offsets": {
+                  "items": {
+                    "$ref": "#/$defs/mesh_vertex_offset"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Move one mesh deformation key, keeping its offsets.",
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "from_time_s": {
+                  "type": "number"
+                },
+                "to_time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "move_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "from_time_s",
+                "to_time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Remove one mesh deformation key.",
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Commands applied in order atomically.",
               "properties": {
                 "commands": {
@@ -1091,6 +1177,24 @@
           "maxItems": 65536,
           "type": "array"
         },
+        "mesh_vertex_offset": {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "$ref": "#/$defs/vec2"
+            },
+            "vertex": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offset",
+            "vertex"
+          ],
+          "type": "object"
+        },
         "mesh_vertices": {
           "description": "Mesh vertex indices in 0..=65535.",
           "items": {
@@ -1263,14 +1367,12 @@
           "type": "string"
         },
         "contact_windows": {
-          "description": "World-space contact windows.",
           "items": {
             "type": "object"
           },
           "type": "array"
         },
         "joint_limits": {
-          "description": "Local joint limits.",
           "items": {
             "type": "object"
           },
@@ -1300,7 +1402,6 @@
         },
         "thresholds": {
           "additionalProperties": false,
-          "description": "Opt-in motion issue thresholds; unknown members are rejected. All but ground_y_units are non-negative.",
           "properties": {
             "ground_nodes": {
               "description": "Node ids tested against ground_y_units.",
