@@ -87,6 +87,7 @@ fn document(nodes: Vec<Node>, slot_bone: &str, pivot: Pivot, vertices: Vec<Vec2>
         uvs: vec![Vec2::new(0.0, 0.0); vertices.len()],
         triangles: vec![[0, 1, 2]],
         bone_influences: Vec::new(),
+        bone_weight_locks: Vec::new(),
     };
     doc
 }
@@ -537,6 +538,7 @@ fn validates_slot_attachment_chain_geometry_and_rig() {
         uvs: Vec::new(),
         triangles: Vec::new(),
         bone_influences: Vec::new(),
+        bone_weight_locks: Vec::new(),
     };
     let error = assign_automatic_mesh_weights(
         &empty_vertices,
@@ -556,6 +558,7 @@ fn validates_slot_attachment_chain_geometry_and_rig() {
         uvs: vec![Vec2::new(0.0, 0.0)],
         triangles: Vec::new(),
         bone_influences: Vec::new(),
+        bone_weight_locks: Vec::new(),
     };
     let error = assign_automatic_mesh_weights(
         &bad_vertex,
