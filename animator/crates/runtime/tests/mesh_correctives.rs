@@ -13,8 +13,8 @@
 //! `weight = 0` outside the arc and `smoothstep(progress)` inside it.
 
 use avengine_animator_runtime::{
-    MeshDeformOverride, Sample, SampleRequest, corrective_shape_weight_deg, mesh_drawables,
-    sample, skin_mesh_slot, skin_mesh_slot_with_deform,
+    MeshDeformOverride, Sample, SampleRequest, corrective_shape_weight_deg, mesh_drawables, sample,
+    skin_mesh_slot, skin_mesh_slot_with_deform,
 };
 use avengine_animator_schema::{
     AnimDocument, AttachmentKind, Clip, CorrectiveShapeId, Interpolation, MeshCorrectiveShape,
@@ -227,7 +227,10 @@ fn the_start_of_the_arc_is_exactly_neutral() {
     let vertices = mesh_vertices(&document(0.0));
     let positions = positions_at(0.0);
     for (index, vertex) in vertices.iter().enumerate() {
-        assert_eq!(positions[index], *vertex, "vertex {index} must be untouched");
+        assert_eq!(
+            positions[index], *vertex,
+            "vertex {index} must be untouched"
+        );
     }
 }
 
@@ -308,7 +311,8 @@ fn the_weight_helper_matches_the_sampled_blend() {
 fn keyed_deformation_and_correctives_add_exactly_once() {
     let mut doc = document(45.0);
     doc.clips.push(clip_with_keyed_offset(&doc));
-    doc.validate().expect("keyed deformation document validates");
+    doc.validate()
+        .expect("keyed deformation document validates");
 
     let sample = sample(&doc, &request(Some("wave"), 1.0)).expect("fixture samples");
     let positions = skin_mesh_slot(&doc, &sample, &"body".into()).expect("mesh binds");
@@ -323,19 +327,15 @@ fn keyed_deformation_and_correctives_add_exactly_once() {
 fn an_explicit_deform_override_replaces_keyed_offsets_but_keeps_correctives_once() {
     let mut doc = document(45.0);
     doc.clips.push(clip_with_keyed_offset(&doc));
-    doc.validate().expect("keyed deformation document validates");
+    doc.validate()
+        .expect("keyed deformation document validates");
 
     let sample = sample(&doc, &request(Some("wave"), 1.0)).expect("fixture samples");
     // A composed sample already blended its layers: the override is the whole
     // keyed contribution, so the corrective must still be added only once.
     let overrides = [MeshDeformOverride {
         slot: "body".into(),
-        offsets: vec![
-            Vec2::new(2.0, 0.0),
-            Vec2::ZERO,
-            Vec2::ZERO,
-            Vec2::ZERO,
-        ],
+        offsets: vec![Vec2::new(2.0, 0.0), Vec2::ZERO, Vec2::ZERO, Vec2::ZERO],
     }];
     let positions = skin_mesh_slot_with_deform(&doc, &sample, &"body".into(), Some(&overrides))
         .expect("mesh binds");

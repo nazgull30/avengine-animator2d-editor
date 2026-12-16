@@ -274,9 +274,7 @@ fn validate_texture_path(path_field: &str, value: &str) -> Result<(), Validation
             return Err(invalid("texture path must not contain encoded escapes"));
         }
         if ch == '?' || ch == '#' {
-            return Err(invalid(
-                "texture path must not contain a query or fragment",
-            ));
+            return Err(invalid("texture path must not contain a query or fragment"));
         }
     }
     if value.starts_with('/') || value.starts_with('~') {
@@ -296,9 +294,7 @@ fn validate_texture_path(path_field: &str, value: &str) -> Result<(), Validation
     let (stem, extension) = match last.rsplit_once('.') {
         Some((stem, extension)) => (stem, extension),
         None => {
-            return Err(invalid(
-                "texture path must end in .png or .webp",
-            ));
+            return Err(invalid("texture path must end in .png or .webp"));
         }
     };
     if stem.is_empty() {
@@ -613,11 +609,7 @@ fn validate_attachment(
                 });
             }
             for (i, triangle) in triangles.iter().enumerate() {
-                validate_triangle(
-                    &format!("{path}.kind.triangles[{i}]"),
-                    *triangle,
-                    vertices,
-                )?;
+                validate_triangle(&format!("{path}.kind.triangles[{i}]"), *triangle, vertices)?;
             }
             validate_mesh_bone_influences(
                 &format!("{path}.kind.bone_influences"),
@@ -846,11 +838,7 @@ fn validate_triangle(
     let ab_y = b.y - a.y;
     let ac_x = c.x - a.x;
     let ac_y = c.y - a.y;
-    let scale = ab_x
-        .abs()
-        .max(ab_y.abs())
-        .max(ac_x.abs())
-        .max(ac_y.abs());
+    let scale = ab_x.abs().max(ab_y.abs()).max(ac_x.abs()).max(ac_y.abs());
     if !scale.is_finite() {
         return Err(ValidationError::InvalidValue {
             path: path.to_owned(),
@@ -933,7 +921,9 @@ fn validate_skins(
                 check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
                 attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
                 if let AttachmentKind::Mesh {
-                    vertices, triangles, ..
+                    vertices,
+                    triangles,
+                    ..
                 } = &attachment.kind
                 {
                     mesh_geometries.insert(
@@ -1161,7 +1151,11 @@ fn validate_constraint<'a>(
             min_rad,
             max_rad,
         } => {
-            require_version(version, &format!("{path}.kind"), "rotation_limit constraint")?;
+            require_version(
+                version,
+                &format!("{path}.kind"),
+                "rotation_limit constraint",
+            )?;
             check_reference(
                 "node",
                 &format!("{path}.kind.node"),
@@ -1255,7 +1249,12 @@ fn validate_constraint<'a>(
             pole,
         } => {
             require_version(version, &format!("{path}.kind"), "two_bone_ik constraint")?;
-            for (field, node) in [("root", root), ("mid", mid), ("tip", tip), ("target", target)] {
+            for (field, node) in [
+                ("root", root),
+                ("mid", mid),
+                ("tip", tip),
+                ("target", target),
+            ] {
                 check_reference(
                     "node",
                     &format!("{path}.kind.{field}"),
@@ -1298,7 +1297,11 @@ fn validate_constraint<'a>(
             target,
             coefficients,
         } => {
-            require_version(version, &format!("{path}.kind"), "copy_transform constraint")?;
+            require_version(
+                version,
+                &format!("{path}.kind"),
+                "copy_transform constraint",
+            )?;
             check_reference(
                 "node",
                 &format!("{path}.kind.source"),
@@ -1411,9 +1414,7 @@ fn validate_foot_lock_window(
     {
         return Err(ValidationError::InvalidValue {
             path: format!("{path}.end_s"),
-            message: format!(
-                "must be within the longest clip duration_s ({max_clip_duration})"
-            ),
+            message: format!("must be within the longest clip duration_s ({max_clip_duration})"),
         });
     }
     Ok(())
@@ -1613,8 +1614,7 @@ fn validate_mesh_corrective_shapes(
             if !(-180.0..=180.0).contains(&value) {
                 return Err(ValidationError::InvalidValue {
                     path: format!("{item_path}.{field}"),
-                    message: "corrective angle bounds must be within -180..=180 degrees"
-                        .to_owned(),
+                    message: "corrective angle bounds must be within -180..=180 degrees".to_owned(),
                 });
             }
         }
@@ -1790,11 +1790,7 @@ fn validate_clips(
                     path: format!("{track_path}.keys"),
                 });
             }
-            validate_influence_keys(
-                &track.keys,
-                &format!("{track_path}.keys"),
-                clip.duration_s,
-            )?;
+            validate_influence_keys(&track.keys, &format!("{track_path}.keys"), clip.duration_s)?;
         }
 
         let mut deform_attachments = HashSet::new();
@@ -1808,12 +1804,12 @@ fn validate_clips(
                 track.attachment.as_str(),
                 attachment_ids.contains(track.attachment.as_str()),
             )?;
-            let geometry = mesh_geometries
-                .get(track.attachment.as_str())
-                .ok_or(ValidationError::InvalidValue {
+            let geometry = mesh_geometries.get(track.attachment.as_str()).ok_or(
+                ValidationError::InvalidValue {
                     path: attachment_path,
                     message: "mesh deform tracks require a mesh attachment".to_owned(),
-                })?;
+                },
+            )?;
             if track.geometry.vertices != geometry.vertices {
                 return Err(ValidationError::InvalidValue {
                     path: format!("{track_path}.geometry.vertices"),
@@ -1970,25 +1966,20 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         .filter(|duration| duration.is_finite() && *duration > 0.0)
         .reduce(f64::max);
 
-    validate_constraints(
-        doc,
-        version,
-        &node_ids,
-        &parents,
-        max_clip_duration,
-    )
-    .and_then(|constraint_ids| {
-        validate_clips(
-            doc,
-            version,
-            &node_ids,
-            &slot_ids,
-            &mask_ids,
-            &attachment_ids,
-            &summary.mesh_geometries,
-            &constraint_ids,
-        )
-    })?;
+    validate_constraints(doc, version, &node_ids, &parents, max_clip_duration).and_then(
+        |constraint_ids| {
+            validate_clips(
+                doc,
+                version,
+                &node_ids,
+                &slot_ids,
+                &mask_ids,
+                &attachment_ids,
+                &summary.mesh_geometries,
+                &constraint_ids,
+            )
+        },
+    )?;
     validate_poses(doc, &node_ids)?;
     Ok(())
 }

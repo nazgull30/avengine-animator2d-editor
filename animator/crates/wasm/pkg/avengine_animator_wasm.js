@@ -83,6 +83,31 @@ export class Animator {
         }
     }
     /**
+     * Diagnose evaluated mesh triangles for one clip with a `{ clip, pose?,
+     * skin, sample_count, thresholds?, base_revision? }` JSON request.
+     * Read-only: the store, revision and history are unchanged. Success
+     * returns `{ ok, revision, report }`; the report carries bounded
+     * `issues` with triangle indices and sample times plus complete counts and
+     * a `truncated` flag. Runtime failures return a `mesh_error` envelope with
+     * the runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    diagnose_mesh_triangles_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_diagnose_mesh_triangles_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Diagnose motion for one clip with a `{ clip, pose?, skin, sample_count,
      * contact_windows?, joint_limits?, thresholds?, base_revision? }` JSON
      * request. Read-only: the store, revision and history are unchanged.

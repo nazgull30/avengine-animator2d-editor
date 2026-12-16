@@ -11,6 +11,7 @@
 
 pub mod auto_weights;
 pub mod image_mesh;
+pub mod mesh_corrective_edit;
 pub mod mesh_deform_edit;
 pub mod mesh_vertex_edit;
 pub mod mesh_weight_edit;
@@ -382,11 +383,36 @@ pub enum Command {
     /// UVs and every bone weight of the removed vertex are dropped at the same
     /// index. An unreferenced vertex, a non-manifold or self-intersecting ring,
     /// a ring above `MAX_VERTEX_RING`, or a removal that would leave fewer than
-    /// three vertices or no triangles is `invalid_argument`.
+    /// three vertices or no triangles is `invalid_argument`. A vertex named by
+    /// any corrective shape offset is rejected as well, and surviving corrective
+    /// offsets follow the same index remap as the geometry.
     RemoveMeshVertex {
         slot: SlotId,
         attachment: AttachmentId,
         vertex: u16,
+    },
+    /// Insert or replace one named pose-driven corrective shape.
+    ///
+    /// The shape lives on the addressed mesh attachment and is addressed by
+    /// `shape.id`, which is unique within that mesh. A present id replaces
+    /// exactly that shape in place and keeps its blend position; a new id is
+    /// appended. Every other shape keeps its id, name, driver, arc and offsets.
+    /// A malformed id, a missing driver node, a non-finite or zero-span arc
+    /// outside `-180..=180` degrees, or sparse offsets that are out of range,
+    /// duplicated, unsorted or non-finite rejects the whole command before any
+    /// write, so the staged revision stays unchanged. Mesh attachments need
+    /// schema v2, so the document is already at v2 when a shape is authored.
+    SetMeshCorrectiveShape {
+        attachment: AttachmentId,
+        shape: avengine_animator_schema::MeshCorrectiveShape,
+    },
+    /// Remove one named corrective shape from a mesh attachment.
+    ///
+    /// A missing attachment or shape is `unknown_id`. The remaining shapes keep
+    /// their order and every field, and the mesh geometry is untouched.
+    RemoveMeshCorrectiveShape {
+        attachment: AttachmentId,
+        shape: avengine_animator_schema::CorrectiveShapeId,
     },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
@@ -1123,6 +1149,12 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         } => remove_mesh_vertex(document, &slot, &attachment, vertex)
             .map(|_| ())
             .map_err(mesh_vertex_command_error),
+        Command::SetMeshCorrectiveShape { attachment, shape } => {
+            crate::mesh_corrective_edit::set_mesh_corrective_shape(document, &attachment, shape)
+        }
+        Command::RemoveMeshCorrectiveShape { attachment, shape } => {
+            crate::mesh_corrective_edit::remove_mesh_corrective_shape(document, &attachment, &shape)
+        }
     }
 }
 
@@ -1171,6 +1203,10 @@ fn command_requires_v2(command: &Command) -> bool {
         Command::SetMeshDeformKey { .. }
         | Command::MoveMeshDeformKey { .. }
         | Command::RemoveMeshDeformKey { .. } => true,
+        // Corrective shapes live on a v2 mesh attachment, so a document that
+        // can carry one is already at v2; declaring it here keeps a future v2
+        // upgrade rule in one place.
+        Command::SetMeshCorrectiveShape { .. } | Command::RemoveMeshCorrectiveShape { .. } => true,
         Command::Batch { commands } => commands.iter().any(command_requires_v2),
         _ => false,
     }

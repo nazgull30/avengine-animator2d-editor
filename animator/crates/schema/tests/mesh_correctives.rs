@@ -7,8 +7,8 @@
 //! references; sampling and blending are covered by the runtime suite.
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentKind, CorrectiveShapeId, MeshCorrectiveShape, MeshVertexOffset,
-    NodeId, ValidationError, Vec2,
+    AnimDocument, AttachmentKind, CorrectiveShapeId, MeshCorrectiveShape, MeshVertexOffset, NodeId,
+    ValidationError, Vec2,
 };
 
 /// v2 quad mesh on `root` with a second, unused `arm` bone available as a
@@ -189,7 +189,10 @@ fn an_unknown_driver_node_is_rejected() {
     let error = doc.validate().expect_err("unknown driver");
     match error {
         ValidationError::UnknownReference { from, target, .. } => {
-            assert_eq!(from, "skins[0].slots[0].attachments[0].kind.corrective_shapes[0].driver");
+            assert_eq!(
+                from,
+                "skins[0].slots[0].attachments[0].kind.corrective_shapes[0].driver"
+            );
             assert_eq!(target, "missing_bone");
         }
         other => panic!("unexpected error: {other:?}"),

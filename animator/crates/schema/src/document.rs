@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Pivot, Transform2d, Units, Vec2};
 use crate::id::{
-    AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MaskId, NodeId,
-    PoseId, SkinId, SlotId,
+    AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MaskId,
+    NodeId, PoseId, SkinId, SlotId,
 };
 
 /// Current schema version accepted by this crate for existing documents.

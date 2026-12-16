@@ -20,7 +20,9 @@
 //!   persistent lock. A bound deform track gains the same rest vertex and split
 //!   triangles, and each key receives the barycentric interpolation of the
 //!   corner offsets, so the inserted vertex animates like its neighbourhood
-//!   instead of jumping to an unauthored zero offset.
+//!   instead of jumping to an unauthored zero offset. Every corrective shape
+//!   keeps its authored offsets and gains the same barycentric interpolation
+//!   for the new vertex, so a corrected region stays continuous.
 //! - [`remove_mesh_vertex`] drops one vertex, rewrites every remaining index
 //!   through an explicit remap (`index > removed` shifts down by one) and
 //!   retriangulates only the one-ring hole the incident triangles leave behind.
@@ -28,7 +30,9 @@
 //!   by a lock is rejected instead of being silently unlocked. A vertex named
 //!   by any key of a bound deform track is rejected the same way, because
 //!   removing it would silently discard authored animation; surviving offsets
-//!   are remapped with the geometry.
+//!   are remapped with the geometry. A vertex named by any corrective shape
+//!   offset is rejected for the same reason, and surviving corrective offsets
+//!   follow the same index remap.
 //!
 //! Every helper works on a clone of the mesh payload and writes back only after
 //! all checks pass, so a rejection leaves the document unchanged. The schema
@@ -40,7 +44,8 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, MAX_MESH_VERTICES, MeshBoneInfluence,
-    MeshBoneWeightLock, MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, SlotId, Vec2,
+    MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformTrack, MeshGeometryBinding,
+    MeshVertexOffset, SlotId, Vec2,
 };
 
 /// Largest one-ring hole a single vertex removal will retriangulate.
@@ -99,6 +104,12 @@ pub enum MeshVertexEditError {
     /// A mesh deform track animates this vertex, so removing it would discard
     /// authored offsets.
     KeyedVertex { vertex: u16 },
+    /// A pose corrective shape corrects this vertex, so removing it would
+    /// discard authored offsets.
+    CorrectedVertex { vertex: u16 },
+    /// The interpolated corrective offsets of the inserted vertex are not
+    /// finite.
+    InsertedCorrectiveOffset { shape: usize, triangle: usize },
     /// The interpolated offsets of the inserted vertex are not finite.
     InsertedDeformOffset { triangle: usize },
     /// More than one mesh attachment matched the slot and attachment id.
@@ -181,6 +192,14 @@ impl fmt::Display for MeshVertexEditError {
                 f,
                 "vertex {vertex} is animated by a mesh deform track and cannot be removed"
             ),
+            Self::CorrectedVertex { vertex } => write!(
+                f,
+                "vertex {vertex} is corrected by a pose corrective shape and cannot be removed"
+            ),
+            Self::InsertedCorrectiveOffset { shape, triangle } => write!(
+                f,
+                "the corrective offsets of shape {shape} interpolated inside triangle {triangle} are not finite"
+            ),
             Self::InsertedDeformOffset { triangle } => write!(
                 f,
                 "the deform offsets interpolated inside triangle {triangle} are not finite"
@@ -222,6 +241,7 @@ struct MeshGeometry {
     triangles: Vec<[u16; 3]>,
     influences: Vec<MeshBoneInfluence>,
     locks: Vec<MeshBoneWeightLock>,
+    correctives: Vec<MeshCorrectiveShape>,
 }
 
 type MeshLocation = (usize, usize, usize);
@@ -272,6 +292,7 @@ fn read_geometry(
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes,
         ..
     } = kind
     else {
@@ -285,6 +306,7 @@ fn read_geometry(
         triangles: triangles.clone(),
         influences: bone_influences.clone(),
         locks: bone_weight_locks.clone(),
+        correctives: corrective_shapes.clone(),
     })
 }
 
@@ -295,6 +317,7 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes,
         ..
     } = &mut document.skins[location.0].slots[location.1].attachments[location.2].kind
     else {
@@ -305,6 +328,7 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
     *triangles = geometry.triangles;
     *bone_influences = geometry.influences;
     *bone_weight_locks = geometry.locks;
+    *corrective_shapes = geometry.correctives;
 }
 
 /// How one accepted geometry edit must be carried into bound deform tracks.
@@ -547,6 +571,8 @@ fn move_vertex(
 /// vertices, UVs, weights, locks and triangles are untouched, and the new
 /// vertex is not added to any persistent weight lock. The addressed triangle is
 /// replaced by three counter-clockwise triangles that keep the winding valid.
+/// Every corrective shape keeps its authored offsets, and the new vertex gets
+/// the same barycentric interpolation of the corner offsets as a deform key.
 ///
 /// # Errors
 ///
@@ -559,7 +585,9 @@ fn move_vertex(
 /// [`MeshVertexEditError::InsertedWeightsUnnormalizable`] when the interpolated
 /// weights cannot be normalized, and
 /// [`MeshVertexEditError::InsertedDeformOffset`] when a bound track cannot
-/// interpolate finite offsets.
+/// interpolate finite offsets, and
+/// [`MeshVertexEditError::InsertedCorrectiveOffset`] for the same failure in a
+/// corrective shape.
 pub fn insert_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -659,6 +687,34 @@ fn insert_vertex(
     for (influence, weight) in geometry.influences.iter_mut().zip(&interpolated) {
         influence.weights.push(weight / total);
     }
+    // Corrective offsets name vertices by index and the new vertex is appended,
+    // so every authored offset keeps its index. The new vertex gets the same
+    // barycentric interpolation the deform tracks use, so a corrected region
+    // stays continuous; a zero neighbourhood stays omitted, which is the same
+    // authored state as a zero offset.
+    for (shape_index, shape) in geometry.correctives.iter_mut().enumerate() {
+        let mut corrective = Vec2::new(0.0, 0.0);
+        for (corner, weight) in triangle.iter().zip([weight_a, weight_b, weight_c]) {
+            if let Some(entry) = shape.offsets.iter().find(|entry| entry.vertex == *corner) {
+                corrective.x += weight * entry.offset.x;
+                corrective.y += weight * entry.offset.y;
+            }
+        }
+        if !(corrective.x.is_finite() && corrective.y.is_finite()) {
+            return Err(MeshVertexEditError::InsertedCorrectiveOffset {
+                shape: shape_index,
+                triangle: triangle_index,
+            });
+        }
+        if corrective.x != 0.0 || corrective.y != 0.0 {
+            // The new vertex has the highest index, so appending keeps the
+            // strictly increasing order the schema requires.
+            shape.offsets.push(MeshVertexOffset {
+                vertex: new_vertex,
+                offset: corrective,
+            });
+        }
+    }
 
     let split = [
         [triangle[0], triangle[1], new_vertex],
@@ -703,10 +759,14 @@ fn insert_vertex(
 /// indices go through an explicit remap: indices above the removed vertex shift
 /// down by one, indices below stay. UVs, every bone weight and every persistent
 /// `bone_weight_locks` index set for the removed vertex are dropped from the
-/// same index, so the remaining weights and lock cells are unchanged.
+/// same index, so the remaining weights and lock cells are unchanged. Surviving
+/// corrective offsets follow the same remap, which keeps every shape's sparse
+/// order valid.
 ///
 /// A vertex pinned by any persistent weight lock is rejected instead of being
-/// removed and unlocked.
+/// removed and unlocked. A vertex corrected by any pose corrective shape is
+/// rejected the same way, because dropping its offset would silently change the
+/// authored correction.
 ///
 /// Supported topology is one manifold fan around the vertex: an interior
 /// vertex whose incident triangles form one closed cycle, or a boundary vertex
@@ -726,9 +786,10 @@ fn insert_vertex(
 /// [`MeshVertexEditError::TooFewVertices`] and
 /// [`MeshVertexEditError::TooFewTriangles`], and
 /// [`MeshVertexEditError::LockedVertex`] for a vertex a persistent lock pins,
-/// and [`MeshVertexEditError::KeyedVertex`] for a vertex any bound mesh deform
-/// track animates. Surviving offsets in bound tracks follow the same index
-/// remap as the vertices and triangles.
+/// [`MeshVertexEditError::KeyedVertex`] for a vertex any bound mesh deform
+/// track animates, and [`MeshVertexEditError::CorrectedVertex`] for a vertex any
+/// corrective shape corrects. Surviving offsets in bound tracks and corrective
+/// shapes follow the same index remap as the vertices and triangles.
 pub fn remove_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -791,6 +852,17 @@ fn remove_vertex(
             .any(|entry| *entry == u32::from(vertex))
     }) {
         return Err(MeshVertexEditError::LockedVertex { vertex });
+    }
+    // A corrective offset names the removed vertex by index, so dropping it
+    // would silently change the authored correction. The removal is rejected
+    // instead, mirroring the keyed-vertex rule; surviving offsets follow the
+    // remap below.
+    if geometry
+        .correctives
+        .iter()
+        .any(|shape| shape.offsets.iter().any(|entry| entry.vertex == vertex))
+    {
+        return Err(MeshVertexEditError::CorrectedVertex { vertex });
     }
     let incident_set: HashSet<usize> = incident.iter().copied().collect();
 
@@ -936,6 +1008,18 @@ fn remove_vertex(
             .collect();
     }
     geometry.locks.retain(|lock| !lock.vertices.is_empty());
+    // Corrective offsets name vertices the same way the weights do. The removed
+    // vertex cannot appear here (that is rejected above), so the surviving
+    // offsets only need the same monotonic index remap, which keeps every
+    // shape's strictly increasing order.
+    for shape in &mut geometry.correctives {
+        shape.offsets.retain(|entry| entry.vertex != vertex);
+        for entry in &mut shape.offsets {
+            if entry.vertex > vertex {
+                entry.vertex -= 1;
+            }
+        }
+    }
 
     let summary = MeshVertexEditSummary {
         vertices: geometry.vertices.len(),

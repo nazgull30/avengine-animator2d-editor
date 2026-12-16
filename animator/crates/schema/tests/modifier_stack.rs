@@ -2,8 +2,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, Constraint, ConstraintId, ConstraintKind, ContractError, CopyCoefficients,
-    FootLockWindow, InfluenceTrack, Interpolation, ScalarKey, SpringHistory, SpringSample, Vec2,
-    ValidationError,
+    FootLockWindow, InfluenceTrack, Interpolation, ScalarKey, SpringHistory, SpringSample,
+    ValidationError, Vec2,
 };
 
 const FIXTURE_V1_RON: &str = include_str!("fixtures/rig_v1.ron");
@@ -251,7 +251,9 @@ fn v1_rejects_influence_tracks() {
         constraint: ConstraintId::new("upper_ik"),
         keys: vec![scalar(0.0, 1.0)],
     });
-    let error = doc.validate().expect_err("v1 cannot carry influence tracks");
+    let error = doc
+        .validate()
+        .expect_err("v1 cannot carry influence tracks");
     assert!(
         matches!(
             error,
@@ -645,5 +647,6 @@ fn v2_allows_zero_coefficients_and_optional_look_at_clamp() {
             scale_y: 0.0,
         },
     };
-    doc.validate().expect("zero coefficients and absent clamp are valid");
+    doc.validate()
+        .expect("zero coefficients and absent clamp are valid");
 }

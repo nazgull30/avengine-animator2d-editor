@@ -23,10 +23,13 @@ use avengine_animator_schema::{
     MeshDeformTrack, MeshVertexOffset, NodeId, SlotId, Vec2,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Affine2, Sample, angle::smoothstep, eased_parameter, normalize_time};
 
 /// Failure to resolve one mesh slot for binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MeshBindingError {
     /// The sample has no slot with the requested id.
     UnknownSlot { slot: SlotId },
@@ -209,7 +212,7 @@ pub struct MeshDeformOverride {
 }
 
 /// Compute the bind-pose world matrix of one skeleton node from `Node::rest`.
-fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
+pub(crate) fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
     let nodes = &document.skeleton.nodes;
     let mut chain = Vec::new();
     let mut seen = HashSet::new();
@@ -232,7 +235,7 @@ fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
     Some(world)
 }
 
-fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
+pub(crate) fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
     document
         .skeleton
         .nodes
@@ -288,11 +291,7 @@ fn corrective_offsets(
     let mut offsets = vec![Vec2::ZERO; vertex_count];
     let mut contributed = false;
     for shape in shapes {
-        let Some(node) = sample
-            .nodes
-            .iter()
-            .find(|node| node.id == shape.driver)
-        else {
+        let Some(node) = sample.nodes.iter().find(|node| node.id == shape.driver) else {
             continue;
         };
         let weight = corrective_shape_weight_deg(
@@ -392,18 +391,16 @@ pub fn skin_mesh_slot_with_deform(
                 clip_mesh_deform_offsets(clip, attachment, vertices.len(), sample.time_s)
             }),
     };
-    let keyed = deformed
-        .as_deref()
-        .map(|offsets| {
-            vertices
-                .iter()
-                .enumerate()
-                .map(|(index, vertex)| match offsets.get(index) {
-                    Some(offset) => Vec2::new(vertex.x + offset.x, vertex.y + offset.y),
-                    None => *vertex,
-                })
-                .collect::<Vec<_>>()
-        });
+    let keyed = deformed.as_deref().map(|offsets| {
+        vertices
+            .iter()
+            .enumerate()
+            .map(|(index, vertex)| match offsets.get(index) {
+                Some(offset) => Vec2::new(vertex.x + offset.x, vertex.y + offset.y),
+                None => *vertex,
+            })
+            .collect::<Vec<_>>()
+    });
     // Pose-driven correctives are independent of clip time and of any composed
     // deformation override, so they are resolved from this sample's own pose
     // and added here once, together with the keyed offsets already folded in

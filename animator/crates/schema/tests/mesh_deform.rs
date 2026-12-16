@@ -9,7 +9,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, ContractError, Interpolation, MeshDeformKey, MeshDeformTrack,
-    MeshGeometryBinding, MeshVertexOffset, SCHEMA_VERSION, SCHEMA_VERSION_V2, ValidationError, Vec2,
+    MeshGeometryBinding, MeshVertexOffset, SCHEMA_VERSION, SCHEMA_VERSION_V2, ValidationError,
+    Vec2,
 };
 
 /// v1 document with a plain image attachment and one keyless clip. A
@@ -255,7 +256,8 @@ fn a_key_with_no_offsets_is_a_valid_all_zero_state() {
         geometry: quad_geometry(),
         keys: vec![key(0.0, Vec::new()), key(2.0, Vec::new())],
     });
-    doc.validate().expect("an empty offsets list is a zero state");
+    doc.validate()
+        .expect("an empty offsets list is a zero state");
 }
 
 #[test]
@@ -296,7 +298,9 @@ fn v1_document_rejects_mesh_deform_tracks() {
     let json = doc.to_json().expect("serializes");
     assert!(matches!(
         AnimDocument::from_json(&json),
-        Err(ContractError::Validation(ValidationError::VersionRestricted { .. }))
+        Err(ContractError::Validation(
+            ValidationError::VersionRestricted { .. }
+        ))
     ));
 }
 
@@ -311,7 +315,10 @@ fn unknown_attachment_is_rejected() {
         .expect_err("unknown attachment");
     assert!(matches!(
         error,
-        ValidationError::UnknownReference { kind: "attachment", .. }
+        ValidationError::UnknownReference {
+            kind: "attachment",
+            ..
+        }
     ));
 }
 
@@ -343,9 +350,7 @@ fn a_non_mesh_attachment_cannot_carry_deformation() {
 #[test]
 fn only_one_track_per_attachment_is_allowed() {
     let mut doc = document_with_track(valid_track());
-    doc.clips[0]
-        .mesh_deform_tracks
-        .push(valid_track());
+    doc.clips[0].mesh_deform_tracks.push(valid_track());
     let error = doc.validate().expect_err("duplicate track");
     assert!(matches!(
         error,
@@ -451,7 +456,10 @@ fn a_vertex_index_outside_the_mesh_is_incompatible_topology() {
     let error = doc.validate().expect_err("index past the quad");
     match error {
         ValidationError::InvalidValue { path, message } => {
-            assert_eq!(path, "clips[0].mesh_deform_tracks[0].keys[0].offsets[0].vertex");
+            assert_eq!(
+                path,
+                "clips[0].mesh_deform_tracks[0].keys[0].offsets[0].vertex"
+            );
             assert!(message.contains("outside"), "{message}");
         }
         other => panic!("unexpected error: {other:?}"),
@@ -551,10 +559,7 @@ fn replaced_vertices_with_the_same_count_are_rejected() {
     let error = doc.validate().expect_err("replaced vertex");
     match error {
         ValidationError::InvalidValue { path, message } => {
-            assert_eq!(
-                path,
-                "clips[0].mesh_deform_tracks[0].geometry.vertices"
-            );
+            assert_eq!(path, "clips[0].mesh_deform_tracks[0].geometry.vertices");
             assert!(message.contains("replaced or reordered"), "{message}");
         }
         other => panic!("unexpected error: {other:?}"),
@@ -570,10 +575,7 @@ fn reordered_vertices_with_the_same_count_are_rejected() {
         .expect_err("reordered vertices");
     match error {
         ValidationError::InvalidValue { path, message } => {
-            assert_eq!(
-                path,
-                "clips[0].mesh_deform_tracks[0].geometry.vertices"
-            );
+            assert_eq!(path, "clips[0].mesh_deform_tracks[0].geometry.vertices");
             assert!(message.contains("reordered"), "{message}");
         }
         other => panic!("unexpected error: {other:?}"),
@@ -589,10 +591,7 @@ fn reordered_triangles_are_rejected_even_with_the_same_count() {
         .expect_err("reordered triangles");
     match error {
         ValidationError::InvalidValue { path, message } => {
-            assert_eq!(
-                path,
-                "clips[0].mesh_deform_tracks[0].geometry.triangles"
-            );
+            assert_eq!(path, "clips[0].mesh_deform_tracks[0].geometry.triangles");
             assert!(message.contains("reordered or retriangulated"), "{message}");
         }
         other => panic!("unexpected error: {other:?}"),

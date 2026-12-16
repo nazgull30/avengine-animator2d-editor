@@ -669,6 +669,10 @@ from_deg, to_deg, offsets: Vec<MeshVertexOffset> }` and reuses the sparse
   instead of replacing each other and no path applies them twice. Overlapping
   correctives and overlapping vertex entries add, which makes the result
   independent of list order.
+The document crate exposes `set_mesh_corrective_shape` and
+`remove_mesh_corrective_shape` typed commands for these entries; see the
+[document guide](crates/document/README.md#pose-corrective-shapes).
+
 - `id` must follow the identifier grammar and be unique within the mesh;
   `driver` must exist; both degree bounds must be finite, inside
   `-180..=180` and different, so the arc always has a non-zero span;

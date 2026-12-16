@@ -11,6 +11,9 @@ import type {
   KeyframeTarget,
   LoadEnvelope,
   MeshEnvelope,
+  MeshTriangleDiagnosticsEnvelope,
+  MeshTriangleDiagnosticsRequest,
+  MeshTriangleDiagnosticsResult,
   MixEnvelope,
   MixRequest,
   MixResult,
@@ -445,6 +448,18 @@ export class AnimatorSession {
   diagnoseMotion(request: MotionDiagnosticsRequest): MotionDiagnosticsResult {
     const response = parseEnvelope<MotionDiagnosticsEnvelope>(
       this.alive().diagnose_motion_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, report: response.report };
+  }
+
+  /** Diagnose evaluated mesh triangles; never mutates the store, revision or history. */
+  diagnoseMeshTriangles(
+    request: MeshTriangleDiagnosticsRequest,
+  ): MeshTriangleDiagnosticsResult {
+    const response = parseEnvelope<MeshTriangleDiagnosticsEnvelope>(
+      this.alive().diagnose_mesh_triangles_json(JSON.stringify(request)),
       this.revisionOrZero(),
     );
     if (!response.ok) throw fromFailure(response);

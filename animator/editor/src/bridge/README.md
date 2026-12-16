@@ -158,11 +158,14 @@ ever sees these legacy calls:
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — optional `nodes`
   filters in document order and rejects unknown node ids with `unknown_id`.
 - `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
-  joint_limits?, thresholds?, base_revision?, mode? }` — calls typed
-  `session.diagnoseMotion` and returns the same envelope shapes as standalone
+  joint_limits?, thresholds?, base_revision?, mode?, target? }` — calls typed
+  `session.diagnoseMotion` for `target: "motion"` (default) or
+  `session.diagnoseMeshTriangles` for `target: "mesh"`, and returns the same
+  envelope shapes as standalone
   mode: compact `{ ok, revision, summary }` by default or explicit
   `mode: "full"` with `{ ok, revision, report }` containing the complete
-  runtime motion report, its bounded `issues` list and the `truncated` flag.
+  runtime motion or mesh triangle report, its bounded `issues` list and the
+  `truncated` flag.
   The optional `thresholds` object is forwarded verbatim; its members are the
   runtime `MotionIssueThresholds` names, so the browser rejects unknown,
   negative, non-finite and inconsistent members through the WASM adapter
@@ -173,8 +176,13 @@ ever sees these legacy calls:
   session (`stale_revision` expected/actual, or `invalid_argument` for a
   non-integer, negative or unsafe number); diagnostics never mutate the
   document, revision or history. Runtime failures preserve `error.code =
-  "motion_error"`, the runtime `kind`, the rejected `field` name and the other
-  structured fields forwarded by the session error type.
+  "motion_error"` or `"mesh_error"`, the runtime `kind`, the rejected `field`
+  name and the other
+  structured fields forwarded by the session error type. Mesh diagnostics
+  reject `contact_windows` and `joint_limits` with `invalid_argument` and
+  accept `thresholds.min_area_ratio` and `thresholds.min_area_units2`; their
+  summary reports the complete counts, the slot orientation roll-up and
+  `min_area_ratio` instead of the bounded issue list.
 - `animator_export { format? }` — `json` (default) or `ron` content text.
 - `animator_generate { base_revision, kind, request }` — generate one editable
   looping breathing or walk-cycle clip and insert it as exactly one
