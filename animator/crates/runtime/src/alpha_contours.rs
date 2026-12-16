@@ -263,6 +263,15 @@ impl AlphaContour {
     pub fn is_hole(&self) -> bool {
         self.winding() == Winding::CounterClockwise
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_vertices(vertices: Vec<ContourVertex>) -> Self {
+        let signed_area = shoelace_area(&vertices);
+        Self {
+            vertices,
+            signed_area,
+        }
+    }
 }
 
 /// Deterministic contour set in trace order.
@@ -317,6 +326,11 @@ impl AlphaContourSet {
     /// Iterate over contours in trace order.
     pub fn iter(&self) -> std::slice::Iter<'_, AlphaContour> {
         self.contours.iter()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_contours(contours: Vec<AlphaContour>) -> Self {
+        Self { contours }
     }
 }
 
