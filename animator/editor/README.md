@@ -241,6 +241,8 @@ Locked weights never change. The brush divides the remaining weight among the ot
 
 Run `node --experimental-strip-types --test tests/weight-stroke.mjs` for stroke and normalization checks. After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled colors, painting under pan and zoom, locks, cancellation, history and export coverage.
 
+Run `node tests/mesh-keys.mjs ../../runs/weighted --weighted` to check deformation previews, interpolation, key history and saved weights on a posed two-bone mesh. Omit `--weighted` for the rigid fixture.
+
 ## Sampled stage
 
 The shell supplies a [runtime Sample](../crates/runtime/README.md) as `sample`, a node ID as `selected` and `select(id: string)`. The older fixture props remain for comparison tests. Camera, grid, bones, pan and preview are shared. `src/sampleStage.ts` uses the supplied world matrices and drawable order directly. [Orbit](demo/README.md) IDs select the illustrated parts; other attachments draw centered rectangles, circles or closed polygons. Non-Orbit joints have point markers because samples omit bone lengths.
