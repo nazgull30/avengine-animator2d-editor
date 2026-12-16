@@ -1,0 +1,4 @@
+interface:
+  display_name: "CodeGraph navigation"
+  short_description: "Navigate this repository with the CodeGraph CLI"
+  default_prompt: "Use $codegraph to find who calls this symbol and what a change to it would affect."

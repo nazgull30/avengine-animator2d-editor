@@ -12,6 +12,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [animator/editor/](animator/editor/README.md) | React, TypeScript and PixiJS editor, in-app Help and browser tests |
 | [animator/launcher/](animator/launcher/) | Node build steps, loopback server and browser bridge |
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
+| [.agents/skills/codegraph/](.agents/skills/codegraph/SKILL.md) | Skill for navigating the Rust and Node source with the optional CodeGraph CLI |
 | [examples/](examples/README.md) | Orbit project folder and matching ZIP |
 
 ## Workflow
@@ -20,6 +21,14 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 2. Install Git LFS and run `git lfs pull` before using the examples or checking images. Follow [.gitattributes](.gitattributes) for binary assets. Check `git lfs status` when changing them.
 3. Run `npm run animator` for the integrated editor. For hot reload after the first build, run `npm --prefix animator/editor run dev`. The studio is Node-only; rebuild the WebAssembly package (and restart the launcher) only after changing the Rust crates.
 4. Add a regression check for changed behavior and update the relevant guide. For UI changes, exercise the affected workflow with Orbit and record the result. Stop local servers when finished.
+
+## Code navigation
+
+CodeGraph is an optional, developer-only symbol index of tracked source. Nothing in the build, the launcher or a portable package needs it, and it is unrelated to the editor's own MCP tools. It reads source text, never a running session or a user project.
+
+- When the `codegraph` CLI is installed, answer architecture questions from it instead of recursive `grep`. `codegraph node <symbol>` first returns the path, body and both call trails, `callers`, `callees` and `implementations` cover what that trail left out, and `impact` shows what a change disturbs. Documentation, manifests, data files and logs are read directly.
+- Read [the skill](.agents/skills/codegraph/SKILL.md) for the lookup order, the real gaps (unindexed fields and non-source files, a stale index) and the bounded fallback when a symbol does not resolve.
+- `.codegraph/` is gitignored local state. Initialize it once at the repository root only when a task authorizes it, run `codegraph sync` after editing source, and prefer one-shot `CODEGRAPH_NO_DAEMON=1` commands over leaving a daemon or watcher running. Never point it at build output, generated bundles or user project data.
 
 ## Checks
 
