@@ -42,6 +42,14 @@ fn find_mesh_kind<'a>(
             attachment_id.as_str(),
         )),
         Some(AttachmentKind::Mesh { .. }) => Ok(kind.expect("checked above")),
+        Some(AttachmentKind::LinkedMesh { source, .. }) => {
+            Err(CommandError::invalid_argument(format!(
+                "attachment {} is a linked mesh; key its canonical source {} instead, \
+                 which every link resolves",
+                attachment_id.as_str(),
+                source.as_str()
+            )))
+        }
         Some(_) => Err(CommandError::invalid_argument(format!(
             "attachment {} is not a mesh; mesh deformation tracks require a mesh attachment",
             attachment_id.as_str()

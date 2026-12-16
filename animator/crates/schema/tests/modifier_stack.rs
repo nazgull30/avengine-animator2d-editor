@@ -2,7 +2,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, Constraint, ConstraintId, ConstraintKind, ContractError, CopyCoefficients,
-    FootLockWindow, InfluenceTrack, Interpolation, PathSegment, PathSpec, ScalarKey, SpringHistory,
+    FootLockWindow, InfluenceTrack, Interpolation, PathSegment, PathSpec, SCHEMA_VERSION_V3,
+    ScalarKey, SpringHistory,
     SpringSample, Vec2, ValidationError,
 };
 
@@ -300,14 +301,14 @@ fn version_restriction_message_names_the_required_version() {
 }
 
 #[test]
-fn rejects_unknown_version_three() {
+fn rejects_an_unknown_schema_version() {
     let mut doc = fixture_v2();
-    doc.schema_version = 3;
+    doc.schema_version = SCHEMA_VERSION_V3 + 1;
     assert_eq!(
         doc.validate(),
         Err(ValidationError::UnsupportedVersion {
-            found: 3,
-            supported: 2
+            found: SCHEMA_VERSION_V3 + 1,
+            supported: SCHEMA_VERSION_V3
         })
     );
 }

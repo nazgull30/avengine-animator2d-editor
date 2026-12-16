@@ -6,7 +6,7 @@ import { MeshSetup, type MeshEditing } from "./MeshSetup";
 import { Gizmos } from "./gizmo/Gizmos";
 import type { Posing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
-import { drawInfluence } from "./influence";
+import { drawInfluence, type InfluenceTarget } from "./influence";
 import { WeightBrush } from "./WeightBrush";
 import type { Brush } from "./weightStroke";
 import { overlayLayers } from "./overlayLayers";
@@ -183,7 +183,7 @@ type Props = (
       posing?: Posing;
       images?: ImageAssets;
       overlays?: Overlays;
-      influenceMesh?: string;
+      influenceMesh?: InfluenceTarget;
       brush?: Brush & { identity: string };
       selected: string;
       select: (id: string) => void;

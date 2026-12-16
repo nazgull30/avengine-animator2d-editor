@@ -100,7 +100,9 @@ and the standalone MCP server address files by URL, not by decoded pathname.
 Collection refuses, with the offending path, a missing required file, a symbolic
 link, a denied directory or extension, a `.map`, a native `.node` add-on, a
 `node_modules` entry nothing declares, a private absolute path or private key
-material inside a shipped text file, and a module at the top of
+material inside a shipped text file — the checkout and the home directory are
+also matched as the filesystem resolves them, so a symlinked spelling of either
+is refused too — and a module at the top of
 `animator/launcher` or `animator/mcp` that the allowlist does not name — that
 last check is how the allowlist stays in step with the code — and a shipped
 module Node cannot parse (`process.execPath --check`, no shell).

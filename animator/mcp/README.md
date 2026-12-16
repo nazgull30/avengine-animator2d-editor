@@ -112,7 +112,8 @@ Stable error codes match the document store: `stale_revision`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
   `convert_image_attachment_to_mesh`, the six mesh weight commands in
-  [Mesh weight commands](#mesh-weight-commands), the three mesh vertex
+  [Mesh weight commands](#mesh-weight-commands), the two linked mesh commands
+  in [Linked mesh commands](#linked-mesh-commands), the three mesh vertex
   commands in [Mesh vertex commands](#mesh-vertex-commands) and the three mesh
   deformation key commands in
   [Mesh deformation key commands](#mesh-deformation-key-commands), `batch`) or the `commands`
@@ -326,30 +327,28 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-six `type`-tagged variants, the nested `batch` `commands`, and
-the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
-`interp`, `coef`, `alpha`, `offset` and the five bounded mesh shapes (`vertices`,
-`locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are shared
-definitions too, together with the `unit` range and `ch` channel set reused
-across commands. Field names, required and
-optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
-`coefficients`) and the limits the document crate enforces (`iterations
-1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
-1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
-the document crate remains the authority on validation. The nine legacy tools
-keep the compressed shared `$defs` block and concise descriptions, but the
-combined mesh vertex, mesh deformation and mesh diagonal command surface no
-longer fits the original 17 KiB standalone projection: sharing every repeated
-shape, shortening the internal definition names and tightening the descriptions
-paid for the three vertex commands, and the three sparse deformation commands
-need 832 bytes more (measured 18240 bytes against 17408). The `flip_mesh_diagonal`
-variant then adds a closed `edge` pair, an exact two-element `u16` array that no
-other shape can be shared into, and the mesh triangle diagnostic target adds a
-further 185 bytes. Together they take the standalone surface to a measured 18733
-bytes, 301 bytes over the 18 KiB ceiling. The standalone regression ceiling is
-therefore 19 KiB (19456 bytes), while the additive tools keep their 10 KiB
-budget (measured 8752 bytes) and the bridge projection keeps its 40 KiB budget
-(measured 38279 bytes).
+lists all twenty-eight `type`-tagged variants, the nested `batch`
+`commands`, and the eight `kind` payloads in `#/$defs/kinds`; `vec2`,
+`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch` and the
+five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
+`vertex_locks`, `bone_influences`) are compact shared definitions too,
+together with the shared `u16` index range reused across commands. Field
+names, required and optional fields, defaults (`name: ""`, `blend: 1`, linear
+`interpolation`, unit `coefficients`) and the limits the document crate
+enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
+`value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, positive
+`tolerance`/`max_offset`) are visible there; the document crate remains the
+authority on validation. The nine legacy tools keep one compact `$defs` block
+with every variant closed and bounded, but the combined mesh weight, linked
+mesh, mesh vertex, sparse mesh deformation, mesh diagonal and mesh triangle
+diagnostic surface no longer fits the original 17 KiB standalone projection.
+Sharing every repeated shape and shortening the internal definition names paid
+for most of the growth; the merged surface measures 19832 B, 376 B over the
+19 KiB ceiling the linked mesh branch had reached, and that excess is the linked
+mesh plus diagonal documentation neither branch could share. The standalone
+regression ceiling is therefore the next whole KiB, 20 KiB (20480 B). The
+additive projection measures 8863 B inside its 10 KiB budget and the bridge
+projection measures 39489 B inside its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -433,6 +432,83 @@ WebAssembly package is rebuilt through
 needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
 
+
+## Reading weights and locks
+
+`animator_select` doubles as the bounded reader for both command families. Any
+query naming `slot`, `attachment`, `vertices` or `cursor` is a mesh weight page
+instead of a target list, and the store is only read:
+
+| field | meaning |
+| --- | --- |
+| `attachment` | required attachment id; a `mesh` or a `linked_mesh` |
+| `slot` | optional owning slot group; a mismatch is `not_found` |
+| `vertices` | optional ascending vertex filter, at most `512` indices |
+| `cursor` | optional inclusive lower bound of a continuation page |
+| `limit` | vertices per page, `1..=512` (default `64`) |
+| `base_revision` | optional; a stale value is `revision_conflict` without a read result |
+
+```json
+{"ok": true, "revision": 1, "kinds": [], "counts": {}, "returned": 2, "truncated": true,
+ "targets": [],
+ "mesh": {"slot": "body", "attachment": "body_link", "linked": true, "source": "body_mesh",
+          "vertex_count": 4, "bone_count": 2, "locked_cell_count": 2,
+          "vertices": [{"index": 0, "weights": [{"bone": "root", "weight": 1, "locked": false}, {"bone": "child", "weight": 0, "locked": false}]},
+                       {"index": 1, "weights": [{"bone": "root", "weight": 1, "locked": false}, {"bone": "child", "weight": 0, "locked": false}]}],
+          "next_cursor": 2}}
+```
+
+A page is narrowed until `vertices * bones` fits `8192` cells
+(`MAX_MESH_BONE_CELLS`), so a large influence count returns more pages rather
+than one unbounded reply; `truncated` and `next_cursor` describe the rest. A
+concrete mesh reports `linked: false` and `source: null`. A `linked_mesh` reports
+`linked: true` and the id of the canonical `source` attachment it shares,
+because geometry, influences and locks live there; the link's own id stays in
+`attachment`. A link that does not resolve one hop — a missing source, a link to
+a link, or a source in another slot — is `dangling_reference` with the offending
+id, so a broken document never reads as zeroed weights. Anything that is
+neither a mesh nor a link is `invalid_value`.
+
+## Linked mesh commands
+
+Two `Command` variants share one concrete mesh's geometry across skins without
+duplicating vertices, UVs, triangles or bone weights. Fields, validation and
+sample-time resolution are specified in
+[`../crates/schema/src/document.rs`](../crates/schema/src/document.rs) and
+[`../crates/document/README.md`](../crates/document/README.md); like every other
+command they commit one revision and one undo state through `animator_apply`.
+
+| `type` | fields |
+| --- | --- |
+| `create_linked_mesh_attachment` | `source`, `skin`, `id`, `asset`, `name?` (defaults to `""`), `region?` (`[x, y, width, height]` pixels, four `u16`), `pivot?` (defaults to the source pivot) |
+| `detach_linked_mesh_attachment` | `slot`, `attachment` |
+
+- `create_linked_mesh_attachment` inserts a `linked_mesh` attachment in `skin`
+  for the slot that owns the concrete mesh `source`. The link stores only its
+  own `id`, `name`, `pivot`, `asset` and `region`; geometry, UVs, triangles,
+  bone influences and weight locks stay on `source` and are resolved one hop at
+  sample time. `skin` may be any skin that references the source's slot,
+  including the skin that owns the source; a skin with no entry for that slot
+  gets an empty group first. A link needs schema v3, so a v1 or v2 document is
+  upgraded in the same revision, and undo restores the previous version.
+- `detach_linked_mesh_attachment` replaces one link owned by `slot` with an
+  independent concrete mesh that copies the source's current vertices, UVs,
+  triangles, influences and locks. The attachment keeps its own id, name,
+  pivot, asset and region, so nothing on screen moves at the moment of
+  detaching; later source edits no longer reach it.
+
+```json
+{"base_revision": 0, "command": {"type": "create_linked_mesh_attachment", "source": "body_mesh", "skin": "alt", "id": "body_link", "name": "Body Link", "asset": "hero_body_alt", "region": [4, 8, 16, 16]}}
+{"base_revision": 1, "command": {"type": "detach_linked_mesh_attachment", "slot": "body", "attachment": "body_link"}}
+```
+
+The advertised schemas close both variants: the optional pivot is a
+`{ offset, rotation_rad }` object, and `region` is exactly four integers in
+`0..=65535`. Unknown ids are `unknown_id`, a duplicate attachment id and a
+non-mesh source are `invalid_argument`, and a stale `base_revision` is
+`stale_revision` with `expected` and `actual`; every failure leaves the
+document, revision and history untouched.
+
 ## Mesh deformation key commands
 
 Three `Command` variants author sparse mesh deformation keys on a clip through
@@ -441,6 +517,10 @@ attachment id, so the field is `attachment` and no slot is named; the owning
 slot is resolved at sample time. Fields, merge rules, geometry binding and
 errors are specified in
 [`../crates/document/README.md#sparse-mesh-deformation-keys`](../crates/document/README.md#sparse-mesh-deformation-keys).
+A track is keyed by the canonical concrete `mesh`, so one authored track deforms
+its source and every `linked_mesh` that resolves it; addressing a link is
+`invalid_argument` and names the source to key, and a detached link is a
+concrete mesh that can own an independent track.
 Each call stages one document clone, commits one revision and one undo state,
 and a rejected call leaves document, revision and history untouched.
 
@@ -492,7 +572,9 @@ deform-track updates, lock behavior and errors are specified in
 [`../crates/document/README.md#mesh-vertex-editing`](../crates/document/README.md#mesh-vertex-editing).
 Each call stages one document clone, commits one revision and one undo state,
 and a rejected call leaves document, revision and history untouched; a `batch`
-of them is still one revision.
+of them is still one revision. A direct edit on a `linked_mesh` is
+`invalid_argument` and names the concrete `source` to edit, while an edit on the
+source is visible to every link that resolves it.
 
 | `type` | fields |
 | --- | --- |
@@ -921,6 +1003,9 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
+node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
+node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
+node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
 
@@ -956,9 +1041,11 @@ structurally valid, keeps the shared `$defs` block resolvable and bounded,
 checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
-iteration range), keeps the mesh diagonal variant's exact `edge` pair closed
-and bounded, and keeps the three size budgets — 19 KiB standalone, 10 KiB
-additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
+iteration range), checks the two linked mesh, the three mesh vertex,
+the three sparse mesh deformation and the mesh diagonal variants the same way,
+the diagonal keeping its exact `edge` pair closed and bounded, and keeps the
+three size budgets — 19 KiB standalone, 10 KiB additive, 40 KiB bridge. When
+`AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).

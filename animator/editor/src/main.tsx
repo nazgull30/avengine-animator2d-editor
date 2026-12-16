@@ -45,7 +45,7 @@ import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./referenc
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler } from "./overlays";
 import { createAnimatorSession } from "./session";
-import { weightColors } from "./influence";
+import { influenceTargets, weightColors } from "./influence";
 import { angleForStage, sampleForStage } from "./sampleForStage";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
@@ -355,12 +355,10 @@ function AnimatorEditor({
         : undefined,
     [mode, onion, trail, sample, neighbors, frame, loop],
   );
-  const weighted = React.useMemo(() => doc.skins.find(s => s.id === skin)?.slots
-    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences?.length)) ?? [],
-    [doc, skin]);
+  const weighted = React.useMemo(() => influenceTargets(doc, skin), [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
-  const influenceMesh = !preview && influence ? target?.id : undefined;
-  const visibleMesh = influenceMesh && sample?.meshes?.find(m => m.attachment === influenceMesh &&
+  const influenceMesh = !preview && influence ? target : undefined;
+  const visibleMesh = influenceMesh && sample?.meshes?.find(m => m.attachment === influenceMesh.id &&
     sample.slots.some(s => s.id === m.slot && s.visible));
   const editableMesh = visibleMesh && !doc.layers.some(l => l.id === visibleMesh.layer && l.locked) && !playing
     ? visibleMesh : undefined;
@@ -886,13 +884,13 @@ function AnimatorEditor({
           </div>
           {influenceMesh && (
             <div className="influenceLegend">
-              <select aria-label="Influence mesh" value={influenceMesh} onChange={e => setMeshId(e.target.value)}>
+              <select aria-label="Influence mesh" value={influenceMesh.id} onChange={e => setMeshId(e.target.value)}>
                 {weighted.map(a => <option key={a.id} value={a.id}>{a.name} · {a.id}</option>)}
               </select>
               <strong>{j?.name} · {selected}</strong>
               {!visibleMesh
                 ? <span>Mesh hidden or inactive</span>
-                : target?.kind.kind !== "mesh" || !target.kind.bone_influences.some(row => row.bone === selected)
+                : !influenceMesh.kind.bone_influences.some(row => row.bone === selected)
                 ? <span>No influence for this bone</span>
                 : <><span>0%</span><i style={{ background: `linear-gradient(to right, ${weightColors.join(",")})` }} /><span>100%</span><span>□ Locked</span></>}
               <button aria-pressed={painting} disabled={!editableMesh && !painting}
@@ -910,6 +908,8 @@ function AnimatorEditor({
                   target.kind.bone_influences[0].bone === selected &&
                   <span role="status">Only one influence. Paint another bone first to redistribute weight.</span>}
                 {visibleMesh && !editableMesh && <span>{playing ? "Pause to paint" : "Layer locked"}</span>}
+                {editableMesh && target && target.source !== target.id &&
+                  <span role="status">Linked mesh. Painting edits source {target.source} on slot {editableMesh.slot}.</span>}
               </div>}
             </div>
           )}
@@ -928,7 +928,7 @@ function AnimatorEditor({
                 },
               } : undefined}
               brush={painting && editableMesh && target?.kind.kind === "mesh" ? {
-                identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, influenceMesh, selected]),
+                identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, target?.id, selected]),
                 mesh: editableMesh, kind: target.kind, bone: selected, radius,
                 delta: (reduce ? -strength : strength) / 100,
                 commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
