@@ -36,7 +36,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or an atomic batch of commands through DocumentStore. Returns {ok:true,revision} or the canonical {ok:false,revision,error} envelope; a failed batch rolls back completely.",
+    "description": "Apply one revisioned command or an atomic batch of commands through DocumentStore. Returns {ok:true,revision} or the canonical {ok:false,revision,error} envelope; a failed batch rolls back completely. convert_image_attachment_to_mesh replaces one image attachment with a textured mesh traced from explicit alpha coverage supplied in the command, not from the bound file, so it also works in standalone mode.",
     "inputSchema": {
       "$defs": {
         "command": {
@@ -352,6 +352,31 @@
                 "type",
                 "clip",
                 "fps"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace one image attachment with a textured mesh traced from explicit alpha coverage; alpha must match the attachment's source region, and the mesh needs schema v2, so a v1 document upgrades in the same revision.",
+              "properties": {
+                "alpha": {
+                  "$ref": "#/$defs/image_alpha"
+                },
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "convert_image_attachment_to_mesh"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "alpha"
               ],
               "type": "object"
             },
@@ -717,6 +742,42 @@
               "type": "object"
             }
           ]
+        },
+        "image_alpha": {
+          "additionalProperties": false,
+          "description": "Bounded row-major alpha coverage for one image attachment region: width*height values in 0..1, read top row first with y down.",
+          "properties": {
+            "coverage": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "grid_step": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "height": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "threshold": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "width": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height",
+            "coverage"
+          ],
+          "type": "object"
         },
         "interpolation": {
           "description": "Key segment interpolation; the object defaults to linear when omitted.",
@@ -2362,7 +2423,7 @@
   },
   {
     "name": "animator_assets",
-    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
+    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, convert an image attachment to a mesh from its bound pixels, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
     "inputSchema": {
       "type": "object",
       "description": "Browser only. list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs.",
@@ -2371,6 +2432,7 @@
         "action": {
           "enum": [
             "list",
+            "convert",
             "export",
             "import",
             "bind",
@@ -2394,6 +2456,24 @@
         "asset": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "attachment": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "grid_step": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
         },
         "size": {
           "type": "integer",
@@ -2462,6 +2542,20 @@
             "asset"
           ],
           "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "convert"
+            }
+          },
+          "required": [
+            "revision",
+            "state",
+            "slot",
+            "attachment"
+          ],
+          "maxProperties": 7
         },
         {
           "properties": {

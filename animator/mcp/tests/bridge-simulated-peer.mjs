@@ -1132,6 +1132,21 @@ test("asset text results pass through with bounded 1 MiB chunks", async (t) => {
   assert.equal(readResult.isError, false);
   assert.equal(JSON.parse(readResult.content[0].text).data.length, 1024 * 1024);
 
+  // The convert action carries the slot and attachment arguments unchanged and
+  // its mesh counts pass the shared result shape.
+  const convertArgs = { action: "convert", revision: 5, state: "state-token", slot: "body", attachment: "body_image" };
+  const convert = await callAndReply(
+    bridge,
+    peer,
+    "animator_assets",
+    convertArgs,
+    textResult({ revision: 6, vertices: 4, triangles: 2 }),
+  );
+  assert.deepEqual(convert.request.arguments, convertArgs);
+  const convertResult = await convert.pending;
+  assert.equal(convertResult.isError, false);
+  assert.equal(JSON.parse(convertResult.content[0].text).triangles, 2);
+
   // A chunk above the 1 MiB base64 bound is refused.
   const over = await callAndReply(
     bridge,

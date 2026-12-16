@@ -107,6 +107,7 @@ export function useConnection() {
           open: (project) => assets().open(project),
           replaceImages: (next) => assets().replaceImages(next),
           reference: (file) => assets().reference(file),
+          applied: (revision) => assets().applied?.(revision),
         },
         onView: (args) => executeView(active.current!.session, args, () => active.current!.view),
         onPreview: async (request) => {

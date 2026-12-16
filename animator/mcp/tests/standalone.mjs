@@ -702,3 +702,97 @@ test("surfaces are isolated from one another", async () => {
     await second.close();
   }
 });
+
+// One v1 image rig with a 2x2 source region inside a 4x4 texture, so the
+// convert command's alpha must match the region and not the whole image.
+const IMAGE_RON = `(
+  schema_version: 1,
+  name: "image_rig",
+  units: (pixels_per_unit: 1.0),
+  skeleton: (nodes: [(
+    id: "root", name: "Root", parent: None,
+    rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+    local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+    length: None,
+  )]),
+  slots: [(
+    id: "body", name: "Body", bone: "root", layer: "base",
+    default_attachment: Some("body_image"), draw_order: 0,
+  )],
+  skins: [(
+    id: "default", name: "Default", slots: [(
+      slot: "body",
+      attachments: [(
+        id: "body_image", name: "Hero Body",
+        pivot: (offset: (x: 0.25, y: -0.5), rotation_rad: 0.125),
+        kind: (kind: "image", asset: "hero_body", region: Some((0, 0, 2, 2)), size: (x: 2.0, y: 2.0)),
+      )],
+    )],
+  )],
+  default_skin: "default",
+  layers: [(id: "base", name: "Base", visible: true, locked: false, mask: None)],
+)`;
+
+test("standalone convert_image_attachment_to_mesh accepts explicit alpha", async () => {
+  const tools = await createStandalone();
+  try {
+    assert.equal(envelope(await tools.call("animator_open", { content: IMAGE_RON })).ok, true);
+    const attachment = async () =>
+      envelope(await tools.call("animator_inspect", { mode: "snapshot" }))
+        .document.skins[0].slots[0].attachments[0];
+    assert.equal((await attachment()).kind.kind, "image");
+
+    // Explicit coverage is the only alpha input: no bound texture is needed.
+    const converted = envelope(await tools.call("animator_apply", {
+      base_revision: 0,
+      command: {
+        type: "convert_image_attachment_to_mesh",
+        slot: "body",
+        attachment: "body_image",
+        alpha: { width: 2, height: 2, coverage: [1, 1, 1, 1], threshold: 0.5, grid_step: 1 },
+      },
+    }));
+    assert.equal(converted.ok, true);
+    assert.equal(converted.revision, 1);
+    const mesh = await attachment();
+    assert.equal(mesh.kind.kind, "mesh");
+    assert.equal(mesh.kind.asset, "hero_body");
+    assert.ok(mesh.kind.vertices.length > 0 && mesh.kind.triangles.length > 0);
+    assert.equal(
+      envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document.schema_version,
+      2,
+    );
+
+    // Undo restores the image attachment and its v1 schema in one step.
+    assert.equal(envelope(await tools.call("animator_undo", { base_revision: 1 })).ok, true);
+    assert.equal((await attachment()).kind.kind, "image");
+    assert.equal(
+      envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document.schema_version,
+      1,
+    );
+
+    // An empty mask and alpha that does not match the source region both fail
+    // atomically, leaving revision, schema and the attachment untouched. Undo
+    // itself advances the revision, so the base comes from the surface.
+    const base = tools.revision();
+    for (const [label, alpha, pattern] of [
+      ["empty mask", { width: 2, height: 2, coverage: [0, 0, 0, 0] }, /no solid pixel/i],
+      ["wrong region", { width: 4, height: 4, coverage: Array(16).fill(1) }, /alpha mask is 4x4 .* 2x2/i],
+    ]) {
+      const failed = envelope(await tools.call("animator_apply", {
+        base_revision: base,
+        command: { type: "convert_image_attachment_to_mesh", slot: "body", attachment: "body_image", alpha },
+      }));
+      assert.equal(failed.ok, false, label);
+      assert.match(failed.error.message, pattern, label);
+      assert.equal(failed.revision, base, label);
+      assert.equal(tools.revision(), base, label);
+      assert.equal((await attachment()).kind.kind, "image", label);
+    }
+    // Neither rejection wrote a history entry: the undo stack is still empty.
+    const noUndo = envelope(await tools.call("animator_undo", { base_revision: base }));
+    assert.equal(noUndo.error.message, "nothing to undo");
+  } finally {
+    await tools.close();
+  }
+});
