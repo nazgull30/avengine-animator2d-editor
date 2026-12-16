@@ -20,11 +20,10 @@ pub use document::{
     ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack, EventKey,
     FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_MESH_VERTICES,
     MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
-    Mask, MeshBoneInfluence, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
-    MeshVertexOffset, Node,
-    NodeTransformTrack, Pose, PoseEntry, SCHEMA_VERSION,
-    SCHEMA_VERSION_V2, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin, Slot, SlotSkin,
-    SpringHistory, SpringSample, Vec2Key,
+    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
+    MeshVertexOffset, Node, NodeTransformTrack, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin, Slot, SlotSkin, SpringHistory, SpringSample,
+    Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
 pub use id::{

@@ -1,4 +1,5 @@
 import { fps } from "./model";
+import { sampleForStage } from "./sampleForStage";
 import type { StageSample } from "./sampleStage";
 import type { AnimatorSession } from "./session";
 
@@ -14,7 +15,7 @@ export type Overlays = {
 // One cache per workspace snapshot, clip and skin. Keep this independent of
 // selection, camera and the playback clock so a sliding window reuses poses.
 export function overlaySampler(
-  session: Pick<AnimatorSession, "sample">,
+  session: Pick<AnimatorSession, "sample" | "mesh">,
   clip: { id: string; duration_s: number },
   skin: string,
 ) {
@@ -23,7 +24,7 @@ export function overlaySampler(
   function read(frame: number) {
     const cached = cache.get(frame);
     if (cached) return cached;
-    const sample = session.sample({
+    const sample = sampleForStage(session, {
       clip: clip.id,
       skin,
       pose: null,

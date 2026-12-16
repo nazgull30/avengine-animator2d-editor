@@ -128,7 +128,17 @@ export type AttachmentKind =
       uvs: Vec2[];
       triangles: [number, number, number][];
       bone_influences: MeshBoneInfluence[];
+      /**
+       * Optional persistent weight locks, keyed by bone identity and vertex
+       * index. A lock pins the current weight of that cell across later mesh
+       * weight commands; it stores no value of its own. Omitted when empty, so
+       * documents without locks round-trip unchanged.
+       */
+      bone_weight_locks?: MeshBoneWeightLock[];
     };
+
+/** Persistent weight locks for one mesh bone over a set of vertex indices. */
+export type MeshBoneWeightLock = { bone: NodeId; vertices: number[] };
 
 /** One bone's per-vertex weights, parallel to a mesh's `vertices` array. */
 export type MeshBoneInfluence = { bone: NodeId; weights: number[] };

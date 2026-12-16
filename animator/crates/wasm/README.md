@@ -146,6 +146,9 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `sample_json(request)` | `{ ok: true, revision, sample }` |
 | `mesh_json(request)` | `{ ok: true, revision, meshes }` |
 | `sample_angle_json(request)` | `{ ok: true, revision, sample }` |
+| `mesh_angle_json(request)` | `{ ok: true, revision, meshes }` |
+| `mesh_mix_json(request)` | `{ ok: true, revision, meshes }` |
+| `mesh_crossfade_json(request)` | `{ ok: true, revision, meshes }` |
 | `start_events_json(request)` | `{ ok: true, revision, batch }` |
 | `advance_events_json(request)` | `{ ok: true, revision, batch }` |
 | `diagnose_motion_json(request)` | `{ ok: true, revision, report }` |
@@ -214,6 +217,18 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   unchanged runtime `SampleError` tag. Malformed JSON, including unknown fields
   or missing ones, returns `parse_error`; the store, revision and history are
   never changed.
+- `mesh_angle_json`, `mesh_mix_json` and `mesh_crossfade_json` take exactly the
+  `sample_angle_json`, `mix_json` and `crossfade_json` request objects and
+  return the `mesh_json` envelope for the pose those endpoints evaluate: the
+  same geometry contract (document-space skinned positions, region-relative
+  UVs, flattened indices, `position_space: "document"`, `uv_space: "region"`),
+  read-only and in back-to-front order. The runtime `mesh_drawables` helper runs
+  on that endpoint's own evaluated sample, so an angle modifier's offsets and a
+  mixed or crossfaded pose reach the geometry without re-sampling or skinning
+  in the caller. Sampling failures keep the owning envelope code
+  (`sample_angle_error`, `mix_error`) and its `kind` fields; an unresolvable mesh
+  binding returns `mesh_error`. `base_revision` is honoured by the two mix
+  endpoints exactly as in `mix_json` and `crossfade_json`.
 - `start_events_json` takes `{ clip, base_revision? }` and returns the runtime
   playback start batch at absolute time `0.0` (keys exactly at `0` once, sorted
   by `(occurrence_s, event_index)`). `advance_events_json` takes
@@ -485,3 +500,20 @@ revision guards, structured errors, unchanged revision/snapshot during
 previews, and insertion via `replace_document` with sampling, export and undo.
 The two rig paths are optional arguments and default to the schema test
 fixtures in this checkout.
+
+Sparse mesh deformation tracks and persistent mesh weight locks on one mesh are
+covered by a separate Node check against the same committed package:
+
+```sh
+node animator/crates/wasm/tests/mesh_deform_roundtrip.mjs animator/crates/wasm/pkg
+```
+
+It loads a v2 document whose quad mesh carries both `bone_influences` with
+`bone_weight_locks` and a clip with a sparse `mesh_deform_tracks` entry, proves
+the sparse offsets, geometry binding and locks survive JSON export, a RON round
+trip and reimport byte-identically, and that a document without those fields
+exports the older shape. It also checks that a track whose geometry record no
+longer matches the addressed mesh (`geometry.vertices`, `geometry.triangles` or
+the vertex count) is rejected with `invalid_document`, and that a rejected load
+leaves the handle unloaded. Nothing is interpolated or skinned there; offsets
+are carried, not sampled.

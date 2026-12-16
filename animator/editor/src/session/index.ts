@@ -87,6 +87,7 @@ export {
   type Mask,
   type MaskId,
   type MeshBoneInfluence,
+  type MeshBoneWeightLock,
   type MeshDraw,
   type MotionDiagnosticsReport,
   type Node,

@@ -6,8 +6,8 @@ use std::fmt;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    Mask, MeshBoneInfluence, MeshDeformKey, MeshGeometryBinding, Pose, ScalarKey, Skin, Slot,
-    SpringHistory, Vec2Key,
+    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshGeometryBinding, Pose, ScalarKey,
+    Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{NodeId, is_valid_id};
@@ -576,6 +576,7 @@ fn validate_attachment(
             uvs,
             triangles,
             bone_influences,
+            bone_weight_locks,
         } => {
             require_version(version, &format!("{path}.kind"), "mesh attachment")?;
             check_id("asset", asset.as_str())?;
@@ -619,6 +620,13 @@ fn validate_attachment(
             }
             validate_mesh_bone_influences(
                 &format!("{path}.kind.bone_influences"),
+                bone_influences,
+                vertices.len(),
+                node_ids,
+            )?;
+            validate_mesh_weight_locks(
+                &format!("{path}.kind.bone_weight_locks"),
+                bone_weight_locks,
                 bone_influences,
                 vertices.len(),
                 node_ids,
@@ -685,6 +693,83 @@ fn validate_mesh_bone_influences(
                 path: path.to_owned(),
                 message: format!("mesh bone influence weights for vertex {vertex} must sum to 1"),
             });
+        }
+    }
+    Ok(())
+}
+
+/// Validate optional persistent mesh weight locks.
+///
+/// An empty list means the mesh has no locks. Every lock must name an existing
+/// skeleton node that already owns a `bone_influences` row, must appear at most
+/// once, and must list unique, strictly increasing, in-range vertex indices.
+/// The locked value is implicit: it is the current weight of that bone at that
+/// vertex, so no separate value needs validating.
+fn validate_mesh_weight_locks(
+    path: &str,
+    locks: &[MeshBoneWeightLock],
+    influences: &[MeshBoneInfluence],
+    vertex_count: usize,
+    node_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    if locks.is_empty() {
+        return Ok(());
+    }
+    let influence_bones: HashSet<&str> = influences
+        .iter()
+        .map(|influence| influence.bone.as_str())
+        .collect();
+    let mut bones = HashSet::new();
+    for (i, lock) in locks.iter().enumerate() {
+        let item_path = format!("{path}[{i}]");
+        let bone_path = format!("{item_path}.bone");
+        check_reference(
+            "node",
+            &bone_path,
+            lock.bone.as_str(),
+            node_ids.contains(lock.bone.as_str()),
+        )?;
+        if !influence_bones.contains(lock.bone.as_str()) {
+            return Err(ValidationError::InvalidValue {
+                path: bone_path,
+                message: format!(
+                    "mesh weight lock bone {} has no bone_influences row",
+                    lock.bone.as_str()
+                ),
+            });
+        }
+        if !bones.insert(lock.bone.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: bone_path,
+                target: lock.bone.0.clone(),
+            });
+        }
+        if lock.vertices.is_empty() {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{item_path}.vertices"),
+                message: "mesh weight lock needs at least one vertex".to_owned(),
+            });
+        }
+        let mut previous = None;
+        for (column, vertex) in lock.vertices.iter().enumerate() {
+            let vertex_path = format!("{item_path}.vertices[{column}]");
+            if usize::try_from(*vertex).map_or(true, |index| index >= vertex_count) {
+                return Err(ValidationError::InvalidValue {
+                    path: vertex_path,
+                    message: format!(
+                        "mesh weight lock vertex {vertex} is out of range for {vertex_count} vertices"
+                    ),
+                });
+            }
+            if previous.is_some_and(|last| *vertex <= last) {
+                return Err(ValidationError::InvalidValue {
+                    path: vertex_path,
+                    message: "mesh weight lock vertices must be unique and strictly increasing"
+                        .to_owned(),
+                });
+            }
+            previous = Some(*vertex);
         }
     }
     Ok(())

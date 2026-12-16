@@ -223,6 +223,28 @@ pub enum AttachmentKind {
         /// writes the canonical `bone_influences` field name.
         #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "influences")]
         bone_influences: Vec<MeshBoneInfluence>,
+        /// Optional persistent weight locks for this mesh, keyed by bone
+        /// identity and vertex index. Omitted when empty so documents without
+        /// locks serialize exactly as before.
+        ///
+        /// A lock pins the current value of one skinning weight across later
+        /// mesh weight commands: normalizing, smoothing, pruning, automatic
+        /// assignment and manual replacement must keep the stored value
+        /// bit-for-bit identical. Locks follow the bone `NodeId`, never the
+        /// influence array position, so reordering `bone_influences` keeps a
+        /// lock attached to the same bone.
+        ///
+        /// Every lock names an existing skeleton node that also has a
+        /// `bone_influences` row, and its vertices are strictly increasing,
+        /// unique and in range. Because a lock stores no value of its own, its
+        /// value is always the current weight in `bone_influences`; validation
+        /// only checks the references, so a locked cell is always the value the
+        /// document already holds.
+        ///
+        /// Accepted deserialization alias: `weight_locks`; serialization always
+        /// writes the canonical `bone_weight_locks` field name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "weight_locks")]
+        bone_weight_locks: Vec<MeshBoneWeightLock>,
     },
 }
 
@@ -241,6 +263,24 @@ pub struct MeshBoneInfluence {
     pub bone: NodeId,
     #[serde(alias = "vertex_weights")]
     pub weights: Vec<f64>,
+}
+
+/// Persistent weight locks for one mesh bone over a set of vertices.
+///
+/// `bone` names a skeleton node that already has a
+/// [`MeshBoneInfluence`] row on the same mesh, and `vertices` lists mesh vertex
+/// indices whose weight for that bone must not change. Storing the vertices
+/// rather than the weights keeps a lock value-free: the document's current
+/// weight is the locked value, so no duplicate state can drift.
+///
+/// Accepted deserialization alias: `vertex_locks`; serialization always writes
+/// the canonical `vertices` field name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshBoneWeightLock {
+    pub bone: NodeId,
+    #[serde(alias = "vertex_locks")]
+    pub vertices: Vec<u32>,
 }
 
 /// A layer groups slots and may reference a mask. Array order in

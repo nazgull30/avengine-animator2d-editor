@@ -1,5 +1,6 @@
 import { authorInterpolation } from "../autoKey";
 import type { StageSample } from "../sampleStage";
+import { sampleForStage } from "../sampleForStage";
 import type { Command } from "../session/commands";
 import { createBackendAnimator } from "../session/runtime";
 import { AnimatorSession } from "../session/session";
@@ -90,7 +91,7 @@ export function previewGesture(p: Posing) {
   return {
     sample(command: Command) {
       scratch.apply(scratch.loadJson(baseline), command);
-      return scratch.sample({ clip: p.clip.id, skin: p.skin, pose: null, time_s: p.time_s });
+      return sampleForStage(scratch, { clip: p.clip.id, skin: p.skin, pose: null, time_s: p.time_s });
     },
     dispose: () => scratch.dispose(),
   };
