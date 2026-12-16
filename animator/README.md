@@ -597,6 +597,17 @@ MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
   and a removal remaps the surviving offsets while rejecting any vertex a key
   names instead of discarding authored animation. Renaming, repivoting or
   reweighting the attachment does not change the binding.
+- **Authoring commands.** `set_mesh_deform_key`, `move_mesh_deform_key` and
+  `remove_mesh_deform_key` in the document crate write these tracks. They
+  address the track by `clip` and `attachment`, so no slot is needed. An upsert
+  merges only the supplied sparse vertices into the key at `time_s`, keeps every
+  other authored offset, key time and easing, removes a vertex entry when its
+  new offset is exactly zero, and keeps the schema default (`linear`) for a new
+  key unless an easing is supplied. The first write creates the track and
+  captures the geometry binding from the current mesh attachment. Removing the
+  last key prunes the track, and a move onto an occupied time is
+  `invalid_argument`. See the
+  [document command contract](crates/document/README.md#sparse-mesh-deformation-keys).
 - Offsets are sparse per key: a vertex absent from `offsets` has a zero offset at
   that key, so a track costs one entry per moving vertex per key rather than one
   entry per vertex. A key with no offsets is a valid all-zero state.
