@@ -24,6 +24,11 @@ export type AssetHost = {
 
 const chunk = 768 * 1024;
 const ttl = 120_000;
+// The runtime alpha mask accepts 16 777 216 pixels, but expanding a grid that
+// large into a JSON coverage array would allocate hundreds of megabytes before
+// the command is rejected. Keep the expanded payload near the bridge's 8 MiB
+// message budget instead, so an excessive region fails before `Array.from`.
+const MAX_CONVERT_COVERAGE = 1 << 20;
 type Stamp = AssetView & { revision: number; generation: number; token: string };
 type Transfer = {
   id: string;
@@ -261,6 +266,10 @@ export function createAssets(host: AssetHost) {
       // pixels that no longer belong to the listed revision.
       const alpha = await readAlphaMask(file, source.region, () => check(base));
       check(base);
+      // A coverage grid that large would expand into a multi-hundred-megabyte
+      // JavaScript array and JSON string, so reject it before any expansion.
+      if (alpha.width * alpha.height > MAX_CONVERT_COVERAGE)
+        throw Error(`Conversion coverage exceeds ${MAX_CONVERT_COVERAGE} pixels`);
       const command = {
         type: "convert_image_attachment_to_mesh",
         slot,

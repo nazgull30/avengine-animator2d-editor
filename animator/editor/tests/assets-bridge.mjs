@@ -130,6 +130,11 @@ try {
       const tiny = new OffscreenCanvas(2, 2);
       tiny.getContext('2d').fillRect(0, 0, 2, 2);
       const webp = await raw(await tiny.convertToBlob({ type: 'image/webp' }));
+      // Just over the 1 048 576 pixel conversion payload bound, so the cap is
+      // checked before the coverage grid expands into a JavaScript array.
+      const big = new OffscreenCanvas(1025, 1024);
+      big.getContext('2d').fillRect(0, 0, 2, 2);
+      const bigPng = await raw(await big.convertToBlob());
       const bind = { ...await state(), size: png.length, mime: 'image/png', asset: 'test' };
       for (const bad of [{ asset: '../x' }, { size: 2 ** 25 }, { mime: 'text/html' }, { path: '/x' }, { url: 'https://x' }])
         await run('bind', { ...bind, ...bad }, true);
@@ -151,6 +156,7 @@ try {
       assert((await run('list')).textures[0].bound, 'binding missing');
       await run('finish', await upload('bind', webp, 'image/webp', { asset: 'second' }));
       assert(await raw(images.file('test')) === png, 'existing texture lost');
+      await run('finish', await upload('bind', bigPng, 'image/png', { asset: 'big' }));
       const changed = await upload('reference', webp, 'image/webp');
       images.clear('second');
       await run('finish', changed, true);
@@ -217,6 +223,12 @@ try {
       for (const target of [{ slot: 'body', attachment: 'missing' }, { slot: 'other', attachment: 'part' }, { slot: '../x', attachment: 'part' }])
         await run('convert', { ...listed, ...target }, true);
       assert(!invalid.applies.length, 'invalid convert applied');
+      const oversized = fakeSession(imageDocument('big'));
+      session = oversized;
+      const oversizedState = await state();
+      const payload = await run('convert', { ...oversizedState, slot: 'body', attachment: 'part' }, true);
+      assert(payload.error.includes('1048576'), `payload cap: ${payload.error}`);
+      assert(!oversized.applies.length, 'oversized coverage applied');
       session = fakeSession(imageDocument('test', { kind: 'rect', size: { x: 1, y: 1 } }));
       await run('convert', { ...await state(), slot: 'body', attachment: 'part' }, true);
       session = fakeSession(imageDocument('not-bound'));
