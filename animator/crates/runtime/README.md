@@ -198,11 +198,11 @@ degrees `det M(0.5) = (1 - 2w)^2` is zero, so the joint cross-section collapses
 and the exact inverse offset does not exist; the fixture pins that singularity
 instead of pretending a correction. `diagnose_mesh_triangles` normalises the
 sampled skin determinant into `predicted_area_units2`, so at 90 degrees it
-reports a minimum ratio of `0.344851` with no collapsed or inverted findings
+reports a minimum ratio of `0.369588` with no collapsed or inverted findings
 even though the bind comparison is `0.19907`; a volume regression must compare
-against bind, not against the diagnostic ratio, and that ratio is a measured
-constant rather than a contract because the prediction averages determinants
-over an index range rather than exactly over the three corners. These tests
+against bind, not against the diagnostic ratio, because the prediction averages
+the skin determinant over exactly the triangle's three corner vertices and so
+describes a different quantity from a bind comparison. These tests
 exercise one symmetric fixture at four angles and do not cover self-intersection,
 shear, UV-space distortion, skin-weight authoring changes or any pose-driven
 correction, which is implemented separately; do not derive that algorithm from
@@ -233,7 +233,9 @@ pose is evaluated twice. A single sample evaluates time `0` only and reports
   `A_rest = W_rest(slot.bone) * T(pivot.offset) * R(pivot.rotation_rad)`, so an
 authored counter-clockwise triangle is positive there.
 - `predicted_area_units2` is `|rest_signed_area_units2|` scaled by the mean
-  magnitude determinant of the sampled skin map at the triangle's vertices. For
+  magnitude determinant of the sampled skin map at exactly the triangle's three
+  corner vertices, so reordering the triple or editing a vertex it does not use
+  leaves the prediction unchanged. For
 a weighted mesh that map is `sum_b w_b * (W_pose(b) * W_rest(b)^-1) * A_rest`
   evaluated with exactly the influence rules the skinning pass uses (skipped
 non-finite weights, singular binds and missing bones are skipped here too); for
