@@ -708,7 +708,13 @@ All constraint math is deterministic and platform independent.
     rounding separates the two sides: `rem_euclid` of a time recomputed through
     a whole-period shift can move a replay instant by one ulp across the
     authored seam, and the lag is then legitimately measured against the target
-    on the other side of that seam. Continuity is never forced.
+    on the other side of that seam. Continuity is never forced. With a matching
+    start and end pose the same whole-period shifts are invariant instead: all
+    `121` frame times stay within `2.3e-15` under `+1`, `+2`, `+3` and `+5`
+    periods, so the replay carries no live state between loops. The
+    discontinuous fixture differs on `24` of those `121` frames under `+3.0`
+    (up to `4.4e-2`) and none of those differences survives a repeat at the same
+    `f64`; they are the authored jump, not drift at an equivalent frame.
   - **Authored history.** The seed is the latest `history.samples` entry at or
     before the window origin, taken as that sample's `offset` and `velocity`
     transformed into world space through the parent's linear part. An empty
@@ -1466,7 +1472,8 @@ forward/reverse/shuffled seeks and a looping period, a chained stack staying
 finite and inside each `max_offset` at extreme parameters, chained sampling
 cost staying proportional to the spring count rather than recursive, and a
 discontinuous looping seam whose same-frame seeks stay bit-identical while
-adjacent representable times keep their authored jump), two-bone
+adjacent representable times keep their authored jump and a continuous loop
+stays whole-period invariant without live replay state), two-bone
 IK reach from a
 rest and from a rotated/scaled parent, pole-side and preserved-incoming-bend
 selection, out-of-reach extension and too-close folding without length change,
