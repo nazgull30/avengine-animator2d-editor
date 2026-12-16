@@ -107,8 +107,10 @@ pinned in `animator/editor/package-lock.json`.
 
 These sets define what a studio built from this tree distributes: the editor
 bundle contains the components in 1.1, and the Rust artifacts contain the
-components in 1.2. The `dist` and `pkg` build outputs are not tracked, so the
-sets above, not those outputs, are the authoritative inventory.
+components in 1.2. The `dist` build output is not tracked, and the tracked
+`pkg` directory holds only the five committed `wasm-bindgen` outputs described
+in [the wasm guide](animator/crates/wasm/README.md), so the sets above, not a
+build output, are the authoritative inventory.
 
 ## 2. Copyright notices
 

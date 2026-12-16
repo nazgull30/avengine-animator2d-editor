@@ -141,8 +141,10 @@ Callbacks:
 
 ## Tool behaviour
 
-All nine standalone tools are handled through the WASM session and return the
-same compact canonical envelopes as standalone mode:
+The nine document tools are handled through the WASM session and return the
+same compact canonical envelopes as standalone mode; `animator_select` and
+`animator_patch` are composed in `server.mjs` from them, so the bridge only
+ever sees these legacy calls:
 
 - `animator_open { content }` — format is detected by content (JSON starts
   with `{`, otherwise RON); success resets the session to revision `0` and
@@ -235,7 +237,7 @@ origin, a random in-memory secret, asserts no secret appears in raw logs and
 writes sanitized stdio logs to the log directory. It exercises a browser edit
 visible through MCP, an MCP edit visible in the browser, undo/redo, stale
 revision rejection, invalid batch rollback, guarded dirty-open rejection and
-approved open, all nine standalone tools including `animator_analyze` summary
+approved open, all nine document tools including `animator_analyze` summary
 and full motion diagnostics with and without issue thresholds, and
 `animator_generate` for both breathing and walk
 cycles with stale/malformed/collision/unknown-binding rejections, undo/redo,

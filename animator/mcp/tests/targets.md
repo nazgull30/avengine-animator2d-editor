@@ -187,7 +187,7 @@ Rules the wrapper enforces:
 
 The two `tools/list` definitions ship in `tools.json` as
 `TARGET_TOOL_DEFINITIONS` (name, description, pruned `$defs`-local input schema)
-after the nine legacy names and before the two bridge-only names, so the legacy
+after the legacy document tools and before the bridge-only ones, so the legacy
 list stays byte-comparable with the previous server.
 
 ## Checks
