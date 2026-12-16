@@ -483,7 +483,12 @@ where
                 skipped += 1;
                 continue;
             }
-            let predicted_area = predicted_area(rest_signed_area, &determinants[ia..=ic]);
+            // Exactly the three corners, never the index span between them:
+            // a triangle may list noncontiguous indices, so a range would mix
+            // in unrelated vertices and a descending order would not even be a
+            // valid slice.
+            let corners = [determinants[ia], determinants[ib], determinants[ic]];
+            let predicted_area = predicted_area(rest_signed_area, &corners);
             let area_ratio = predicted_area.and_then(|predicted| {
                 let ratio = signed_area.abs() / predicted;
                 (ratio.is_finite()).then_some(ratio)
@@ -529,7 +534,7 @@ fn det2(linear: [f64; 4]) -> f64 {
 }
 
 /// Predict one triangle's evaluated area magnitude from its rest area and the
-/// determinants of the sampled skin map at its vertices.
+/// determinants of the sampled skin map at exactly its three corner vertices.
 fn predicted_area(rest_signed_area: f64, determinants: &[Option<f64>]) -> Option<f64> {
     let mut sum = 0.0f64;
     let mut count = 0u32;

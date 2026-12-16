@@ -26,7 +26,7 @@ export function influenceTargets(doc: AnimDocument, skin: string) {
   return doc.skins.find(s => s.id === skin)?.slots.flatMap(s => s.attachments.flatMap(a => {
     const source = a.kind.kind === "linked_mesh" ? a.kind.source : a.id;
     const kind = sources.get(source);
-    return kind?.bone_influences.length ? [{ id: a.id, name: a.name, source, kind }] : [];
+    return kind?.bone_influences?.length ? [{ id: a.id, name: a.name, source, kind }] : [];
   })) ?? [];
 }
 

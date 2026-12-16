@@ -594,3 +594,187 @@ fn request_validation_rejects_invalid_input() {
         DEFAULT_MESH_MIN_AREA_RATIO
     );
 }
+
+/// Six-vertex mesh whose triangle `[0, 1, 5]` has noncontiguous corners, while
+/// vertices `2`, `3` and `4` are unused by it. The `arm` bone scales to `1.5`
+/// at `t = 0.5`, so every vertex's sampled skin determinant depends on its own
+/// `arm` weight: `1.0` for `root`-only vertices, `2.25` for `arm`-only ones and
+/// `1.5625` for the `50/50` corners `1` and `5`.
+///
+/// `unrelated_arm_weight` sets vertex `3`'s `arm` weight, which no corner of
+/// `[0, 1, 5]` uses. `triangles` replaces the authored triangle list.
+fn corner_fixture(unrelated_arm_weight: f64, triangles: &str) -> AnimDocument {
+    let ron = format!(
+        r#"(
+    schema_version: 2,
+    name: "mesh_triangle_corners",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+            (
+                id: "arm",
+                name: "Arm",
+                parent: Some("root"),
+                rest: (
+                    translation: (x: 0.5, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 0.5, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [(
+        id: "body",
+        name: "Body",
+        bone: "root",
+        layer: "base",
+        default_attachment: Some("skin"),
+        draw_order: 0,
+    )],
+    skins: [(
+        id: "default",
+        name: "Default",
+        slots: [(
+            slot: "body",
+            attachments: [(
+                id: "skin",
+                name: "Skin",
+                pivot: (
+                    offset: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                ),
+                kind: (
+                    kind: "mesh",
+                    asset: "hero",
+                    region: None,
+                    vertices: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 3.0, y: 0.0),
+                        (x: 0.5, y: 1.0),
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 0.0, y: 0.5),
+                        (x: 0.5, y: 1.0),
+                    ],
+                    triangles: {triangles},
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 0.5, 1.0, {root_three}, 0.0, 0.5]),
+                        (bone: "arm", weights: [0.0, 0.5, 0.0, {arm_three}, 1.0, 0.5]),
+                    ],
+                ),
+            )],
+        )],
+    )],
+    default_skin: "default",
+    layers: [(
+        id: "base",
+        name: "Base",
+        visible: true,
+        locked: false,
+        mask: None,
+    )],
+    clips: [(
+        id: "wave",
+        name: "Wave",
+        duration_s: 1.0,
+        looping: false,
+        transform_tracks: [(
+            node: "arm",
+            scale: [
+                (time_s: 0.0, value: (x: 1.0, y: 1.0)),
+                (time_s: 1.0, value: (x: 2.0, y: 2.0)),
+            ],
+        )],
+    )],
+)"#,
+        root_three = 1.0 - unrelated_arm_weight,
+        arm_three = unrelated_arm_weight,
+    );
+    AnimDocument::from_ron(&ron).expect("corner fixture validates")
+}
+
+/// Hand prediction for triangle `[0, 1, 5]` at `t = 0.5`: the authored rest
+/// area `0.5` scaled by the mean of the three corner determinants
+/// `(|1.0| + |1.5625| + |1.5625|) / 3`.
+const CORNER_PREDICTION: f64 = 0.5 * (1.0 + 1.5625 + 1.5625) / 3.0;
+
+fn corner_prediction(document: &AnimDocument) -> f64 {
+    let sample = sample(document, &SampleRequest::clip("wave", "default", 0.5))
+        .expect("corner fixture samples");
+    let evaluated =
+        evaluate_mesh_triangles(document, &sample, None).expect("corner fixture evaluates");
+    assert_eq!(evaluated.len(), 1);
+    evaluated[0]
+        .predicted_area_units2
+        .expect("corner prediction is finite")
+}
+
+#[test]
+fn triangle_prediction_uses_only_its_own_corners() {
+    let document = corner_fixture(1.0, "[(0, 1, 5)]");
+    let predicted = corner_prediction(&document);
+
+    assert!(
+        (predicted - CORNER_PREDICTION).abs() < 1e-12,
+        "predicted area {predicted} should be {CORNER_PREDICTION}"
+    );
+}
+
+#[test]
+fn triangle_prediction_ignores_unrelated_vertices() {
+    let base = corner_prediction(&corner_fixture(1.0, "[(0, 1, 5)]"));
+    // Vertex 3 is outside the triangle, so switching its skin weight must not
+    // move the prediction.
+    let changed = corner_prediction(&corner_fixture(0.0, "[(0, 1, 5)]"));
+
+    assert!(
+        (base - CORNER_PREDICTION).abs() < 1e-12,
+        "base predicted area {base} should be {CORNER_PREDICTION}"
+    );
+    assert!(
+        (changed - base).abs() < 1e-12,
+        "unrelated vertex changed the prediction from {base} to {changed}"
+    );
+}
+
+#[test]
+fn triangle_prediction_is_invariant_to_corner_order() {
+    // Cyclic rotations keep the authored winding; a span-based lookup would
+    // either mix in vertices 2..4 or fail on the descending end point.
+    for triangles in ["[(0, 1, 5)]", "[(1, 5, 0)]", "[(5, 0, 1)]"] {
+        let predicted = corner_prediction(&corner_fixture(1.0, triangles));
+        assert!(
+            (predicted - CORNER_PREDICTION).abs() < 1e-12,
+            "triangle list {triangles} predicted {predicted}, expected {CORNER_PREDICTION}"
+        );
+    }
+}

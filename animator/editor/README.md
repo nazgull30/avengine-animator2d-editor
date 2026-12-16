@@ -248,6 +248,22 @@ Run `node --experimental-strip-types --test tests/weight-stroke.mjs` for stroke 
 
 Run `node tests/mesh-keys.mjs ../../runs/weighted --weighted` to check deformation previews, interpolation, key history and saved weights on a posed two-bone mesh. Omit `--weighted` for the rigid fixture.
 
+### Mesh package round trip
+
+From `animator/editor` with Node 24 and the shipped WASM package:
+
+```sh
+npm ci && npm run build
+npm install --prefix ../../runs playwright@1.66.0
+../../runs/node_modules/.bin/playwright install chromium
+NODE_PATH="$PWD/../../runs/node_modules" node tests/mesh-roundtrip.mjs ../../runs/mesh-roundtrip
+NODE_PATH="$PWD/../../runs/node_modules" node tests/mesh-roundtrip.mjs ../../runs/linked-roundtrip --linked
+```
+
+With `--linked`, the active skin borrows a mesh and its deformation keys from an inactive skin. Painting through the link changes the source weights. After detaching through MCP, a second brush stroke must change only the detached mesh.
+
+The test creates a two-bone swatch through the standalone MCP server, converts its image to a mesh and adds weights and deformation keys. Chromium paints one corner with the weight brush, exports a ZIP and opens it in a fresh browser context. With skeleton overlays off and both cameras fitted, three stage PNGs must match byte for byte. The test also checks the painted weights, mesh, clip, re-exported document and original texture bytes. Both ZIPs and the paired frames remain in the capture directory.
+
 ## Sampled stage
 
 The shell supplies a [runtime Sample](../crates/runtime/README.md) as `sample`, a node ID as `selected` and `select(id: string)`. The older fixture props remain for comparison tests. Camera, grid, bones, pan and preview are shared. `src/sampleStage.ts` uses the supplied world matrices and drawable order directly. [Orbit](demo/README.md) IDs select the illustrated parts; other attachments draw centered rectangles, circles or closed polygons. Non-Orbit joints have point markers because samples omit bone lengths.
