@@ -904,6 +904,9 @@ function AnimatorEditor({
                   onChange={e => setRadius(e.target.valueAsNumber)} /> {radius}px</label>
                 <label>Strength <input type="range" min="1" max="100" value={strength}
                   onChange={e => setStrength(e.target.valueAsNumber)} /> {strength}%</label>
+                {editableMesh && target?.kind.kind === "mesh" && target.kind.bone_influences.length === 1 &&
+                  target.kind.bone_influences[0].bone === selected &&
+                  <span role="status">Only one influence. Paint another bone first to redistribute weight.</span>}
                 {visibleMesh && !editableMesh && <span>{playing ? "Pause to paint" : "Layer locked"}</span>}
               </div>}
             </div>
@@ -912,7 +915,7 @@ function AnimatorEditor({
             <Stage
               influenceMesh={influenceMesh}
               brush={painting && editableMesh && target?.kind.kind === "mesh" ? {
-                identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, influenceMesh, selected, radius, strength, reduce]),
+                identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, influenceMesh, selected]),
                 mesh: editableMesh, kind: target.kind, bone: selected, radius,
                 delta: (reduce ? -strength : strength) / 100,
                 commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),

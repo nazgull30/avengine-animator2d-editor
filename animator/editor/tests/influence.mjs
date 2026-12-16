@@ -57,6 +57,18 @@ try {
   await button("Open").click();
   await (await pending).setFiles({ name: "flags.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fixture)) });
   await toggle.waitFor();
+  await button("Setup").click();
+  const fabric = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 8;
+    canvas.getContext("2d").fillRect(0, 0, 8, 8);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.locator('.image-bindings input[type="file"]').setInputFiles({
+    name: "fabric.png", mimeType: "image/png", buffer: Buffer.from(fabric, "base64"),
+  });
+  await page.getByText("Replace image", { exact: true }).waitFor();
+  await button("Animate").click();
   const baseline = await save();
   await button("Show skeleton").click();
   const yellowVertices = async locked => {
@@ -88,6 +100,18 @@ try {
     return xs;
   };
   assert.equal((await yellowVertices(false)).length, 0);
+  async function exportGif() {
+    await button("Export Video").click();
+    await page.getByLabel("GIF", { exact: true }).check();
+    await button("Export GIF").click();
+    const link = page.getByRole("link", { name: "Download GIF" });
+    await link.or(page.getByRole("dialog").getByRole("alert")).first().waitFor({ timeout: 30000 });
+    assert(await link.isVisible(), await page.getByRole("dialog").innerText());
+    const bytes = await link.evaluate(async a => Array.from(new Uint8Array(await (await fetch(a.href)).arrayBuffer())));
+    await button("Close video export").click();
+    return bytes;
+  }
+  const cleanGif = await exportGif();
   await toggle.click();
   const legend = page.locator(".influenceLegend");
   assert.match(await legend.innerText(), /base · base/);
@@ -123,7 +147,7 @@ try {
   await page.mouse.move(box.x + 95, box.y + 210);
   await page.mouse.up({ button: "middle" });
   // Locate the sampled dots independently of the editor's camera math.
-  const dots = await page.evaluate(async data => {
+  const locateDots = async () => page.evaluate(async data => {
     const image = await createImageBitmap(new Blob([data], { type: "image/png" }));
     const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
     ctx.drawImage(image, 0, 0);
@@ -137,6 +161,8 @@ try {
       return points[Math.floor(points.length / 2)];
     });
   }, new Uint8Array(await canvas.screenshot()));
+  const originalDots = await locateDots();
+  let dots = originalDots;
   assert(dots.every(Boolean), "all three vertices in view");
   const move = i => page.mouse.move(box.x + dots[i][0], box.y + dots[i][1]);
   await button("Paint weights").click();
@@ -144,6 +170,11 @@ try {
   await page.getByLabel("Strength", { exact: false }).and(legend.locator("input")).fill("25");
   await move(0);
   await page.mouse.down();
+  const brush = page.locator(".weightBrush");
+  const staged = brush.locator("circle[transform]");
+  const cursor = brush.locator('circle[stroke="white"]');
+  assert.equal(await staged.getAttribute("fill"), "#22d3ee", "25% staged before release");
+  assert.equal(await cursor.getAttribute("r"), "16");
   await page.screenshot({ path: `${dir}/brush.png` });
   await page.keyboard.press("Escape");
   await page.mouse.up();
@@ -154,7 +185,22 @@ try {
   await page.mouse.up();
   assert.deepEqual(await save(), baseline, "pointer cancellation discards the draft");
   await move(0);
+  await button("Zoom in").click();
+  const zoomed = await locateDots();
+  assert(zoomed[1][0] - zoomed[0][0] > dots[1][0] - dots[0][0]);
+  dots = zoomed;
+  await page.mouse.move(box.x + dots[0][0] + 24, box.y + dots[0][1]);
   await page.mouse.down();
+  assert.equal(await staged.count(), 0, "vertex outside screen radius is not staged after zoom in");
+  await move(0);
+  assert.equal(await cursor.getAttribute("r"), "16", "screen radius is unchanged after zoom in");
+  await page.mouse.wheel(0, -180);
+  await legend.getByLabel(/Radius/).fill("32");
+  await legend.getByLabel(/Strength/).fill("60");
+  await page.getByLabel("Brush operation").selectOption("reduce");
+  assert.match(await brush.textContent(), /Zoom paused · Settings apply next stroke/);
+  assert.equal(await cursor.getAttribute("r"), "16");
+  assert.equal(await staged.getAttribute("fill"), "#22d3ee");
   await move(1);
   await move(0);
   await page.mouse.up();
@@ -163,9 +209,12 @@ try {
   rows[0].weights[0] = 0.75;
   rows[1].weights[0] = 0.25;
   assert.deepEqual(await save(), expected, "one dose, locked neighbor and other mesh unchanged");
-  await page.getByLabel("Brush operation").selectOption("reduce");
+  await button("Zoom out").click();
+  dots = originalDots;
+  await legend.getByLabel(/Strength/).fill("25");
   await move(0);
   await page.mouse.down();
+  assert.equal(await cursor.getAttribute("r"), "32", "new radius applies on next stroke");
   await move(2);
   await page.mouse.up();
   rows[0].weights = [1, 0.5, 0.25];
@@ -193,8 +242,27 @@ try {
   rows[1].weights = [0, 0.25, 1];
   rows.push({ bone: "unused", weights: [0, 0.25, 0] });
   assert.deepEqual(await save(), expected, "new row uses only the remaining unlocked weight");
+  await button("Undo").click();
+  await page.locator(".tree").getByRole("button", { name: "end", exact: true }).click();
+  assert.equal(await brush.count(), 1);
+  assert.deepEqual(await exportGif(), cleanGif, "painting mode does not affect exported frames");
+  await button("Preview").click();
+  assert.equal(await brush.count(), 0);
+  assert.equal(await legend.count(), 0);
+  assert.equal((await yellowVertices(false)).length, 0, "no influence dots in Preview");
+  await button("Animate").click();
   await toggle.click();
   assert.equal(await legend.count(), 0);
+  const single = await browser.newPage();
+  await single.goto(server.resolvedUrls.local[0]);
+  const open = single.waitForEvent("filechooser");
+  await single.getByRole("button", { name: "Open", exact: true }).click();
+  fixture.skins[0].slots[0].attachments[0].kind.bone_influences = [{ bone: "base", weights: [1, 1, 1] }];
+  await (await open).setFiles({ name: "single.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fixture)) });
+  await single.getByRole("button", { name: "Bone influence" }).click();
+  await single.getByRole("button", { name: "Paint weights" }).click();
+  assert.match(await single.locator(".influenceLegend").innerText(), /Only one influence/);
+  await single.close();
   assert.deepEqual(errors, []);
   console.log("PASS Orbit, influence toggle, mesh and bone selection, layer visibility, brush, cancellation, undo and JSON");
 } finally {

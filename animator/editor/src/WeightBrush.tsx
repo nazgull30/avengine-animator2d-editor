@@ -5,7 +5,7 @@ import { weightStroke, type Brush } from "./weightStroke";
 export function WeightBrush({ brush, x, y, scale }: {
   brush: Brush; x: number; y: number; scale: number;
 }) {
-  const active = useRef<{ id: number; stroke: ReturnType<typeof weightStroke> } | null>(null);
+  const active = useRef<{ id: number; settings: Brush; stroke: ReturnType<typeof weightStroke> } | null>(null);
   const [cursor, setCursor] = useState<{ x: number; y: number }>();
   function cancel() {
     active.current = null;
@@ -28,11 +28,13 @@ export function WeightBrush({ brush, x, y, scale }: {
     active.current?.stroke.sweep({ x: (px - rect.width / 2 - x) / scale, y: -(py - rect.height / 2 - y) / scale });
   }
   const draft = active.current?.stroke;
+  const settings = active.current?.settings ?? brush;
   return <svg className="weightBrush" aria-label="Weight brush"
+    onWheel={e => { if (active.current) e.stopPropagation(); }}
     onPointerDown={e => {
       if (e.button !== 0 || e.altKey || active.current) return;
       e.currentTarget.setPointerCapture(e.pointerId);
-      active.current = { id: e.pointerId, stroke: weightStroke({ ...brush, radius: brush.radius / scale }) };
+      active.current = { id: e.pointerId, settings: brush, stroke: weightStroke({ ...brush, radius: brush.radius / scale }) };
       move(e);
     }}
     onPointerMove={move}
@@ -51,7 +53,11 @@ export function WeightBrush({ brush, x, y, scale }: {
         transform={`translate(${x + point.x * scale} ${y - point.y * scale})`}
         fill={`#${influenceColor(draft.weights[i]).toString(16).padStart(6, "0")}`} />;
     })}
-    {cursor && <circle cx={cursor.x} cy={cursor.y} r={brush.radius} stroke="white"
-      fill={brush.delta > 0 ? "#56ffc42b" : "#ff56742b"} />}
+    {cursor && <circle cx={cursor.x} cy={cursor.y} r={settings.radius} stroke="white"
+      fill={settings.delta > 0 ? "#56ffc42b" : "#ff56742b"} />}
+    {draft && <text x="50%" y="95%" textAnchor="middle" fill="white" stroke="#10141b"
+      strokeWidth="3" paintOrder="stroke" fontSize="13">
+      Zoom paused · Settings apply next stroke · Esc to cancel
+    </text>}
   </svg>;
 }
