@@ -221,11 +221,25 @@ The [bridge](src/bridge/README.md) uses the editor’s current session, revision
 
 After `npm run build`, run `node tests/connect.mjs <capture-dir>` with the browser setup below; it starts the bundled Node MCP server by default, and `AVENGINE_ANIMATOR_MCP_BIN` replaces it with an external custom bridge binary. It uses ephemeral loopback ports, a temporary in-memory secret and the production preview. It checks bidirectional edits, shared history, guarded replacement, image reset and disconnect, and saves both editor screenshots and decoded MCP PNGs for the example clip, skeleton overlays, edits, image bindings and the IK fixture. The playhead is read from the Frame slider and the transport readout and must show a real frame and time before and after every preview; canvas assertions decode both captures, require the two control reads of the untouched pre-preview canvas to be bit-identical, and then require the post-preview capture to match them exactly, tolerating only a single one-step pixel at a site the control itself recorded as unstable in that run.
 
+## Mesh vertices in Setup
+
+Choose **Setup → Edit mesh**, then select a visible slot / attachment. The button is disabled if the current skin has no visible mesh. Drag a handle to move it, choose **Add vertex** and click strictly inside a triangle to split it, or select a handle and choose **Remove vertex**. **Done** leaves mesh mode. Wheel zoom and Alt-drag pan work while editing. Each accepted gesture is one revision and one Undo step. The handles and wireframe are editor-only, not part of Preview or exports.
+
+Unlock locked layers first. A weight lock protects its vertex from removal, not movement. A weighted mesh must be undeformed in Setup; return bones to rest before editing. The document store rejects flipped triangles, invalid boundaries and unsupported removals without changing the document. For example, removal is rejected when every triangle touches that vertex. See [mesh vertex commands](../crates/document/README.md#mesh-vertex-editing).
+
+A clip that already animates the mesh with a [deform track](../README.md#sparse-mesh-deformation-tracks-v2) stays consistent through the same edits. Moving a vertex updates that track's recorded rest geometry and keeps its keys, adding a vertex interpolates the neighbouring offsets into every key, and removing a vertex is refused while any key still animates it. Removing an unkeyed vertex remaps the surviving offsets exactly like the vertex indices, so locks and tracks survive undo and redo together.
+
+After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks a transformed asymmetric mesh and a temporary mesh on a copy of Orbit.
+
 ## Bone influence
 
 In a skin with weighted meshes, toggle **Bone influence** beside **Show skeleton**. Choose a mesh in the legend and select a joint in the tree. Each dot follows a sampled vertex: blue means 0%, cyan 25%, yellow 50%, orange 75% and red 100%. A white square marks a locked weight for that bone, not a locked layer. Hidden or inactive meshes show no dots. If the mesh has no weight row for the selected bone, the legend reads **No influence for this bone** and no dots appear. The inspection controls do not edit the project or appear in Preview, exported previews or video.
 
-After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled color and lock checks, and export coverage.
+Pause playback and turn on **Paint weights** to edit the selected mesh and joint. Choose **Add** or **Reduce**, then drag the circular brush over the dots. **Radius** is in screen pixels; **Strength** is the number of percentage points applied once per vertex per stroke. Between strokes, zoom to work on nearby vertices or Alt-drag to pan. During a stroke, wheel zoom pauses and changes to operation, radius or strength take effect on the next stroke. While painting, a bone with no row starts with blue dots; adding weight creates its row. The dots preview the change until release. Turn off **Paint weights** to select on the stage again.
+
+Locked weights never change. The brush divides the remaining weight among the other unlocked rows in proportion to their previous weights, or equally if they all started at zero. Vertices without an unlocked partner stay unchanged. If the mesh has only one influence, select another bone and use **Add** to give it a share first. Release to commit one undoable edit. Escape, pointer cancellation or a revision change discards the stroke. The brush and its feedback are editor-only.
+
+Run `node --experimental-strip-types --test tests/weight-stroke.mjs` for stroke and normalization checks. After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled colors, painting under pan and zoom, locks, cancellation, history and export coverage.
 
 Run `node tests/mesh-keys.mjs ../../runs/weighted --weighted` to check deformation previews, interpolation, key history and saved weights on a posed two-bone mesh. Omit `--weighted` for the rigid fixture.
 

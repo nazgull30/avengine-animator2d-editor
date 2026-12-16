@@ -1,0 +1,135 @@
+import { useState, type PointerEvent } from "react";
+import type { MeshVertexCommand } from "./session/commands";
+import type { Layer, MeshDraw, Vec2 } from "./session/types";
+import type { MeshPairedSample } from "./sampleForStage";
+
+export type MeshEditing = {
+  sample: MeshPairedSample;
+  layers: Layer[];
+  revision: number;
+  apply: (command: MeshVertexCommand) => number;
+};
+
+type View = Vec2 & { scale: number };
+type Drag = { pointer: number; vertex: number; start: Vec2; point: Vec2 };
+
+export function MeshSetup(props: MeshEditing & { view: View; pan: boolean }) {
+  const [active, setActive] = useState(false);
+  const [choice, choose] = useState("");
+  const meshes = props.sample.meshes ?? [];
+  const id = (m: MeshDraw) => JSON.stringify([props.sample.skin, m.slot, m.attachment]);
+  const mesh = meshes.find((m) => id(m) === choice) ?? meshes[0];
+  if (!mesh || !active) return (
+    <div className="meshTools">
+      <button disabled={!mesh} title={mesh ? "Edit visible mesh geometry" : "No visible mesh in this skin"}
+        onClick={() => setActive(true)}>Edit mesh</button>
+    </div>
+  );
+  return <Editor key={id(mesh)} {...props} mesh={mesh} picker={<>
+    <select aria-label="Mesh attachment" value={id(mesh)} onChange={(e) => choose(e.target.value)}>
+      {meshes.map((m) => <option key={id(m)} value={id(m)}>{m.slot} / {m.attachment}</option>)}
+    </select>
+    <button onClick={() => setActive(false)}>Done</button>
+  </>} />;
+}
+
+function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: MeshEditing & {
+  mesh: MeshDraw; view: View; pan: boolean; picker: React.ReactNode;
+}) {
+  const [adding, add] = useState(false);
+  const [selection, select] = useState<{ revision: number; vertex: number }>();
+  const [drag, setDrag] = useState<Drag>();
+  const [error, report] = useState("");
+  const selected = selection?.revision === revision ? selection.vertex : undefined;
+  const { slot, attachment, positions } = mesh;
+  const drawable = sample.drawables.find((d) => d.slot === slot && d.attachment_id === attachment);
+  if (!drawable || drawable.kind.kind !== "mesh") return null;
+  const { kind, attachment_world: w } = drawable;
+  const det = w.m11 * w.m22 - w.m12 * w.m21;
+  // Skinned positions can differ from the rigid attachment frame. Never invert
+  // that frame for a deformed surface; it would commit a different local point.
+  const deformed = kind.bone_influences?.length && kind.vertices.some(({ x, y }, i) =>
+    Math.hypot(w.m11*x + w.m12*y + w.tx - positions[i].x,
+      w.m21*x + w.m22*y + w.ty - positions[i].y) > 1e-5);
+  const blocked = layers.find((l) => l.id === mesh.layer)?.locked ? "Unlock this layer to edit."
+    : !Number.isFinite(det) || det === 0 ? "Cannot edit a singular attachment transform."
+    : deformed ? "Return weighted bones to rest before editing this mesh." : "";
+  const pinned = selected !== undefined && kind.bone_weight_locks?.some((l) => l.vertices.includes(selected));
+  const point = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - rect.left - rect.width / 2, y: e.clientY - rect.top - rect.height / 2 };
+  };
+  function local(p: Vec2) {
+    const x = (p.x - view.x) / view.scale - w.tx;
+    const y = (view.y - p.y) / view.scale - w.ty;
+    return { x: (w.m22*x - w.m12*y) / det, y: (w.m11*y - w.m21*x) / det };
+  }
+  function commit(command: MeshVertexCommand, vertex?: number) {
+    try {
+      const next = apply(command);
+      select(vertex === undefined ? undefined : { revision: next, vertex });
+      report("");
+      add(false);
+    } catch (e) {
+      report(e instanceof Error ? e.message : String(e));
+    }
+  }
+  const points = positions.map(({ x, y }, i) => ({
+    x: view.x + x * view.scale + (drag?.vertex === i ? drag.point.x - drag.start.x : 0),
+    y: view.y - y * view.scale + (drag?.vertex === i ? drag.point.y - drag.start.y : 0),
+  }));
+  return <>
+    <div className="meshTools">
+      {picker}
+      <button disabled={!!blocked} aria-pressed={adding} onClick={() => { add(!adding); report(""); }}>
+        {adding ? "Cancel add" : "Add vertex"}
+      </button>
+      <button disabled={!!blocked || adding || selected === undefined || pinned}
+        onClick={() => selected !== undefined && commit({ type: "remove_mesh_vertex", slot, attachment, vertex: selected })}>
+        Remove vertex
+      </button>
+      <span role="status">{blocked || error || (adding ? "Click inside a triangle." : selected === undefined
+        ? "Select or drag a vertex." : `Vertex ${selected}${pinned ? " · weight lock prevents removal" : ""}`)}</span>
+    </div>
+    <svg aria-label="Mesh vertices" width="100%" height="100%"
+      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || blocked ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || e.altKey || drag) return;
+        const target = e.target as SVGElement;
+        const start = point(e);
+        report("");
+        if (adding) {
+          if (!target.hasAttribute("data-triangle")) return report("Click strictly inside a triangle.");
+          commit({ type: "insert_mesh_vertex", slot, attachment, triangle: Number(target.dataset.triangle), position: local(start) }, positions.length);
+        } else if (target.hasAttribute("data-vertex")) {
+          const vertex = Number(target.dataset.vertex);
+          select({ revision, vertex });
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setDrag({ vertex, pointer: e.pointerId, start, point: start });
+        } else select(undefined);
+      }}
+      onPointerMove={(e) => {
+        if (drag?.pointer === e.pointerId) setDrag({ ...drag, point: point(e) });
+      }}
+      onPointerUp={(e) => {
+        if (!drag || drag.pointer !== e.pointerId) return;
+        setDrag(undefined);
+        if (pan || blocked || selected !== drag.vertex) return;
+        const end = point(e), dx = end.x - drag.start.x, dy = end.y - drag.start.y;
+        if (Math.hypot(dx, dy) < 2) return;
+        const p = positions[selected];
+        const position = local({ x: view.x + p.x * view.scale + dx, y: view.y - p.y * view.scale + dy });
+        commit({ type: "move_mesh_vertex", slot, attachment, vertex: selected, position }, selected);
+      }}
+      onLostPointerCapture={() => setDrag(undefined)}>
+      <g style={{ transform: "translate(50%, 50%)" }}>
+        {kind.triangles.map((indices, i) => <polygon key={i} data-triangle={i}
+          points={indices.map((j) => `${points[j].x},${points[j].y}`).join(" ")}
+          stroke="#73e5c4" fill="#73e5c420" />)}
+        {points.map(({ x, y }, i) => <circle key={i} data-vertex={i} cx={x} cy={y} r={6}
+          stroke="#192331" strokeWidth={2} fill={selected === i ? "#ff9842" : "#fff"}
+          style={{ cursor: "grab", pointerEvents: adding ? "none" : undefined }} />)}
+      </g>
+    </svg>
+  </>;
+}
