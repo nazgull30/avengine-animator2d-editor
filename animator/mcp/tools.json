@@ -357,6 +357,202 @@
             },
             {
               "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertices": {
+                  "$ref": "#/$defs/mesh_vertices"
+                },
+                "bone_influences": {
+                  "$ref": "#/$defs/mesh_bone_influences"
+                },
+                "type": {
+                  "const": "set_mesh_vertex_weights"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertices",
+                "bone_influences"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertices": {
+                  "$ref": "#/$defs/mesh_vertices"
+                },
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 65536,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "locks": {
+                  "$ref": "#/$defs/mesh_locks"
+                },
+                "type": {
+                  "const": "assign_automatic_mesh_weights"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "chain",
+                "vertices",
+                "locks"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertices": {
+                  "$ref": "#/$defs/mesh_vertices"
+                },
+                "locks": {
+                  "$ref": "#/$defs/mesh_locks"
+                },
+                "type": {
+                  "const": "normalize_mesh_weights"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertices",
+                "locks"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertices": {
+                  "$ref": "#/$defs/mesh_vertices"
+                },
+                "iterations": {
+                  "maximum": 1024,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "locks": {
+                  "$ref": "#/$defs/mesh_locks"
+                },
+                "prune_threshold": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "strength": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "type": {
+                  "const": "smooth_mesh_weights"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertices",
+                "locks",
+                "iterations",
+                "strength",
+                "prune_threshold"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertices": {
+                  "$ref": "#/$defs/mesh_vertices"
+                },
+                "locks": {
+                  "$ref": "#/$defs/mesh_locks"
+                },
+                "threshold": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "type": {
+                  "const": "prune_mesh_weights"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertices",
+                "locks",
+                "threshold"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "locks": {
+                  "$ref": "#/$defs/mesh_vertex_locks"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "set_mesh_weight_locks"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Apply commands in order as one atomic revision.",
               "properties": {
                 "commands": {
@@ -766,6 +962,79 @@
               "type": "object"
             }
           ]
+        },
+        "mesh_bone_influences": {
+          "description": "Complete distribution for the selected vertices: one row per bone, its weights parallel to vertices and within 0..=1.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "bone": {
+                "type": "string"
+              },
+              "weights": {
+                "items": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "maxItems": 65536,
+                "type": "array"
+              }
+            },
+            "required": [
+              "bone",
+              "weights"
+            ],
+            "type": "object"
+          },
+          "maxItems": 65536,
+          "type": "array"
+        },
+        "mesh_locks": {
+          "description": "Per-call lock matrix parallel to the mesh influence rows and to vertices: true or a number pins that weight, false or null lets the command assign it. Persistent bone_weight_locks are combined by bone identity.",
+          "items": {
+            "items": {
+              "type": [
+                "boolean",
+                "number",
+                "null"
+              ]
+            },
+            "maxItems": 65536,
+            "type": "array"
+          },
+          "maxItems": 65536,
+          "type": "array"
+        },
+        "mesh_vertex_locks": {
+          "description": "Complete persistent lock set keyed by bone id: each row pins the weight the document already holds at those vertices. An empty list unlocks the mesh.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "bone": {
+                "type": "string"
+              },
+              "vertices": {
+                "$ref": "#/$defs/mesh_vertices"
+              }
+            },
+            "required": [
+              "bone",
+              "vertices"
+            ],
+            "type": "object"
+          },
+          "maxItems": 65536,
+          "type": "array"
+        },
+        "mesh_vertices": {
+          "description": "Mesh vertex indices: non-empty, distinct and in range for the mesh; the bound keeps one command target scan finite.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 65536,
+          "type": "array"
         },
         "transform2d": {
           "additionalProperties": false,
