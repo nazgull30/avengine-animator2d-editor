@@ -162,6 +162,33 @@ first (optionally inside one `batch`).
 Stable error codes: `stale_revision`, `invalid_argument`, `unknown_id`,
 `invalid_document`, `parse_error`, `unsupported_schema_version`, `not_loaded`.
 
+### Mesh weight normalization
+
+`normalize_mesh_weights(&mut [MeshBoneInfluence], &[Vec<bool>])` is a reusable,
+deterministic helper for the existing `MeshBoneInfluence` format; it adds no
+document fields and is not a command. The lock matrix is explicit and parallel
+to the influences and vertices (`locks[bone][vertex] == true` pins that weight).
+Pass all-false rows for the unlocked case. An empty influence list with an empty
+lock list is a no-op.
+
+- Every input is validated before writing: bone ids must be valid and distinct,
+influences must be non-empty with one weight per vertex, lock rows and columns
+must match those dimensions, and every weight must be finite and within
+`0..=1`.
+- A vertex whose total is already within `MESH_BONE_INFLUENCE_SUM_TOLERANCE` is
+left unchanged. This includes all-locked vertices, which are accepted within
+tolerance and rejected with `ImpossibleLocks` otherwise.
+- For a vertex outside tolerance, locked weights stay bit-for-bit unchanged and
+unlocked weights are scaled to make the total `1`. Locks summing above
+`1 + tolerance` (or all-locked outside tolerance) are `ImpossibleLocks`.
+- Zero-sum policy: when the positive mass remaining after locks meets unlocked
+weights that are all zero, that mass is split equally across the unlocked bones
+in influence array order. If locked weights already sum to `1`, unlocked weights
+become `0`.
+- Errors are atomic: the slice is untouched unless every vertex succeeds.
+`Ok(())` guarantees schema range and sum tolerance; bone existence in a
+skeleton still comes from whole-document validation.
+
 ## Checks
 
 Run from the project root:
