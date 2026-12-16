@@ -137,6 +137,52 @@ Because the bake writes per-clip influence tracks, it upgrades a v1 document to
 `schema_version: 2` in the same revision; undo restores the previous v1
 document byte for byte.
 
+### Image attachment to mesh conversion
+
+- `convert_image_attachment_to_mesh { slot, attachment, alpha }` — replace one
+  image attachment with a `mesh` attachment as one atomic revision. The caller
+  supplies bounded alpha coverage for the image's source region; tracing and
+  triangulation are the runtime alpha helpers, so this crate owns no second
+  contour or triangulation implementation.
+
+`alpha` is `{ width, height, coverage, threshold?, grid_step? }`. `coverage`
+holds `width * height` row-major values in `0..=1` at the runtime mask bounds
+(at most 8192 pixels per side and 16 777 216 pixels total), `threshold`
+defaults to `0.5` and must lie in `0..=1`, and `grid_step` is the optional
+triangulation density in pixels (`None` keeps the boundary-only mesh, `1` is
+the finest lattice mesh, `0` is rejected). The mask must cover exactly the
+attachment's source region: `region` width and height when set, the whole image
+otherwise.
+
+What it does:
+
+1. Resolve the slot, then the attachment inside that slot, and require an
+   `image` kind. Unknown ids are `unknown_id`; a non-image attachment is
+   `invalid_argument`.
+2. Validate coverage, threshold and dimensions through
+   `avengine_animator_runtime::AlphaMask`, trace with `trace_alpha_contours`
+   and triangulate with
+   `triangulate_alpha_contours_with_options`. An empty mask, a rejected
+   topology, a mismatched region or a density that exceeds the mesh limits is
+   `invalid_argument` and commits nothing.
+3. Map pixel-corner vertices into attachment-local rig units with the pixel
+   `y` flip and the image's displayed size:
+   `x = (px - width / 2) * size.x / width` and
+   `y = (height / 2 - py) * size.y / height`. The mesh therefore covers the
+   image's original rectangle exactly, so placement, pivot and the size mapping
+   do not move.
+4. Write normalized UVs `u = px / width`, `v = py / height`, so `v = 0` is the
+   top image row and the orientation holds for asymmetric regions.
+5. Re-emit every alpha triangle counter-clockwise, because the `y` flip
+   reverses the winding the raster tracer produces.
+6. Preserve the attachment's `id`, `name`, `pivot`, `asset` and `region`, keep
+   the slot's `bone`, layer and draw order untouched, and store no bone
+   influences, so a converted mesh stays rigid until weights are assigned.
+
+A mesh attachment requires schema v2, so the command upgrades a v1 document in
+the same revision; undo restores the previous v1 document with the image
+attachment byte for byte.
+
 ### Version policy
 
 Documents stay at the version they were loaded with until a command needs more,
@@ -144,8 +190,9 @@ and are never downgraded:
 
 - `add_constraint` or `update_constraint` with a v2 `kind` (`look_at`,
   `rotation_limit`, `spring_bone`, `foot_lock`, `two_bone_ik`,
-  `copy_transform`), `set_influence_key` and `bake_modifiers` upgrade a v1
-  document to `schema_version: 2` inside the same revision.
+  `copy_transform`), `set_influence_key`, `bake_modifiers` and
+  `convert_image_attachment_to_mesh` upgrade a v1 document to
+  `schema_version: 2` inside the same revision.
 - Deleting the last v2 constraint or influence track leaves the document at v2.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 content fails with
