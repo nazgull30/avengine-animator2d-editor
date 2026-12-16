@@ -850,6 +850,53 @@ test("the nearest marker wins, so a portable folder inside a checkout keeps its 
   assert.notEqual(ipcSocketPath(root), ipcSocketPath(checkout));
 });
 
+test("a missing descendant of a symlinked parent canonicalizes through the link", async (t) => {
+  const root = await makeCheckout(t);
+  const aliasBase = await fsp.mkdtemp(path.join(os.tmpdir(), "anim canonical "));
+  t.after(() => fsp.rm(aliasBase, { recursive: true, force: true }));
+  const alias = path.join(aliasBase, "checkout");
+  await fsp.symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
+
+  const canonicalRoot = fs.realpathSync(root);
+  const future = path.join(alias, "not", "created", "yet");
+  assert.equal(checkoutRoot(future), canonicalRoot);
+  assert.equal(checkoutRoot(alias), canonicalRoot);
+  const identity = launcherIdentity(future);
+  assert.equal(identity.kind, "checkout");
+  assert.equal(identity.root, canonicalRoot);
+  assert.equal(launcherSocketPath({ startDir: future }), ipcSocketPath(root));
+});
+
+test("a permission failure while resolving an identity is reported, not collapsed", async (t) => {
+  if (process.platform === "win32") return t.skip("POSIX directory modes");
+  const root = await makeCheckout(t);
+  const locked = path.join(root, "locked");
+  await fsp.mkdir(locked, { mode: 0o000 });
+  t.after(() => fsp.chmod(locked, 0o700).catch(() => {}));
+  let searchable = true;
+  try {
+    await fsp.readdir(locked);
+  } catch (error) {
+    searchable = error.code !== "EACCES";
+  }
+  if (searchable) return t.skip("the running user can still search a 0000 directory");
+
+  assert.throws(
+    () => launcherIdentity(path.join(locked, "child")),
+    (error) => error.code === "EACCES",
+  );
+});
+
+test("a non-ENOENT resolution error is reported, not hidden behind a resolved path", async (t) => {
+  const root = await makeCheckout(t);
+  const file = path.join(root, "not-a-directory");
+  await fsp.writeFile(file, "x\n");
+  assert.throws(
+    () => launcherIdentity(path.join(file, "child")),
+    (error) => error.code === "ENOTDIR",
+  );
+});
+
 test("an unrelated location has no identity and is refused", async (t) => {
   const unrelated = await fsp.mkdtemp(path.join(os.tmpdir(), "anim unrelated "));
   t.after(() => fsp.rm(unrelated, { recursive: true, force: true }));
@@ -928,7 +975,14 @@ test("a symbolic-link manifest never establishes an identity", async (t) => {
   const manifest = path.join(root, PORTABLE_MANIFEST_NAME);
   const elsewhere = path.join(root, "manifest.json");
   await fsp.rename(manifest, elsewhere);
-  await fsp.symlink(elsewhere, manifest);
+  try {
+    await fsp.symlink(elsewhere, manifest);
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      return t.skip("creating file symlinks on Windows requires Developer Mode or elevation");
+    }
+    throw error;
+  }
   const identity = launcherIdentity(root);
   assert.equal(identity.root, null);
   assert.match(identity.rejected[0].reason, /is a symbolic link/);
