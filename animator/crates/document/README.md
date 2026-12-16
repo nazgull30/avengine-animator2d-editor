@@ -183,6 +183,44 @@ A mesh attachment requires schema v2, so the command upgrades a v1 document in
 the same revision; undo restores the previous v1 document with the image
 attachment byte for byte.
 
+### Linked mesh creation and detaching
+
+- `create_linked_mesh_attachment { source, skin, id, name, asset, region, pivot
+  }` — insert a `linked_mesh` attachment into `skin` for the slot that owns the
+  concrete mesh `source`. `id` must be a new document-wide attachment id and
+  `name` defaults to empty. The link takes `asset` as its own texture, an
+  optional source-pixel `region`, and an optional `pivot` that defaults to the
+  source attachment's pivot when omitted. No geometry, UVs, triangles or bone
+  influences are copied: they stay on `source` and are resolved one hop at
+  sample time, so later source edits are visible to every link. `skin` may be the
+  skin that owns `source` or any other skin; if it has no entry for the slot yet,
+  an empty `SlotSkin` is created so the link can be attached.
+- `detach_linked_mesh_attachment { slot, attachment }` — replace one
+  `linked_mesh` with an independent concrete `mesh`. The new mesh copies the
+  source's current vertices, UVs, triangle indices and bone influences, so it
+  draws identically at the moment of detaching and then stops following later
+  source edits. The attachment keeps its own `id`, `name`, `pivot`, `asset` and
+  `region`, and its slot binding is untouched, so target identity, texture,
+  region and placement do not move. Other links to the same source are
+  unaffected, and the detached mesh may serve as a source for new links.
+
+Creation errors are atomic: an unknown source is `unknown_id` with
+`kind: "mesh attachment"`, a source that is not a concrete `mesh` (a link, an
+image or a shape) is `invalid_argument`, an unknown `skin` is `unknown_id`, and
+an already used attachment id is `invalid_argument`. Detaching an attachment
+that is not a linked mesh is `invalid_argument`; an unknown slot or attachment is
+`unknown_id`. A link needs schema v3, so `create_linked_mesh_attachment`
+upgrades a v1 or v2 document directly to `schema_version: 3` in the same
+revision; a `batch` uses the highest version its commands need, so converting an
+image and creating a link in one batch reaches v3 while conversion alone stays
+at v2. Detaching keeps v3, because the document already carries a link.
+
+No command deletes or replaces an attachment in place, so the only way to drop
+or retarget a link source is `replace_document`. That path is protected by
+validation: a replacement whose source is missing, no longer a concrete mesh or
+owned by another slot is rejected as `invalid_document` and commits nothing, so
+a dangling link cannot be persisted.
+
 ### Version policy
 
 Documents stay at the version they were loaded with until a command needs more,
@@ -193,9 +231,15 @@ and are never downgraded:
   `copy_transform`), `set_influence_key`, `bake_modifiers` and
   `convert_image_attachment_to_mesh` upgrade a v1 document to
   `schema_version: 2` inside the same revision.
-- Deleting the last v2 constraint or influence track leaves the document at v2.
+- `create_linked_mesh_attachment` upgrades a v1 or v2 document directly to
+  `schema_version: 3`, because a linked mesh is the only v3 construct. The
+  upgrade never passes through an intermediate version: the committed document
+  carries exactly the highest version its content needs, and a `batch` uses the
+  maximum over its commands.
+- Deleting the last v2 constraint or influence track leaves the document at v2,
+  and detaching the last linked mesh leaves it at v3.
 - `replace_document` never auto-upgrades: a replacement document declares its
-  own version, so a v1 replacement carrying v2 content fails with
+  own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.
 - Undo restores the whole previous document, including a v1 `schema_version`.
 

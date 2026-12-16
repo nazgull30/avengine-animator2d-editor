@@ -453,6 +453,20 @@ kind: (
   path, .. }` with the offending `kind.source` path for a non-concrete or
   cross-slot source.
 
+The document store exposes two revisioned commands. `create_linked_mesh_attachment
+{ source, skin, id, name, asset, region, pivot }` inserts a link into `skin` for
+the slot that owns the concrete `source` mesh, copying no geometry and defaulting
+`pivot` to the source pivot; it upgrades a v1 or v2 document to
+`schema_version: 3` in that revision, and creates a missing `SlotSkin` so a skin
+can start sharing the slot. `detach_linked_mesh_attachment { slot, attachment }`
+replaces one link with an independent concrete `mesh` that copies the current
+shared vertices, UVs, triangles and weights while keeping the link's own id,
+name, pivot, asset and region, so target identity, texture, region and placement
+are preserved and later source edits stop following. Both commands are atomic and
+undoable. Because no command deletes an attachment in place, a
+`replace_document` that would drop or retarget a link source is rejected by
+validation instead of persisting a dangling link.
+
 At runtime `skin_mesh_slot` and `mesh_drawables` resolve a link to its source
 geometry, UVs, triangle indices and weights while keeping the link's asset,
 region and pivot. `MeshDraw::attachment` is the link (target identity) and
