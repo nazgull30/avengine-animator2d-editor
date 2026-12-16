@@ -471,6 +471,25 @@ test('the advertised list stays inside its size budget', () => {
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 
+test('animator_analyze advertises motion and mesh triangle targets', () => {
+  const analyze = tools.find((tool) => tool.name === 'animator_analyze');
+  assert.ok(analyze !== undefined, 'tools.json is missing animator_analyze');
+  assert.deepEqual(analyze.inputSchema.required, ['clip', 'skin', 'sample_count']);
+  assert.deepEqual(analyze.inputSchema.properties.target, {
+    default: 'motion',
+    enum: ['motion', 'mesh'],
+    type: 'string',
+  });
+  const thresholds = analyze.inputSchema.properties.thresholds;
+  assert.equal(thresholds.additionalProperties, false);
+  assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
+  assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
+  // The mesh target reuses the same read-only sample budget and mode switch.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full']);
+  assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
+  assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);
+});
+
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });

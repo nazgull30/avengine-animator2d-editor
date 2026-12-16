@@ -231,6 +231,8 @@ A clip that already animates the mesh with a [deform track](../README.md#sparse-
 
 After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks a transformed asymmetric mesh and a temporary mesh on a copy of Orbit.
 
+`node tests/mesh-bridge.mjs` exercises mesh deformation through the real loopback MCP bridge instead of a simulated peer. It serves the editor with Vite, starts the MCP server on an isolated loopback port, opens `tests/bridge.browser.ts` in Chromium and applies, moves and removes a sparse mesh deform key. Set `NODE_PATH` to a Playwright installation and `CHROMIUM_PATH` to a Chromium or headless-shell executable. Recent Chromium blocks WebSocket connections to loopback under Local Network Access, so the test grants the browser permission for this run's Vite origin and marks only the two test ports public with `--ip-address-space-overrides`; browser security stays enabled and production permissions are unchanged. The check is not part of the default suite because Playwright and Chromium are external.
+
 ## Bone influence
 
 In a skin with weighted meshes, toggle **Bone influence** beside **Show skeleton**. Choose a mesh in the legend and select a joint in the tree. Each dot follows a sampled vertex: blue means 0%, cyan 25%, yellow 50%, orange 75% and red 100%. A white square marks a locked weight for that bone, not a locked layer. Hidden or inactive meshes show no dots. If the mesh has no weight row for the selected bone, the legend reads **No influence for this bone** and no dots appear. The inspection controls do not edit the project or appear in Preview, exported previews or video.

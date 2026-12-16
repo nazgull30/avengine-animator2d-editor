@@ -9,6 +9,98 @@ const ORBIT_JSON: &str = include_str!("../../../editor/demo/orbit.json");
 const RIG_JSON: &str = include_str!("../../../crates/schema/tests/fixtures/rig_v1.json");
 const RIG_RON: &str = include_str!("../../../crates/schema/tests/fixtures/rig_v1.ron");
 
+/// One-slot mesh fixture used by the triangle diagnostics adapter test.
+const MESH_TRIANGLE_RON: &str = r#"(
+    schema_version: 2,
+    name: "mesh_triangle_adapter",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (nodes: [(
+        id: "root",
+        name: "Root",
+        parent: None,
+        rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        length: None,
+    )]),
+    slots: [(
+        id: "body",
+        name: "Body",
+        bone: "root",
+        layer: "base",
+        default_attachment: Some("skin"),
+        draw_order: 0,
+    )],
+    skins: [(
+        id: "default",
+        name: "Default",
+        slots: [(
+            slot: "body",
+            attachments: [(
+                id: "skin",
+                name: "Skin",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "hero",
+                    region: None,
+                    vertices: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                    ],
+                    triangles: [[0, 1, 2], [1, 3, 2]],
+                    bone_influences: [],
+                ),
+            )],
+        )],
+    )],
+    default_skin: "default",
+    layers: [(id: "base", name: "Base", visible: true, locked: false, mask: None)],
+    clips: [(
+        id: "probe",
+        name: "Probe",
+        duration_s: 1.0,
+        looping: false,
+        mesh_deform_tracks: [(
+            attachment: "skin",
+            geometry: (
+                vertices: [
+                    (x: 0.0, y: 0.0),
+                    (x: 1.0, y: 0.0),
+                    (x: 0.0, y: 1.0),
+                    (x: 1.0, y: 1.0),
+                ],
+                triangles: [(0, 1, 2), (1, 3, 2)],
+            ),
+            keys: [
+                (time_s: 0.0, offsets: []),
+                (time_s: 1.0, offsets: [(vertex: 2, offset: (x: 0.0, y: -2.0))]),
+            ],
+        )],
+        ),
+        (
+            id: "flatten",
+            name: "Flatten",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [(
+                node: "root",
+                scale: [
+                    (time_s: 0.0, value: (x: 1.0, y: 1.0)),
+                    (time_s: 1.0, value: (x: 1.0, y: 0.0)),
+                ],
+            )],
+        ),
+    ],
+)"#;
+
 fn parse(input: &str) -> Value {
     serde_json::from_str(input).expect("adapter returns valid JSON")
 }
@@ -636,6 +728,103 @@ fn motion_diagnostics_envelopes_peaks_bounds_contacts_limits_and_no_history() {
     assert_eq!(read_motion["revision"], 1);
     assert_eq!(parse(&animator.snapshot_json()), after_edit);
     assert_eq!(parse(&animator.undo(1.0))["revision"], 2);
+}
+
+#[test]
+fn mesh_triangle_diagnostics_are_read_only_and_bounded() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_ron(MESH_TRIANGLE_RON))["ok"], true);
+    let before = parse(&animator.snapshot_json());
+
+    // The deform track folds vertex 2 below the baseline at t = 1, so exactly
+    // triangle 0 of the slot winds backwards at the final sample.
+    let full = parse(
+        &animator.diagnose_mesh_triangles_json(
+            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,"base_revision":0}"#,
+        ),
+    );
+    assert_eq!(full["ok"], true);
+    assert_eq!(full["revision"], 0);
+    let report = &full["report"];
+    assert_eq!(report["clip"], "probe");
+    assert_eq!(report["triangle_evaluations"], 4);
+    assert_eq!(report["inverted_evaluations"], 1);
+    assert_eq!(report["collapsed_evaluations"], 0);
+    assert_eq!(report["truncated"], false);
+    let issues = report["issues"].as_array().expect("issues array");
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["kind"], "inverted");
+    assert_eq!(issues[0]["triangle"], 0);
+    assert_eq!(issues[0]["slot"], "body");
+    assert_eq!(issues[0]["attachment"], "skin");
+    assert_eq!(issues[0]["time_s"], 1.0);
+    assert!(issues[0]["signed_area_units2"].as_f64().unwrap() < 0.0);
+    assert_eq!(report["slots"][0]["triangle_count"], 2);
+    assert_eq!(report["slots"][0]["mirrored"], false);
+    assert_eq!(report["slots"][0]["inverted_evaluations"], 1);
+
+    // A flat transform collapses both triangles along a line at t = 1;
+    // collapse is reported per triangle with its index and sample time.
+    let collapsed = parse(
+        &animator.diagnose_mesh_triangles_json(
+            r#"{"clip":"flatten","pose":null,"skin":"default","sample_count":2}"#,
+        ),
+    );
+    assert_eq!(collapsed["ok"], true);
+    assert_eq!(collapsed["report"]["collapsed_evaluations"], 2);
+    assert_eq!(collapsed["report"]["truncated"], false);
+    let collapsed_issues = collapsed["report"]["issues"].as_array().expect("issues array");
+    assert_eq!(collapsed_issues.len(), 2);
+    assert_eq!(collapsed_issues[0]["kind"], "collapsed");
+    assert_eq!(collapsed_issues[0]["triangle"], 0);
+    assert_eq!(collapsed_issues[1]["triangle"], 1);
+    assert_eq!(collapsed_issues[0]["time_s"], 1.0);
+    assert_eq!(collapsed_issues[0]["area_ratio"], serde_json::Value::Null);
+
+    let budget = parse(
+        &animator.diagnose_mesh_triangles_json(
+            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":0}"#,
+        ),
+    );
+    assert_eq!(budget["ok"], false);
+    assert_eq!(budget["error"]["code"], "mesh_error");
+    assert_eq!(budget["error"]["kind"], "invalid_sample_count");
+    assert_eq!(budget["error"]["min_samples"], 1);
+    assert_eq!(budget["error"]["max_samples"], 512);
+
+    let unknown = parse(
+        &animator.diagnose_mesh_triangles_json(
+            r#"{"clip":"missing","pose":null,"skin":"default","sample_count":2}"#,
+        ),
+    );
+    assert_eq!(unknown["error"]["code"], "mesh_error");
+    assert_eq!(unknown["error"]["kind"], "unknown_clip");
+
+    let bad_threshold = parse(
+        &animator.diagnose_mesh_triangles_json(
+            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,
+               "thresholds":{"min_area_ratio":-1.0}}"#,
+        ),
+    );
+    assert_eq!(bad_threshold["error"]["code"], "mesh_error");
+    assert_eq!(bad_threshold["error"]["kind"], "invalid_threshold");
+
+    let stale = parse(
+        &animator.diagnose_mesh_triangles_json(
+            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,"base_revision":7}"#,
+        ),
+    );
+    assert_eq!(stale["error"]["code"], "stale_revision");
+    assert_eq!(stale["error"]["expected"], 7);
+    assert_eq!(stale["error"]["actual"], 0);
+
+    let not_loaded = parse(&AnimatorWasm::new().diagnose_mesh_triangles_json("{}"));
+    assert_eq!(not_loaded["error"]["code"], "not_loaded");
+    let malformed = parse(&animator.diagnose_mesh_triangles_json("not json"));
+    assert_eq!(malformed["error"]["code"], "parse_error");
+
+    assert_eq!(animator.revision(), 0.0);
+    assert_eq!(parse(&animator.snapshot_json()), before);
 }
 
 #[test]

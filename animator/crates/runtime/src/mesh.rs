@@ -23,10 +23,13 @@ use avengine_animator_schema::{
     MeshVertexOffset, NodeId, SlotId, Vec2,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Affine2, Sample, eased_parameter, normalize_time};
 
 /// Failure to resolve one mesh slot for binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MeshBindingError {
     /// The sample has no slot with the requested id.
     UnknownSlot { slot: SlotId },
@@ -209,7 +212,7 @@ pub struct MeshDeformOverride {
 }
 
 /// Compute the bind-pose world matrix of one skeleton node from `Node::rest`.
-fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
+pub(crate) fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
     let nodes = &document.skeleton.nodes;
     let mut chain = Vec::new();
     let mut seen = HashSet::new();
@@ -232,7 +235,7 @@ fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
     Some(world)
 }
 
-fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
+pub(crate) fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
     document
         .skeleton
         .nodes
