@@ -17,6 +17,8 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 
 ## Workflow
 
+Use Context Mode for verbose output. Run CodeGraph queries and test commands through `ctx_execute` or `ctx_batch`, summarize results in the sandbox and retrieve targeted excerpts with `ctx_search`. Use `ctx_stats` when assessing savings. If unavailable, report the gap and filter output locally. Keep Orca messages concise and include verification evidence.
+
 The coordinator pushes main to origin immediately after each verified merge and confirms the remote branch contains the merge before removing the task worktree and branch. Use a normal push and reconcile any upstream changes without force-pushing.
 
 Write self-contained commit subjects and bodies in English, including merge messages. Describe the change without local Todo Kanso identifiers. Use descriptive branch names so generated merge subjects also make sense to readers without the local board.
