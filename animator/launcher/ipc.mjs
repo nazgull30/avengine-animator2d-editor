@@ -100,11 +100,32 @@ export const PORTABLE_IDENTITY_FILES = [
 const MANIFEST_BYTES_LIMIT = 1024 * 1024;
 const SHA256 = /^[0-9a-f]{64}$/;
 
+/**
+ * Canonical absolute form of a directory, even when the last components do
+ * not exist yet.
+ *
+ * `fs.realpathSync` resolves symlinked ancestors but refuses a path whose tail
+ * is missing, and a caller may name a directory that has not been created. The
+ * nearest existing ancestor is therefore canonicalized and the missing tail
+ * re-appended, so `/var/…/new` under the macOS `/var` → `/private/var` link
+ * canonicalizes exactly like an existing directory would. Only `ENOENT` means
+ * "not there": a permission failure or any other error is reported instead of
+ * being hidden behind an unresolved path.
+ */
 function canonicalDir(dir) {
-  try {
-    return fs.realpathSync(dir);
-  } catch {
-    return path.resolve(dir);
+  const absolute = path.resolve(dir);
+  const missing = [];
+  let existing = absolute;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(existing), ...missing);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    const parent = path.dirname(existing);
+    if (parent === existing) return absolute;
+    missing.unshift(path.basename(existing));
+    existing = parent;
   }
 }
 
