@@ -96,6 +96,60 @@ notification.
   it was the last key the whole track is pruned, because the schema rejects
   empty influence tracks. A missing track or key is `unknown_id`.
 
+### Sparse mesh deformation keys
+
+Three typed commands author `clip.mesh_deform_tracks`, the sparse vertex
+`offset` curves sampled by the runtime. They address one mesh attachment by its
+document-unique `AttachmentId` (no slot is needed, because the owning slot is
+resolved at sample time) and share the store contract: one staged clone, one
+revision, one notification, and any failure leaves the document, revision and
+history untouched.
+
+- `set_mesh_deform_key { clip, attachment, time_s, offsets?, interpolation? }`
+  — insert or update the sparse key at the exact `time_s`.
+- `move_mesh_deform_key { clip, attachment, from_time_s, to_time_s }` — move
+  one key, preserving its offsets and easing exactly.
+- `remove_mesh_deform_key { clip, attachment, time_s }` — delete one key.
+
+Semantics:
+
+- **Sparse upsert.** `offsets` is `[{ vertex, offset: { x, y } }]` and lists
+  only the vertices this write touches. A vertex already present in that key
+  gets the new offset; a new one is inserted in strictly increasing `vertex`
+  order. Every other vertex of that key keeps its stored offset bit-for-bit,
+  and every other key keeps its exact time and easing. Payload order does not
+  matter; a repeated vertex in one payload is `invalid_argument`.
+- **Zero offsets.** An explicit `{ x: 0, y: 0 }` offset removes that vertex's
+  sparse entry, because an absent vertex and a zero offset are the same authored
+  state. Zero offsets are therefore never stored.
+- **Empty key and empty track.** An empty or all-zero `offsets` payload still
+  creates the key at `time_s`, which is a valid all-zero state and not an empty
+  track. Removing the last key of a track prunes the whole track, because the
+  schema rejects empty tracks; the next write recreates it.
+- **Conflicting key times.** A key already exists at the target time of a move:
+  `invalid_argument`, and nothing changes. Moving to the same time is a no-op
+  success. A missing key or track is `unknown_id`.
+- **Easing.** Omitting `interpolation` keeps an existing key's easing and uses
+  the schema default (`linear`) for a new key, so re-touching a vertex never
+  rewrites authored easing by accident. Supplying it replaces that key's easing
+  only.
+- **Geometry binding.** The first write for an attachment creates the track and
+  captures `MeshGeometryBinding { vertices, triangles }` from the current mesh
+  attachment. Later document validation compares that binding with the mesh
+  exactly, so a retriangulated or reordered mesh rejects the track instead of
+  silently reinterpreting offsets. The command rejects an unknown attachment,
+  a non-mesh attachment, a vertex index outside the mesh and non-finite
+  offsets as `invalid_argument` before anything is staged.
+- **Batching.** `batch { commands }` composes several frames and vertex
+  selections into a single atomic revision; partial writes are never
+  committed.
+- **Vertex edits.** The supported vertex commands keep these tracks valid in
+  the same atomic revision instead of leaving them stale: `move_mesh_vertex`
+  rewrites the recorded rest vertex, `insert_mesh_vertex` appends the new rest
+  vertex and interpolates each key's corner offsets, and `remove_mesh_vertex`
+  remaps the surviving offsets while rejecting any vertex a key names. See
+  [Mesh vertex editing](#mesh-vertex-editing).
+
 ### Baking the modifier stack into one clip
 
 - `bake_modifiers { clip, fps }` — replace that clip's transform tracks with
@@ -296,9 +350,9 @@ and are never downgraded:
 
 - `add_constraint` or `update_constraint` with a v2 `kind` (`look_at`,
   `rotation_limit`, `spring_bone`, `foot_lock`, `two_bone_ik`,
-  `copy_transform`), `set_influence_key`, `bake_modifiers` and
-  `convert_image_attachment_to_mesh` upgrade a v1 document to
-  `schema_version: 2` inside the same revision.
+  `copy_transform`), `set_influence_key`, `bake_modifiers`,
+  `convert_image_attachment_to_mesh` and every `*_mesh_deform_key` command
+  upgrade a v1 document to `schema_version: 2` inside the same revision.
 - Deleting the last v2 constraint or influence track leaves the document at v2.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 content fails with
