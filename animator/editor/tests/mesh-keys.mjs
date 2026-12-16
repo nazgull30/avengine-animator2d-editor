@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { preview } from "vite";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
@@ -8,6 +8,11 @@ assert(dir, "Usage: node tests/mesh-keys.mjs <capture-dir>");
 await mkdir(dir, { recursive: true });
 const p = (x, y) => ({ x, y });
 const pose = { translation: p(0, 100), rotation_rad: 0, scale: p(1, 1) };
+const weighted = process.argv.includes("--weighted");
+const influences = weighted ? [
+  { bone: "pin", weights: [0.2, 0.8, 0.65] },
+  { bone: "tip", weights: [0.8, 0.2, 0.35] },
+] : [];
 const fixture = {
   schema_version: 2, name: "Pennant", units: { pixels_per_unit: 1 },
   skeleton: { nodes: [{ id: "pin", name: "Pin", parent: null, rest: pose, local: pose, length: null }] },
@@ -16,13 +21,18 @@ const fixture = {
   default_skin: "day",
   skins: [{ id: "day", name: "Day", slots: [{ slot: "flag", attachments: [{
     id: "silk", name: "Silk", pivot: { offset: p(0, 0), rotation_rad: 0 },
-    kind: { kind: "mesh", asset: "dye", region: null, bone_influences: [],
+    kind: { kind: "mesh", asset: "dye", region: null, bone_influences: influences,
       vertices: [p(20, 0), p(-60, 50), p(-60, -50)],
       uvs: [p(1, 0.5), p(0, 0), p(0, 1)], triangles: [[0, 1, 2]] },
   }] }] }],
   clips: [{ id: "wave", name: "Wave", duration_s: 1, looping: false, mask: null,
     transform_tracks: [], attachment_tracks: [], draw_order_tracks: [], events: [] }],
 };
+if (weighted) {
+  const rest = { ...pose, translation: p(10, 0) };
+  fixture.skeleton.nodes.push({ id: "tip", name: "Tip", parent: "pin", rest,
+    local: { ...rest, rotation_rad: 0.45, scale: p(1.2, 0.9) }, length: null });
+}
 const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
 let browser;
 try {
@@ -108,6 +118,12 @@ try {
   assert.equal(await area("undo"), draft);
   await click("Redo");
   assert.equal(await area("redo"), rest);
+  if (weighted) {
+    const download = page.waitForEvent("download");
+    await click("Save JSON");
+    const saved = JSON.parse(await readFile(await (await download).path(), "utf8"));
+    assert.deepEqual(saved.skins[0].slots[0].attachments[0].kind.bone_influences, influences);
+  }
   assert.deepEqual(errors, []);
   console.log(browser.version(), { rest, middle, draft });
 } finally {
