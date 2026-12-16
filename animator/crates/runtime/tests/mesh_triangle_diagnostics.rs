@@ -218,6 +218,85 @@ fn request(sample_count: u32) -> MeshTriangleDiagnosticsRequest {
     }
 }
 
+/// Square fixture whose drawn attachment is a link: the slot keeps the concrete
+/// `skin` mesh and selects `skin_link`, which borrows `skin`'s geometry.
+fn linked_document(clip_body: &str) -> AnimDocument {
+    let mut document = simple_document(clip_body);
+    // A linked mesh is the only v3 construct, so the fixture declares v3.
+    document.schema_version = avengine_animator_schema::SCHEMA_VERSION_V3;
+    let slot_skin = &mut document.skins[0].slots[0];
+    let source_pivot = slot_skin.attachments[0].pivot;
+    let source_mesh = slot_skin.attachments[0].kind.clone();
+    slot_skin.attachments.push(avengine_animator_schema::Attachment {
+        id: "skin_link".into(),
+        name: "Skin Link".into(),
+        pivot: source_pivot,
+        kind: avengine_animator_schema::AttachmentKind::LinkedMesh {
+            source: "skin".into(),
+            asset: "hero_link".into(),
+            region: Some([2, 4, 8, 8]),
+        },
+    });
+    assert!(matches!(source_mesh, avengine_animator_schema::AttachmentKind::Mesh { .. }));
+    document.slots[0].default_attachment = Some("skin_link".into());
+    document.validate().expect("linked fixture validates");
+    document
+}
+
+#[test]
+fn linked_mesh_diagnostics_key_findings_by_the_source_attachment() {
+    let document =
+        linked_document(r#"id: "probe", name: "Probe", duration_s: 1.0, looping: false"#);
+    // The link owns the drawn identity but borrows the source geometry, so a
+    // report must name the source whose triangle indices it is describing.
+    let report = diagnose_mesh_triangles(&document, &request(2)).expect("a link is diagnosable");
+
+    assert_eq!(report.triangle_evaluations, 4);
+    assert_eq!(report.slots.len(), 1);
+    assert_eq!(report.slots[0].slot, "body".into());
+    assert_eq!(report.slots[0].attachment, "skin".into());
+    assert_eq!(report.slots[0].triangle_count, 2);
+    assert_eq!(report.slots[0].collapsed_evaluations, 0);
+
+    let sample = sample(
+        &document,
+        &SampleRequest {
+            clip: Some("probe".into()),
+            pose: None,
+            skin: "default".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("the link samples");
+    let triangles = evaluate_mesh_triangles(&document, &sample, None).expect("link triangles");
+    assert_eq!(triangles.len(), 2);
+    for triangle in &triangles {
+        assert_eq!(triangle.attachment, "skin".into());
+        assert_eq!(triangle.slot, "body".into());
+    }
+}
+
+#[test]
+fn linked_mesh_diagnostics_report_a_folded_source() {
+    let document = linked_document(
+        r#"id: "probe", name: "Probe", duration_s: 1.0, looping: false,
+        transform_tracks: [(
+            node: "root",
+            scale: [(time_s: 0.0, value: (x: 1.0, y: 0.0))],
+        )]"#,
+    );
+    let report = diagnose_mesh_triangles(&document, &request(1)).expect("diagnostics run");
+
+    assert_eq!(report.collapsed_evaluations, 2);
+    assert_eq!(report.issues.len(), 2);
+    for issue in &report.issues {
+        assert_eq!(issue.kind, MeshTriangleIssueKind::Collapsed);
+        assert_eq!(issue.attachment, "skin".into());
+    }
+    assert_eq!(report.slots[0].attachment, "skin".into());
+    assert_eq!(report.slots[0].collapsed_evaluations, 2);
+}
+
 #[test]
 fn healthy_clip_reports_no_defects() {
     let document =
@@ -585,4 +664,188 @@ fn corrective_shapes_reach_triangle_diagnostics() {
     assert_eq!(clean.inverted_evaluations, 0);
     assert_eq!(clean.collapsed_evaluations, 0);
     assert!(clean.issues.is_empty());
+}
+
+/// Six-vertex mesh whose triangle `[0, 1, 5]` has noncontiguous corners, while
+/// vertices `2`, `3` and `4` are unused by it. The `arm` bone scales to `1.5`
+/// at `t = 0.5`, so every vertex's sampled skin determinant depends on its own
+/// `arm` weight: `1.0` for `root`-only vertices, `2.25` for `arm`-only ones and
+/// `1.5625` for the `50/50` corners `1` and `5`.
+///
+/// `unrelated_arm_weight` sets vertex `3`'s `arm` weight, which no corner of
+/// `[0, 1, 5]` uses. `triangles` replaces the authored triangle list.
+fn corner_fixture(unrelated_arm_weight: f64, triangles: &str) -> AnimDocument {
+    let ron = format!(
+        r#"(
+    schema_version: 2,
+    name: "mesh_triangle_corners",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+            (
+                id: "arm",
+                name: "Arm",
+                parent: Some("root"),
+                rest: (
+                    translation: (x: 0.5, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 0.5, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [(
+        id: "body",
+        name: "Body",
+        bone: "root",
+        layer: "base",
+        default_attachment: Some("skin"),
+        draw_order: 0,
+    )],
+    skins: [(
+        id: "default",
+        name: "Default",
+        slots: [(
+            slot: "body",
+            attachments: [(
+                id: "skin",
+                name: "Skin",
+                pivot: (
+                    offset: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                ),
+                kind: (
+                    kind: "mesh",
+                    asset: "hero",
+                    region: None,
+                    vertices: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 3.0, y: 0.0),
+                        (x: 0.5, y: 1.0),
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 0.0, y: 0.5),
+                        (x: 0.5, y: 1.0),
+                    ],
+                    triangles: {triangles},
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 0.5, 1.0, {root_three}, 0.0, 0.5]),
+                        (bone: "arm", weights: [0.0, 0.5, 0.0, {arm_three}, 1.0, 0.5]),
+                    ],
+                ),
+            )],
+        )],
+    )],
+    default_skin: "default",
+    layers: [(
+        id: "base",
+        name: "Base",
+        visible: true,
+        locked: false,
+        mask: None,
+    )],
+    clips: [(
+        id: "wave",
+        name: "Wave",
+        duration_s: 1.0,
+        looping: false,
+        transform_tracks: [(
+            node: "arm",
+            scale: [
+                (time_s: 0.0, value: (x: 1.0, y: 1.0)),
+                (time_s: 1.0, value: (x: 2.0, y: 2.0)),
+            ],
+        )],
+    )],
+)"#,
+        root_three = 1.0 - unrelated_arm_weight,
+        arm_three = unrelated_arm_weight,
+    );
+    AnimDocument::from_ron(&ron).expect("corner fixture validates")
+}
+
+/// Hand prediction for triangle `[0, 1, 5]` at `t = 0.5`: the authored rest
+/// area `0.5` scaled by the mean of the three corner determinants
+/// `(|1.0| + |1.5625| + |1.5625|) / 3`.
+const CORNER_PREDICTION: f64 = 0.5 * (1.0 + 1.5625 + 1.5625) / 3.0;
+
+fn corner_prediction(document: &AnimDocument) -> f64 {
+    let sample = sample(document, &SampleRequest::clip("wave", "default", 0.5))
+        .expect("corner fixture samples");
+    let evaluated =
+        evaluate_mesh_triangles(document, &sample, None).expect("corner fixture evaluates");
+    assert_eq!(evaluated.len(), 1);
+    evaluated[0]
+        .predicted_area_units2
+        .expect("corner prediction is finite")
+}
+
+#[test]
+fn triangle_prediction_uses_only_its_own_corners() {
+    let document = corner_fixture(1.0, "[(0, 1, 5)]");
+    let predicted = corner_prediction(&document);
+
+    assert!(
+        (predicted - CORNER_PREDICTION).abs() < 1e-12,
+        "predicted area {predicted} should be {CORNER_PREDICTION}"
+    );
+}
+
+#[test]
+fn triangle_prediction_ignores_unrelated_vertices() {
+    let base = corner_prediction(&corner_fixture(1.0, "[(0, 1, 5)]"));
+    // Vertex 3 is outside the triangle, so switching its skin weight must not
+    // move the prediction.
+    let changed = corner_prediction(&corner_fixture(0.0, "[(0, 1, 5)]"));
+
+    assert!(
+        (base - CORNER_PREDICTION).abs() < 1e-12,
+        "base predicted area {base} should be {CORNER_PREDICTION}"
+    );
+    assert!(
+        (changed - base).abs() < 1e-12,
+        "unrelated vertex changed the prediction from {base} to {changed}"
+    );
+}
+
+#[test]
+fn triangle_prediction_is_invariant_to_corner_order() {
+    // Cyclic rotations keep the authored winding; a span-based lookup would
+    // either mix in vertices 2..4 or fail on the descending end point.
+    for triangles in ["[(0, 1, 5)]", "[(1, 5, 0)]", "[(5, 0, 1)]"] {
+        let predicted = corner_prediction(&corner_fixture(1.0, triangles));
+        assert!(
+            (predicted - CORNER_PREDICTION).abs() < 1e-12,
+            "triangle list {triangles} predicted {predicted}, expected {CORNER_PREDICTION}"
+        );
+    }
 }

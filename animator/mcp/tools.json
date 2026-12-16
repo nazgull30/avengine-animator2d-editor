@@ -35,7 +35,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; convert_image_attachment_to_mesh needs alpha coverage.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, and the mesh deformation key commands author per-clip offsets.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -84,9 +84,7 @@
               },
               "weights": {
                 "items": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/unit"
                 },
                 "maxItems": 65536,
                 "minItems": 1,
@@ -240,10 +238,7 @@
               "additionalProperties": false,
               "properties": {
                 "blend": {
-                  "default": 1,
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/coef"
                 },
                 "enabled": {
                   "type": "boolean"
@@ -416,7 +411,6 @@
             },
             {
               "additionalProperties": false,
-              "description": "Mesh from explicit alpha coverage.",
               "properties": {
                 "alpha": {
                   "$ref": "#/$defs/alpha"
@@ -437,7 +431,8 @@
                 "attachment",
                 "alpha"
               ],
-              "type": "object"
+              "type": "object",
+              "description": "Mesh from explicit alpha coverage."
             },
             {
               "additionalProperties": false,
@@ -631,6 +626,83 @@
             },
             {
               "additionalProperties": false,
+              "description": "Create a linked mesh attachment in skin for the slot that owns the concrete mesh source; geometry, UVs, triangles, influences and locks stay on source and resolve one hop at sample time, while asset and region name the link's own texture.",
+              "properties": {
+                "asset": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pivot": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "offset": {
+                      "$ref": "#/$defs/vec2"
+                    },
+                    "rotation_rad": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "offset",
+                    "rotation_rad"
+                  ],
+                  "type": "object"
+                },
+                "region": {
+                  "items": {
+                    "$ref": "#/$defs/u16"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "skin": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "create_linked_mesh_attachment"
+                }
+              },
+              "required": [
+                "type",
+                "source",
+                "skin",
+                "id",
+                "asset"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace one linked mesh attachment with an independent concrete mesh that copies the source vertices, UVs, triangles, influences and locks; identity, texture and placement are unchanged.",
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "detach_linked_mesh_attachment"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "properties": {
                 "attachment": {
                   "type": "string"
@@ -728,9 +800,7 @@
                   "$ref": "#/$defs/vec2"
                 },
                 "vertex": {
-                  "maximum": 65535,
-                  "minimum": 0,
-                  "type": "integer"
+                  "$ref": "#/$defs/u16"
                 },
                 "type": {
                   "const": "move_mesh_vertex"
@@ -785,9 +855,7 @@
                   "type": "string"
                 },
                 "vertex": {
-                  "maximum": 65535,
-                  "minimum": 0,
-                  "type": "integer"
+                  "$ref": "#/$defs/u16"
                 },
                 "type": {
                   "const": "remove_mesh_vertex"
@@ -1372,6 +1440,11 @@
           ],
           "type": "object"
         },
+        "u16": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
         "unit": {
           "maximum": 1,
           "minimum": 0,
@@ -1417,9 +1490,7 @@
         "vertices": {
           "description": "Mesh vertex indices 0..=65535.",
           "items": {
-            "maximum": 65535,
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "#/$defs/u16"
           },
           "maxItems": 65536,
           "minItems": 1,
@@ -1830,39 +1901,13 @@
       "$defs": {
         "easing": {
           "additionalProperties": false,
-          "description": "Bezier controls; x in 0..=1.",
+          "description": "Bezier controls; x in 0..1.",
           "properties": {
             "control1": {
-              "additionalProperties": false,
-              "properties": {
-                "x": {
-                  "type": "number"
-                },
-                "y": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "x",
-                "y"
-              ],
-              "type": "object"
+              "$ref": "#/$defs/vec2"
             },
             "control2": {
-              "additionalProperties": false,
-              "properties": {
-                "x": {
-                  "type": "number"
-                },
-                "y": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "x",
-                "y"
-              ],
-              "type": "object"
+              "$ref": "#/$defs/vec2"
             }
           },
           "required": [
@@ -1892,7 +1937,7 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell. Optional base_revision refuses the read when the store has moved past it.",
+    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

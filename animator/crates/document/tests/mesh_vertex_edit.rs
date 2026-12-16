@@ -702,6 +702,68 @@ fn unknown_ids_and_non_mesh_attachments_are_reported() {
 }
 
 #[test]
+fn linked_attachments_reject_direct_edits_and_follow_source_topology() {
+    let mut store = DocumentStore::new(grid_document()).expect("grid document validates");
+    store
+        .apply(
+            0,
+            Command::CreateLinkedMeshAttachment {
+                source: attachment(),
+                skin: SkinId::from("default"),
+                id: AttachmentId::from("body_link"),
+                name: String::from("Body Link"),
+                asset: AssetId::from("hero_body"),
+                region: None,
+                pivot: None,
+            },
+        )
+        .expect("link is created");
+
+    // A direct edit on the link is rejected and names the source to edit.
+    let error = store
+        .apply(
+            1,
+            Command::MoveMeshVertex {
+                slot: slot(),
+                attachment: AttachmentId::from("body_link"),
+                vertex: 4,
+                position: Vec2::new(1.0, 1.25),
+            },
+        )
+        .expect_err("a linked attachment is not editable directly");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("linked mesh"), "{}", error.message);
+    assert!(error.message.contains("body_mesh"), "{}", error.message);
+    assert_eq!(store.revision(), 1);
+
+    // Editing the source keeps the link valid, so the change propagates to
+    // every skin that resolves it at sample time.
+    store
+        .apply(
+            1,
+            Command::MoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 4,
+                position: Vec2::new(1.0, 1.25),
+            },
+        )
+        .expect("the source stays editable while links reference it");
+    let document = store.document();
+    let link = document.skins[0].slots[0]
+        .attachments
+        .iter()
+        .find(|entry| entry.id.as_str() == "body_link")
+        .expect("link survives the source edit");
+    assert!(matches!(
+        link.kind,
+        AttachmentKind::LinkedMesh { .. }
+    ));
+    let (vertices, ..) = mesh_of(document);
+    assert_eq!(vertices[4], Vec2::new(1.0, 1.25));
+}
+
+#[test]
 fn wire_commands_round_trip_through_json() {
     let commands = [
         Command::MoveMeshVertex {

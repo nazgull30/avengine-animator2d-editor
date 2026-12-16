@@ -6,8 +6,10 @@
 //! See [`DocumentStore`] and the JSON envelope helpers [`DocumentStore::apply_json`].
 //!
 //! Documents start at schema v1. A command that introduces a v2 modifier-stack
-//! construct upgrades `schema_version` to v2 inside the same revision; nothing
-//! downgrades a document, and undo restores the previous version byte for byte.
+//! construct upgrades `schema_version` to v2, and `create_linked_mesh_attachment`
+//! upgrades a v1 or v2 document directly to v3, inside the same revision;
+//! nothing downgrades a document, and undo restores the previous version byte
+//! for byte.
 
 pub mod auto_weights;
 pub mod image_mesh;
@@ -38,9 +40,10 @@ use std::rc::Rc;
 
 use avengine_animator_runtime::{SampleError, SampleRequest};
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, Clip, ClipId, Constraint, ConstraintId, ConstraintKind,
-    DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, SCHEMA_VERSION_V2,
-    ScalarKey, SlotId, Transform2d, ValidationError, Vec2, Vec2Key,
+    AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, Constraint,
+    ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
+    NodeTransformTrack, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, ScalarKey,
+    SkinId, SlotId, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -347,6 +350,49 @@ pub enum Command {
         slot: SlotId,
         attachment: AttachmentId,
         alpha: ImageAlphaInput,
+    },
+    /// Create a linked mesh attachment in `skin` for the slot that owns the
+    /// concrete mesh `source`.
+    ///
+    /// The link is inserted as a new attachment with the caller's stable `id`
+    /// and optional `name`, its own `asset` as the target texture, an optional
+    /// source-pixel `region`, and an optional `pivot` that defaults to the
+    /// source attachment's pivot. It copies no geometry: vertices, UVs, triangle
+    /// indices and bone influences stay on `source` and are resolved one hop at
+    /// sample time. `skin` may be any skin that references the source's slot,
+    /// including the skin that owns `source`; when that skin has no entry for
+    /// the slot yet, an empty `SlotSkin` is created so the link can be added.
+    ///
+    /// A link needs schema v3, so this command upgrades a v1 or v2 document to
+    /// `schema_version: 3` in the same revision. Undo restores the previous
+    /// document, including its version, byte for byte.
+    CreateLinkedMeshAttachment {
+        source: AttachmentId,
+        skin: SkinId,
+        id: AttachmentId,
+        #[serde(default)]
+        name: String,
+        asset: AssetId,
+        #[serde(default)]
+        region: Option<[u16; 4]>,
+        #[serde(default)]
+        pivot: Option<Pivot>,
+    },
+    /// Replace one linked mesh attachment with an independent concrete mesh.
+    ///
+    /// The new `mesh` copies the source's current vertices, UVs, triangles and
+    /// bone influences, so it renders identically at the moment of detaching and
+    /// then stops following later source edits. The attachment keeps its own
+    /// `id`, `name`, `pivot`, `asset` and `region`, so target identity, texture
+    /// and placement are unchanged, and its slot binding is untouched. Later
+    /// links to the same concrete source are unaffected.
+    ///
+    /// The attachment must be a `linked_mesh` owned by `slot`; anything else is
+    /// `invalid_argument` and commits nothing. Detaching keeps schema v3
+    /// because the document already contains a link.
+    DetachLinkedMeshAttachment {
+        slot: SlotId,
+        attachment: AttachmentId,
     },
     /// Move one mesh vertex to a new attachment-local point.
     ///
@@ -688,11 +734,11 @@ impl DocumentStore {
         if base_revision != self.revision {
             return Err(CommandError::stale(base_revision, self.revision));
         }
-        let requires_v2 = command_requires_v2(&command);
+        let required_version = command_required_schema_version(&command);
         let mut staged = self.document.clone();
         apply_command(&mut staged, command)?;
-        if requires_v2 && staged.schema_version < SCHEMA_VERSION_V2 {
-            staged.schema_version = SCHEMA_VERSION_V2;
+        if staged.schema_version < required_version {
+            staged.schema_version = required_version;
         }
         staged.validate().map_err(CommandError::from_validation)?;
         self.commit(staged);
@@ -1143,6 +1189,20 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         } => convert_image_attachment_to_mesh(document, &slot, &attachment, &alpha)
             .map(|_| ())
             .map_err(image_mesh_command_error),
+        Command::CreateLinkedMeshAttachment {
+            source,
+            skin,
+            id,
+            name,
+            asset,
+            region,
+            pivot,
+        } => {
+            create_linked_mesh_attachment(document, &source, &skin, &id, name, asset, region, pivot)
+        }
+        Command::DetachLinkedMeshAttachment { slot, attachment } => {
+            detach_linked_mesh_attachment(document, &slot, &attachment)
+        }
         Command::MoveMeshVertex {
             slot,
             attachment,
@@ -1224,29 +1284,207 @@ fn image_mesh_command_error(error: ImageMeshError) -> CommandError {
 /// `replace_document` is excluded on purpose: a replacement document declares
 /// its own version, so a v1 replacement carrying v2 content must fail
 /// validation instead of being silently upgraded.
-fn command_requires_v2(command: &Command) -> bool {
+fn command_required_schema_version(command: &Command) -> u32 {
     match command {
         Command::AddConstraint { kind, .. }
         | Command::UpdateConstraint {
             kind: Some(kind), ..
-        } => constraint_kind_requires_v2(kind),
-        Command::SetInfluenceKey { .. } => true,
+        } if constraint_kind_requires_v2(kind) => SCHEMA_VERSION_V2,
+        Command::SetInfluenceKey { .. } => SCHEMA_VERSION_V2,
         // Baking writes per-clip influence tracks. A v1 document cannot carry
         // them, so the bake upgrades the document in the same revision.
-        Command::BakeModifiers { .. } => true,
+        Command::BakeModifiers { .. } => SCHEMA_VERSION_V2,
         // The mesh attachment kind requires schema v2.
-        Command::ConvertImageAttachmentToMesh { .. } => true,
+        Command::ConvertImageAttachmentToMesh { .. } => SCHEMA_VERSION_V2,
         // Mesh deformation tracks are a v2 clip extension.
         Command::SetMeshDeformKey { .. }
         | Command::MoveMeshDeformKey { .. }
-        | Command::RemoveMeshDeformKey { .. } => true,
+        | Command::RemoveMeshDeformKey { .. } => SCHEMA_VERSION_V2,
         // Corrective shapes live on a v2 mesh attachment, so a document that
         // can carry one is already at v2; declaring it here keeps a future v2
         // upgrade rule in one place.
-        Command::SetMeshCorrectiveShape { .. } | Command::RemoveMeshCorrectiveShape { .. } => true,
-        Command::Batch { commands } => commands.iter().any(command_requires_v2),
-        _ => false,
+        Command::SetMeshCorrectiveShape { .. } | Command::RemoveMeshCorrectiveShape { .. } => {
+            SCHEMA_VERSION_V2
+        }
+        // A linked mesh attachment is the only v3 construct, and detaching one
+        // keeps the document at the version that already carries the link.
+        Command::CreateLinkedMeshAttachment { .. } | Command::DetachLinkedMeshAttachment { .. } => {
+            SCHEMA_VERSION_V3
+        }
+        Command::Batch { commands } => commands
+            .iter()
+            .map(command_required_schema_version)
+            .max()
+            .unwrap_or(SCHEMA_VERSION),
+        _ => SCHEMA_VERSION,
     }
+}
+
+/// Insert a linked mesh attachment into one skin of the source's slot.
+fn create_linked_mesh_attachment(
+    document: &mut AnimDocument,
+    source: &AttachmentId,
+    skin: &SkinId,
+    id: &AttachmentId,
+    name: String,
+    asset: AssetId,
+    region: Option<[u16; 4]>,
+    pivot: Option<Pivot>,
+) -> Result<(), CommandError> {
+    let (slot, source_pivot, source_is_mesh) = document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .flat_map(|slot_skin| {
+            slot_skin
+                .attachments
+                .iter()
+                .map(move |attachment| (slot_skin.slot.clone(), attachment))
+        })
+        .find(|(_, attachment)| &attachment.id == source)
+        .map(|(slot, attachment)| {
+            (
+                slot,
+                attachment.pivot,
+                matches!(attachment.kind, AttachmentKind::Mesh { .. }),
+            )
+        })
+        .ok_or_else(|| CommandError::unknown_id("mesh attachment", source.as_str()))?;
+    if !source_is_mesh {
+        return Err(CommandError::invalid_argument(format!(
+            "linked mesh source {} must be a concrete mesh attachment",
+            source.as_str()
+        )));
+    }
+    if document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .any(|attachment| &attachment.id == id)
+    {
+        return Err(CommandError::invalid_argument(format!(
+            "attachment {} already exists",
+            id.as_str()
+        )));
+    }
+    let skin_index = document
+        .skins
+        .iter()
+        .position(|entry| &entry.id == skin)
+        .ok_or_else(|| CommandError::unknown_id("skin", skin.as_str()))?;
+    let slot_skin_index = match document.skins[skin_index]
+        .slots
+        .iter()
+        .position(|slot_skin| slot_skin.slot == slot)
+    {
+        Some(index) => index,
+        None => {
+            document.skins[skin_index].slots.push(SlotSkin {
+                slot: slot.clone(),
+                attachments: Vec::new(),
+            });
+            document.skins[skin_index].slots.len() - 1
+        }
+    };
+    document.skins[skin_index].slots[slot_skin_index]
+        .attachments
+        .push(Attachment {
+            id: id.clone(),
+            name,
+            pivot: pivot.unwrap_or(source_pivot),
+            kind: AttachmentKind::LinkedMesh {
+                source: source.clone(),
+                asset,
+                region,
+            },
+        });
+    Ok(())
+}
+
+/// Replace one linked mesh with a concrete mesh copying its source geometry.
+fn detach_linked_mesh_attachment(
+    document: &mut AnimDocument,
+    slot: &SlotId,
+    attachment: &AttachmentId,
+) -> Result<(), CommandError> {
+    if !document.slots.iter().any(|entry| &entry.id == slot) {
+        return Err(CommandError::unknown_id("slot", slot.as_str()));
+    }
+    let source = find_slot_attachment(document, slot, attachment)
+        .ok_or_else(|| CommandError::unknown_id("attachment", attachment.as_str()))
+        .and_then(|found| match &found.kind {
+            AttachmentKind::LinkedMesh { source, .. } => Ok(source.clone()),
+            _ => Err(CommandError::invalid_argument(format!(
+                "attachment {} is not a linked mesh",
+                attachment.as_str()
+            ))),
+        })?;
+    let (vertices, uvs, triangles, bone_influences, bone_weight_locks, corrective_shapes) =
+        match &find_slot_attachment(document, slot, &source)
+            .ok_or_else(|| CommandError::unknown_id("mesh attachment", source.as_str()))?
+            .kind
+        {
+            AttachmentKind::Mesh {
+                vertices,
+                uvs,
+                triangles,
+                bone_influences,
+                bone_weight_locks,
+                corrective_shapes,
+                ..
+            } => (
+                vertices.clone(),
+                uvs.clone(),
+                triangles.clone(),
+                bone_influences.clone(),
+                bone_weight_locks.clone(),
+                corrective_shapes.clone(),
+            ),
+            _ => {
+                return Err(CommandError::invalid_argument(format!(
+                    "linked mesh source {} must be a concrete mesh attachment",
+                    source.as_str()
+                )));
+            }
+        };
+    let target = document
+        .skins
+        .iter_mut()
+        .flat_map(|skin| skin.slots.iter_mut())
+        .filter(|slot_skin| &slot_skin.slot == slot)
+        .flat_map(|slot_skin| slot_skin.attachments.iter_mut())
+        .find(|entry| &entry.id == attachment)
+        .expect("the attachment was resolved above");
+    let AttachmentKind::LinkedMesh { asset, region, .. } = &target.kind else {
+        unreachable!("the kind was checked above");
+    };
+    target.kind = AttachmentKind::Mesh {
+        asset: asset.clone(),
+        region: *region,
+        vertices,
+        uvs,
+        triangles,
+        bone_influences,
+        bone_weight_locks,
+        corrective_shapes,
+    };
+    Ok(())
+}
+
+/// Borrow the attachment with `id` that an owning skin contributes to `slot`.
+fn find_slot_attachment<'a>(
+    document: &'a AnimDocument,
+    slot: &SlotId,
+    id: &AttachmentId,
+) -> Option<&'a Attachment> {
+    document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .filter(|slot_skin| &slot_skin.slot == slot)
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .find(|attachment| &attachment.id == id)
 }
 
 fn constraint_kind_requires_v2(kind: &ConstraintKind) -> bool {

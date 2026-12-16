@@ -17,7 +17,7 @@ export function requiredImageIds(document: {
   for (const skin of document.skins)
     for (const slot of skin.slots)
       for (const { kind } of slot.attachments)
-        if ((kind.kind === "image" || kind.kind === "mesh") && kind.asset) ids.add(kind.asset);
+        if ((kind.kind === "image" || kind.kind === "mesh" || kind.kind === "linked_mesh") && kind.asset) ids.add(kind.asset);
   return [...ids];
 }
 

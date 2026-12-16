@@ -70,6 +70,11 @@ pub enum MeshVertexEditError {
     },
     /// The resolved attachment is not a mesh.
     NotMesh { attachment: AttachmentId },
+    /// The resolved attachment is a linked mesh; its geometry lives on `source`.
+    LinkedMeshAttachment {
+        attachment: AttachmentId,
+        source: AttachmentId,
+    },
     /// The vertex index does not address the mesh `vertices` array.
     UnknownVertex { vertex: u16, vertices: usize },
     /// The triangle index does not address the mesh `triangles` array.
@@ -131,6 +136,10 @@ impl fmt::Display for MeshVertexEditError {
             Self::NotMesh { attachment } => {
                 write!(f, "attachment {attachment:?} is not a mesh attachment")
             }
+            Self::LinkedMeshAttachment { attachment, source } => write!(
+                f,
+                "attachment {attachment:?} is a linked mesh; edit its source {source:?} instead"
+            ),
             Self::UnknownVertex { vertex, vertices } => {
                 write!(f, "vertex {vertex} is out of range for {vertices} vertices")
             }
@@ -286,6 +295,12 @@ pub(crate) fn read_geometry(
     attachment: &AttachmentId,
 ) -> Result<MeshGeometry, MeshVertexEditError> {
     let kind = &document.skins[location.0].slots[location.1].attachments[location.2].kind;
+    if let AttachmentKind::LinkedMesh { source, .. } = kind {
+        return Err(MeshVertexEditError::LinkedMeshAttachment {
+            attachment: attachment.clone(),
+            source: source.clone(),
+        });
+    }
     let AttachmentKind::Mesh {
         vertices,
         uvs,

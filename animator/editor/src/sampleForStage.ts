@@ -26,7 +26,7 @@ type MixSource = Pick<
 export type MeshPairedSample = Sample & StageSample;
 
 function paired(sample: Sample, geometry: () => MeshDraw[]): MeshPairedSample {
-  return sample.drawables.some(({ kind }) => kind.kind === "mesh")
+  return sample.drawables.some(({ kind }) => kind.kind === "mesh" || kind.kind === "linked_mesh")
     ? { ...sample, meshes: geometry() }
     : sample;
 }

@@ -78,6 +78,7 @@ struct SampleSuccess<'a> {
 struct MeshWire<'a> {
     slot: &'a SlotId,
     attachment: &'a AttachmentId,
+    source_attachment: &'a AttachmentId,
     layer: &'a LayerId,
     draw_order: i32,
     asset: &'a AssetId,
@@ -396,6 +397,7 @@ fn mesh_wire_json(
                 .map(|mesh| MeshWire {
                     slot: &mesh.slot,
                     attachment: &mesh.attachment,
+                    source_attachment: &mesh.source_attachment,
                     layer: &mesh.layer,
                     draw_order: mesh.draw_order,
                     asset: &mesh.asset,

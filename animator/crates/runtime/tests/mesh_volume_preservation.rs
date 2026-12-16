@@ -697,11 +697,10 @@ fn full_reverse_bend_degenerates_the_half_weight_cross_section() {
 fn triangle_diagnostics_normalise_the_bend_area_loss_away() {
     // A diagnostic limitation worth pinning: `predicted_area_units2` folds the
     // skin determinant into the expectation, so the 90-degree bend reports an
-    // area ratio near 0.345 (measured 0.344851) and no collapsed or inverted
-    // findings, even though the evaluated area is 0.199 of the bind area. The
-    // reported ratio is slightly optimistic because the implementation averages
-    // the per-vertex determinant over the index range `ia..=ic` rather than over
-    // exactly the three corners, so the value is pinned loosely on purpose.
+    // area ratio of 0.369588 and no collapsed or inverted findings, even though
+    // the evaluated area is 0.199 of the bind area. The prediction averages the
+    // determinant of exactly the triangle's three corner vertices, so this is a
+    // measured contract, not a tolerant range.
     let mut doc = fixture();
     bend_to(&mut doc, 90.0);
     doc.clips.push(Clip {
@@ -737,9 +736,11 @@ fn triangle_diagnostics_normalise_the_bend_area_loss_away() {
     let ratio = report.slots[0]
         .min_area_ratio
         .expect("the fixture predicts a finite area");
-    assert!(
-        (0.34..0.45).contains(&ratio),
-        "measured min area ratio {ratio} should stay near 0.345"
+    assert_close(
+        ratio,
+        0.369_588_285_229_202_34,
+        1e-9,
+        "diagnostic min area ratio",
     );
 
     // The same bend measured against bind loses far more per triangle.

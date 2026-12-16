@@ -241,9 +241,9 @@ suites live in `animator/mcp/tests` and are listed in the
   absent options and internally tagged enums (`kind` for attachment/constraint
   kinds, `mode` for interpolation).
 - `schema_version` is an integer. `1` is the default and legacy version; `2`
-  is the opt-in extension version; any other value is rejected
-  (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
-  are rejected (`deny_unknown_fields`).
+  is the opt-in extension version and `3` adds linked mesh attachments; any
+  other value is rejected (`ValidationError::UnsupportedVersion`). Unknown
+  fields on document structs are rejected (`deny_unknown_fields`).
 - v1 is preserved unchanged: every v1 document parses, validates and serializes
   as before, and v2-only fields are omitted from v1 output rather than emitted
   empty. Leaving `schema_version` at `1` is therefore never a lossy round trip.
@@ -254,6 +254,11 @@ suites live in `animator/mcp/tests` and are listed in the
   `ValidationError::VersionRestricted { path, feature, minimum_version,
   found_version }` (`path` names the offending member, `feature` the construct).
   The restriction is a schema-ownership rule, not a sampling rule.
+- v3 is strictly additive over v1 and v2 and adds only the `linked_mesh`
+  attachment kind. Every v1 and v2 document keeps parsing, validating and
+  serializing unchanged, and a document declaring `schema_version: 1` or `2`
+  that carries a `linked_mesh` is rejected with the same
+  `VersionRestricted { minimum_version: 3, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. The one deliberate exception is `textures` (see
   [Texture references](#texture-references)): it is an optional top-level map
@@ -323,7 +328,11 @@ local `Transform2d` replacements for a subset of nodes.
     uvs: Vec<Vec2>, triangles: Vec<[u16; 3]>, bone_influences:
     Vec<MeshBoneInfluence> }` — external asset reference plus deformable
     geometry and optional rest-pose bone weights; v2 only, see
-    [Mesh attachments](#mesh-attachments).
+    [Mesh attachments](#mesh-attachments);
+  - `linked_mesh { source: AttachmentId, asset: AssetId,
+    region: Option<[u16; 4]> }` — a link to a concrete mesh attachment in the
+    same slot, with its own texture reference; v3 only, see
+    [Linked mesh attachments](#linked-mesh-attachments).
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
 
@@ -427,6 +436,66 @@ animated rendering. Bind math:
    identity; a vertex weighted to any number of transformed rest bones stays
    stationary. Unweighted meshes continue to follow the animated attachment
    transform `A_pose * v`.
+
+### Linked mesh attachments
+
+A `linked_mesh` attachment is the v3-only, additive attachment kind. It draws a
+concrete mesh's geometry with a different texture without copying that geometry
+into the document, so one mesh can be reused by several skins.
+
+```ron
+kind: (
+    kind: "linked_mesh",
+    source: "body_mesh",
+    asset: "hero_body_alt",
+    region: Some([4, 8, 16, 16]),
+),
+```
+
+- `source` is the stable `AttachmentId` of a **concrete** `mesh` attachment. The
+  link has no `vertices`, `uvs`, `triangles` or `bone_influences` fields of its
+  own; those come from `source` at sample time, so an edit to the shared geometry
+  is automatically visible to every link.
+- Resolution is exactly one hop. Links to links (recursive), links to a missing
+  attachment, links to a non-mesh attachment and links to an attachment owned by
+  another slot are rejected. A valid link therefore never needs cycle detection.
+- The source may live in any skin, including the default skin, as long as it
+  belongs to the same slot. Reusing one concrete mesh from several skins of its
+  slot is the intended shape, which is how a slot switches texture per skin.
+- `asset` and `region` are the link's own source image and optional source-pixel
+  sub-region, with the same rules as a `mesh` attachment. A link usually names a
+  different `asset` (and often a different `region`) than its source.
+- The link's own `id`, `name` and `pivot` are the target identity: the pivot of
+  the link is used, not the source's, and the drawn mesh is reported under the
+  link's attachment id.
+- Validation failures use `ValidationError::UnknownReference { kind: "mesh
+  attachment", .. }` for a missing source and `ValidationError::InvalidValue {
+  path, .. }` with the offending `kind.source` path for a non-concrete or
+  cross-slot source.
+
+The document store exposes two revisioned commands. `create_linked_mesh_attachment
+{ source, skin, id, name, asset, region, pivot }` inserts a link into `skin` for
+the slot that owns the concrete `source` mesh, copying no geometry and defaulting
+`pivot` to the source pivot; it upgrades a v1 or v2 document to
+`schema_version: 3` in that revision, and creates a missing `SlotSkin` so a skin
+can start sharing the slot. `detach_linked_mesh_attachment { slot, attachment }`
+replaces one link with an independent concrete `mesh` that copies the current
+shared vertices, UVs, triangles and weights while keeping the link's own id,
+name, pivot, asset and region, so target identity, texture, region and placement
+are preserved and later source edits stop following. Both commands are atomic and
+undoable. Because no command deletes an attachment in place, a
+`replace_document` that would drop or retarget a link source is rejected by
+validation instead of persisting a dangling link.
+
+At runtime `skin_mesh_slot` and `mesh_drawables` resolve a link to its source
+geometry, UVs, triangle indices and weights while keeping the link's asset,
+region and pivot. `MeshDraw::attachment` is the link (target identity) and
+`MeshDraw::source_attachment` is the canonical concrete mesh attachment, equal
+to `attachment` for a concrete mesh. The same field gives future deformation
+code a stable address for the shared geometry. A link whose source stopped being
+a concrete mesh of the same slot after an invalid edit fails with
+`MeshBindingError::BrokenLink { slot, attachment }` rather than falling back to
+missing geometry.
 
 ### Texture references
 
@@ -669,6 +738,10 @@ from_deg, to_deg, offsets: Vec<MeshVertexOffset> }` and reuses the sparse
   instead of replacing each other and no path applies them twice. Overlapping
   correctives and overlapping vertex entries add, which makes the result
   independent of list order.
+- **Linked meshes.** The set belongs to the canonical concrete mesh, like a
+  deformation track: a `linked_mesh` applies its source set once per drawn
+  drawable and stores none of its own, so a link can never double a correction,
+  and detaching copies the set into the new independent mesh.
 The document crate exposes `set_mesh_corrective_shape` and
 `remove_mesh_corrective_shape` typed commands for these entries; see the
 [document guide](crates/document/README.md#pose-corrective-shapes).

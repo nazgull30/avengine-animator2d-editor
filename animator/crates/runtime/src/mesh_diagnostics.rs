@@ -26,7 +26,9 @@ use avengine_animator_schema::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::mesh::{MeshBindingError, MeshDeformOverride, node_rest_world, rest_worlds};
+use crate::mesh::{
+    MeshBindingError, MeshDeformOverride, node_rest_world, resolve_mesh_geometry, rest_worlds,
+};
 use crate::{Affine2, Sample, SampleError, SampleRequest, mesh_drawables_with_deform, sample};
 
 /// Minimum uniform sample count: a single evaluation at time `0`.
@@ -290,6 +292,26 @@ pub struct MeshTriangleGeometry {
     pub orientation_sign: f64,
 }
 
+/// Triangle count of one sampled drawable, following a linked mesh to the
+/// canonical source whose triangle indices it borrows.
+///
+/// Non-mesh drawables contribute nothing, and a link that no longer resolves is
+/// counted as zero here because the triangle walk reports it as a binding error.
+fn drawable_triangle_count(document: &AnimDocument, drawable: &crate::Drawable) -> u64 {
+    match &drawable.kind {
+        AttachmentKind::Mesh { triangles, .. } => {
+            u64::try_from(triangles.len()).unwrap_or(u64::MAX)
+        }
+        AttachmentKind::LinkedMesh { .. } => {
+            resolve_mesh_geometry(document, &drawable.slot, &drawable.attachment_id, &drawable.kind)
+                .map_or(0, |geometry| {
+                    u64::try_from(geometry.triangles.len()).unwrap_or(u64::MAX)
+                })
+        }
+        _ => 0,
+    }
+}
+
 /// Evaluate every mesh triangle of one sample in document space.
 ///
 /// This is the unbounded building block for diagnostics and for later stretch,
@@ -347,16 +369,18 @@ where
             .ok_or_else(|| MeshBindingError::UnknownSlot {
                 slot: draw.slot.clone(),
             })?;
-        let Some(AttachmentKind::Mesh {
-            vertices,
-            bone_influences,
-            ..
-        }) = slot.kind.as_ref()
-        else {
-            return Err(MeshBindingError::NotMesh {
+        // Linked meshes borrow their source geometry, so the diagnostics key and
+        // the triangle indices follow the canonical source attachment.
+        let kind = slot
+            .kind
+            .as_ref()
+            .ok_or_else(|| MeshBindingError::MissingAttachment {
                 slot: draw.slot.clone(),
-            });
-        };
+            })?;
+        let geometry = resolve_mesh_geometry(document, &draw.slot, &draw.attachment, kind)?;
+        let vertices = geometry.vertices;
+        let bone_influences = geometry.bone_influences;
+        let source = geometry.source;
         let pivot = slot
             .pivot
             .ok_or_else(|| MeshBindingError::MissingAttachment {
@@ -459,14 +483,19 @@ where
                 skipped += 1;
                 continue;
             }
-            let predicted_area = predicted_area(rest_signed_area, &determinants[ia..=ic]);
+            // Exactly the three corners, never the index span between them:
+            // a triangle may list noncontiguous indices, so a range would mix
+            // in unrelated vertices and a descending order would not even be a
+            // valid slice.
+            let corners = [determinants[ia], determinants[ib], determinants[ic]];
+            let predicted_area = predicted_area(rest_signed_area, &corners);
             let area_ratio = predicted_area.and_then(|predicted| {
                 let ratio = signed_area.abs() / predicted;
                 (ratio.is_finite()).then_some(ratio)
             });
             visit(MeshTriangleGeometry {
                 slot: draw.slot.clone(),
-                attachment: draw.attachment.clone(),
+                attachment: source.clone(),
                 triangle: u32::try_from(triangle_index).unwrap_or(u32::MAX),
                 vertices: [triple[0], triple[1], triple[2]],
                 positions,
@@ -505,7 +534,7 @@ fn det2(linear: [f64; 4]) -> f64 {
 }
 
 /// Predict one triangle's evaluated area magnitude from its rest area and the
-/// determinants of the sampled skin map at its vertices.
+/// determinants of the sampled skin map at exactly its three corner vertices.
 fn predicted_area(rest_signed_area: f64, determinants: &[Option<f64>]) -> Option<f64> {
     let mut sum = 0.0f64;
     let mut count = 0u32;
@@ -638,10 +667,7 @@ pub fn diagnose_mesh_triangles(
     let triangles_per_sample: u64 = first_sample
         .drawables
         .iter()
-        .map(|drawable| match &drawable.kind {
-            AttachmentKind::Mesh { triangles, .. } => triangles.len() as u64,
-            _ => 0,
-        })
+        .map(|drawable| drawable_triangle_count(document, drawable))
         .sum();
     let required_evaluations = triangles_per_sample * u64::from(sample_count);
     if required_evaluations > MAX_MESH_DIAGNOSTIC_TRIANGLE_EVALUATIONS {
@@ -669,12 +695,14 @@ pub fn diagnose_mesh_triangles(
         let sample_triangle_counts: Vec<(SlotId, u32)> = evaluated
             .drawables
             .iter()
-            .filter_map(|drawable| match &drawable.kind {
-                AttachmentKind::Mesh { triangles, .. } => Some((
-                    drawable.slot.clone(),
-                    u32::try_from(triangles.len()).unwrap_or(u32::MAX),
-                )),
-                _ => None,
+            .filter_map(|drawable| {
+                let count = drawable_triangle_count(document, drawable);
+                (count > 0).then(|| {
+                    (
+                        drawable.slot.clone(),
+                        u32::try_from(count).unwrap_or(u32::MAX),
+                    )
+                })
             })
             .collect();
         // Slot order and expected winding of this sample, in draw order.

@@ -33,6 +33,12 @@ const legacyTools = tools.filter(
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
 const FIXTURE = join(fileURLToPath(new URL('.', import.meta.url)), 'protocol-fixture.mjs');
 
+/** Resolve one local $defs reference so shared shapes stay checkable. */
+function resolveRef(defs, schema) {
+  if (typeof schema?.$ref !== 'string') return schema;
+  return defs[schema.$ref.slice('#/$defs/'.length)];
+}
+
 function bridgeSecret() {
   return 'nodestdio-parity-secret-0123456789';
 }
@@ -167,6 +173,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'offset',
     'optional_locks',
     'transform2d',
+    'u16',
     'unit',
     'vec2',
     'vertex_locks',
@@ -200,6 +207,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'smooth_mesh_weights',
     'prune_mesh_weights',
     'set_mesh_weight_locks',
+    'create_linked_mesh_attachment',
+    'detach_linked_mesh_attachment',
     'set_mesh_deform_key',
     'move_mesh_deform_key',
     'remove_mesh_deform_key',
@@ -234,6 +243,55 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.equal(defs.alpha.additionalProperties, false);
   assert.match(apply.description, /convert_image_attachment_to_mesh/);
   assert.match(apply.description, /alpha coverage/);
+
+  // The two linked mesh commands are discoverable too: the description names
+  // both tags, and creation advertises the link's own texture and the optional
+  // pivot/region it may replace.
+  const create = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'create_linked_mesh_attachment',
+  );
+  assert.ok(create !== undefined, 'tools.json is missing create_linked_mesh_attachment');
+  assert.deepEqual(create.required, ['type', 'source', 'skin', 'id', 'asset']);
+  assert.deepEqual(Object.keys(create.properties).sort(), [
+    'asset',
+    'id',
+    'name',
+    'pivot',
+    'region',
+    'skin',
+    'source',
+    'type',
+  ]);
+  assert.equal(create.additionalProperties, false);
+  const pivot = create.properties.pivot;
+  assert.deepEqual(pivot.required, ['offset', 'rotation_rad']);
+  assert.deepEqual(pivot.properties.offset, { $ref: '#/$defs/vec2' });
+  assert.equal(pivot.additionalProperties, false);
+  // The optional source-pixel region is a bounded u16 rectangle.
+  assert.deepEqual(create.properties.region, {
+    items: { $ref: '#/$defs/u16' },
+    maxItems: 4,
+    minItems: 4,
+    type: 'array',
+  });
+  assert.deepEqual(resolveRef(defs, create.properties.region.items), {
+    maximum: 65535,
+    minimum: 0,
+    type: 'integer',
+  });
+  const detach = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'detach_linked_mesh_attachment',
+  );
+  assert.ok(detach !== undefined, 'tools.json is missing detach_linked_mesh_attachment');
+  assert.deepEqual(detach.required, ['type', 'slot', 'attachment']);
+  assert.deepEqual(Object.keys(detach.properties).sort(), ['attachment', 'slot', 'type']);
+  assert.equal(detach.additionalProperties, false);
+  assert.match(apply.description, /create_linked_mesh_attachment/);
+  assert.match(apply.description, /detach_linked_mesh_attachment/);
+  for (const variant of [create, detach]) {
+    assert.equal(typeof variant.description, 'string');
+    assert.ok(variant.description.length > 20, 'linked mesh variants must stay discoverable');
+  }
 
   const assets = tools.find((tool) => tool.name === 'animator_assets');
   assert.ok(assets.inputSchema.properties.action.enum.includes('convert'));
@@ -293,16 +351,18 @@ test('the mesh weight command variants stay closed, bounded and complete', () =>
   // so one request cannot hand the server an unbounded target scan. Rust stays
   // the authority on shape, ranges and per-vertex sums.
   const bound = 65536;
+  const vertexIndex = resolveRef(defs, defs.vertices.items);
   assert.equal(defs.vertices.maxItems, bound);
-  assert.equal(defs.vertices.items.type, 'integer');
+  assert.equal(vertexIndex.type, 'integer');
   // A selection is non-empty and stays inside the u16 mesh index space.
   assert.equal(defs.vertices.minItems, 1);
-  assert.equal(defs.vertices.items.minimum, 0);
-  assert.equal(defs.vertices.items.maximum, 65535);
+  assert.equal(vertexIndex.minimum, 0);
+  assert.equal(vertexIndex.maximum, 65535);
   assert.equal(defs.bone_influences.minItems, 1);
   assert.equal(defs.bone_influences.items.properties.weights.minItems, 1);
-  assert.equal(defs.bone_influences.items.properties.weights.items.minimum, 0);
-  assert.equal(defs.bone_influences.items.properties.weights.items.maximum, 1);
+  const weight = resolveRef(defs, defs.bone_influences.items.properties.weights.items);
+  assert.equal(weight.minimum, 0);
+  assert.equal(weight.maximum, 1);
   // Boolean locks for the three commands that pin existing weights, optional
   // numeric locks for automatic assignment (`Vec<Vec<Option<f64>>>`).
   assert.equal(defs.locks.maxItems, bound);
@@ -412,14 +472,14 @@ test('the mesh vertex command variants stay closed, bounded and complete', () =>
     }
     if (variant.properties.vertex !== undefined) {
       assert.deepEqual(
-        variant.properties.vertex,
+        resolveRef(defs, variant.properties.vertex),
         { maximum: 65535, minimum: 0, type: 'integer' },
         `${tag} vertex must stay inside the u16 index space`,
       );
     }
     if (variant.properties.triangle !== undefined) {
       assert.deepEqual(
-        variant.properties.triangle,
+        resolveRef(defs, variant.properties.triangle),
         { maximum: 4294967295, minimum: 0, type: 'integer' },
         `${tag} triangle must stay inside the u32 index space`,
       );
@@ -443,6 +503,11 @@ test('the mesh diagonal command variant stays closed, bounded and complete', () 
     maxItems: 2,
     minItems: 2,
     type: 'array',
+  });
+  assert.deepEqual(resolveRef(defs, flip.properties.edge.items), {
+    maximum: 65535,
+    minimum: 0,
+    type: 'integer',
   });
 });
 
@@ -535,23 +600,21 @@ test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
-  // The nine legacy tools shared every repeated shape and shortened the
-  // internal definition names to fit the three mesh vertex commands inside the
-  // original 17 KiB standalone projection. The three sparse mesh deformation
-  // commands need 832 B more than that ceiling allows, so the standalone
-  // regression ceiling is 18 KiB while the additive and bridge projections keep
-  // their 10 KiB and 40 KiB budgets. The mesh diagonal flip adds one closed
-  // variant whose `edge` is an exact two-element `u16` pair, and the mesh
-  // triangle diagnostic target adds one more closed mode; together they cost
-  // 301 B more than the 18 KiB ceiling allows, so the standalone ceiling became
-  // 19 KiB (19456 B) at a measured 18733 B. The two corrective shape commands
-  // then add a closed `corrective_shape` definition with its five authored
-  // fields and a sparse bounded offset list, which is 928 B more and puts the
-  // measured surface at 19661 B, 205 B above 19 KiB. Rather than delete the
-  // field documentation, the ceiling moves to the next whole KiB, 20 KiB
-  // (20480 B), leaving 819 B of headroom. Every command variant stays closed
-  // and bounded, and the measured surface is reported in the MCP guide.
-  assert.ok(standalone.length < 20 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // The nine legacy tools keep one compact shared `$defs` block with every
+  // command variant closed and bounded. It carries the mesh weight, linked
+  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal, mesh triangle
+  // diagnostic and pose corrective shape families together, which measures
+  // 20760 B. That is 280 B over the 20 KiB ceiling, and the excess is exactly
+  // the linked mesh and corrective documentation the two branches each needed,
+  // so the ceiling moves to the next whole KiB, 21 KiB (21504 B), rather than
+  // dropping behaviour descriptions from a closed variant. The additive
+  // projection measures 8863 B inside 10 KiB and the bridge projection 40417 B
+  // inside 40 KiB.
+  const standaloneKiB = 21;
+  assert.ok(
+    standalone.length < standaloneKiB * 1024,
+    `standalone tools/list grew to ${standalone.length} B`,
+  );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });

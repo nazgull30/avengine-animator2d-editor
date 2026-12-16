@@ -366,9 +366,15 @@ function attachmentsBySlot(document) {
  * Resolve the one mesh attachment a mesh weight page addresses.
  *
  * `attachment` names an attachment id document-wide; `slot`, when given, must
- * be the slot group that owns it. An attachment that exists but is not a mesh,
- * a slot that does not own it, and a duplicate occurrence are separate
- * refusals rather than a silent first match.
+ * be the slot group that owns it. An attachment that exists but is not a mesh
+ * or linked mesh, a slot that does not own it, and a duplicate occurrence are
+ * separate refusals rather than a silent first match.
+ *
+ * A `linked_mesh` carries no geometry of its own: vertices, UVs, triangle
+ * indices, bone influences and weight locks live on its concrete `source`
+ * attachment, so this resolver follows exactly one hop and reports that
+ * canonical attachment. The link's own id, name, pivot, asset and region stay
+ * untouched; only the weight-bearing payload comes from the source.
  */
 function meshAttachmentOf(document, meshQuery) {
   const groups = [];
@@ -390,12 +396,14 @@ function meshAttachmentOf(document, meshQuery) {
     });
   }
   const meshes = groups.filter(
-    ({ attachment }) => isPlainObject(attachment.kind) && attachment.kind.kind === "mesh",
+    ({ attachment }) =>
+      isPlainObject(attachment.kind) &&
+      (attachment.kind.kind === "mesh" || attachment.kind.kind === "linked_mesh"),
   );
   if (meshes.length === 0) {
     fail(
       "invalid_value",
-      `attachment "${meshQuery.attachment}" is not a mesh attachment; only meshes carry weights and locks`,
+      `attachment "${meshQuery.attachment}" is not a mesh attachment; only meshes and linked meshes carry weights and locks`,
       { kind: "attachment", id: meshQuery.attachment },
     );
   }
@@ -415,7 +423,85 @@ function meshAttachmentOf(document, meshQuery) {
       { kind: "attachment", id: meshQuery.attachment, slot: scoped[0].slot, matches: scoped.length },
     );
   }
-  return scoped[0];
+  const target = scoped[0];
+  if (target.attachment.kind.kind === "mesh") {
+    return { slot: target.slot, attachment: target.attachment, source: null, kind: target.attachment.kind };
+  }
+  return linkedMeshSource(document, target);
+}
+
+/**
+ * Follow one link to the concrete mesh that owns its weights and locks.
+ *
+ * The source is another attachment id in the same document. Links to links are
+ * rejected by the schema, so this lookup never recurses: a source that is itself
+ * a `linked_mesh`, a source that does not exist and a source in another slot are
+ * separate refusals that name the offending id instead of leaking a page of
+ * zeroed weights.
+ */
+function linkedMeshSource(document, target) {
+  const link = target.attachment.kind;
+  const sourceId = typeof link.source === "string" ? link.source : null;
+  if (sourceId === null) {
+    fail(
+      "invalid_value",
+      `linked mesh attachment "${target.attachment.id}" has no source attachment id`,
+      { kind: "attachment", id: target.attachment.id },
+    );
+  }
+  const matches = [];
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (!isPlainObject(group) || !isArray(group.attachments)) continue;
+      for (const attachment of group.attachments) {
+        if (isPlainObject(attachment) && attachment.id === sourceId) {
+          matches.push({ slot: typeof group.slot === "string" ? group.slot : null, attachment });
+        }
+      }
+    }
+  }
+  if (matches.length !== 1) {
+    fail(
+      "dangling_reference",
+      matches.length === 0
+        ? `linked mesh attachment "${target.attachment.id}" points at missing source "${sourceId}"`
+        : `linked mesh attachment "${target.attachment.id}" points at ambiguous source "${sourceId}"`,
+      {
+        kind: "attachment",
+        id: sourceId,
+        attachment: target.attachment.id,
+        matches: matches.length,
+      },
+    );
+  }
+  const source = matches[0];
+  if (!isPlainObject(source.attachment.kind) || source.attachment.kind.kind !== "mesh") {
+    fail(
+      "dangling_reference",
+      `linked mesh attachment "${target.attachment.id}" points at "${sourceId}", which is not a concrete mesh`,
+      { kind: "attachment", id: sourceId, attachment: target.attachment.id },
+    );
+  }
+  if (source.slot !== target.slot) {
+    fail(
+      "dangling_reference",
+      `linked mesh attachment "${target.attachment.id}" in slot "${target.slot}" points at "${sourceId}" in slot "${source.slot}"`,
+      {
+        kind: "attachment",
+        id: sourceId,
+        attachment: target.attachment.id,
+        slot: target.slot,
+        source_slot: source.slot,
+      },
+    );
+  }
+  return {
+    slot: target.slot,
+    attachment: target.attachment,
+    source: source.attachment.id,
+    kind: source.attachment.kind,
+  };
 }
 
 /**
@@ -428,10 +514,13 @@ function meshAttachmentOf(document, meshQuery) {
  * and paging stays deterministic across calls and processes. A page is also
  * narrowed to `MAX_MESH_BONE_CELLS` weight cells, so `limit: 512` over a mesh
  * with many influences returns several pages instead of one large reply.
+ *
+ * A `linked_mesh` reports the same page from its canonical source and names
+ * that source, so the link identity in `attachment` and the weight owner in
+ * `source` are never confused.
  */
 function meshWeightSelection(document, normalized) {
-  const { slot, attachment } = meshAttachmentOf(document, normalized.mesh);
-  const kind = attachment.kind;
+  const { slot, attachment, source, kind } = meshAttachmentOf(document, normalized.mesh);
   const vertexCount = isArray(kind.vertices) ? kind.vertices.length : 0;
   const rawInfluences = isArray(kind.bone_influences)
     ? kind.bone_influences
@@ -519,6 +608,8 @@ function meshWeightSelection(document, normalized) {
     mesh: {
       slot: slot ?? null,
       attachment: attachment.id,
+      linked: source !== null,
+      source,
       vertex_count: vertexCount,
       bone_count: bones.length,
       locked_cell_count: lockedCellCount,
@@ -774,7 +865,8 @@ function collectKind(document, kind, query, attachments) {
  * is the inclusive lower bound of a continuation page, and `limit` bounds the
  * number of vertices. The reply is `{kinds: [], counts: {}, returned,
  * truncated, targets: [], mesh}` where `mesh` carries the vertex rows, each
- * cell's weight and persistent lock flag, and `next_cursor` for the next page.
+ * cell's weight and persistent lock flag, `linked`/`source` for a linked mesh
+ * and `next_cursor` for the next page.
  */
 export function selectTargets(document, query) {
   const doc = requireDocument(document);
@@ -2529,7 +2621,7 @@ export const TARGET_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: "animator_select",
     description:
-      "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell. Optional base_revision refuses the read when the store has moved past it.",
+      "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
     inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
   }),
   Object.freeze({
