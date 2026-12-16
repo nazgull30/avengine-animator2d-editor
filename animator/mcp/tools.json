@@ -576,6 +576,92 @@
             },
             {
               "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "position": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "vertex": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "move_mesh_vertex"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertex",
+                "position"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "position": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "triangle": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "insert_mesh_vertex"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "triangle",
+                "position"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertex": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "remove_mesh_vertex"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertex"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Commands applied in order atomically.",
               "properties": {
                 "commands": {

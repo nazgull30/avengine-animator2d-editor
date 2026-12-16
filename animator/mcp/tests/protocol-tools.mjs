@@ -196,6 +196,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'smooth_mesh_weights',
     'prune_mesh_weights',
     'set_mesh_weight_locks',
+    'move_mesh_vertex',
+    'insert_mesh_vertex',
+    'remove_mesh_vertex',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -331,6 +334,41 @@ test('the mesh weight command variants stay closed, bounded and complete', () =>
   }
 });
 
+test('the mesh vertex command variants stay closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const expected = {
+    move_mesh_vertex: ['type', 'slot', 'attachment', 'vertex', 'position'],
+    insert_mesh_vertex: ['type', 'slot', 'attachment', 'triangle', 'position'],
+    remove_mesh_vertex: ['type', 'slot', 'attachment', 'vertex'],
+  };
+  for (const [tag, required] of Object.entries(expected)) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [...required].sort(), `${tag} advertises unexpected fields`);
+    if (variant.properties.position !== undefined) {
+      assert.deepEqual(variant.properties.position, { $ref: '#/$defs/vec2' }, `${tag} position must be a vec2`);
+    }
+    if (variant.properties.vertex !== undefined) {
+      assert.deepEqual(
+        variant.properties.vertex,
+        { maximum: 65535, minimum: 0, type: 'integer' },
+        `${tag} vertex must stay inside the u16 index space`,
+      );
+    }
+    if (variant.properties.triangle !== undefined) {
+      assert.deepEqual(
+        variant.properties.triangle,
+        { maximum: 4294967295, minimum: 0, type: 'integer' },
+        `${tag} triangle must stay inside the u32 index space`,
+      );
+    }
+  }
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -367,9 +405,10 @@ test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
-  // The legacy nine tools stay inside their original 17 KiB standalone
-  // projection, and the bridge projection keeps its own 40 KiB budget.
-  assert.ok(standalone.length < 17 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // The legacy nine tools stay inside an 18 KiB standalone projection (the
+  // original 17 KiB plus the three closed mesh vertex command variants), and
+  // the bridge projection keeps its own 40 KiB budget.
+  assert.ok(standalone.length < 18 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });

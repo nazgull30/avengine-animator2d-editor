@@ -225,7 +225,13 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   read-only and in back-to-front order. The runtime `mesh_drawables` helper runs
   on that endpoint's own evaluated sample, so an angle modifier's offsets and a
   mixed or crossfaded pose reach the geometry without re-sampling or skinning
-  in the caller. Sampling failures keep the owning envelope code
+  in the caller. The mix endpoints use `mix_with_mesh_deform` /
+  `crossfade_with_mesh_deform`, so `mesh_mix_json` and `mesh_crossfade_json`
+  also fold each contributing clip's sparse `mesh_deform_tracks` into
+  attachment-local offsets with the same weights, masks, normalized times and
+  resolved attachment, then skin them exactly once; `mesh_json` and
+  `mesh_angle_json` keep the single-clip deformation path. Sampling failures
+  keep the owning envelope code
   (`sample_angle_error`, `mix_error`) and its `kind` fields; an unresolvable mesh
   binding returns `mesh_error`. `base_revision` is honoured by the two mix
   endpoints exactly as in `mix_json` and `crossfade_json`.
