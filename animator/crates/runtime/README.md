@@ -52,11 +52,30 @@ Implemented in this slice:
   below);
 - pure procedural clip authoring (`generate_breathing_clip` and
   `generate_walk_cycle_clip`) producing editable looping schema v1 clips from
-  explicit joint bindings and finite parameters (see below).
+  explicit joint bindings and finite parameters (see below);
+- rest-pose mesh binding (`skin_mesh_slot`) resolving weighted mesh vertices
+  from a real `Sample` while keeping full animated rendering for later (see
+  below).
 
 Not implemented in this slice (separate follow-ups):
 
 - document store/revision, WASM/MCP and UI adapters.
+
+## Rest-pose mesh binding
+
+`skin_mesh_slot(document, sample, slot_id) -> Result<Vec<Vec2>, MeshBindingError>`
+resolves a mesh attachment's vertices in document space for one sampled pose.
+The bind pose comes from `Node::rest`; `Node::local`, named poses and clips
+feed the sampled `Sample` world matrices. Weighted vertices use
+`W_pose(b) * W_rest(b)^-1` against `A_rest = W_rest(slot.bone) * pivot` and are
+invariant when the sampled locals equal the rest transforms. `W_rest` inversion
+uses `Affine2::try_inverse` and skips non-finite or singular binds; non-finite
+weights are skipped too, and a vertex with no contributing influence falls back
+to its rest document point. Unweighted meshes keep the rigid
+`attachment_world * v` behavior. Out-of-slot errors distinguish unknown slots,
+missing attachments, non-mesh attachments and a missing slot bone. This helper
+only computes document-space positions; animated rendering and paint tooling
+remain follow-ups.
 
 ## Playback events
 

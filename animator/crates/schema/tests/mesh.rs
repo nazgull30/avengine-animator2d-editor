@@ -478,6 +478,40 @@ fn weighted_mesh_roundtrips_through_ron_and_json() {
 }
 
 #[test]
+fn documented_bone_influence_aliases_parse_and_serialize_canonically() {
+    let doc = weighted_quad_document();
+
+    let json = doc.to_json().expect("JSON serialization");
+    let alias_json = json
+        .replace("\"bone_influences\"", "\"influences\"")
+        .replace("\"weights\"", "\"vertex_weights\"");
+    assert_ne!(alias_json, json);
+    assert_eq!(
+        AnimDocument::from_json(&alias_json).expect("JSON aliases parse"),
+        doc
+    );
+    let canonical_json = doc.to_json().expect("canonical JSON serialization");
+    assert!(canonical_json.contains("\"bone_influences\""));
+    assert!(canonical_json.contains("\"weights\""));
+    assert!(!canonical_json.contains("\"influences\""));
+    assert!(!canonical_json.contains("\"vertex_weights\""));
+
+    let ron = doc.to_ron().expect("RON serialization");
+    let alias_ron = ron
+        .replace("bone_influences", "influences")
+        .replace("weights:", "vertex_weights:");
+    assert_ne!(alias_ron, ron);
+    assert_eq!(
+        AnimDocument::from_ron(&alias_ron).expect("RON aliases parse"),
+        doc
+    );
+    assert!(
+        !ron.replace("bone_influences", "")
+            .contains("vertex_weights")
+    );
+}
+
+#[test]
 fn rejects_malformed_mesh_bone_influences() {
     let influences_path = format!("{KIND_PATH}.bone_influences");
 
@@ -526,19 +560,25 @@ fn rejects_malformed_mesh_bone_influences() {
     assert_invalid(&doc, &format!("{influences_path}[0].weights"));
 
     // Weights stay finite and within 0..=1.
-    let mut doc = weighted_quad_document();
-    if let AttachmentKind::Mesh {
-        bone_influences, ..
-    } = attachment_kind_mut(&mut doc)
+    for (index, weight) in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
+        .into_iter()
+        .enumerate()
     {
-        bone_influences[0].weights[0] = f64::NAN;
+        let mut doc = weighted_quad_document();
+        if let AttachmentKind::Mesh {
+            bone_influences, ..
+        } = attachment_kind_mut(&mut doc)
+        {
+            bone_influences[0].weights[0] = weight;
+        }
+        assert_eq!(
+            doc.validate(),
+            Err(ValidationError::InvalidNumber {
+                path: format!("{influences_path}[0].weights[0]"),
+            }),
+            "non-finite weight case {index} is rejected"
+        );
     }
-    assert_eq!(
-        doc.validate(),
-        Err(ValidationError::InvalidNumber {
-            path: format!("{influences_path}[0].weights[0]"),
-        })
-    );
 
     let mut doc = weighted_quad_document();
     if let AttachmentKind::Mesh {

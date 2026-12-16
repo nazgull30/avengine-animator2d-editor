@@ -204,18 +204,23 @@ pub enum AttachmentKind {
         /// vertex's weights across the listed bones are non-negative and sum
         /// to 1; missing bones and duplicate bones are rejected.
         ///
-        /// Rest bind math (for later skinning, not evaluated by the schema):
-        /// `vertices` are attachment-local rest points. Let `A_rest =
-        /// W_rest(slot.bone) * T(pivot.offset) * R(pivot.rotation_rad)` be the
-        /// attachment's rest world matrix, `W_rest(b)` the accumulated world
-        /// matrix of a bone from its `rest` transforms, and `W_pose(b)` its
-        /// world matrix in a pose. A vertex's rest document point is
-        /// `p = A_rest * v`; its skinned document point is
+        /// Rest bind math (evaluated by the runtime `skin_mesh_slot` helper, not
+        /// by the schema): `vertices` are attachment-local rest points. Let
+        /// `A_rest = W_rest(slot.bone) * T(pivot.offset) * R(pivot.rotation_rad)`
+        /// be the attachment's rest world matrix, `W_rest(b)` the accumulated
+        /// world matrix of a bone from its `rest` transforms, and
+        /// `W_pose(b)` its world matrix in a pose. `Node::rest` always defines
+        /// the bind pose; `Node::local` is only the default sampled pose. A
+        /// vertex's rest document point is `p = A_rest * v`; its skinned
+        /// document point is
         /// `sum_b weight(b, v) * (W_pose(b) * inverse(W_rest(b))) * p`.
         /// Because `W_pose == W_rest` at rest, every per-bone skin matrix is
         /// identity, so rest pose leaves every weighted vertex stationary.
         /// Unweighted meshes keep the existing rigid attachment behavior
         /// through `A_pose * v`.
+        ///
+        /// Accepted deserialization alias: `influences`; serialization always
+        /// writes the canonical `bone_influences` field name.
         #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "influences")]
         bone_influences: Vec<MeshBoneInfluence>,
     },
@@ -227,6 +232,9 @@ pub enum AttachmentKind {
 /// the mesh's `vertices` array, so inserting or removing a vertex must update
 /// every influence's weights in the same change. Weights are finite, within
 /// `0..=1`, and sum to 1 at each vertex across a non-empty influence list.
+///
+/// Accepted deserialization alias: `vertex_weights`; serialization always
+/// writes the canonical `weights` field name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshBoneInfluence {
