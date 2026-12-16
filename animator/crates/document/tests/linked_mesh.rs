@@ -160,6 +160,7 @@ fn with_switch_clip(document: &AnimDocument) -> AnimDocument {
         }],
         draw_order_tracks: vec![],
         influence_tracks: vec![],
+        mesh_deform_tracks: vec![],
         events: vec![],
     });
     next.validate().expect("switch clip fixture validates");
@@ -703,6 +704,7 @@ fn v3_documents_keep_running_v2_commands_without_a_version_downgrade() {
         attachment_tracks: vec![],
         draw_order_tracks: vec![],
         influence_tracks: vec![],
+        mesh_deform_tracks: vec![],
         events: vec![],
     });
     with_clip.validate().expect("clip fixture validates");

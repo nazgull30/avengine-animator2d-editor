@@ -126,6 +126,7 @@ fn fixture() -> AnimDocument {
         }],
         draw_order_tracks: vec![],
         influence_tracks: vec![],
+        mesh_deform_tracks: vec![],
         events: vec![],
     });
     doc.validate().expect("clip fixture validates");

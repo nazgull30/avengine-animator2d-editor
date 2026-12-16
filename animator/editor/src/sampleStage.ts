@@ -23,6 +23,12 @@ type Shape =
       vertices: Point[];
       uvs: Point[];
       triangles: number[][];
+    }
+  | {
+      kind: "linked_mesh";
+      source: string;
+      asset: AssetId;
+      region?: ImageRegion | null;
     };
 
 // Structural subset of runtime::Sample; the renderer never needs local poses.

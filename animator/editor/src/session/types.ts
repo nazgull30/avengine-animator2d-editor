@@ -249,8 +249,32 @@ export type EventKey = {
 
 export type InfluenceTrack = { constraint: ConstraintId; keys: ScalarKey[] };
 
+// Deformation data mirrors `MeshDeformTrack` in the schema. A track binds one
+// canonical concrete mesh attachment by id and records the exact ordered rest
+// vertices and triangle triples its offsets were authored against, so the
+// editor can round-trip the binding without recomputing it.
+export type MeshVertexOffset = { vertex: number; offset: Vec2 };
+
+export type MeshGeometryBinding = {
+  vertices: Vec2[];
+  triangles: [number, number, number][];
+};
+
+export type MeshDeformKey = {
+  time_s: number;
+  offsets: MeshVertexOffset[];
+  interpolation: Interpolation;
+};
+
+export type MeshDeformTrack = {
+  attachment: AttachmentId;
+  geometry: MeshGeometryBinding;
+  keys: MeshDeformKey[];
+};
+
 export type Clip = {
   influence_tracks?: InfluenceTrack[];
+  mesh_deform_tracks?: MeshDeformTrack[];
   id: ClipId;
   name: string;
   duration_s: number;

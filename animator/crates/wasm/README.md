@@ -504,3 +504,20 @@ revision guards, structured errors, unchanged revision/snapshot during
 previews, and insertion via `replace_document` with sampling, export and undo.
 The two rig paths are optional arguments and default to the schema test
 fixtures in this checkout.
+
+Sparse mesh deformation tracks and persistent mesh weight locks on one mesh are
+covered by a separate Node check against the same committed package:
+
+```sh
+node animator/crates/wasm/tests/mesh_deform_roundtrip.mjs animator/crates/wasm/pkg
+```
+
+It loads a v2 document whose quad mesh carries both `bone_influences` with
+`bone_weight_locks` and a clip with a sparse `mesh_deform_tracks` entry, proves
+the sparse offsets, geometry binding and locks survive JSON export, a RON round
+trip and reimport byte-identically, and that a document without those fields
+exports the older shape. It also checks that a track whose geometry record no
+longer matches the addressed mesh (`geometry.vertices`, `geometry.triangles` or
+the vertex count) is rejected with `invalid_document`, and that a rejected load
+leaves the handle unloaded. Nothing is interpolated or skinned there; offsets
+are carried, not sampled.

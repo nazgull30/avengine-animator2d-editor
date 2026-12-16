@@ -617,6 +617,15 @@ pub struct Clip {
     /// unchanged. Requires schema v2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub influence_tracks: Vec<InfluenceTrack>,
+    /// Sparse vertex deformation curves for mesh attachments, at most one
+    /// track per attachment. Omitted by default so clips without deformation
+    /// serialize exactly as before. Requires schema v2.
+    ///
+    /// `MeshDeformKey::offsets` is a sparse list: a vertex absent from a key
+    /// has a zero offset at that key, so a track costs one entry per moving
+    /// vertex per key rather than one entry per vertex.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh_deform_tracks: Vec<MeshDeformTrack>,
     #[serde(default)]
     pub events: Vec<EventKey>,
 }
@@ -631,6 +640,82 @@ pub struct InfluenceTrack {
     pub constraint: ConstraintId,
     #[serde(default)]
     pub keys: Vec<ScalarKey>,
+}
+
+/// Exact, order-sensitive geometry binding for one mesh deformation track.
+///
+/// It records the ordered rest vertices and triangle index triples the sparse
+/// offsets were authored against. Validation compares the record with the
+/// addressed mesh attachment, so a track whose target was re-triangulated, had
+/// vertices replaced or reordered, or was edited in any other way is rejected
+/// even when the vertex and triangle counts still match. The exact geometry is
+/// stored instead of a content hash because a hash is not a stable cross-
+/// serializer contract, and this document keeps its wire shape readable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshGeometryBinding {
+    /// Ordered attachment-local rest vertices, in `vertices` array order.
+    pub vertices: Vec<Vec2>,
+    /// Counter-clockwise triangle index triples, in `triangles` array order.
+    pub triangles: Vec<[u16; 3]>,
+}
+
+/// Sparse vertex deformation track for one mesh attachment in one clip.
+///
+/// The track is keyed by the mesh `AttachmentId`, which is document-unique and
+/// therefore stable across skins and array order; the owning slot is resolved
+/// through the active skin at sample time, never stored here. The target must
+/// be a canonical concrete mesh attachment in this document; linked or
+/// inherited mesh targets are not supported yet.
+///
+/// Coordinate convention: an offset is a displacement in **attachment-local
+/// rig units**, in the same frame as `AttachmentKind::Mesh::vertices`, with the
+/// document axis convention of +X right and +Y up. The deformed rest-space
+/// vertex is `p = A_rest * (vertices[v] + offset)`, where `A_rest` is the
+/// attachment rest world matrix already documented for mesh attachments. In
+/// other words offsets are added *before* the pivot and bone transform, are
+/// not affected by the pixel scale, and are not pre-flipped for a Y-down
+/// renderer. A later interpolation or skinning pass must apply them in that
+/// same frame: interpolate offsets (zero when a vertex is absent from a key),
+/// add them to the rest vertices, then skin and transform the result exactly as
+/// for an undeformed mesh.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshDeformTrack {
+    pub attachment: AttachmentId,
+    /// Exact geometry the offsets were authored against; validation rejects a
+    /// track whose attachment no longer matches it.
+    pub geometry: MeshGeometryBinding,
+    #[serde(default)]
+    pub keys: Vec<MeshDeformKey>,
+}
+
+/// One keyed sparse deformation state, in clip-local seconds.
+///
+/// `offsets` must be ordered by strictly increasing `vertex` with no repeats;
+/// that order is the canonical encoding, so a reordered list is a different
+/// topology claim and is rejected instead of sorted. Every `vertex` must index
+/// an existing `vertices` entry of the referenced mesh. Incompatible topology
+/// is detected against the track's [`MeshGeometryBinding`], which catches a
+/// reordered triangle list or replaced/reordered vertices even when counts
+/// still match.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshDeformKey {
+    pub time_s: f64,
+    #[serde(default)]
+    pub offsets: Vec<MeshVertexOffset>,
+    #[serde(default)]
+    pub interpolation: Interpolation,
+}
+
+/// Displacement of one mesh vertex: `vertex` is a stable index into
+/// `AttachmentKind::Mesh::vertices` and `offset` is attachment-local rig units.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshVertexOffset {
+    pub vertex: u16,
+    pub offset: Vec2,
 }
 
 /// One node transform entry in a named pose.
