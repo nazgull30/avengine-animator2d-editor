@@ -224,9 +224,6 @@ suites live in `animator/mcp/tests` and are listed in the
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
   standalone WebAssembly store and an optional loopback browser bridge, plus its
   test suites and the eleven `tools/list` definitions.
-- [`crates/mcp/`](crates/mcp/README.md) — `avengine-animator-mcp`. The Rust
-  implementation of the same tool surface, kept as the read-only parity oracle
-  for the Node server until it is removed.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.

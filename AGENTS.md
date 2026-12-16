@@ -9,7 +9,6 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [animator/](animator/README.md) | Cargo workspace, document format and compatibility rules |
 | [schema](animator/crates/schema/), [document](animator/crates/document/README.md), [runtime](animator/crates/runtime/README.md) | Parsing and validation, revisioned edits and history, pose sampling and constraints |
 | [wasm](animator/crates/wasm/README.md), [cli](animator/crates/cli/README.md), [mcp](animator/mcp/README.md) | Browser bindings, batch commands, the Node stdio MCP server and its loopback bridge |
-| [crates/mcp](animator/crates/mcp/README.md) | Rust MCP server, kept as the parity oracle for the Node entry point until it is removed |
 | [animator/editor/](animator/editor/README.md) | React, TypeScript and PixiJS editor, in-app Help and browser tests |
 | [animator/launcher/](animator/launcher/) | Node build steps, loopback server and browser bridge |
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
@@ -37,7 +36,7 @@ npm --prefix animator/editor ci
 npm --prefix animator/editor run build
 ```
 
-Parity against the Rust reference is differential and read-only: point `ANIMATOR_MCP_ORACLE` at the built `avengine-animator-mcp` binary to run `node --test animator/mcp/tests/standalone.parity.mjs`, which is skipped without it.
+Parity against the removed Rust implementation is differential and read-only: point `ANIMATOR_MCP_ORACLE` at an externally built `avengine-animator-mcp` binary to run `node --test animator/mcp/tests/standalone.parity.mjs`, which is skipped without it.
 
 Run browser tests from `animator/editor` with Playwright and Chromium. Pick the matching `tests/*.mjs` command from the [editor guide](animator/editor/README.md) and write captures under `runs/`. For documentation changes, check relative links, asset paths and `git diff --check`.
 

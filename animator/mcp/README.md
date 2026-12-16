@@ -39,13 +39,13 @@ unbounded, which is the parity default.
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
 | `tools.json` | The single copy of the eleven `tools/list` definitions, bridge-only tools last |
-| `tests/` | Node test suites, including the Rust-parity oracle check |
+| `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
 `await call` returns an MCP `CallToolResult` (`content`, optional `isError`) and
 `close` may be async. `server.mjs` imports the factory lazily from the module the
-environment selects, so the stdio layer, the store, the bridge and the Rust
-binary stay independent.
+environment selects, so the stdio layer, the store, the bridge and any external
+oracle binary stay independent.
 
 Module resolution is Node builtins only. `bridge.mjs` implements the loopback
 WebSocket transport on `node:net`, so no dependency is needed; if one is ever
@@ -687,9 +687,9 @@ result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token clos
 `1008`, pending/disconnected tool-call failure without local fallback, and a
 clean stdin-EOF shutdown with WebSocket close `1000`.
 
-Parity with the previous Rust implementation is checked differentially. The
-Rust binary is a read-only oracle: it is spawned through stdio, never written to,
-and no runtime code imports or spawns it:
+Parity with the removed Rust implementation is checked differentially against
+an externally built binary. The Rust binary is a read-only oracle: it is spawned
+through stdio, never written to, and no runtime code imports or spawns it:
 
 ```sh
 ANIMATOR_MCP_ORACLE="${CARGO_TARGET_DIR:-runs/animator/target}/debug/avengine-animator-mcp" \
@@ -722,7 +722,8 @@ export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo build --manifest-path animator/Cargo.toml -p avengine-animator-cli
 ```
 
-The Rust MCP crate (`avengine-animator-mcp`) still builds and serves as the parity
-oracle above until it is removed. `animator/crates/wasm/pkg` ships five committed
-files so a clean clone runs the Node-only studio with no Rust toolchain; see the
-[repository guide](../../AGENTS.md#conventions).
+The Rust MCP crate (`avengine-animator-mcp`) is no longer part of this
+workspace; supply its binary externally through `ANIMATOR_MCP_ORACLE` when
+differential parity has to be re-run. `animator/crates/wasm/pkg` ships five
+committed files so a clean clone runs the Node-only studio with no Rust
+toolchain; see the [repository guide](../../AGENTS.md#conventions).

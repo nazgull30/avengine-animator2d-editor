@@ -53,9 +53,9 @@ Type declarations carry no distributed code and are therefore not listed above:
 
 ### 1.2 Compiled from source into the shipped Rust artifacts
 
-These crates are compiled into the MCP server binary, the CLI binary and the
-WebAssembly module. Proc-macro crates among them are expanded at build time and
-contribute to the artifacts only through the code the compiler emits.
+These crates are compiled into the CLI binary and the WebAssembly module that
+the Node MCP server loads. Proc-macro crates among them are expanded at build
+time and contribute to the artifacts only through the code the compiler emits.
 
 | Crate | Version | License | Upstream |
 | --- | --- | --- | --- |

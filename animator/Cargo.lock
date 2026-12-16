@@ -24,17 +24,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "avengine-animator-mcp"
-version = "0.1.0"
-dependencies = [
- "avengine-animator-document",
- "avengine-animator-runtime",
- "avengine-animator-schema",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "avengine-animator-runtime"
 version = "0.1.0"
 dependencies = [
