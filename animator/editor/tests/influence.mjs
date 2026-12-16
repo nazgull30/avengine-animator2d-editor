@@ -116,10 +116,87 @@ try {
   assert.equal((await yellowVertices(false)).length, 0);
   await button("Undo").click();
   assert.match(await legend.innerText(), /100%/);
+  await button("Zoom out").click();
+  const box = await canvas.boundingBox();
+  await page.mouse.move(box.x + 120, box.y + 180);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(box.x + 95, box.y + 210);
+  await page.mouse.up({ button: "middle" });
+  // Locate the sampled dots independently of the editor's camera math.
+  const dots = await page.evaluate(async data => {
+    const image = await createImageBitmap(new Blob([data], { type: "image/png" }));
+    const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    return [0x2563eb, 0xfde047, 0xef4444].map(rgb => {
+      const points = [];
+      for (let i = 0; i < pixels.length; i += 4) {
+        if ((pixels[i] << 16 | pixels[i + 1] << 8 | pixels[i + 2]) === rgb)
+          points.push([i / 4 % image.width, Math.floor(i / 4 / image.width)]);
+      }
+      return points[Math.floor(points.length / 2)];
+    });
+  }, new Uint8Array(await canvas.screenshot()));
+  assert(dots.every(Boolean), "all three vertices in view");
+  const move = i => page.mouse.move(box.x + dots[i][0], box.y + dots[i][1]);
+  await button("Paint weights").click();
+  await page.getByLabel("Radius", { exact: false }).and(legend.locator("input")).fill("16");
+  await page.getByLabel("Strength", { exact: false }).and(legend.locator("input")).fill("25");
+  await move(0);
+  await page.mouse.down();
+  await page.screenshot({ path: `${dir}/brush.png` });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  assert.deepEqual(await save(), baseline, "Escape discards the draft");
+  await move(0);
+  await page.mouse.down();
+  await page.locator(".weightBrush").dispatchEvent("pointercancel");
+  await page.mouse.up();
+  assert.deepEqual(await save(), baseline, "pointer cancellation discards the draft");
+  await move(0);
+  await page.mouse.down();
+  await move(1);
+  await move(0);
+  await page.mouse.up();
+  const expected = structuredClone(baseline);
+  const rows = expected.skins[0].slots[1].attachments[0].kind.bone_influences;
+  rows[0].weights[0] = 0.75;
+  rows[1].weights[0] = 0.25;
+  assert.deepEqual(await save(), expected, "one dose, locked neighbor and other mesh unchanged");
+  await page.getByLabel("Brush operation").selectOption("reduce");
+  await move(0);
+  await page.mouse.down();
+  await move(2);
+  await page.mouse.up();
+  rows[0].weights = [1, 0.5, 0.25];
+  rows[1].weights = [0, 0.5, 0.75];
+  assert.deepEqual(await save(), expected, "reduce distributes to unlocked peers");
+  await button("Undo").click();
+  rows[0].weights = [0.75, 0.5, 0];
+  rows[1].weights = [0.25, 0.5, 1];
+  assert.deepEqual(await save(), expected, "one undo restores the entire stroke");
+  await move(0);
+  await page.mouse.down();
+  // Change revision before release, without sending another pointer event.
+  await button("Undo").evaluate(el => el.click());
+  await page.mouse.up();
+  assert.deepEqual(await save(), baseline, "stale draft cannot replace the undone state");
+  await button("Redo").click();
+  assert.deepEqual(await save(), expected, "cancellation preserves redo");
+  await button("Undo").click();
+  await page.locator(".tree").getByRole("button", { name: "unused", exact: true }).click();
+  await page.getByLabel("Brush operation").selectOption("add");
+  await move(1);
+  await page.mouse.down();
+  await page.mouse.up();
+  rows[0].weights = [1, 0.5, 0];
+  rows[1].weights = [0, 0.25, 1];
+  rows.push({ bone: "unused", weights: [0, 0.25, 0] });
+  assert.deepEqual(await save(), expected, "new row uses only the remaining unlocked weight");
   await toggle.click();
   assert.equal(await legend.count(), 0);
   assert.deepEqual(errors, []);
-  console.log("PASS Orbit, influence toggle, mesh and bone selection, layer visibility, undo and JSON");
+  console.log("PASS Orbit, influence toggle, mesh and bone selection, layer visibility, brush, cancellation, undo and JSON");
 } finally {
   await browser?.close();
   await server.close();
