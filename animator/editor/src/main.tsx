@@ -72,7 +72,7 @@ import {
   RecentEvents,
   usePlayback,
 } from "./Events";
-import type { TransformChannel } from "./session/commands";
+import type { SetMeshVertexWeights, TransformChannel } from "./session/commands";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
@@ -250,6 +250,10 @@ function AnimatorEditor({
     [bones, setBones] = useState(!project.images),
     [influence, showInfluence] = useState(false),
     [meshId, setMeshId] = useState(""),
+    [painting, setPainting] = useState(false),
+    [reduce, setReduce] = useState(false),
+    [radius, setRadius] = useState(32),
+    [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
     [trail, setTrail] = useState(false),
     [pan, setPan] = useState(false);
@@ -350,10 +354,14 @@ function AnimatorEditor({
     [mode, onion, trail, sample, neighbors, frame, loop],
   );
   const weighted = React.useMemo(() => doc.skins.find(s => s.id === skin)?.slots
-    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences.length)) ?? [],
+    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences?.length)) ?? [],
     [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
   const influenceMesh = !preview && influence ? target?.id : undefined;
+  const visibleMesh = influenceMesh && sample?.meshes?.find(m => m.attachment === influenceMesh &&
+    sample.slots.some(s => s.id === m.slot && s.visible));
+  const editableMesh = visibleMesh && !doc.layers.some(l => l.id === visibleMesh.layer && l.locked) && !playing
+    ? visibleMesh : undefined;
   const local = sample?.nodes.find((n) => n.id === selected)?.local;
   function mutate(action: () => void) {
     play(false);
@@ -787,14 +795,14 @@ function AnimatorEditor({
                 <Tool
                   label="Select joint"
                   icon={MousePointer2}
-                  active={!pan}
-                  onClick={() => setPan(false)}
+                  active={!pan && !painting}
+                  onClick={() => { setPan(false); setPainting(false); }}
                 />
                 <Tool
                   label="Pan"
                   icon={Hand}
                   active={pan}
-                  onClick={() => setPan(true)}
+                  onClick={() => { setPan(true); setPainting(false); }}
                 />
                 <em />
                 <Tool label="Undo" icon={Undo2} onClick={undo} />
@@ -824,7 +832,7 @@ function AnimatorEditor({
                   onClick={() => setBones(!bones)}
                 />
                 {target && <Tool label="Bone influence" icon={Blend} active={influence}
-                  onClick={() => showInfluence(!influence)} />}
+                  onClick={() => { showInfluence(!influence); setPainting(false); }} />}
                 {mode === "Animate" && clip && (
                   <>
                     <Tool
@@ -880,16 +888,49 @@ function AnimatorEditor({
                 {weighted.map(a => <option key={a.id} value={a.id}>{a.name} · {a.id}</option>)}
               </select>
               <strong>{j?.name} · {selected}</strong>
-              {!sample?.meshes?.some(m => m.attachment === influenceMesh && sample.slots.some(s => s.id === m.slot && s.visible))
+              {!visibleMesh
                 ? <span>Mesh hidden or inactive</span>
                 : target?.kind.kind !== "mesh" || !target.kind.bone_influences.some(row => row.bone === selected)
                 ? <span>No influence for this bone</span>
                 : <><span>0%</span><i style={{ background: `linear-gradient(to right, ${weightColors.join(",")})` }} /><span>100%</span><span>□ Locked</span></>}
+              <button aria-pressed={painting} disabled={!editableMesh && !painting}
+                onClick={() => { setPan(false); setPainting(!painting); }}>Paint weights</button>
+              {painting && <div className="brushControls">
+                <select aria-label="Brush operation" value={reduce ? "reduce" : "add"}
+                  onChange={e => setReduce(e.target.value === "reduce")}>
+                  <option value="add">Add</option><option value="reduce">Reduce</option>
+                </select>
+                <label>Radius <input type="range" min="2" max="200" value={radius}
+                  onChange={e => setRadius(e.target.valueAsNumber)} /> {radius}px</label>
+                <label>Strength <input type="range" min="1" max="100" value={strength}
+                  onChange={e => setStrength(e.target.valueAsNumber)} /> {strength}%</label>
+                {editableMesh && target?.kind.kind === "mesh" && target.kind.bone_influences.length === 1 &&
+                  target.kind.bone_influences[0].bone === selected &&
+                  <span role="status">Only one influence. Paint another bone first to redistribute weight.</span>}
+                {visibleMesh && !editableMesh && <span>{playing ? "Pause to paint" : "Layer locked"}</span>}
+              </div>}
             </div>
           )}
           {sample ? (
             <Stage
               influenceMesh={influenceMesh}
+              meshEditing={setup ? {
+                sample, revision, layers: doc.layers,
+                apply(command) {
+                  play(false);
+                  session.apply(revision, command);
+                  const next = session.snapshot();
+                  refresh(next);
+                  report("");
+                  return next.revision;
+                },
+              } : undefined}
+              brush={painting && editableMesh && target?.kind.kind === "mesh" ? {
+                identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, influenceMesh, selected]),
+                mesh: editableMesh, kind: target.kind, bone: selected, radius,
+                delta: (reduce ? -strength : strength) / 100,
+                commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
+              } : undefined}
               backdrop={<ReferenceLayer controller={ghost} time_s={time_s} />}
               posing={mode === "Animate" && clip && !playing
                 ? { session, snapshot, clip, skin, time_s, autoKey, mutate }

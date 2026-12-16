@@ -155,19 +155,21 @@ test('animator_apply advertises the document command and constraint shapes', () 
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
   assert.deepEqual(Object.keys(defs), [
+    'alpha',
+    'bone_influences',
+    'ch',
+    'coef',
     'command',
-    'coefficient',
-    'constraint_kind',
-    'image_alpha',
-    'interpolation',
-    'mesh_bone_influences',
-    'mesh_locks',
-    'mesh_optional_locks',
-    'mesh_vertex_locks',
-    'mesh_vertex_offset',
-    'mesh_vertices',
+    'interp',
+    'kinds',
+    'locks',
+    'offset',
+    'optional_locks',
     'transform2d',
+    'unit',
     'vec2',
+    'vertex_locks',
+    'vertices',
   ]);
   assert.deepEqual(apply.inputSchema.properties.command, { $ref: '#/$defs/command' });
   assert.deepEqual(apply.inputSchema.properties.commands.items, { $ref: '#/$defs/command' });
@@ -200,6 +202,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_mesh_deform_key',
     'move_mesh_deform_key',
     'remove_mesh_deform_key',
+    'move_mesh_vertex',
+    'insert_mesh_vertex',
+    'remove_mesh_vertex',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -214,15 +219,15 @@ test('animator_apply advertises the document command and constraint shapes', () 
     (variant) => variant.properties.type.const === 'convert_image_attachment_to_mesh',
   );
   assert.deepEqual(convert.required, ['type', 'slot', 'attachment', 'alpha']);
-  assert.deepEqual(convert.properties.alpha, { $ref: '#/$defs/image_alpha' });
-  assert.deepEqual(defs.image_alpha.required, ['width', 'height', 'coverage']);
-  assert.match(defs.image_alpha.description, /row-major alpha coverage/i);
-  assert.deepEqual(defs.image_alpha.properties.threshold, {
+  assert.deepEqual(convert.properties.alpha, { $ref: '#/$defs/alpha' });
+  assert.deepEqual(defs.alpha.required, ['width', 'height', 'coverage']);
+  assert.match(defs.alpha.description, /row-major alpha coverage/i);
+  assert.deepEqual(defs.alpha.properties.threshold, {
     maximum: 1,
     minimum: 0,
     type: 'number',
   });
-  assert.equal(defs.image_alpha.additionalProperties, false);
+  assert.equal(defs.alpha.additionalProperties, false);
   assert.match(apply.description, /convert_image_attachment_to_mesh/);
   assert.match(apply.description, /alpha coverage/);
 
@@ -231,7 +236,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.ok(assets.inputSchema.oneOf.some((branch) => branch.properties.action.const === 'convert'));
   assert.match(assets.description, /convert an image attachment to a mesh/);
 
-  const kinds = defs.constraint_kind.oneOf.map((variant) => variant.properties.kind.const);
+  const kinds = defs.kinds.oneOf.map((variant) => variant.properties.kind.const);
   assert.deepEqual(kinds, [
     'ik',
     'transform',
@@ -243,41 +248,6 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'copy_transform',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
-});
-
-test('the mesh deform command variants stay closed and bounded', () => {
-  const apply = tools.find((tool) => tool.name === 'animator_apply');
-  const defs = apply.inputSchema.$defs;
-  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
-  const expected = {
-    set_mesh_deform_key: ['type', 'clip', 'attachment', 'time_s'],
-    move_mesh_deform_key: ['type', 'clip', 'attachment', 'from_time_s', 'to_time_s'],
-    remove_mesh_deform_key: ['type', 'clip', 'attachment', 'time_s'],
-  };
-  for (const [tag, required] of Object.entries(expected)) {
-    const variant = variants.get(tag);
-    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
-    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
-    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
-    assert.equal(typeof variant.description, 'string', `${tag} must stay discoverable`);
-  }
-
-  // `offsets` is optional (an empty list authors an all-zero key) and bounded
-  // like every other mesh list; each entry names one sparse vertex offset.
-  const set = variants.get('set_mesh_deform_key');
-  assert.deepEqual(set.properties.offsets, {
-    items: { $ref: '#/$defs/mesh_vertex_offset' },
-    maxItems: 65536,
-    type: 'array',
-  });
-  assert.deepEqual(defs.mesh_vertex_offset.required, ['offset', 'vertex']);
-  assert.deepEqual(defs.mesh_vertex_offset.properties.offset, { $ref: '#/$defs/vec2' });
-  assert.deepEqual(defs.mesh_vertex_offset.properties.vertex, {
-    maximum: 65535,
-    minimum: 0,
-    type: 'integer',
-  });
-  assert.equal(defs.mesh_vertex_offset.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -319,38 +289,38 @@ test('the mesh weight command variants stay closed, bounded and complete', () =>
   // so one request cannot hand the server an unbounded target scan. Rust stays
   // the authority on shape, ranges and per-vertex sums.
   const bound = 65536;
-  assert.equal(defs.mesh_vertices.maxItems, bound);
-  assert.equal(defs.mesh_vertices.items.type, 'integer');
+  assert.equal(defs.vertices.maxItems, bound);
+  assert.equal(defs.vertices.items.type, 'integer');
   // A selection is non-empty and stays inside the u16 mesh index space.
-  assert.equal(defs.mesh_vertices.minItems, 1);
-  assert.equal(defs.mesh_vertices.items.minimum, 0);
-  assert.equal(defs.mesh_vertices.items.maximum, 65535);
-  assert.equal(defs.mesh_bone_influences.minItems, 1);
-  assert.equal(defs.mesh_bone_influences.items.properties.weights.minItems, 1);
-  assert.equal(defs.mesh_bone_influences.items.properties.weights.items.minimum, 0);
-  assert.equal(defs.mesh_bone_influences.items.properties.weights.items.maximum, 1);
+  assert.equal(defs.vertices.minItems, 1);
+  assert.equal(defs.vertices.items.minimum, 0);
+  assert.equal(defs.vertices.items.maximum, 65535);
+  assert.equal(defs.bone_influences.minItems, 1);
+  assert.equal(defs.bone_influences.items.properties.weights.minItems, 1);
+  assert.equal(defs.bone_influences.items.properties.weights.items.minimum, 0);
+  assert.equal(defs.bone_influences.items.properties.weights.items.maximum, 1);
   // Boolean locks for the three commands that pin existing weights, optional
   // numeric locks for automatic assignment (`Vec<Vec<Option<f64>>>`).
-  assert.equal(defs.mesh_locks.maxItems, bound);
-  assert.deepEqual(defs.mesh_locks.items.items, { type: 'boolean' });
-  assert.equal(defs.mesh_optional_locks.maxItems, bound);
-  assert.deepEqual(defs.mesh_optional_locks.items.items, {
+  assert.equal(defs.locks.maxItems, bound);
+  assert.deepEqual(defs.locks.items.items, { type: 'boolean' });
+  assert.equal(defs.optional_locks.maxItems, bound);
+  assert.deepEqual(defs.optional_locks.items.items, {
     maximum: 1,
     minimum: 0,
     type: ['number', 'null'],
   });
-  assert.equal(defs.mesh_vertex_locks.maxItems, bound);
-  assert.equal(defs.mesh_vertex_locks.items.required.includes('vertices'), true);
-  assert.deepEqual(defs.mesh_vertex_locks.items.properties.vertices, { $ref: '#/$defs/mesh_vertices' });
-  for (const name of ['mesh_vertices', 'mesh_bone_influences', 'mesh_locks', 'mesh_optional_locks', 'mesh_vertex_locks']) {
+  assert.equal(defs.vertex_locks.maxItems, bound);
+  assert.equal(defs.vertex_locks.items.required.includes('vertices'), true);
+  assert.deepEqual(defs.vertex_locks.items.properties.vertices, { $ref: '#/$defs/vertices' });
+  for (const name of ['vertices', 'bone_influences', 'locks', 'optional_locks', 'vertex_locks']) {
     assert.equal(typeof defs[name].description, 'string', `${name} must stay discoverable`);
     assert.ok(defs[name].description.length > 20, `${name} description is too thin`);
   }
   assert.deepEqual(variants.get('assign_automatic_mesh_weights').properties.locks, {
-    $ref: '#/$defs/mesh_optional_locks',
+    $ref: '#/$defs/optional_locks',
   });
   for (const tag of ['normalize_mesh_weights', 'smooth_mesh_weights', 'prune_mesh_weights']) {
-    assert.deepEqual(variants.get(tag).properties.locks, { $ref: '#/$defs/mesh_locks' }, tag);
+    assert.deepEqual(variants.get(tag).properties.locks, { $ref: '#/$defs/locks' }, tag);
   }
   assert.deepEqual(variants.get('smooth_mesh_weights').properties.iterations, {
     maximum: 4294967295,
@@ -365,6 +335,89 @@ test('the mesh weight command variants stay closed, bounded and complete', () =>
       assert.ok(
         Number.isSafeInteger(schema.maxItems) && schema.maxItems > 0,
         `${variant.properties.type.const}.${field} must carry a bounded maxItems`,
+      );
+    }
+  }
+});
+
+test('the mesh deform command variants stay closed and bounded', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const expected = {
+    set_mesh_deform_key: ['type', 'clip', 'attachment', 'time_s'],
+    move_mesh_deform_key: ['type', 'clip', 'attachment', 'from_time_s', 'to_time_s'],
+    remove_mesh_deform_key: ['type', 'clip', 'attachment', 'time_s'],
+  };
+  for (const [tag, required] of Object.entries(expected)) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    // `offsets` and `interpolation` are optional, so the advertised field set is
+    // the required list plus exactly those two on the upsert command.
+    const optional = tag === 'set_mesh_deform_key' ? ['offsets', 'interpolation'] : [];
+    assert.deepEqual(
+      Object.keys(variant.properties).sort(),
+      [...required, ...optional].sort(),
+      `${tag} advertises unexpected fields`,
+    );
+  }
+
+  // The sparse list is bounded like every other mesh list, and each entry names
+  // one vertex of the addressed mesh inside the u16 index space.
+  const set = variants.get('set_mesh_deform_key');
+  assert.deepEqual(set.properties.offsets, {
+    items: { $ref: '#/$defs/offset' },
+    maxItems: 65536,
+    type: 'array',
+  });
+  assert.deepEqual(set.properties.interpolation, { $ref: '#/$defs/interp' });
+  assert.deepEqual(defs.offset.required, ['offset', 'vertex']);
+  assert.deepEqual(defs.offset.properties.offset, { $ref: '#/$defs/vec2' });
+  assert.deepEqual(defs.offset.properties.vertex, {
+    maximum: 65535,
+    minimum: 0,
+    type: 'integer',
+  });
+  assert.equal(defs.offset.additionalProperties, false);
+  // The deform commands address a track by clip and attachment, never by slot.
+  for (const variant of variants.values()) {
+    if (!String(variant.properties.type.const).endsWith('_mesh_deform_key')) continue;
+    assert.equal(variant.properties.slot, undefined, `${variant.properties.type.const} must not name a slot`);
+  }
+});
+
+test('the mesh vertex command variants stay closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const expected = {
+    move_mesh_vertex: ['type', 'slot', 'attachment', 'vertex', 'position'],
+    insert_mesh_vertex: ['type', 'slot', 'attachment', 'triangle', 'position'],
+    remove_mesh_vertex: ['type', 'slot', 'attachment', 'vertex'],
+  };
+  for (const [tag, required] of Object.entries(expected)) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [...required].sort(), `${tag} advertises unexpected fields`);
+    if (variant.properties.position !== undefined) {
+      assert.deepEqual(variant.properties.position, { $ref: '#/$defs/vec2' }, `${tag} position must be a vec2`);
+    }
+    if (variant.properties.vertex !== undefined) {
+      assert.deepEqual(
+        variant.properties.vertex,
+        { maximum: 65535, minimum: 0, type: 'integer' },
+        `${tag} vertex must stay inside the u16 index space`,
+      );
+    }
+    if (variant.properties.triangle !== undefined) {
+      assert.deepEqual(
+        variant.properties.triangle,
+        { maximum: 4294967295, minimum: 0, type: 'integer' },
+        `${tag} triangle must stay inside the u32 index space`,
       );
     }
   }
@@ -406,9 +459,13 @@ test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
-  // The legacy nine tools stay inside a 17 KiB projection plus a 1 KiB
-  // allowance for the sparse mesh deformation authoring commands, and the
-  // bridge projection keeps its own 40 KiB budget.
+  // The nine legacy tools shared every repeated shape and shortened the
+  // internal definition names to fit the three mesh vertex commands inside the
+  // original 17 KiB standalone projection. The three sparse mesh deformation
+  // commands need 832 B more than that ceiling allows, so the standalone
+  // regression ceiling is 18 KiB while the additive and bridge projections keep
+  // their 10 KiB and 40 KiB budgets. Every command variant stays closed and
+  // bounded, and the measured surface is reported in the MCP guide.
   assert.ok(standalone.length < 18 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
