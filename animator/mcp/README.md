@@ -83,7 +83,10 @@ unchanged; a standalone session rejects it like any other bridge-only tool.
 too, each carrying the editor's schema verbatim
 (`animator/editor/src/bridge/{assets,library,screenshot}.schema.json`). The
 connected editor owns their behaviour, arguments, transfers and approvals; the
-MCP layer only forwards the call and validates the result shape. See
+MCP layer only forwards the call and validates the result shape. The asset tool
+includes the `convert` action, which turns one bound image attachment into a
+mesh in the editor session and returns the new `revision` with the stored
+`vertices` and `triangles` counts. See
 [the asset bridge](../editor/src/bridge/assets.md),
 [the library bridge](../editor/src/bridge/library.md) and
 [the stage screenshot](../editor/src/bridge/screenshot.md).
@@ -107,8 +110,15 @@ Stable error codes match the document store: `stale_revision`,
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
-  [Modifier stack commands](#modifier-stack-commands), `batch`) or the
-  `commands` array shorthand as one atomic `batch`. A mismatch returns
+  [Modifier stack commands](#modifier-stack-commands),
+  `convert_image_attachment_to_mesh`, `batch`) or the `commands` array
+  shorthand as one atomic `batch`. The convert command replaces one existing
+  image attachment with a textured mesh traced from caller-provided `alpha`
+  (`width`, `height`, row-major `coverage`, optional `threshold` and
+  `grid_step`); the coverage must match the attachment's source region, and an
+  empty mask, rejected topology or mismatched size leaves the document, the
+  revision and history untouched. Because the alpha arrives in the command, the
+  standalone server needs no bound texture. A mismatch returns
   `stale_revision` with `expected` and `actual`; any failed batch rolls back
   completely and keeps the revision.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —

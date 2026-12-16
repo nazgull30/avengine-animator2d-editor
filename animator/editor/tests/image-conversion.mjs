@@ -1,11 +1,12 @@
 // Real WebAssembly integration for the asset bridge `convert` action.
 //
-// The committed `animator/crates/wasm/pkg` predates the conversion, so this
-// test runs only when a rebuilt package is supplied through ANIMATOR_WASM (for
-// example `runs/wasm-build-pkg/avengine_animator_wasm_bg.wasm`, produced by
-// `animator/crates/wasm/build.sh <out-dir>`). Set ANIMATOR_WASM_PKG to the
-// matching glue directory when its JavaScript differs from the committed one.
-// Without a supporting build the test prints SKIP and exits successfully.
+// This runs against the committed `animator/crates/wasm/pkg` by default, which
+// already supports `convert_image_attachment_to_mesh`: no rebuild is needed.
+// Set ANIMATOR_WASM to a freshly built package (for example
+// `runs/wasm-build-pkg/avengine_animator_wasm_bg.wasm`, produced by
+// `animator/crates/wasm/build.sh <out-dir>`) to check a candidate build first;
+// only such an explicit build may be skipped as predating the conversion, while
+// a committed package without it fails the test.
 //
 // It exercises a real session and document store: a v1 image attachment is
 // bound from a PNG, converted, then checked for identity preservation, schema
@@ -18,9 +19,15 @@ import { join, resolve } from 'node:path';
 import { build } from 'vite';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-const wasmPath = resolve(process.env.ANIMATOR_WASM ?? '../crates/wasm/pkg/avengine_animator_wasm_bg.wasm');
+const explicitWasm = process.env.ANIMATOR_WASM;
+const wasmPath = resolve(explicitWasm ?? '../crates/wasm/pkg/avengine_animator_wasm_bg.wasm');
 const wasm = await readFile(wasmPath);
 if (!wasm.includes(Buffer.from('convert_image_attachment_to_mesh'))) {
+  // A committed package must support the conversion this test and the editor
+  // bridge rely on; only a candidate build supplied for comparison may skip.
+  if (explicitWasm === undefined) {
+    throw Error(`${wasmPath} predates convert_image_attachment_to_mesh; regenerate the committed package with animator/crates/wasm/build.sh`);
+  }
   console.log(`SKIP image conversion: ${wasmPath} predates convert_image_attachment_to_mesh; rebuild the WASM package with animator/crates/wasm/build.sh and set ANIMATOR_WASM`);
   process.exit(0);
 }
