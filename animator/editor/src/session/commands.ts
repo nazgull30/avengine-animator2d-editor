@@ -12,6 +12,7 @@ import type {
   Interpolation,
   JointAngleLimit,
   MaskId,
+  MeshBoneInfluence,
   MotionDiagnosticsReport,
   NodeId,
   PoseId,
@@ -94,8 +95,17 @@ export type MeshVertexCommand = { slot: SlotId; attachment: AttachmentId } & (
   | { type: "remove_mesh_vertex"; vertex: number }
 );
 
+export type SetMeshVertexWeights = {
+  type: "set_mesh_vertex_weights";
+  slot: SlotId;
+  attachment: AttachmentId;
+  vertices: number[];
+  bone_influences: MeshBoneInfluence[];
+};
+
 export type Command =
   | MeshVertexCommand
+  | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand
   | SetKeyframeCommand

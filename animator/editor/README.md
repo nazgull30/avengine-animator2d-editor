@@ -235,7 +235,11 @@ After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright
 
 In a skin with weighted meshes, toggle **Bone influence** beside **Show skeleton**. Choose a mesh in the legend and select a joint in the tree. Each dot follows a sampled vertex: blue means 0%, cyan 25%, yellow 50%, orange 75% and red 100%. A white square marks a locked weight for that bone, not a locked layer. Hidden or inactive meshes show no dots. If the mesh has no weight row for the selected bone, the legend reads **No influence for this bone** and no dots appear. The inspection controls do not edit the project or appear in Preview, exported previews or video.
 
-After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled color and lock checks, and export coverage.
+Pause playback and turn on **Paint weights** to edit the selected mesh and joint. Choose **Add** or **Reduce**, then drag the circular brush over the dots. **Radius** is in screen pixels; **Strength** is the number of percentage points applied once per vertex per stroke. Between strokes, zoom to work on nearby vertices or Alt-drag to pan. During a stroke, wheel zoom pauses and changes to operation, radius or strength take effect on the next stroke. While painting, a bone with no row starts with blue dots; adding weight creates its row. The dots preview the change until release. Turn off **Paint weights** to select on the stage again.
+
+Locked weights never change. The brush divides the remaining weight among the other unlocked rows in proportion to their previous weights, or equally if they all started at zero. Vertices without an unlocked partner stay unchanged. If the mesh has only one influence, select another bone and use **Add** to give it a share first. Release to commit one undoable edit. Escape, pointer cancellation or a revision change discards the stroke. The brush and its feedback are editor-only.
+
+Run `node --experimental-strip-types --test tests/weight-stroke.mjs` for stroke and normalization checks. After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled colors, painting under pan and zoom, locks, cancellation, history and export coverage.
 
 ## Sampled stage
 
