@@ -56,6 +56,8 @@ Implemented in this slice:
 - rest-pose mesh binding (`skin_mesh_slot`) resolving weighted mesh vertices
   from a real `Sample` while keeping full animated rendering for later (see
   below).
+- sparse clip deformation (`sample_mesh_deform_offsets`) interpolated in
+  attachment-local space before the mesh binding pass (see below).
 
 Not implemented in this slice (separate follow-ups):
 
@@ -94,6 +96,69 @@ names the canonical concrete mesh attachment (equal to `attachment` for a
 concrete mesh), so a renderer can group drawables that share geometry and
 future deformation code has a stable address. A link whose source is no longer
 a concrete mesh of the same slot fails with `MeshBindingError::BrokenLink`.
+
+### Sparse clip deformation
+
+`sample_mesh_deform_offsets(clip, time_s) -> Vec<MeshDeformSample>` resolves
+every `Clip.mesh_deform_tracks` entry of one clip. Each `MeshDeformSample`
+carries the track's `attachment` id and a dense `offsets` vector parallel to the
+mesh `vertices`, with `Vec2::ZERO` for any vertex absent from both keys bracketing
+the sample time. Offsets stay in attachment-local rig units, the documented
+frame of `vertices` (+X right, +Y up, not pixel-scaled, not Y-flipped), and are
+interpolated with the same rules as every other channel: a non-looping clip
+clamps to `[0, duration_s]`, a looping clip wraps with `rem_euclid(duration_s)`,
+the first/last key holds outside the key range, and inside `[t[i], t[i+1])` the
+componentwise parameter is `u = (t - t[i]) / dt` eased by `t[i].interpolation`
+(`stepped` holds the left key, `linear` uses `u`, `cubic_bezier` reuses the same
+monotone-bisection solver as scalar and vector channels).
+
+`skin_mesh_slot` and `mesh_drawables` add the interpolated offsets to the rest
+vertices and only then apply `A_rest`, the pivot and the bone skin matrices, so
+an offset is never a document-space delta and never pre-multiplied by the pivot.
+
+Tracks are looked up by the canonical source attachment, not by the drawn
+attachment id, because the shared geometry is what the keys were authored
+against. A linked mesh therefore deforms exactly like its source in every skin,
+keeping the source vertex order, and mixing or crossfading folds the same
+per-slot offsets for both. A detached attachment has its own identity and stops
+following the source's tracks.
+Vertices that no key moves keep their previous result; clips without tracks,
+non-mesh drawables and untracked meshes are unchanged, and `Sample` itself
+carries no deformation field.
+
+**Snapshot cost per track.** Sampling allocates one dense `Vec<Vec2>` of
+`vertices.len()` entries for each resolved track plus a scan of the sparse
+entries in the two bracketing keys, `O(V + |left| + |right|)` time and memory
+per track and per sampled time. Document storage remains one sparse entry per
+moving vertex per key, so a still vertex costs nothing. Tracks resolve in
+document array order and are pure functions of `(clip, time_s)`, so repeated and
+out-of-order seeks are bit-identical.
+
+**Layered mixing and crossfade.** `mix_with_mesh_deform` and
+`crossfade_with_mesh_deform` return the same [`Sample`] as `mix`/`crossfade`
+plus dense `MeshDeformOverride` offsets keyed by resolved slot. Each active
+layer that admits the slot through its clip mask and layer mask and that either
+inherits or selects the slot's resolved attachment contributes its
+`clip_mesh_deform_offsets` at its own normalized time: `Override` interpolates
+from the running offsets (`current + weight * (layer - current)`), `Additive`
+adds `weight * layer` from the zero rest offsets, and a layer without a track
+for that attachment contributes nothing. `crossfade` therefore expands to the
+same `1 - blend` / `blend` additive weights as its pose channels: endpoints
+exactly select one clip's deformation, a missing track only fades the other
+clip's offsets, and masks remove a layer's deformation exactly like its
+transform channels. The offsets stay attachment-local and are added to the rest
+vertices before skinning.
+`skin_mesh_slot_with_deform` / `mesh_drawables_with_deform` consume the
+already-blended list and never sample `Sample::clip` again, so a composed
+sample cannot apply deformation twice and a slot absent from the list stays at
+rest. The WASM `mesh_mix_json` and `mesh_crossfade_json` adapters use these
+variants, while `mesh_json` and `mesh_angle_json` keep the single-clip path.
+
+**Limits.** The plain `mix` and `crossfade` functions still return only
+[`Sample`], which has no deformation field, so callers that need geometry must
+use the `_with_mesh_deform` variants. Offsets are keyed by slot because masks
+are slot-scoped; a mesh attachment shared by several slots resolves its offsets
+per slot.
 
 ## Playback events
 

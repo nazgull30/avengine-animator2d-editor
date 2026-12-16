@@ -13,13 +13,14 @@ use std::collections::BTreeMap;
 
 use avengine_animator_runtime::{
     AngleModifierPreset, BreathingRequest, ContactWindow, CrossfadeRequest, CubicEasing,
-    DiscreteTrackPolicy, EventBatch, JointAngleLimit, MixError, MixLayer,
+    DiscreteTrackPolicy, EventBatch, JointAngleLimit, MeshDeformOverride, MixError, MixLayer,
     MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
-    diagnose_motion, generate_breathing_clip, generate_walk_cycle_clip, mix, required_schema_version,
-    mesh_drawables, retarget_clip, sample, sample_angle_modifier, start_events,
+    crossfade_with_mesh_deform, diagnose_motion, generate_breathing_clip, generate_walk_cycle_clip,
+    mesh_drawables_with_deform, mix, mix_with_mesh_deform, required_schema_version, retarget_clip,
+    sample, sample_angle_modifier, start_events,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, LayerId, MaskId, NodeId,
@@ -360,8 +361,13 @@ fn runtime_crossfade_request(request: CrossfadeJsonRequest) -> CrossfadeRequest 
 /// Every mesh endpoint shares this: geometry always comes from the runtime
 /// helper applied to the sample that endpoint actually evaluated, never from a
 /// second pose evaluation in JavaScript or from the ordinary sampler.
-fn mesh_wire_json(document: &AnimDocument, revision: u64, sample: &Sample) -> String {
-    match mesh_drawables(document, sample) {
+fn mesh_wire_json(
+    document: &AnimDocument,
+    revision: u64,
+    sample: &Sample,
+    deform: Option<&[MeshDeformOverride]>,
+) -> String {
+    match mesh_drawables_with_deform(document, sample, deform) {
         Ok(meshes) => {
             let meshes = meshes
                 .iter()
@@ -611,7 +617,7 @@ impl AnimatorWasm {
                 .expect("mesh sample failure envelope serializes");
             }
         };
-        mesh_wire_json(store.document(), revision, &sampled)
+        mesh_wire_json(store.document(), revision, &sampled, None)
     }
 
     /// Sample render-ready mesh drawables for an angle-modifier pose.
@@ -649,7 +655,7 @@ impl AnimatorWasm {
             &request.preset,
             request.angle_deg,
         ) {
-            Ok(sample) => mesh_wire_json(store.document(), revision, &sample),
+            Ok(sample) => mesh_wire_json(store.document(), revision, &sample, None),
             Err(error) => sample_angle_failure_json(revision, &error),
         }
     }
@@ -686,8 +692,10 @@ impl AnimatorWasm {
                 return response;
             }
         }
-        match mix(store.document(), &runtime_mix_request(request)) {
-            Ok(sample) => mesh_wire_json(store.document(), revision, &sample),
+        match mix_with_mesh_deform(store.document(), &runtime_mix_request(request)) {
+            Ok((sample, deform)) => {
+                mesh_wire_json(store.document(), revision, &sample, Some(&deform))
+            }
             Err(error) => mix_failure_json(revision, &error),
         }
     }
@@ -724,8 +732,10 @@ impl AnimatorWasm {
                 return response;
             }
         }
-        match crossfade(store.document(), &runtime_crossfade_request(request)) {
-            Ok(sample) => mesh_wire_json(store.document(), revision, &sample),
+        match crossfade_with_mesh_deform(store.document(), &runtime_crossfade_request(request)) {
+            Ok((sample, deform)) => {
+                mesh_wire_json(store.document(), revision, &sample, Some(&deform))
+            }
             Err(error) => mix_failure_json(revision, &error),
         }
     }

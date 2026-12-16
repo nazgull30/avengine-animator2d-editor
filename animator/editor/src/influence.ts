@@ -4,7 +4,7 @@ import type { StageSample } from "./sampleStage";
 
 export const weightColors = ["#2563eb", "#22d3ee", "#fde047", "#fb923c", "#ef4444"];
 
-function color(weight: number) {
+export function influenceColor(weight: number) {
   const t = Math.max(0, Math.min(1, weight)) * (weightColors.length - 1);
   const i = Math.min(Math.floor(t), weightColors.length - 2);
   const a = parseInt(weightColors[i].slice(1), 16);
@@ -32,16 +32,16 @@ export function influenceTargets(doc: AnimDocument, skin: string) {
 
 export type InfluenceTarget = ReturnType<typeof influenceTargets>[number];
 
-export function drawInfluence(view: Graphics, sample: StageSample, target: InfluenceTarget, bone: string, scale: number) {
+export function drawInfluence(view: Graphics, sample: StageSample, target: InfluenceTarget, bone: string, scale: number, painting = false) {
   const mesh = sample.meshes?.find(m => m.attachment === target.id && m.source_attachment === target.source);
   if (!mesh || !sample.slots.some(s => s.id === mesh.slot && s.visible)) return;
   const { kind } = target;
   const weights = kind.bone_influences.find(row => row.bone === bone)?.weights;
-  if (!weights) return;
+  if (!weights && !painting) return;
   const locked = new Set(kind.bone_weight_locks?.find(row => row.bone === bone)?.vertices);
   mesh.positions.forEach(({ x, y }, i) => {
     const r = 5 / scale;
-    view.circle(x, -y, r).fill(color(weights[i] ?? 0)).stroke({ color: 0x10141b, width: 1 / scale });
+    view.circle(x, -y, r).fill(influenceColor(weights?.[i] ?? 0)).stroke({ color: 0x10141b, width: 1 / scale });
     if (locked.has(i)) {
       view.rect(x - 1.5 * r, -y - 1.5 * r, 3 * r, 3 * r)
         .stroke({ color: 0x10141b, width: 4 / scale });

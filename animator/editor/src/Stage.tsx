@@ -6,6 +6,8 @@ import { Gizmos } from "./gizmo/Gizmos";
 import type { Posing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
 import { drawInfluence, type InfluenceTarget } from "./influence";
+import { WeightBrush } from "./WeightBrush";
+import type { Brush } from "./weightStroke";
 import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
@@ -181,6 +183,7 @@ type Props = (
       images?: ImageAssets;
       overlays?: Overlays;
       influenceMesh?: InfluenceTarget;
+      brush?: Brush & { identity: string };
       selected: string;
       select: (id: string) => void;
     }
@@ -269,7 +272,7 @@ export function scene(app: Application) {
     influence.clear();
     if (p.sample) {
       if (!p.preview && p.influenceMesh) {
-        drawInfluence(influence, p.sample, p.influenceMesh, p.selected, scale);
+        drawInfluence(influence, p.sample, p.influenceMesh, p.selected, scale, !!p.brush);
       }
       const diagnostics = sampled.update(
         p.sample,
@@ -339,7 +342,8 @@ export function Stage(props: Props) {
   const [error, setError] = useState(false);
   const [diagnostics, setDiagnostics] = useState("");
   const [draft, setDraft] = useState<StageSample>();
-  const posing = props.sample && !props.preview && !props.pan && props.bones && !props.camera.fit
+  const brush = props.sample && !props.preview && !props.pan && !props.camera.fit ? props.brush : undefined;
+  const posing = props.sample && !brush && !props.preview && !props.pan && props.bones && !props.camera.fit
     ? props.posing : undefined;
   useEffect(() => {
     const frame = props.sample && posing && draft ? { ...props, sample: draft } : props;
@@ -423,6 +427,8 @@ export function Stage(props: Props) {
       onLostPointerCapture={() => (drag.current = null)}
     >
       {props.backdrop}
+      {brush && <WeightBrush key={JSON.stringify([brush.identity, x, y, scale])}
+        brush={brush} x={x} y={y} scale={scale} />}
       {props.sample && posing && Number.isFinite(scale) && scale > 0 && (
         <Gizmos posing={posing} selected={props.selected} select={props.select}
           base={props.sample} view={{ x, y, scale }} preview={setDraft} />
