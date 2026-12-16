@@ -354,7 +354,7 @@ function AnimatorEditor({
     [mode, onion, trail, sample, neighbors, frame, loop],
   );
   const weighted = React.useMemo(() => doc.skins.find(s => s.id === skin)?.slots
-    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences.length)) ?? [],
+    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences?.length)) ?? [],
     [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
   const influenceMesh = !preview && influence ? target?.id : undefined;
@@ -914,6 +914,17 @@ function AnimatorEditor({
           {sample ? (
             <Stage
               influenceMesh={influenceMesh}
+              meshEditing={setup ? {
+                sample, revision, layers: doc.layers,
+                apply(command) {
+                  play(false);
+                  session.apply(revision, command);
+                  const next = session.snapshot();
+                  refresh(next);
+                  report("");
+                  return next.revision;
+                },
+              } : undefined}
               brush={painting && editableMesh && target?.kind.kind === "mesh" ? {
                 identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, influenceMesh, selected]),
                 mesh: editableMesh, kind: target.kind, bone: selected, radius,

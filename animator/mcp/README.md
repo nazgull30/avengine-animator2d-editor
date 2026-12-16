@@ -111,8 +111,9 @@ Stable error codes match the document store: `stale_revision`,
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
-  `convert_image_attachment_to_mesh`, and the six mesh weight commands in
-  [Mesh weight commands](#mesh-weight-commands), `batch`) or the `commands`
+  `convert_image_attachment_to_mesh`, the six mesh weight commands in
+  [Mesh weight commands](#mesh-weight-commands) and the three mesh vertex
+  commands in [Mesh vertex commands](#mesh-vertex-commands), `batch`) or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
   `alpha` (`width`, `height`, row-major `coverage`, optional `threshold` and
@@ -323,18 +324,19 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all nineteen `type`-tagged variants, the nested `batch` `commands`, and the
-eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d`,
-`interpolation`, `coefficient`, `image_alpha` and the five mesh weight shapes
-(`mesh_vertices`, `mesh_locks`, `mesh_optional_locks`, `mesh_vertex_locks`,
-`mesh_bone_influences`) are shared definitions too. Field names, required and
+lists all twenty-two `type`-tagged variants, the nested `batch` `commands`, and
+the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
+`interp`, `coef`, `alpha` and the five bounded mesh shapes (`vertices`,
+`locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are shared
+definitions too, together with the `unit` range and `ch` channel set reused
+across commands. Field names, required and
 optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
 `coefficients`) and the limits the document crate enforces (`iterations
 1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
 1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
 the document crate remains the authority on validation. The nine legacy tools
-fit their original 17 KiB standalone projection and the bridge projection keeps
-its 40 KiB budget.
+fit their original 17 KiB standalone projection, with room for upcoming
+commands, and the bridge projection keeps its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -411,12 +413,43 @@ layer.
 {"base_revision": 4, "command": {"type": "normalize_mesh_weights", "slot": "body", "attachment": "body_mesh", "vertices": [0, 1, 2], "locks": [[true, false], [false, false], [true, false]]}}
 ```
 
-That request shape is advertised and covered by the Rust command tests; it is
-not replayed end to end here because the committed WebAssembly package predates
-these six variants. Rebuilding `../crates/wasm/pkg` through
-[`../crates/wasm/build.sh`](../crates/wasm/build.sh) is the only step needed to
-serve them from the standalone MCP process, since the adapter already forwards
-whole command JSON to the document store.
+That request shape is advertised and covered by the Rust command tests and the
+standalone MCP suite in `tests/standalone-mesh-weights.mjs`. The committed
+WebAssembly package is rebuilt through
+[`../crates/wasm/build.sh`](../crates/wasm/build.sh), which is the only step
+needed to serve new document variants from the standalone MCP process, since
+the adapter already forwards whole command JSON to the document store.
+
+## Mesh vertex commands
+
+Three more `Command` variants edit the rest geometry of one existing mesh
+attachment through the same `animator_apply` route. Fields, topology rules,
+deform-track updates, lock behavior and errors are specified in
+[`../crates/document/README.md#mesh-vertex-editing`](../crates/document/README.md#mesh-vertex-editing).
+Each call stages one document clone, commits one revision and one undo state,
+and a rejected call leaves document, revision and history untouched; a `batch`
+of them is still one revision.
+
+| `type` | fields |
+| --- | --- |
+| `move_mesh_vertex` | `slot`, `attachment`, `vertex` (`0..=65535`), `position` (`vec2`) |
+| `insert_mesh_vertex` | `slot`, `attachment`, `triangle` (`0..=4294967295`), `position` (`vec2`) |
+| `remove_mesh_vertex` | `slot`, `attachment`, `vertex` (`0..=65535`) |
+
+`vertex` stays inside the `u16` mesh index space and `triangle` inside the
+`u32` index space; `position` is the shared `vec2` shape in attachment-local rig
+units. The advertised schema closes every variant and leaves finiteness, open
+triangle containment, positive winding, ring topology and lock conflicts to
+Rust. Every bound `mesh_deform_tracks` entry is rewritten in the same revision,
+so sampled deformation geometry stays valid through a move, insert or removal;
+a lock keeps rejecting removal of the vertex it pins.
+
+```json
+{"base_revision": 6, "command": {"type": "move_mesh_vertex", "slot": "body", "attachment": "body_mesh", "vertex": 4, "position": {"x": 1.25, "y": 1.0}}}
+```
+
+`tests/standalone-mesh-vertices.mjs` replays move, insert and removal against
+the committed WebAssembly package, including a stale revision, undo and redo.
 
 ## Optional browser bridge transport
 
