@@ -135,6 +135,16 @@ export type AttachmentKind =
        * documents without locks round-trip unchanged.
        */
       bone_weight_locks?: MeshBoneWeightLock[];
+    }
+  // Linked textured mesh. Reuses the geometry, UVs and bone weights of a
+  // concrete mesh attachment in the same slot of any skin, while carrying its
+  // own `asset` and `region`. `source` is the stable id of that concrete
+  // attachment; the link also owns its target id and pivot. Requires schema v3.
+  | {
+      kind: "linked_mesh";
+      source: AttachmentId;
+      asset: AssetId;
+      region: ImageRegion | null;
     };
 
 /** Persistent weight locks for one mesh bone over a set of vertex indices. */
@@ -322,6 +332,12 @@ export type Sample = {
 export type MeshDraw = {
   slot: SlotId;
   attachment: AttachmentId;
+  /**
+   * Canonical concrete mesh attachment that supplied `positions`, `uvs` and
+   * `indices`. Equal to `attachment` for a concrete mesh and the resolved link
+   * source for a linked mesh, so renderers address shared geometry directly.
+   */
+  source_attachment: AttachmentId;
   layer: LayerId;
   draw_order: number;
   asset: AssetId;

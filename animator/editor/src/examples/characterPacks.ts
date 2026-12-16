@@ -86,7 +86,7 @@ export function documentImageIds(document: PackDocument): AssetId[] {
   for (const skin of document.skins ?? [])
     for (const slot of skin.slots ?? [])
       for (const { kind } of slot.attachments ?? [])
-        if (kind.kind === "image" && kind.asset) ids.add(kind.asset);
+        if ((kind.kind === "image" || kind.kind === "mesh" || kind.kind === "linked_mesh") && kind.asset) ids.add(kind.asset);
   return [...ids];
 }
 
