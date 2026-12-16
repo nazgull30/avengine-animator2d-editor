@@ -23,10 +23,13 @@ use avengine_animator_schema::{
     MeshDeformTrack, MeshVertexOffset, NodeId, SlotId, Vec2,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Affine2, Sample, SlotSample, eased_parameter, normalize_time};
 
 /// Failure to resolve one mesh slot for binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MeshBindingError {
     /// The sample has no slot with the requested id.
     UnknownSlot { slot: SlotId },
@@ -216,7 +219,7 @@ pub struct MeshDeformOverride {
 }
 
 /// Compute the bind-pose world matrix of one skeleton node from `Node::rest`.
-fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
+pub(crate) fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
     let nodes = &document.skeleton.nodes;
     let mut chain = Vec::new();
     let mut seen = HashSet::new();
@@ -239,7 +242,7 @@ fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<Affine2> {
     Some(world)
 }
 
-fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
+pub(crate) fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
     document
         .skeleton
         .nodes
@@ -257,14 +260,14 @@ fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
 /// triangle indices and bone weights from the linked source. `source` is the
 /// canonical concrete mesh attachment id, equal to the attachment itself for a
 /// concrete mesh and the resolved link target otherwise.
-struct MeshGeometry<'a> {
-    vertices: &'a [Vec2],
-    uvs: &'a [Vec2],
-    triangles: &'a [[u16; 3]],
-    bone_influences: &'a [MeshBoneInfluence],
-    asset: &'a AssetId,
-    region: Option<[u16; 4]>,
-    source: &'a AttachmentId,
+pub(crate) struct MeshGeometry<'a> {
+    pub(crate) vertices: &'a [Vec2],
+    pub(crate) uvs: &'a [Vec2],
+    pub(crate) triangles: &'a [[u16; 3]],
+    pub(crate) bone_influences: &'a [MeshBoneInfluence],
+    pub(crate) asset: &'a AssetId,
+    pub(crate) region: Option<[u16; 4]>,
+    pub(crate) source: &'a AttachmentId,
 }
 
 /// Resolve one attachment's mesh data, following at most one link hop.
@@ -273,7 +276,7 @@ struct MeshGeometry<'a> {
 /// of the same slot, so resolution never recurses and never crosses slots. Any
 /// other link is reported as [`MeshBindingError::BrokenLink`] rather than
 /// silently falling back to the link's own (absent) geometry.
-fn resolve_mesh_geometry<'a>(
+pub(crate) fn resolve_mesh_geometry<'a>(
     document: &'a AnimDocument,
     slot_id: &SlotId,
     attachment_id: &'a AttachmentId,

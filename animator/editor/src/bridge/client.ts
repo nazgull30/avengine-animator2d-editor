@@ -12,6 +12,9 @@ import {
   type BreathingRequest,
   type Command,
   type GeneratedClipResult,
+  type MeshTriangleDiagnosticsReport,
+  type MeshTriangleDiagnosticsRequest,
+  type MeshTriangleDiagnosticsResult,
   type MotionDiagnosticsRequest,
   type MotionDiagnosticsResult,
   type MotionDiagnosticsReport,
@@ -397,6 +400,43 @@ function summarizeMotion(report: MotionDiagnosticsReport) {
     issue_warning_count: report.issues.filter(
       (issue) => issue.severity === "warning",
     ).length,
+    issues_truncated: report.truncated,
+  };
+}
+
+function summarizeMesh(report: MeshTriangleDiagnosticsReport) {
+  let minAreaRatio: number | null = null;
+  for (const slot of report.slots) {
+    if (
+      slot.min_area_ratio !== null &&
+      (minAreaRatio === null || slot.min_area_ratio < minAreaRatio)
+    ) {
+      minAreaRatio = slot.min_area_ratio;
+    }
+  }
+  return {
+    clip: report.clip,
+    looping: report.looping,
+    duration_s: report.duration_s,
+    sample_count: report.sample_count,
+    sample_dt_s: report.sample_dt_s,
+    samples_evaluated: report.samples_evaluated,
+    triangle_evaluations: report.triangle_evaluations,
+    skipped_triangles: report.skipped_triangles,
+    collapsed_evaluations: report.collapsed_evaluations,
+    inverted_evaluations: report.inverted_evaluations,
+    slot_count: report.slots.length,
+    triangle_count: report.slots.reduce(
+      (total, slot) => total + slot.triangle_count,
+      0,
+    ),
+    mirrored_slot_count: report.slots.filter((slot) => slot.mirrored).length,
+    orientation_undefined_samples: report.slots.reduce(
+      (total, slot) => total + slot.orientation_undefined_samples,
+      0,
+    ),
+    min_area_ratio: minAreaRatio,
+    issue_count: report.issues.length,
     issues_truncated: report.truncated,
   };
 }
@@ -960,7 +1000,8 @@ function toolAnalyze(
       key !== "joint_limits" &&
       key !== "thresholds" &&
       key !== "base_revision" &&
-      key !== "mode"
+      key !== "mode" &&
+      key !== "target"
     ) {
       return parseArgsFailure(revision, `unknown field ${key}`);
     }
@@ -969,6 +1010,10 @@ function toolAnalyze(
   if (mode !== "summary" && mode !== "full") {
     return parseArgsFailure(revision, "mode must be summary or full");
   }
+  const target = args.target === undefined ? "motion" : args.target;
+  if (target !== "motion" && target !== "mesh") {
+    return parseArgsFailure(revision, "target must be motion or mesh");
+  }
   if (
     args.base_revision !== undefined &&
     args.base_revision !== null &&
@@ -976,22 +1021,56 @@ function toolAnalyze(
   ) {
     return parseArgsFailure(revision, "base_revision must be a number");
   }
+  if (target === "mesh") {
+    for (const key of ["contact_windows", "joint_limits"]) {
+      if (Object.prototype.hasOwnProperty.call(args, key)) {
+        return failure(
+          revision,
+          "invalid_argument",
+          `${key} applies only to target "motion"`,
+        );
+      }
+    }
+  }
   const request: Record<string, unknown> = {};
   for (const key of [
     "clip",
     "pose",
     "skin",
     "sample_count",
-    "contact_windows",
-    "joint_limits",
     "thresholds",
   ] as const) {
     if (Object.prototype.hasOwnProperty.call(args, key)) {
       request[key] = args[key];
     }
   }
+  if (target === "motion") {
+    for (const key of ["contact_windows", "joint_limits"] as const) {
+      if (Object.prototype.hasOwnProperty.call(args, key)) {
+        request[key] = args[key];
+      }
+    }
+  }
   if (args.base_revision !== undefined && args.base_revision !== null) {
     request.base_revision = args.base_revision;
+  }
+  if (target === "mesh") {
+    let mesh: MeshTriangleDiagnosticsResult;
+    try {
+      mesh = session.diagnoseMeshTriangles(
+        request as unknown as MeshTriangleDiagnosticsRequest,
+      );
+    } catch (error) {
+      return failureFromError(error, revision);
+    }
+    if (mode === "full") {
+      return { ok: true, revision: mesh.revision, report: mesh.report };
+    }
+    return {
+      ok: true,
+      revision: mesh.revision,
+      summary: summarizeMesh(mesh.report),
+    };
   }
   let result: MotionDiagnosticsResult;
   try {

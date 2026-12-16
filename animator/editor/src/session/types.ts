@@ -475,6 +475,46 @@ export type MotionDiagnosticsReport = {
   truncated: boolean;
 };
 
+export type MeshTriangleIssueKind = "collapsed" | "inverted";
+
+export type MeshTriangleIssue = {
+  kind: MeshTriangleIssueKind;
+  slot: SlotId;
+  attachment: AttachmentId;
+  triangle: number;
+  time_s: number;
+  signed_area_units2: number;
+  predicted_area_units2: number | null;
+  area_ratio: number | null;
+};
+
+export type MeshSlotTriangleDiagnostic = {
+  slot: SlotId;
+  attachment: AttachmentId;
+  triangle_count: number;
+  mirrored: boolean;
+  orientation_undefined_samples: number;
+  collapsed_evaluations: number;
+  inverted_evaluations: number;
+  min_area_ratio: number | null;
+};
+
+export type MeshTriangleDiagnosticsReport = {
+  clip: ClipId;
+  looping: boolean;
+  duration_s: number;
+  sample_count: number;
+  sample_dt_s: number;
+  samples_evaluated: number;
+  triangle_evaluations: number;
+  skipped_triangles: number;
+  collapsed_evaluations: number;
+  inverted_evaluations: number;
+  slots: MeshSlotTriangleDiagnostic[];
+  issues: MeshTriangleIssue[];
+  truncated: boolean;
+};
+
 export type Snapshot = {
   revision: number;
   document: AnimDocument;

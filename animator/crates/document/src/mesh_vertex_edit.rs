@@ -225,17 +225,17 @@ pub struct MeshVertexEditSummary {
 
 /// The mutable mesh payload of one attachment.
 #[derive(Clone, Debug, PartialEq)]
-struct MeshGeometry {
-    vertices: Vec<Vec2>,
-    uvs: Vec<Vec2>,
-    triangles: Vec<[u16; 3]>,
-    influences: Vec<MeshBoneInfluence>,
-    locks: Vec<MeshBoneWeightLock>,
+pub(crate) struct MeshGeometry {
+    pub(crate) vertices: Vec<Vec2>,
+    pub(crate) uvs: Vec<Vec2>,
+    pub(crate) triangles: Vec<[u16; 3]>,
+    pub(crate) influences: Vec<MeshBoneInfluence>,
+    pub(crate) locks: Vec<MeshBoneWeightLock>,
 }
 
 type MeshLocation = (usize, usize, usize);
 
-fn locate_mesh(
+pub(crate) fn locate_mesh(
     document: &AnimDocument,
     slot: &SlotId,
     attachment: &AttachmentId,
@@ -269,7 +269,7 @@ fn locate_mesh(
     })
 }
 
-fn read_geometry(
+pub(crate) fn read_geometry(
     document: &AnimDocument,
     location: MeshLocation,
     attachment: &AttachmentId,
@@ -303,7 +303,11 @@ fn read_geometry(
     })
 }
 
-fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry: MeshGeometry) {
+pub(crate) fn write_geometry(
+    document: &mut AnimDocument,
+    location: MeshLocation,
+    geometry: MeshGeometry,
+) {
     let AttachmentKind::Mesh {
         vertices,
         uvs,
@@ -327,9 +331,15 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
 /// Each variant carries the post-edit rest geometry, because every bound track
 /// records an exact copy of it and a stale binding is a document validation
 /// error.
-enum DeformUpdate {
+pub(crate) enum DeformUpdate {
     /// A rest vertex moved; offsets and keys are untouched.
     Move {
+        vertices: Vec<Vec2>,
+        triangles: Vec<[u16; 3]>,
+    },
+    /// Triangles were retriangulated without touching vertices, UVs or weights;
+    /// every key and offset keeps its value.
+    Retriangulate {
         vertices: Vec<Vec2>,
         triangles: Vec<[u16; 3]>,
     },
@@ -379,7 +389,7 @@ fn ensure_vertex_unkeyed(
 /// Every track is cloned and rewritten before the first write, so a rejection
 /// leaves every track and the mesh untouched. A track bound to another
 /// attachment is never inspected.
-fn update_deform_tracks(
+pub(crate) fn update_deform_tracks(
     document: &mut AnimDocument,
     attachment: &AttachmentId,
     update: &DeformUpdate,
@@ -413,6 +423,10 @@ fn updated_track(
     let mut next = track.clone();
     match update {
         DeformUpdate::Move {
+            vertices,
+            triangles,
+        }
+        | DeformUpdate::Retriangulate {
             vertices,
             triangles,
         } => {
@@ -986,12 +1000,12 @@ fn remove_remap(removed: usize, old_count: usize) -> Vec<Option<u16>> {
         .collect()
 }
 
-fn ordered_edge(a: u16, b: u16) -> (u16, u16) {
+pub(crate) fn ordered_edge(a: u16, b: u16) -> (u16, u16) {
     if a < b { (a, b) } else { (b, a) }
 }
 
 /// Strict positivity that rejects `NaN` as well as zero and negatives.
-fn positive(value: f64) -> bool {
+pub(crate) fn positive(value: f64) -> bool {
     value > 0.0
 }
 
@@ -1007,7 +1021,7 @@ fn interpolate_vec2(a: Vec2, b: Vec2, c: Vec2, wa: f64, wb: f64, wc: f64) -> Vec
 /// The sign is the orientation: positive is counter-clockwise. Edge vectors are
 /// scaled by their largest component before the cross product so huge finite
 /// coordinates cannot overflow into a misleading sign.
-fn triangle_cross(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+pub(crate) fn triangle_cross(a: Vec2, b: Vec2, c: Vec2) -> f64 {
     let ab_x = b.x - a.x;
     let ab_y = b.y - a.y;
     let ac_x = c.x - a.x;
@@ -1054,7 +1068,7 @@ fn point_strictly_inside(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
 }
 
 /// Whether two closed segments cross properly.
-fn segments_cross(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> bool {
+pub(crate) fn segments_cross(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> bool {
     let d1 = triangle_cross(p3, p4, p1);
     let d2 = triangle_cross(p3, p4, p2);
     let d3 = triangle_cross(p1, p2, p3);
@@ -1064,7 +1078,7 @@ fn segments_cross(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> bool {
 }
 
 /// Whether the ring polygon has no crossing between non-adjacent edges.
-fn is_simple_polygon(points: &[Vec2]) -> bool {
+pub(crate) fn is_simple_polygon(points: &[Vec2]) -> bool {
     let count = points.len();
     if count < 3 {
         return false;

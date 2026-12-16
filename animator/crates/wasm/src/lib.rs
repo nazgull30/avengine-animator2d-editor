@@ -13,12 +13,15 @@ use std::collections::BTreeMap;
 
 use avengine_animator_runtime::{
     AngleModifierPreset, BreathingRequest, ContactWindow, CrossfadeRequest, CubicEasing,
-    DiscreteTrackPolicy, EventBatch, JointAngleLimit, MeshDeformOverride, MixError, MixLayer,
+    DiscreteTrackPolicy, EventBatch, JointAngleLimit, MeshDeformOverride, MeshTriangleDiagnosticsError,
+    MeshTriangleDiagnosticsReport, MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest,
+    MeshTriangleThresholds, MixError, MixLayer,
     MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
-    crossfade_with_mesh_deform, diagnose_motion, generate_breathing_clip, generate_walk_cycle_clip,
+    crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion, generate_breathing_clip,
+    generate_walk_cycle_clip,
     mesh_drawables_with_deform, mix, mix_with_mesh_deform, required_schema_version, retarget_clip,
     sample, sample_angle_modifier, start_events,
 };
@@ -198,6 +201,27 @@ struct MotionDiagnosticsSuccess<'a> {
     ok: bool,
     revision: u64,
     report: &'a MotionDiagnosticsReport,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnoseMeshTrianglesRequest {
+    clip: ClipId,
+    #[serde(default)]
+    pose: Option<PoseId>,
+    skin: SkinId,
+    sample_count: u32,
+    #[serde(default)]
+    thresholds: MeshTriangleThresholds,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct MeshTriangleDiagnosticsSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    report: &'a MeshTriangleDiagnosticsReport,
 }
 
 #[derive(Deserialize)]
@@ -867,6 +891,52 @@ impl AnimatorWasm {
         }
     }
 
+    /// Diagnose evaluated mesh triangles for one clip with a `{ clip, pose?,
+    /// skin, sample_count, thresholds?, base_revision? }` JSON request.
+    /// Read-only: the store, revision and history are unchanged. Success
+    /// returns `{ ok, revision, report }`; the report carries bounded
+    /// `issues` with triangle indices and sample times plus complete counts and
+    /// a `truncated` flag. Runtime failures return a `mesh_error` envelope with
+    /// the runtime error `kind` and fields.
+    pub fn diagnose_mesh_triangles_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: DiagnoseMeshTrianglesRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = RuntimeMeshTriangleRequest {
+            clip: request.clip,
+            pose: request.pose,
+            skin: request.skin,
+            sample_count: request.sample_count,
+            thresholds: request.thresholds,
+        };
+        match diagnose_mesh_triangles(store.document(), &runtime_request) {
+            Ok(report) => serde_json::to_string(&MeshTriangleDiagnosticsSuccess {
+                ok: true,
+                revision,
+                report: &report,
+            })
+            .expect("mesh triangle diagnostics envelope serializes"),
+            Err(error) => mesh_triangle_failure_json(revision, &error),
+        }
+    }
+
     /// Compose ordered clip layers with a `{ pose?, skin, layers,
     /// discrete_policy, base_revision? }` JSON request. Read-only: the store,
     /// revision and history are unchanged. Success returns
@@ -1302,6 +1372,20 @@ fn motion_failure_json(revision: u64, error: &MotionDiagnosticsError) -> String 
         error: body,
     })
     .expect("motion failure envelope serializes")
+}
+
+fn mesh_triangle_failure_json(revision: u64, error: &MeshTriangleDiagnosticsError) -> String {
+    let mut body = serde_json::to_value(error).expect("mesh triangle error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "mesh_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("mesh triangle failure envelope serializes")
 }
 
 fn js_revision(value: f64) -> Result<u64, CommandError> {

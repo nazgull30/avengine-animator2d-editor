@@ -872,6 +872,37 @@
             {
               "additionalProperties": false,
               "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "edge": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "flip_mesh_diagonal"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "edge"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "commands": {
                   "items": {
                     "$ref": "#/$defs/command"
@@ -1497,7 +1528,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion diagnostics; mode=\"full\" adds issues.",
+    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" adds issues.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1542,9 +1573,17 @@
         "skin": {
           "type": "string"
         },
+        "target": {
+          "default": "motion",
+          "enum": [
+            "motion",
+            "mesh"
+          ],
+          "type": "string"
+        },
         "thresholds": {
           "additionalProperties": false,
-          "description": "Opt-in motion thresholds; unknown members are rejected.",
+          "description": "Opt-in thresholds for the selected target; unknown members are rejected.",
           "properties": {
             "ground_nodes": {
               "items": {
@@ -1571,6 +1610,15 @@
               ]
             },
             "loop_velocity_units_per_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "min_area_ratio": {
+              "type": "number"
+            },
+            "min_area_units2": {
               "type": [
                 "number",
                 "null"

@@ -214,6 +214,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'move_mesh_vertex',
     'insert_mesh_vertex',
     'remove_mesh_vertex',
+    'flip_mesh_diagonal',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -483,6 +484,30 @@ test('the mesh vertex command variants stay closed, bounded and complete', () =>
   }
 });
 
+test('the mesh diagonal command variant stays closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const flip = variants.get('flip_mesh_diagonal');
+  assert.ok(flip !== undefined, 'tools.json is missing the flip_mesh_diagonal command variant');
+  // A flip addresses one existing interior edge, so the pair is exact and both
+  // endpoints stay inside the u16 mesh index space.
+  assert.deepEqual(flip.required, ['type', 'slot', 'attachment', 'edge']);
+  assert.equal(flip.additionalProperties, false, 'flip_mesh_diagonal must stay closed');
+  assert.deepEqual(Object.keys(flip.properties).sort(), ['attachment', 'edge', 'slot', 'type']);
+  assert.deepEqual(flip.properties.edge, {
+    items: { maximum: 65535, minimum: 0, type: 'integer' },
+    maxItems: 2,
+    minItems: 2,
+    type: 'array',
+  });
+  assert.deepEqual(resolveRef(defs, flip.properties.edge.items), {
+    maximum: 65535,
+    minimum: 0,
+    type: 'integer',
+  });
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -520,20 +545,40 @@ test('the advertised list stays inside its size budget', () => {
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
   // The nine legacy tools keep one compact shared `$defs` block with every
-  // command variant closed and bounded, now carrying the mesh weight, linked
-  // mesh, mesh vertex and sparse mesh deformation command families. Sharing
-  // every repeated shape and dropping the long internal definition names paid
-  // for most of that growth, but the combined surface still exceeds the
-  // original 17 KiB: the measured standalone projection is documented in the
-  // MCP guide, so the regression ceiling is the smallest whole KiB above it.
-  // The additive and bridge projections keep their 10 KiB and 40 KiB budgets.
-  const standaloneKiB = 19;
+  // command variant closed and bounded. It now carries the mesh weight, linked
+  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
+  // triangle diagnostic families together, which measures 19832 B. That is 376
+  // B over the previous 19 KiB ceiling, and the excess is exactly the linked
+  // mesh and diagonal documentation the two branches needed, so the ceiling
+  // moves to the next whole KiB, 20 KiB (20480 B), rather than dropping
+  // behaviour descriptions. The additive projection stays inside 10 KiB and
+  // the bridge projection stays inside 40 KiB.
+  const standaloneKiB = 20;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+});
+
+test('animator_analyze advertises motion and mesh triangle targets', () => {
+  const analyze = tools.find((tool) => tool.name === 'animator_analyze');
+  assert.ok(analyze !== undefined, 'tools.json is missing animator_analyze');
+  assert.deepEqual(analyze.inputSchema.required, ['clip', 'skin', 'sample_count']);
+  assert.deepEqual(analyze.inputSchema.properties.target, {
+    default: 'motion',
+    enum: ['motion', 'mesh'],
+    type: 'string',
+  });
+  const thresholds = analyze.inputSchema.properties.thresholds;
+  assert.equal(thresholds.additionalProperties, false);
+  assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
+  assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
+  // The mesh target reuses the same read-only sample budget and mode switch.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full']);
+  assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
+  assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);
 });
 
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {

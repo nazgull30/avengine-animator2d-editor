@@ -67,6 +67,35 @@ try {
     const r = await vertex(i).boundingBox();
     return [r.x + r.width / 2, r.y + r.height / 2];
   };
+  const edge = (key) => page.locator(`[data-edge="${key}"]`);
+  await edge("0-1").click();
+  assert(await button("Flip diagonal").isDisabled());
+  assert.match(await page.locator(".meshTools").innerText(), /interior edge/);
+  const wireframe = () => page.locator("[data-triangle]").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("points")));
+  const originalLines = await wireframe();
+  const original = await save();
+  await edge("1-2").click();
+  assert.equal(await edge("1-2").getAttribute("stroke"), "#ff9842");
+  await capture("diagonal-before");
+  await click("Flip diagonal");
+  await edge("0-3").waitFor();
+  assert.equal(await edge("1-2").count(), 0);
+  const flippedLines = await wireframe();
+  assert.notDeepEqual(flippedLines, originalLines);
+  const flipped = await save();
+  assert.notDeepEqual(flipped.triangles, original.triangles);
+  assert.deepEqual({ ...flipped, triangles: original.triangles }, original);
+  await capture("diagonal-after");
+  await click("Undo");
+  await edge("1-2").waitFor();
+  assert.deepEqual(await wireframe(), originalLines);
+  assert.deepEqual(await save(), original);
+  await click("Redo");
+  await edge("0-3").waitFor();
+  assert.deepEqual(await wireframe(), flippedLines);
+  assert.deepEqual(await save(), flipped);
+  await click("Undo");
   await vertex(0).click();
   assert(await button("Remove vertex").isDisabled());
   assert.match(await page.locator(".meshTools").innerText(), /weight lock/);
@@ -106,6 +135,19 @@ try {
   assert.deepEqual(await save(), inserted);
   await click("Done");
   assert.equal(await vertex(0).count(), 0);
+  const concave = structuredClone(fixture);
+  concave.name = "Concave";
+  concave.skins[0].slots[0].attachments[0].kind.vertices = [
+    point(-60, -60), point(60, -60), point(0, -30), point(60, 60),
+  ];
+  await open(concave);
+  const before = await download();
+  await edge("1-2").click();
+  await click("Flip diagonal");
+  assert.match(await page.locator(".meshTools").innerText(), /clockwise.*Choose another interior edge/);
+  assert.deepEqual(await download(), before);
+  await capture("diagonal-rejected");
+  await click("Done");
   // Use a temporary mesh on Orbit's first slot, leaving the example untouched.
   orbit.schema_version = 2;
   orbit.name = "Orbit mesh";
@@ -137,7 +179,7 @@ try {
   assert.equal(await vertex(0).count(), 0);
   await capture("orbit-preview");
   assert.deepEqual(errors, []);
-  console.log(`Chromium ${browser.version()}: Orbit and transformed mesh vertex checks passed`);
+  console.log(`Chromium ${browser.version()}: Orbit and transformed mesh vertex and diagonal checks passed`);
 } catch (error) {
   if (page) {
     await page.screenshot({ path: `${dir}/failure.png` });

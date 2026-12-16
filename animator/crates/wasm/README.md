@@ -152,6 +152,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `start_events_json(request)` | `{ ok: true, revision, batch }` |
 | `advance_events_json(request)` | `{ ok: true, revision, batch }` |
 | `diagnose_motion_json(request)` | `{ ok: true, revision, report }` |
+| `diagnose_mesh_triangles_json(request)` | `{ ok: true, revision, report }` |
 | `mix_json(request)` | `{ ok: true, revision, sample }` |
 | `crossfade_json(request)` | `{ ok: true, revision, sample }` |
 | `retarget_json(request)` | `{ ok: true, revision, clip }` |
@@ -287,6 +288,26 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `sampling`) with its structured fields (for example
   `required_samples`/`max_samples`, `window_index`, `node` or `reason`) and the
   unchanged revision.
+- `diagnose_mesh_triangles_json` takes `{ clip, pose?, skin, sample_count,
+  thresholds?, base_revision? }` with `sample_count` in `1..=512` and returns
+  the runtime `MeshTriangleDiagnosticsReport` under `report`: clip header and
+  sample grid, complete counts (`samples_evaluated`, `triangle_evaluations`,
+  `skipped_triangles`, `collapsed_evaluations`, `inverted_evaluations`), one
+  roll-up per slot (triangle count, `mirrored`, undefined-orientation sample
+  count, defect counts, smallest `area_ratio`) and at most 64 issues with
+  `kind` (`collapsed` or `inverted`), `slot`, `attachment`, `triangle` index,
+  `time_s`, signed and predicted areas and the ratio, plus `truncated`.
+  `thresholds` accepts the runtime `MeshTriangleThresholds` members
+  `min_area_ratio` (default `0.001`) and `min_area_units2`. A globally mirrored
+  slot is healthy and merely sets `mirrored`. It is read-only: it never
+  mutates the document, changes `revision` or adds undo/redo history, and the
+  optional `base_revision` check behaves exactly like motion diagnostics.
+  Malformed requests return `parse_error`; runtime failures return
+  `{ ok:false, revision, error:{ code:"mesh_error", kind:"...", message, ... } }`
+  where `kind` is the runtime `MeshTriangleDiagnosticsError` tag
+  (`unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
+  `invalid_sample_count`, `invalid_threshold`, `triangle_budget_exceeded`,
+  `binding`, `sampling`) with its structured fields and the unchanged revision.
 - `mix_json` takes `{ pose?, skin, layers, discrete_policy, base_revision? }`
   where each layer is `{ clip, time_s, weight, mode, mask? }`, `mode` is
   `override` or `additive`, and `discrete_policy` is `topmost_active_layer` or

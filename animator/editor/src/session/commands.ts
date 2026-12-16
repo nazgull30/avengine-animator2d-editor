@@ -13,6 +13,7 @@ import type {
   JointAngleLimit,
   MaskId,
   MeshBoneInfluence,
+  MeshTriangleDiagnosticsReport,
   MeshVertexOffset,
   MotionDiagnosticsReport,
   NodeId,
@@ -100,6 +101,7 @@ export type MeshVertexCommand = { slot: SlotId; attachment: AttachmentId } & (
   | { type: "insert_mesh_vertex"; triangle: number; position: Vec2 }
   | { type: "move_mesh_vertex"; vertex: number; position: Vec2 }
   | { type: "remove_mesh_vertex"; vertex: number }
+  | { type: "flip_mesh_diagonal"; edge: [number, number] }
 );
 
 export type SetMeshVertexWeights = {
@@ -246,6 +248,29 @@ export type MotionDiagnosticsResult = {
 
 export type MotionDiagnosticsEnvelope =
   | { ok: true; revision: number; report: MotionDiagnosticsReport }
+  | FailureEnvelope;
+
+export type MeshTriangleThresholds = {
+  min_area_ratio?: number;
+  min_area_units2?: number | null;
+};
+
+export type MeshTriangleDiagnosticsRequest = {
+  clip: ClipId;
+  pose: PoseId | null;
+  skin: SkinId;
+  sample_count: number;
+  thresholds?: MeshTriangleThresholds;
+  base_revision?: number;
+};
+
+export type MeshTriangleDiagnosticsResult = {
+  revision: number;
+  report: MeshTriangleDiagnosticsReport;
+};
+
+export type MeshTriangleDiagnosticsEnvelope =
+  | { ok: true; revision: number; report: MeshTriangleDiagnosticsReport }
   | FailureEnvelope;
 
 export type ApplyRequest = {

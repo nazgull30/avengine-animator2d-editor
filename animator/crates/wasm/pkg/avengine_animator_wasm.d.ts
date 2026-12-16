@@ -31,6 +31,16 @@ export class Animator {
      */
     crossfade_json(request_json: string): string;
     /**
+     * Diagnose evaluated mesh triangles for one clip with a `{ clip, pose?,
+     * skin, sample_count, thresholds?, base_revision? }` JSON request.
+     * Read-only: the store, revision and history are unchanged. Success
+     * returns `{ ok, revision, report }`; the report carries bounded
+     * `issues` with triangle indices and sample times plus complete counts and
+     * a `truncated` flag. Runtime failures return a `mesh_error` envelope with
+     * the runtime error `kind` and fields.
+     */
+    diagnose_mesh_triangles_json(request_json: string): string;
+    /**
      * Diagnose motion for one clip with a `{ clip, pose?, skin, sample_count,
      * contact_windows?, joint_limits?, thresholds?, base_revision? }` JSON
      * request. Read-only: the store, revision and history are unchanged.
@@ -224,6 +234,7 @@ export interface InitOutput {
     readonly animator_advance_events_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_apply_command_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_diagnose_mesh_triangles_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_export_json: (a: number) => [number, number];
     readonly animator_export_ron: (a: number) => [number, number];

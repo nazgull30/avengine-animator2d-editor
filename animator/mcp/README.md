@@ -133,35 +133,56 @@ Stable error codes match the document store: `stale_revision`,
   the listed node ids in document order; unknown node ids fail with
   `unknown_id`. Returns `{ ok, revision, sample }`.
 - `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
-  joint_limits?, thresholds?, base_revision?, mode? }` — read-only runtime
-  `diagnose_motion` over the current store. `mode: "summary"` (default)
-  returns `{ ok, revision, summary }` with the clip header, node count, worst
-  velocity and acceleration peaks, loop-gap count and worst gap, contact and
-  joint-limit counts and worst slide/deviation, plus `issue_count`,
-  `issue_error_count`, `issue_warning_count` and `issues_truncated`; explicit
+  joint_limits?, thresholds?, base_revision?, mode?, target? }` — read-only
+  runtime diagnostics over the current store. `target: "motion"` (default)
+  runs `diagnose_motion`; `target: "mesh"` runs `diagnose_mesh_triangles` over
+  the evaluated mesh draws of the clip. `mode: "summary"` (default)
+  returns `{ ok, revision, summary }`; explicit
   `mode: "full"` returns `{ ok, revision, report }` with the complete runtime
-  `MotionDiagnosticsReport` including per-node peaks/bounds/loop gaps, contact
-  sliding and joint-angle diagnostics, and the bounded `issues` list with its
-  `truncated` flag. Optional `base_revision` is checked
+  `MotionDiagnosticsReport` or `MeshTriangleDiagnosticsReport`. Optional
+  `base_revision` is checked
   against the current store revision first (`stale_revision` with
   `expected`/`actual` on mismatch, `invalid_argument` for a non-integer,
   negative or unsafe number). Diagnostics never mutate the document, revision
-  or undo/redo history. Runtime failures use `error.code = "motion_error"` with
-  the runtime `kind` and structured fields (for example `invalid_sample_count`,
-  `sample_budget_exceeded`, `unknown_clip`, `invalid_contact_window`,
-  `invalid_issue_threshold`, `unknown_ground_node`).
+  or undo/redo history. Runtime failures use `error.code = "motion_error"` or
+  `"mesh_error"` with the runtime `kind` and structured fields (for example
+  `invalid_sample_count`, `sample_budget_exceeded`, `unknown_clip`,
+  `invalid_contact_window`, `invalid_issue_threshold`, `unknown_ground_node`,
+  `invalid_threshold`, `triangle_budget_exceeded`).
 
-  `thresholds` is optional and each member is opt-in, using exactly the runtime
-  `MotionIssueThresholds` names: `joint_break_units`, `loop_gap_units`,
-  `loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`,
-  `ground_y_units` and `ground_nodes`. Omitting the object keeps the
-  measurement-only report, with `issues` present as `[]` and `truncated` as
-  `false`. A finding is reported without any threshold only when an explicit
-  contact tolerance is exceeded. Unknown threshold members, non-finite limits,
-  negative limits other than the signed `ground_y_units` floor, a missing
-  `ground_y_units` for listed `ground_nodes` and unknown `ground_nodes` ids are
-  rejected. Thresholds never appear in the report; the summary carries only the
-  four counts listed above.
+  `target: "motion"` reports the clip header, node count, worst velocity and
+  acceleration peaks, loop-gap count and worst gap, contact and joint-limit
+  counts and worst slide/deviation, plus `issue_count`, `issue_error_count`,
+  `issue_warning_count` and `issues_truncated`; the full report adds per-node
+  peaks/bounds/loop gaps, contact sliding and joint-angle diagnostics, and the
+  bounded `issues` list with its `truncated` flag.
+
+  `target: "mesh"` reports complete evaluation counts (samples, triangle
+  evaluations, skipped triangles, collapsed and inverted evaluations) and one
+  roll-up per slot: `triangle_count`, `mirrored` for a slot whose sampled skin
+  map is globally flipped, `orientation_undefined_samples`, defect counts and
+  the smallest `area_ratio`. Its summary also carries `slot_count`,
+  `triangle_count`, `mirrored_slot_count`, `orientation_undefined_samples`,
+  `min_area_ratio`, `issue_count` and `issues_truncated`. The bounded full
+  report lists at most 64 issues, each with `kind` (`collapsed` or `inverted`),
+  `slot`, `attachment`, `triangle` index, `time_s` sample timestamp, both areas
+  and the ratio; counts stay complete when the list is truncated. A global
+  mirror is healthy and only sets `mirrored`; a local fold or a flattening
+  deform is reported at its triangle index and sample time. Mesh diagnostics
+  accept `thresholds.min_area_ratio` and `thresholds.min_area_units2` and
+  reject `contact_windows` and `joint_limits`, which are motion-only.
+
+  The motion `thresholds` object is optional and each member is opt-in, using
+  exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
+  `loop_gap_units`, `loop_velocity_units_per_s`, `speed_units_per_s`,
+  `rotation_rad_per_s`, `ground_y_units` and `ground_nodes`. Omitting the object
+  keeps the measurement-only report, with `issues` present as `[]` and
+  `truncated` as `false`. A finding is reported without any threshold only when
+  an explicit contact tolerance is exceeded. Unknown threshold members,
+  non-finite limits, negative limits other than the signed `ground_y_units`
+  floor, a missing `ground_y_units` for listed `ground_nodes` and unknown
+  `ground_nodes` ids are rejected. Thresholds never appear in the report; the
+  motion summary carries only the four counts listed above.
 - `animator_export { format? }` — `format: "json"` (default) or `"ron"`.
   Returns `{ ok, revision, format, document }` where `document` is the document
   content text; nothing is written to disk. Pass that text to `animator_open`
@@ -306,24 +327,28 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-seven `type`-tagged variants, the nested `batch` `commands`,
-and the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
-`interp`, `coef`, `alpha`, `offset`, `unit`, `ch` and the five bounded mesh
-shapes (`vertices`, `locks`, `optional_locks`, `vertex_locks`,
-`bone_influences`) are compact shared definitions too, together with the shared
-`u16` index range reused across commands. Field names, required and optional
-fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
-`coefficients`) and the limits the document crate enforces (`iterations
-1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
-1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible
-there; the document crate remains the authority on validation. The nine legacy
-tools keep one compact `$defs` block with every variant closed and bounded,
-but the combined mesh weight, linked mesh, mesh vertex and sparse mesh
-deformation surface no longer fits the original 17 KiB standalone projection:
-the measured standalone projection is 19339 B, so the regression ceiling is
-the smallest whole KiB above it, 19 KiB (19456 B). The additive projection
-measures 8863 B inside its 10 KiB budget and the bridge projection measures
-38996 B inside its 40 KiB budget.
+lists all twenty-eight `type`-tagged variants, the nested `batch`
+`commands`, and the eight `kind` payloads in `#/$defs/kinds`; `vec2`,
+`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch` and the
+five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
+`vertex_locks`, `bone_influences`) are compact shared definitions too,
+together with the shared `u16` index range reused across commands. Field
+names, required and optional fields, defaults (`name: ""`, `blend: 1`, linear
+`interpolation`, unit `coefficients`) and the limits the document crate
+enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
+`value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, positive
+`tolerance`/`max_offset`) are visible there; the document crate remains the
+authority on validation. The nine legacy tools keep one compact `$defs` block
+with every variant closed and bounded, but the combined mesh weight, linked
+mesh, mesh vertex, sparse mesh deformation, mesh diagonal and mesh triangle
+diagnostic surface no longer fits the original 17 KiB standalone projection.
+Sharing every repeated shape and shortening the internal definition names paid
+for most of the growth; the merged surface measures 19832 B, 376 B over the
+19 KiB ceiling the linked mesh branch had reached, and that excess is the linked
+mesh plus diagonal documentation neither branch could share. The standalone
+regression ceiling is therefore the next whole KiB, 20 KiB (20480 B). The
+additive projection measures 8863 B inside its 10 KiB budget and the bridge
+projection measures 39489 B inside its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -572,6 +597,38 @@ a lock keeps rejecting removal of the vertex it pins.
 `tests/standalone-mesh-vertices.mjs` replays move, insert and removal against
 the committed WebAssembly package, including a stale revision, undo and redo.
 
+## Mesh diagonal flips
+
+One more `Command` variant flips an interior mesh diagonal through the same
+`animator_apply` route. The quad rules, the rewritten binding and every error
+are specified in
+[`../crates/document/README.md#mesh-vertex-and-diagonal-editing`](../crates/document/README.md#mesh-vertex-and-diagonal-editing).
+
+| `type` | fields |
+| --- | --- |
+| `flip_mesh_diagonal` | `slot`, `attachment`, `edge` (exactly two `u16` vertex indices) |
+
+`edge` names the two endpoints of an existing interior edge shared by exactly
+two oppositely wound triangles. The advertised schema closes the variant and
+bounds both endpoints inside the `u16` mesh index space; the exactly-two
+cardinality, boundary and non-manifold edges, inconsistent winding,
+degenerate or non-convex quads, a new diagonal that crosses another mesh edge
+and one that already exists elsewhere stay with Rust. A rejected flip leaves
+document, revision and history untouched. An accepted flip replaces the two
+triangles in place, keeps `vertices`, `uvs`, weights and locks, and rewrites
+the recorded triangles of every bound `mesh_deform_tracks` binding while
+leaving each sparse offset and key exactly where it was.
+
+```json
+{"base_revision": 6, "command": {"type": "flip_mesh_diagonal", "slot": "body", "attachment": "body_mesh", "edge": [3, 7]}}
+```
+
+`tests/standalone-mesh-diagonal.mjs` flips a grid diagonal and an independent
+quad against the committed WebAssembly package, checks the preserved uvs,
+weights, locks and sparse offsets, proves a rejected intersecting flip spends
+no revision and pushes no undo state, and covers stale revisions, malformed
+edges and undo/redo.
+
 ## Optional browser bridge transport
 
 The default process stays standalone offline stdio with a private in-process
@@ -583,10 +640,10 @@ browser. The browser owns the sole authoritative WASM store. The MCP process nev
 creates a private store in bridge mode and never falls back to one on disconnect.
 
 `tools/list` is local in both modes and advertises the same schemas, so the
-optional `animator_analyze` `thresholds` object and the reported `issues` /
-`truncated` fields need no bridge change: `tools/call` arguments and results are
-forwarded verbatim, and the browser WASM adapter accepts the same request shape
-(`diagnose_motion_json`).
+optional `animator_analyze` `target` and `thresholds` members and the reported
+`issues` / `truncated` fields need no bridge change: `tools/call` arguments and
+results are forwarded verbatim, and the browser WASM adapter accepts the same
+request shapes (`diagnose_motion_json`, `diagnose_mesh_triangles_json`).
 
 The launcher starts this child for you; see the [launcher
 contract](../launcher/server.md#bridge-child) for its command line, environment,
@@ -984,9 +1041,10 @@ structurally valid, keeps the shared `$defs` block resolvable and bounded,
 checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
-iteration range), checks the two linked mesh, the three mesh vertex and the
-three sparse mesh deformation variants the same way, and keeps the three size
-budgets — 19 KiB standalone, 10 KiB additive, 40 KiB bridge. When
+iteration range), checks the two linked mesh, the three mesh vertex,
+the three sparse mesh deformation and the mesh diagonal variants the same way,
+the diagonal keeping its exact `edge` pair closed and bounded, and keeps the
+three size budgets — 19 KiB standalone, 10 KiB additive, 40 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor

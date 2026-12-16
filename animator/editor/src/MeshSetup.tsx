@@ -37,14 +37,27 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
   mesh: MeshDraw; view: View; pan: boolean; picker: React.ReactNode;
 }) {
   const [adding, add] = useState(false);
-  const [selection, select] = useState<{ revision: number; vertex: number }>();
+  const [selection, select] = useState<{ revision: number } & ({ vertex: number } | { edge: string })>();
   const [drag, setDrag] = useState<Drag>();
-  const [error, report] = useState("");
-  const selected = selection?.revision === revision ? selection.vertex : undefined;
+  const [failure, setFailure] = useState<{ revision: number; message: string }>();
+  const report = (message: string) => setFailure(message ? { revision, message } : undefined);
+  const error = failure?.revision === revision ? failure.message : "";
+  const current = selection?.revision === revision ? selection : undefined;
+  const selected = current && "vertex" in current ? current.vertex : undefined;
   const { slot, attachment, positions } = mesh;
   const drawable = sample.drawables.find((d) => d.slot === slot && d.attachment_id === attachment);
   if (!drawable || drawable.kind.kind !== "mesh") return null;
   const { kind, attachment_world: w } = drawable;
+  const edges = new Map<string, { pair: [number, number]; count: number }>();
+  for (const triangle of kind.triangles) {
+    triangle.forEach((a, i) => {
+      const b = triangle[(i + 1) % 3];
+      const pair: [number, number] = a < b ? [a, b] : [b, a];
+      const key = pair.join("-");
+      edges.set(key, { pair, count: (edges.get(key)?.count ?? 0) + 1 });
+    });
+  }
+  const edge = current && "edge" in current ? edges.get(current.edge) : undefined;
   const det = w.m11 * w.m22 - w.m12 * w.m21;
   // Skinned positions can differ from the rigid attachment frame. Never invert
   // that frame for a deformed surface; it would commit a different local point.
@@ -71,7 +84,8 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
       report("");
       add(false);
     } catch (e) {
-      report(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      report(command.type === "flip_mesh_diagonal" ? `${message}. Choose another interior edge or move a vertex.` : message);
     }
   }
   const points = positions.map(({ x, y }, i) => ({
@@ -88,8 +102,13 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
         onClick={() => selected !== undefined && commit({ type: "remove_mesh_vertex", slot, attachment, vertex: selected })}>
         Remove vertex
       </button>
-      <span role="status">{blocked || error || (adding ? "Click inside a triangle." : selected === undefined
-        ? "Select or drag a vertex." : `Vertex ${selected}${pinned ? " · weight lock prevents removal" : ""}`)}</span>
+      <button disabled={!!blocked || adding || edge?.count !== 2}
+        onClick={() => edge && commit({ type: "flip_mesh_diagonal", slot, attachment, edge: edge.pair })}>
+        Flip diagonal
+      </button>
+      <span role="status">{blocked || error || (adding ? "Click inside a triangle."
+        : edge ? edge.count === 2 ? `Diagonal ${edge.pair.join("–")}` : "Choose an interior edge shared by exactly two triangles."
+        : selected === undefined ? "Select an edge or drag a vertex." : `Vertex ${selected}${pinned ? " · weight lock prevents removal" : ""}`)}</span>
     </div>
     <svg aria-label="Mesh vertices" width="100%" height="100%"
       style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || blocked ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
@@ -101,6 +120,8 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
         if (adding) {
           if (!target.hasAttribute("data-triangle")) return report("Click strictly inside a triangle.");
           commit({ type: "insert_mesh_vertex", slot, attachment, triangle: Number(target.dataset.triangle), position: local(start) }, positions.length);
+        } else if (target.dataset.edge) {
+          select({ revision, edge: target.dataset.edge });
         } else if (target.hasAttribute("data-vertex")) {
           const vertex = Number(target.dataset.vertex);
           select({ revision, vertex });
@@ -126,6 +147,12 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
         {kind.triangles.map((indices, i) => <polygon key={i} data-triangle={i}
           points={indices.map((j) => `${points[j].x},${points[j].y}`).join(" ")}
           stroke="#73e5c4" fill="#73e5c420" />)}
+        {!adding && Array.from(edges, ([key, item]) => {
+          const [a, b] = item.pair;
+          return <line key={key} data-edge={key} x1={points[a].x} y1={points[a].y} x2={points[b].x} y2={points[b].y}
+            stroke={item === edge ? "#ff9842" : "transparent"} strokeWidth={item === edge ? 4 : 10}
+            style={{ cursor: "pointer" }} />;
+        })}
         {points.map(({ x, y }, i) => <circle key={i} data-vertex={i} cx={x} cy={y} r={6}
           stroke="#192331" strokeWidth={2} fill={selected === i ? "#ff9842" : "#fff"}
           style={{ cursor: "grab", pointerEvents: adding ? "none" : undefined }} />)}
