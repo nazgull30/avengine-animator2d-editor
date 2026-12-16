@@ -402,7 +402,7 @@ describe("standalone surface", () => {
     assert.equal(
       await parseMessage({ aaa: 1, clip: 5, skin: "orbit", sample_count: 3 }),
       "parse arguments: unknown field `aaa`, expected one of `clip`, `pose`, `skin`, `sample_count`, " +
-        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`",
+        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`, `target`",
     );
     assert.equal(
       await parseMessage({ clip: 5, skin: "orbit", sample_count: 3, zzz: 1 }),
@@ -795,4 +795,276 @@ test("standalone convert_image_attachment_to_mesh accepts explicit alpha", async
   } finally {
     await tools.close();
   }
+});
+
+// Mesh triangle diagnostics reach the same `animator_analyze` surface through
+// the committed WebAssembly module. One two-triangle mesh quad is evaluated
+// against healthy, folded, flattened and globally mirrored clips.
+describe("standalone mesh triangle diagnostics", () => {
+  const MESH_RON = `(
+    schema_version: 2,
+    name: "mesh_triangle_mcp",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (nodes: [(
+        id: "root",
+        name: "Root",
+        parent: None,
+        rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        length: None,
+    )]),
+    slots: [(
+        id: "body",
+        name: "Body",
+        bone: "root",
+        layer: "base",
+        default_attachment: Some("skin"),
+        draw_order: 0,
+    )],
+    skins: [(
+        id: "default",
+        name: "Default",
+        slots: [(
+            slot: "body",
+            attachments: [(
+                id: "skin",
+                name: "Skin",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "hero",
+                    region: None,
+                    vertices: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                    ],
+                    triangles: [[0, 1, 2], [1, 3, 2]],
+                    bone_influences: [],
+                ),
+            )],
+        )],
+    )],
+    default_skin: "default",
+    layers: [(id: "base", name: "Base", visible: true, locked: false, mask: None)],
+    clips: [
+        (id: "healthy", name: "Healthy", duration_s: 1.0, looping: false),
+        (
+            id: "fold",
+            name: "Fold",
+            duration_s: 1.0,
+            looping: false,
+            mesh_deform_tracks: [(
+                attachment: "skin",
+                geometry: (
+                    vertices: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0),
+                    ],
+                    triangles: [(0, 1, 2), (1, 3, 2)],
+                ),
+                keys: [
+                    (time_s: 0.0, offsets: []),
+                    (time_s: 1.0, offsets: [(vertex: 2, offset: (x: 0.0, y: -2.0))]),
+                ],
+            )],
+        ),
+        (
+            id: "flatten",
+            name: "Flatten",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [(
+                node: "root",
+                scale: [
+                    (time_s: 0.0, value: (x: 1.0, y: 1.0)),
+                    (time_s: 1.0, value: (x: 1.0, y: 0.0)),
+                ],
+            )],
+        ),
+        (
+            id: "mirror",
+            name: "Mirror",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [(
+                node: "root",
+                scale: [(time_s: 0.0, value: (x: -1.0, y: 1.0))],
+            )],
+        ),
+    ],
+)`;
+
+  let tools;
+  before(async () => {
+    tools = await createStandalone();
+    const opened = envelope(await tools.call("animator_open", { content: MESH_RON }));
+    assert.equal(opened.ok, true);
+  });
+  after(async () => {
+    await tools.close();
+  });
+
+  test("a healthy mesh reports no defects in the summary", async () => {
+    const result = await tools.call("animator_analyze", {
+      clip: "healthy",
+      skin: "default",
+      sample_count: 3,
+      target: "mesh",
+    });
+    assert.equal(result.isError, false);
+    const body = envelope(result);
+    assert.deepEqual(Object.keys(body), ["ok", "revision", "summary"]);
+    assert.equal(body.summary.clip, "healthy");
+    assert.equal(body.summary.sample_count, 3);
+    assert.equal(body.summary.triangle_evaluations, 6);
+    assert.equal(body.summary.skipped_triangles, 0);
+    assert.equal(body.summary.collapsed_evaluations, 0);
+    assert.equal(body.summary.inverted_evaluations, 0);
+    assert.equal(body.summary.slot_count, 1);
+    assert.equal(body.summary.triangle_count, 2);
+    assert.equal(body.summary.mirrored_slot_count, 0);
+    assert.equal(body.summary.issue_count, 0);
+    assert.equal(body.summary.issues_truncated, false);
+  });
+
+  test("a local fold is an inverted triangle at a bounded timestamp and index", async () => {
+    const body = envelope(
+      await tools.call("animator_analyze", {
+        clip: "fold",
+        skin: "default",
+        sample_count: 2,
+        target: "mesh",
+        mode: "full",
+      }),
+    );
+    assert.deepEqual(Object.keys(body), ["ok", "report", "revision"]);
+    const report = body.report;
+    assert.equal(report.triangle_evaluations, 4);
+    assert.equal(report.inverted_evaluations, 1);
+    assert.equal(report.collapsed_evaluations, 0);
+    assert.equal(report.truncated, false);
+    assert.equal(report.issues.length, 1);
+    assert.deepEqual(
+      {
+        kind: report.issues[0].kind,
+        triangle: report.issues[0].triangle,
+        slot: report.issues[0].slot,
+        attachment: report.issues[0].attachment,
+        time_s: report.issues[0].time_s,
+      },
+      { kind: "inverted", triangle: 0, slot: "body", attachment: "skin", time_s: 1 },
+    );
+    assert.ok(report.issues[0].signed_area_units2 < 0);
+    assert.equal(report.slots[0].mirrored, false);
+  });
+
+  test("a flattened deform is a collapsed triangle with a complete count", async () => {
+    const summary = envelope(
+      await tools.call("animator_analyze", {
+        clip: "flatten",
+        skin: "default",
+        sample_count: 2,
+        target: "mesh",
+      }),
+    );
+    assert.equal(summary.summary.collapsed_evaluations, 2);
+    assert.equal(summary.summary.inverted_evaluations, 0);
+    assert.equal(summary.summary.issue_count, 2);
+    assert.equal(summary.summary.issues_truncated, false);
+    assert.equal(summary.summary.orientation_undefined_samples, 1);
+  });
+
+  test("a global mirror stays healthy and is reported as mirrored", async () => {
+    const body = envelope(
+      await tools.call("animator_analyze", {
+        clip: "mirror",
+        skin: "default",
+        sample_count: 2,
+        target: "mesh",
+        mode: "full",
+      }),
+    );
+    assert.equal(body.report.inverted_evaluations, 0);
+    assert.equal(body.report.collapsed_evaluations, 0);
+    assert.deepEqual(body.report.issues, []);
+    assert.equal(body.report.slots[0].mirrored, true);
+  });
+
+  test("invalid input fails with a structured mesh error and leaves the store read-only", async () => {
+    const before = await tools.call("animator_inspect", { mode: "snapshot" });
+    const revision = tools.revision();
+    const call = async (args) => envelope(await tools.call("animator_analyze", args));
+
+    const counts = await call({ clip: "healthy", skin: "default", sample_count: 600, target: "mesh" });
+    assert.equal(counts.error.code, "mesh_error");
+    assert.equal(counts.error.kind, "invalid_sample_count");
+    assert.deepEqual([counts.error.min_samples, counts.error.max_samples], [1, 512]);
+
+    const unknown = await call({ clip: "missing", skin: "default", sample_count: 2, target: "mesh" });
+    assert.equal(unknown.error.code, "mesh_error");
+    assert.equal(unknown.error.kind, "unknown_clip");
+
+    const badThreshold = await call({
+      clip: "healthy",
+      skin: "default",
+      sample_count: 2,
+      target: "mesh",
+      thresholds: { min_area_ratio: -1 },
+    });
+    assert.equal(badThreshold.error.code, "mesh_error");
+    assert.equal(badThreshold.error.kind, "invalid_threshold");
+
+    const motionOnly = await call({
+      clip: "healthy",
+      skin: "default",
+      sample_count: 2,
+      target: "mesh",
+      contact_windows: [],
+    });
+    assert.equal(motionOnly.error.code, "invalid_argument");
+    assert.match(motionOnly.error.message, /contact_windows applies only to target "motion"/);
+
+    const badTarget = await call({ clip: "healthy", skin: "default", sample_count: 2, target: "soft" });
+    assert.equal(badTarget.error.code, "parse_error");
+    assert.match(badTarget.error.message, /unknown variant `soft`, expected `motion` or `mesh`/);
+
+    const stale = await call({ clip: "healthy", skin: "default", sample_count: 2, target: "mesh", base_revision: 9 });
+    assert.equal(stale.error.code, "stale_revision");
+    assert.deepEqual([stale.error.expected, stale.error.actual], [9, revision]);
+
+    assert.deepEqual(await tools.call("animator_inspect", { mode: "snapshot" }), before);
+    assert.equal(tools.revision(), revision);
+
+    // A diagnosis after an edit keeps the revision and history intact.
+    const applied = envelope(
+      await tools.call("animator_apply", {
+        base_revision: revision,
+        command: {
+          type: "set_keyframe",
+          clip: "healthy",
+          node: "root",
+          channel: "rotation",
+          time_s: 0.5,
+          value: 0.25,
+          interpolation: { mode: "linear" },
+        },
+      }),
+    );
+    assert.equal(applied.ok, true);
+    const afterEdit = await tools.call("animator_inspect", { mode: "snapshot" });
+    const readOnly = await call({ clip: "healthy", skin: "default", sample_count: 2, target: "mesh", base_revision: tools.revision() });
+    assert.equal(readOnly.ok, true);
+    assert.equal(readOnly.revision, tools.revision());
+    assert.deepEqual(await tools.call("animator_inspect", { mode: "snapshot" }), afterEdit);
+  });
 });

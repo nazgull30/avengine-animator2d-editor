@@ -1251,7 +1251,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion diagnostics; mode=\"full\" adds the bounded issues list.",
+    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" adds bounded issues.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1298,19 +1298,26 @@
         "skin": {
           "type": "string"
         },
+        "target": {
+          "default": "motion",
+          "enum": [
+            "motion",
+            "mesh"
+          ],
+          "type": "string"
+        },
         "thresholds": {
           "additionalProperties": false,
-          "description": "Opt-in motion issue thresholds; unknown members are rejected. All but ground_y_units are non-negative.",
+          "description": "Opt-in issue thresholds for the selected target; unknown members are rejected.",
           "properties": {
             "ground_nodes": {
-              "description": "Node ids tested against ground_y_units.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "ground_y_units": {
-              "description": "Signed world Y floor in rig units; negative places it below the origin.",
+              "description": "World Y floor in rig units.",
               "type": [
                 "number",
                 "null"
@@ -1329,6 +1336,15 @@
               ]
             },
             "loop_velocity_units_per_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "min_area_ratio": {
+              "type": "number"
+            },
+            "min_area_units2": {
               "type": [
                 "number",
                 "null"

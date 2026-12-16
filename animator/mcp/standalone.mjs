@@ -941,6 +941,43 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  /// Compact mesh triangle summary: complete counts plus the slot orientation
+  /// roll-up, never the bounded issue list itself.
+  function meshSummary(report) {
+    const slots = itemsOf(field(report, "slots"));
+    const issues = itemsOf(field(report, "issues"));
+    const count = (name) => num(numberValue(field(report, name)) ?? 0);
+    const total = (items, name) =>
+      items.reduce((sum, item) => sum + (numberValue(field(item, name)) ?? 0), 0);
+    let minAreaRatio;
+    for (const slot of slots) {
+      const ratio = field(slot, "min_area_ratio");
+      if (ratio === undefined || ratio.kind === "null") continue;
+      const value = numberValue(ratio);
+      if (minAreaRatio === undefined || value < minAreaRatio) minAreaRatio = value;
+    }
+    const entries = [
+      ["clip", field(report, "clip") ?? str("")],
+      ["looping", field(report, "looping") ?? bool(false)],
+      ["duration_s", count("duration_s")],
+      ["sample_count", count("sample_count")],
+      ["sample_dt_s", count("sample_dt_s")],
+      ["samples_evaluated", count("samples_evaluated")],
+      ["triangle_evaluations", count("triangle_evaluations")],
+      ["skipped_triangles", count("skipped_triangles")],
+      ["collapsed_evaluations", count("collapsed_evaluations")],
+      ["inverted_evaluations", count("inverted_evaluations")],
+      ["slot_count", num(slots.length)],
+      ["triangle_count", num(total(slots, "triangle_count"))],
+      ["mirrored_slot_count", num(slots.filter((slot) => booleanValue(field(slot, "mirrored")) === true).length)],
+      ["orientation_undefined_samples", num(total(slots, "orientation_undefined_samples"))],
+      ["min_area_ratio", minAreaRatio === undefined ? nul : num(minAreaRatio)],
+      ["issue_count", num(issues.length)],
+      ["issues_truncated", field(report, "truncated") ?? bool(false)],
+    ];
+    return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
+  }
+
   // Analyze argument members in the order the reference struct declares them:
   // that order appears in the `unknown field` list, and it decides which
   // missing member is named. Present members are validated in sorted key order,
@@ -956,6 +993,7 @@ export async function createStandalone() {
     "thresholds",
     "base_revision",
     "mode",
+    "target",
   ];
   const ANALYZE_REQUIRED_FIELDS = ["clip", "skin", "sample_count"];
   // Members the adapter deserialises itself; their rejection is only visible
@@ -975,10 +1013,14 @@ export async function createStandalone() {
       thresholds: undefined,
       base_revision: undefined,
       mode: "summary",
+      target: "motion",
     };
     let envelope;
     try {
       const object = requireObject(args, "AnalyzeArgs");
+      // `target` sorts last among the members, but a nested probe must already
+      // know which adapter validates `thresholds`.
+      const probeTarget = object.target === "mesh" ? "mesh" : "motion";
 
       /// Ask the adapter to deserialise the given nested members and return the
       /// serde detail of a rejected one, or `null` when they parse.
@@ -989,6 +1031,19 @@ export async function createStandalone() {
           skin: typeof parsed.skin === "string" ? parsed.skin : "",
           sample_count: typeof parsed.sample_count === "number" ? parsed.sample_count : 1,
         };
+        if (probeTarget === "mesh") {
+          // Collapse thresholds are the only nested member mesh diagnostics own;
+          // `contact_windows` and `joint_limits` are rejected before the adapter.
+          if (members.includes("thresholds") && Object.hasOwn(object, "thresholds")) {
+            request.thresholds = sortMemberKeys(object.thresholds);
+          }
+          const probe = parseTree(animator.diagnose_mesh_triangles_json(JSON.stringify(request)));
+          if (booleanValue(field(probe, "ok")) === true) return null;
+          const errorNode = field(probe, "error");
+          if (stringValue(field(errorNode, "code")) !== "parse_error") return null;
+          if (field(errorNode, "variant") !== undefined) return null;
+          return wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+        }
         for (const name of members) request[name] = sortMemberKeys(object[name]);
         const probe = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
         if (booleanValue(field(probe, "ok")) === true) return null;
@@ -1025,6 +1080,8 @@ export async function createStandalone() {
             parsed.sample_count = expectU32(requireField(object, "sample_count"));
           } else if (key === "skin") {
             parsed.skin = expectString(requireField(object, "skin"));
+          } else if (key === "target") {
+            parsed.target = expectVariant(object.target, ["motion", "mesh"]);
           }
         } catch (error) {
           if (!(error instanceof ArgumentError)) throw error;
@@ -1056,6 +1113,22 @@ export async function createStandalone() {
         throw new ArgumentError(`missing field \`${missing[0]}\``);
       }
 
+      // Motion-only members have no meaning for mesh triangles; reject them
+      // rather than silently ignoring an argument the caller supplied.
+      if (parsed.target === "mesh") {
+        for (const name of ["contact_windows", "joint_limits"]) {
+          if (Object.hasOwn(object, name)) {
+            return toolText(
+              commandFailure(
+                current,
+                simpleError("invalid_argument", `${name} applies only to target \"motion\"`),
+              ),
+              true,
+            );
+          }
+        }
+      }
+
       parsed.contact_windows = Object.hasOwn(object, "contact_windows") ? sortMemberKeys(object.contact_windows) : undefined;
       parsed.joint_limits = Object.hasOwn(object, "joint_limits") ? sortMemberKeys(object.joint_limits) : undefined;
       parsed.thresholds = Object.hasOwn(object, "thresholds") ? sortMemberKeys(object.thresholds) : undefined;
@@ -1066,17 +1139,22 @@ export async function createStandalone() {
         skin: parsed.skin,
         sample_count: parsed.sample_count,
       };
-      if (parsed.contact_windows !== undefined) request.contact_windows = parsed.contact_windows;
-      if (parsed.joint_limits !== undefined) request.joint_limits = parsed.joint_limits;
-      if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
+      if (parsed.target === "mesh") {
+        if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
+        envelope = parseTree(animator.diagnose_mesh_triangles_json(JSON.stringify(request)));
+      } else {
+        if (parsed.contact_windows !== undefined) request.contact_windows = parsed.contact_windows;
+        if (parsed.joint_limits !== undefined) request.joint_limits = parsed.joint_limits;
+        if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
 
-      // The adapter deserialises the request itself, so a rejected
-      // `thresholds`/`contact_windows`/`joint_limits` member arrives as a serde
-      // `parse request: ...` failure. The reference server parses arguments
-      // before it looks at `base_revision` or the clip, so this failure is
-      // resolved before the revision checks and re-prefixed with the surface's
-      // own `parse arguments: ` wording and no byte position.
-      envelope = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
+        // The adapter deserialises the request itself, so a rejected
+        // `thresholds`/`contact_windows`/`joint_limits` member arrives as a serde
+        // `parse request: ...` failure. The reference server parses arguments
+        // before it looks at `base_revision` or the clip, so this failure is
+        // resolved before the revision checks and re-prefixed with the surface's
+        // own `parse arguments: ` wording and no byte position.
+        envelope = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
+      }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
       return toolText(
@@ -1132,7 +1210,11 @@ export async function createStandalone() {
         ? emitTree(sortedTree(object([["ok", bool(true)], ["revision", num(current)], ["report", report]])))
         : emitTree(
             sortedTree(
-              object([["ok", bool(true)], ["revision", num(current)], ["summary", analyzeSummary(report)]]),
+              object([
+                ["ok", bool(true)],
+                ["revision", num(current)],
+                ["summary", parsed.target === "mesh" ? meshSummary(report) : analyzeSummary(report)],
+              ]),
             ),
           );
     return toolText(body, false);

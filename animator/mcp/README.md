@@ -129,35 +129,56 @@ Stable error codes match the document store: `stale_revision`,
   the listed node ids in document order; unknown node ids fail with
   `unknown_id`. Returns `{ ok, revision, sample }`.
 - `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
-  joint_limits?, thresholds?, base_revision?, mode? }` — read-only runtime
-  `diagnose_motion` over the current store. `mode: "summary"` (default)
-  returns `{ ok, revision, summary }` with the clip header, node count, worst
-  velocity and acceleration peaks, loop-gap count and worst gap, contact and
-  joint-limit counts and worst slide/deviation, plus `issue_count`,
-  `issue_error_count`, `issue_warning_count` and `issues_truncated`; explicit
+  joint_limits?, thresholds?, base_revision?, mode?, target? }` — read-only
+  runtime diagnostics over the current store. `target: "motion"` (default)
+  runs `diagnose_motion`; `target: "mesh"` runs `diagnose_mesh_triangles` over
+  the evaluated mesh draws of the clip. `mode: "summary"` (default)
+  returns `{ ok, revision, summary }`; explicit
   `mode: "full"` returns `{ ok, revision, report }` with the complete runtime
-  `MotionDiagnosticsReport` including per-node peaks/bounds/loop gaps, contact
-  sliding and joint-angle diagnostics, and the bounded `issues` list with its
-  `truncated` flag. Optional `base_revision` is checked
+  `MotionDiagnosticsReport` or `MeshTriangleDiagnosticsReport`. Optional
+  `base_revision` is checked
   against the current store revision first (`stale_revision` with
   `expected`/`actual` on mismatch, `invalid_argument` for a non-integer,
   negative or unsafe number). Diagnostics never mutate the document, revision
-  or undo/redo history. Runtime failures use `error.code = "motion_error"` with
-  the runtime `kind` and structured fields (for example `invalid_sample_count`,
-  `sample_budget_exceeded`, `unknown_clip`, `invalid_contact_window`,
-  `invalid_issue_threshold`, `unknown_ground_node`).
+  or undo/redo history. Runtime failures use `error.code = "motion_error"` or
+  `"mesh_error"` with the runtime `kind` and structured fields (for example
+  `invalid_sample_count`, `sample_budget_exceeded`, `unknown_clip`,
+  `invalid_contact_window`, `invalid_issue_threshold`, `unknown_ground_node`,
+  `invalid_threshold`, `triangle_budget_exceeded`).
 
-  `thresholds` is optional and each member is opt-in, using exactly the runtime
-  `MotionIssueThresholds` names: `joint_break_units`, `loop_gap_units`,
-  `loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`,
-  `ground_y_units` and `ground_nodes`. Omitting the object keeps the
-  measurement-only report, with `issues` present as `[]` and `truncated` as
-  `false`. A finding is reported without any threshold only when an explicit
-  contact tolerance is exceeded. Unknown threshold members, non-finite limits,
-  negative limits other than the signed `ground_y_units` floor, a missing
-  `ground_y_units` for listed `ground_nodes` and unknown `ground_nodes` ids are
-  rejected. Thresholds never appear in the report; the summary carries only the
-  four counts listed above.
+  `target: "motion"` reports the clip header, node count, worst velocity and
+  acceleration peaks, loop-gap count and worst gap, contact and joint-limit
+  counts and worst slide/deviation, plus `issue_count`, `issue_error_count`,
+  `issue_warning_count` and `issues_truncated`; the full report adds per-node
+  peaks/bounds/loop gaps, contact sliding and joint-angle diagnostics, and the
+  bounded `issues` list with its `truncated` flag.
+
+  `target: "mesh"` reports complete evaluation counts (samples, triangle
+  evaluations, skipped triangles, collapsed and inverted evaluations) and one
+  roll-up per slot: `triangle_count`, `mirrored` for a slot whose sampled skin
+  map is globally flipped, `orientation_undefined_samples`, defect counts and
+  the smallest `area_ratio`. Its summary also carries `slot_count`,
+  `triangle_count`, `mirrored_slot_count`, `orientation_undefined_samples`,
+  `min_area_ratio`, `issue_count` and `issues_truncated`. The bounded full
+  report lists at most 64 issues, each with `kind` (`collapsed` or `inverted`),
+  `slot`, `attachment`, `triangle` index, `time_s` sample timestamp, both areas
+  and the ratio; counts stay complete when the list is truncated. A global
+  mirror is healthy and only sets `mirrored`; a local fold or a flattening
+  deform is reported at its triangle index and sample time. Mesh diagnostics
+  accept `thresholds.min_area_ratio` and `thresholds.min_area_units2` and
+  reject `contact_windows` and `joint_limits`, which are motion-only.
+
+  The motion `thresholds` object is optional and each member is opt-in, using
+  exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
+  `loop_gap_units`, `loop_velocity_units_per_s`, `speed_units_per_s`,
+  `rotation_rad_per_s`, `ground_y_units` and `ground_nodes`. Omitting the object
+  keeps the measurement-only report, with `issues` present as `[]` and
+  `truncated` as `false`. A finding is reported without any threshold only when
+  an explicit contact tolerance is exceeded. Unknown threshold members,
+  non-finite limits, negative limits other than the signed `ground_y_units`
+  floor, a missing `ground_y_units` for listed `ground_nodes` and unknown
+  `ground_nodes` ids are rejected. Thresholds never appear in the report; the
+  motion summary carries only the four counts listed above.
 - `animator_export { format? }` — `format: "json"` (default) or `"ron"`.
   Returns `{ ok, revision, format, document }` where `document` is the document
   content text; nothing is written to disk. Pass that text to `animator_open`
@@ -408,10 +429,10 @@ browser. The browser owns the sole authoritative WASM store. The MCP process nev
 creates a private store in bridge mode and never falls back to one on disconnect.
 
 `tools/list` is local in both modes and advertises the same schemas, so the
-optional `animator_analyze` `thresholds` object and the reported `issues` /
-`truncated` fields need no bridge change: `tools/call` arguments and results are
-forwarded verbatim, and the browser WASM adapter accepts the same request shape
-(`diagnose_motion_json`).
+optional `animator_analyze` `target` and `thresholds` members and the reported
+`issues` / `truncated` fields need no bridge change: `tools/call` arguments and
+results are forwarded verbatim, and the browser WASM adapter accepts the same
+request shapes (`diagnose_motion_json`, `diagnose_mesh_triangles_json`).
 
 The launcher starts this child for you; see the [launcher
 contract](../launcher/server.md#bridge-child) for its command line, environment,
