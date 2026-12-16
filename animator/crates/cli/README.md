@@ -32,10 +32,13 @@ cargo build --manifest-path animator/Cargo.toml -p avengine-animator-cli
   resulting document.
 
 Inputs are RON or JSON, detected by the first non-whitespace character (`{`
-selects JSON, otherwise RON). Every input is parsed and validated with
-`AnimDocument::from_ron`/`from_json`. The input file is never written.
+selects JSON, otherwise RON) after an optional leading UTF-8 byte order mark,
+which is ignored before detection and parsing. Every input is parsed and
+validated with `AnimDocument::from_ron`/`from_json`. The input file is never
+written.
 
-`--commands -` reads the command JSON from stdin. The file is a JSON array of
+`--commands -` reads the command JSON from stdin; command files accept an
+optional leading UTF-8 byte order mark too. The file is a JSON array of
 canonical `Command` objects, or an envelope
 `{"commands": [...], "base_revision": N}`. The CLI applies it as one atomic
 batch at `--base-revision` (CLI flag, else envelope value, else 0). Any
@@ -86,4 +89,5 @@ The workspace tests include `crates/cli/tests/cli.rs`, which spawn the real
 binary and cover Orbit validation/inspection/sampling, the IK fixture,
 successful output writing, forced-output protection for input and commands-file
 aliases, a failed atomic batch with unchanged input and no output file, invalid
-document diagnostics and JSON/RON conversion roundtrips.
+document diagnostics, UTF-8 byte order mark detection for JSON documents and
+command files, and JSON/RON conversion roundtrips.

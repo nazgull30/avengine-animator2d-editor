@@ -651,6 +651,60 @@ fn convert_roundtrips_json_ron_and_ron_json() {
 }
 
 #[test]
+fn utf8_bom_json_documents_and_command_files_are_detected_and_parsed() {
+    let temp = TempDir::new("bom");
+    let orbit_text = fs::read_to_string(orbit_path()).expect("read orbit fixture");
+    let mut bom_json = vec![0xEF, 0xBB, 0xBF];
+    bom_json.extend_from_slice(orbit_text.as_bytes());
+    let bom_path = temp.path("orbit-bom.json");
+    fs::write(&bom_path, &bom_json).expect("write BOM JSON fixture");
+
+    let (code, envelope) = run_json(&["validate".into(), arg(&bom_path)]);
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(envelope["ok"], json!(true));
+    assert_eq!(envelope["results"][0]["format"], json!("json"));
+    assert_eq!(envelope["results"][0]["name"], json!("Orbit"));
+
+    let converted = run_ok(&[
+        "convert".into(),
+        arg(&bom_path),
+        "--to".into(),
+        "ron".into(),
+    ]);
+    let original: AnimDocument =
+        AnimDocument::from_json(&orbit_text).expect("orbit fixture validates");
+    assert_eq!(
+        AnimDocument::from_ron(&converted).expect("converted RON validates"),
+        original
+    );
+
+    let mut bom_commands = vec![0xEF, 0xBB, 0xBF];
+    bom_commands.extend_from_slice(b"[]");
+    let commands_path = temp.path("commands-bom.json");
+    fs::write(&commands_path, bom_commands).expect("write BOM commands fixture");
+    let (code, applied) = run_json(&[
+        "apply".into(),
+        arg(orbit_path()),
+        "--commands".into(),
+        arg(&commands_path),
+        "--format".into(),
+        "json".into(),
+    ]);
+    assert_eq!(code, 0, "{applied}");
+    assert_eq!(applied["name"], json!("Orbit"));
+
+    let empty_bom = temp.path("empty-bom.json");
+    fs::write(&empty_bom, b"\xEF\xBB\xBF  \n").expect("write BOM-only fixture");
+    let (code, error) = run_json(&["inspect".into(), arg(&empty_bom)]);
+    assert_eq!(code, 1);
+    assert_eq!(error["error"]["code"], json!("parse_error"));
+    assert_eq!(
+        error["error"]["message"],
+        json!("document content is empty")
+    );
+}
+
+#[test]
 fn forced_output_refuses_input_and_commands_aliases_and_keeps_unrelated_replacements() {
     let temp = TempDir::new("protected");
     let input = temp.path("orbit.json");

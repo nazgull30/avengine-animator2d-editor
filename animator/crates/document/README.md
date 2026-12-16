@@ -226,6 +226,36 @@ rest hierarchies and non-finite rest points are rejected before any output is
 returned. `Ok` output satisfies the schema's weight range and sum tolerance
 when stored on the mesh.
 
+### Deterministic mesh weight smoothing
+
+`smooth_mesh_weights(&mut [MeshBoneInfluence], &[[u16; 3]], &[Vec<bool>],
+iterations, strength, prune_threshold)` smooths the existing mesh weights over
+triangle adjacency and normalizes them through `normalize_mesh_weights`. It is
+not a command and adds no document fields or exports beyond the function and
+`MeshWeightSmoothingError`.
+
+- `strength` and `prune_threshold` must be finite and within `0..=1`;
+`iterations` counts smoothing passes. Zero iterations validates and normalizes
+without smoothing or pruning.
+- Triangles must reference three distinct in-range vertices. Neighbors are the
+unique adjacent vertices in ascending order, so shared edges are not counted
+twice and output bits are deterministic.
+- Each pass blends every unlocked weight with the average of its neighbors'
+previous weights: `(1 - strength) * own + strength * average`. Locked weights
+are never written and stay bit-for-bit unchanged through pruning and
+normalization. Isolated vertices have no neighbors and only undergo pruning and
+normalization.
+- After smoothing, unlocked weights strictly below `prune_threshold` become
+`0`. If that leaves no positive unlocked mass while locked mass is below
+`1 - MESH_BONE_INFLUENCE_SUM_TOLERANCE`, the largest pre-prune unlocked value is
+kept (earliest influence wins ties) so normalization does not see an avoidable
+zero total. Normalization then rescales, applies the zero-sum equal split or
+reports impossible locks.
+- All validation happens on a working clone; malformed influences, locks,
+triangles or options leave the input untouched. All-locked vertices within
+schema tolerance are unchanged and all-locked sums outside tolerance fail with
+`Normalization(ImpossibleLocks)`.
+
 ## Checks
 
 Run from the project root:

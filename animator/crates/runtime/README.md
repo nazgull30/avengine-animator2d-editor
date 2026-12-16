@@ -981,6 +981,25 @@ and two bytes per pixel corner. See
 [ALPHA_CONTOURS.md](ALPHA_CONTOURS.md) for the full contract, error variants,
 exact geometry and limitations.
 
+## Alpha contour triangulation
+
+`alpha_triangulation` converts a traced `AlphaContourSet` into a deterministic,
+positively wound triangle mesh with `triangulate_alpha_contours(&contours)`. It
+validates rectilinear topology and winding first, rejects self-touching rings
+(such as a pinched hole), self-intersections, overlapping contours, T-junctions,
+unparented holes and same-winding nesting with `AlphaTriangulationError`, and
+never returns a partial mesh or silently fills a rejected ring. Valid sets are
+filled by even-odd vertical slab decomposition with conforming band strips, so
+adjacent slabs share split edges without T-junctions and concavity, separate
+islands, holes and islands nested inside holes all conserve
+`AlphaContourSet::total_signed_area()` as `AlphaTriangulation::area()`. Every
+triangle is positive (`Winding::Clockwise` with `+y` down); `vertices()` are
+unique in deterministic order, capped at 65 536 with checked indices, and
+`triangles()` index into them. Inputs above 4 096 contour vertices are rejected
+with `TooComplex` to bound quadratic validation. See
+[ALPHA_TRIANGULATION.md](ALPHA_TRIANGULATION.md) for the full contract, error
+variants and limitations.
+
 ## API
 
 ```rust
@@ -1114,4 +1133,4 @@ mutation, malformed preset validation on the neutral path, the absent/zero
 `fade_fraction` identity and serialized legacy shape, exact neutral fade
 endpoints and clamped/wrapped fade times, smoothstep ramp monotonicity and
 symmetry, unchanged interior offsets and untouched non-preset nodes, malformed
-fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds.
+fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds; alpha contour triangulation: empty sets, rectangles, concave contours, diagonal islands, holes, islands nested in holes, concave holes, positive winding on every triangle, exact area conservation, determinism, displayable errors, and rejection of self-touching pinched holes, self-intersections, overlapping contours, non-axis edges, degenerate rings, unparented holes and invalid same-winding nesting.
