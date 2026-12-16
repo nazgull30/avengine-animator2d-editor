@@ -9,10 +9,10 @@ use crate::document::{
     Mask, MeshBoneInfluence, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
-use crate::id::{NodeId, is_valid_id};
+use crate::id::{AttachmentId, NodeId, is_valid_id};
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2,
-    SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V3, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -205,13 +205,23 @@ fn require_version(
     path: &str,
     feature: &'static str,
 ) -> Result<(), ValidationError> {
-    if found_version >= SCHEMA_VERSION_V2 {
+    require_version_at(found_version, SCHEMA_VERSION_V2, path, feature)
+}
+
+/// Reject a construct that needs `minimum_version` or newer.
+fn require_version_at(
+    found_version: u32,
+    minimum_version: u32,
+    path: &str,
+    feature: &'static str,
+) -> Result<(), ValidationError> {
+    if found_version >= minimum_version {
         Ok(())
     } else {
         Err(ValidationError::VersionRestricted {
             path: path.to_owned(),
             feature,
-            minimum_version: SCHEMA_VERSION_V2,
+            minimum_version,
             found_version,
         })
     }
@@ -623,6 +633,21 @@ fn validate_attachment(
                 node_ids,
             )?;
         }
+        AttachmentKind::LinkedMesh {
+            source,
+            asset,
+            region,
+        } => {
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V3,
+                &format!("{path}.kind"),
+                "linked mesh attachment",
+            )?;
+            check_id("attachment", source.as_str())?;
+            check_id("asset", asset.as_str())?;
+            validate_image_region(&format!("{path}.kind.region"), *region)?;
+        }
     }
     Ok(())
 }
@@ -798,8 +823,8 @@ struct SkinSummary {
     default_skin_attachments: HashSet<(String, String)>,
 }
 
-fn validate_skins(
-    doc: &AnimDocument,
+fn validate_skins<'a>(
+    doc: &'a AnimDocument,
     slot_ids: &HashSet<&str>,
     node_ids: &HashSet<&str>,
 ) -> Result<SkinSummary, ValidationError> {
@@ -807,6 +832,8 @@ fn validate_skins(
     let mut skin_ids = HashSet::new();
     let mut attachment_ids = HashSet::new();
     let mut attachment_slots: HashMap<String, String> = HashMap::new();
+    let mut attachment_kinds: HashMap<String, &'a AttachmentKind> = HashMap::new();
+    let mut linked_meshes: Vec<(String, &'a AttachmentId, &'a str)> = Vec::new();
     let mut default_skin_attachments: HashSet<(String, String)> = HashSet::new();
 
     for (i, skin) in doc.skins.iter().enumerate() {
@@ -833,6 +860,14 @@ fn validate_skins(
                 validate_attachment(attachment, &item_path, doc.schema_version, node_ids)?;
                 check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
                 attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
+                attachment_kinds.insert(attachment.id.0.clone(), &attachment.kind);
+                if let AttachmentKind::LinkedMesh { source, .. } = &attachment.kind {
+                    linked_meshes.push((
+                        format!("{item_path}.kind.source"),
+                        source,
+                        slot_skin.slot.as_str(),
+                    ));
+                }
                 if skin.id == doc.default_skin {
                     default_skin_attachments
                         .insert((slot_skin.slot.0.clone(), attachment.id.0.clone()));
@@ -848,10 +883,46 @@ fn validate_skins(
         skin_ids.contains(doc.default_skin.as_str()),
     )?;
 
+    validate_linked_mesh_sources(&linked_meshes, &attachment_slots, &attachment_kinds)?;
+
     Ok(SkinSummary {
         attachment_slots,
         default_skin_attachments,
     })
+}
+
+/// Resolve every linked mesh one hop to its source attachment.
+///
+/// A linked mesh must name an existing attachment, that attachment must be a
+/// concrete `mesh` (so links to links, which would be recursive, and links to
+/// other kinds are rejected) and it must be owned by the same slot as the link.
+fn validate_linked_mesh_sources(
+    linked_meshes: &[(String, &AttachmentId, &str)],
+    attachment_slots: &HashMap<String, String>,
+    attachment_kinds: &HashMap<String, &AttachmentKind>,
+) -> Result<(), ValidationError> {
+    for (path, source, own_slot) in linked_meshes {
+        let Some(kind) = attachment_kinds.get(source.as_str()) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "mesh attachment",
+                from: path.clone(),
+                target: source.0.clone(),
+            });
+        };
+        if !matches!(kind, AttachmentKind::Mesh { .. }) {
+            return Err(ValidationError::InvalidValue {
+                path: path.clone(),
+                message: "linked mesh source must be a concrete mesh attachment".to_owned(),
+            });
+        }
+        if attachment_slots.get(source.as_str()).map(String::as_str) != Some(*own_slot) {
+            return Err(ValidationError::InvalidValue {
+                path: path.clone(),
+                message: "linked mesh source must belong to the same slot".to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_skin_header<'a>(
@@ -1634,7 +1705,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V2,
+            supported: SCHEMA_VERSION_V3,
         });
     }
     let version = doc.schema_version;

@@ -2,7 +2,7 @@
 
 Deterministic clip sampling, pose overlay, forward kinematics, ordered
 constraints and modifiers (IK, world transform copy, look-at, rotation limit
-and channel copy) and slot resolution for validated animator schema v1/v2
+and channel copy) and slot resolution for validated animator schema v1/v2/v3
 documents. Sampling is read-only:
 it never mutates the [`AnimDocument`](../../README.md) and depends only on
 `(document, clip?, pose?, active_skin, time_s)`.
@@ -80,12 +80,20 @@ remain follow-ups.
 `mesh_drawables(document, sample) -> Result<Vec<MeshDraw>, MeshBindingError>`
 wraps that helper into the render contract consumed by the WASM `mesh_json`
 adapter: one entry per visible mesh drawable in the sample's back-to-front
-order with `slot`, `attachment`, `layer`, `draw_order`, `asset`, `region`,
-`positions`, `uvs` and `indices`. `positions` are the helper's document-space
-rig-unit points (Y-up, already skinned) and `uvs` are the attachment's
-region-relative `0..=1` coordinates, so a renderer must not re-apply the slot's
-`attachment_world` or add the region offset. Non-mesh drawables are skipped and
-their wire format is unchanged.
+order with `slot`, `attachment`, `source_attachment`, `layer`, `draw_order`,
+`asset`, `region`, `positions`, `uvs` and `indices`. `positions` are the helper's
+document-space rig-unit points (Y-up, already skinned) and `uvs` are the
+attachment's region-relative `0..=1` coordinates, so a renderer must not
+re-apply the slot's `attachment_world` or add the region offset. Non-mesh
+drawables are skipped and their wire format is unchanged.
+
+The helper also resolves linked meshes: a `linked_mesh` drawable keeps its own
+`attachment` identity, `asset`, `region` and pivot while borrowing the source
+mesh's vertices, UVs, triangle indices and bone weights. `source_attachment`
+names the canonical concrete mesh attachment (equal to `attachment` for a
+concrete mesh), so a renderer can group drawables that share geometry and
+future deformation code has a stable address. A link whose source is no longer
+a concrete mesh of the same slot fails with `MeshBindingError::BrokenLink`.
 
 ## Playback events
 

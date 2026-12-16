@@ -1,4 +1,6 @@
-use avengine_animator_schema::{AnimDocument, ContractError, Interpolation, ValidationError};
+use avengine_animator_schema::{
+    AnimDocument, ContractError, Interpolation, SCHEMA_VERSION_V3, ValidationError,
+};
 
 const FIXTURE_RON: &str = include_str!("fixtures/rig_v1.ron");
 const FIXTURE_JSON: &str = include_str!("fixtures/rig_v1.json");
@@ -139,12 +141,12 @@ fn parser_rejects_invalid_hierarchy_and_unsupported_version() {
     ));
 
     let mut doc = fixture();
-    doc.schema_version = 3;
+    doc.schema_version = SCHEMA_VERSION_V3 + 1;
     assert_eq!(
         doc.validate(),
         Err(ValidationError::UnsupportedVersion {
-            found: 3,
-            supported: 2
+            found: SCHEMA_VERSION_V3 + 1,
+            supported: SCHEMA_VERSION_V3
         })
     );
 }

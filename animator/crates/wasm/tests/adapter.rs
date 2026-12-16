@@ -137,7 +137,7 @@ fn load_json_and_ron_validate_and_failures_keep_existing_store() {
     assert_eq!(snapshot["document"]["name"], "geometric_rig_v1");
 
     // A schema validation failure is structured and does not replace state.
-    let invalid = ORBIT_JSON.replace("\"schema_version\": 1", "\"schema_version\": 3");
+    let invalid = ORBIT_JSON.replace("\"schema_version\": 1", "\"schema_version\": 4");
     let failed = parse(&animator.load_json(&invalid));
     assert_eq!(failed["ok"], false);
     assert_eq!(failed["revision"], 0);

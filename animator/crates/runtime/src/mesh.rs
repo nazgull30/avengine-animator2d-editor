@@ -19,7 +19,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, AttachmentKind, LayerId, NodeId, SlotId, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, LayerId, MeshBoneInfluence, NodeId,
+    SlotId, Vec2,
 };
 
 use crate::{Affine2, Sample};
@@ -35,6 +36,9 @@ pub enum MeshBindingError {
     NotMesh { slot: SlotId },
     /// The slot's bone is absent from the document skeleton.
     MissingBone { node: NodeId },
+    /// A linked mesh names a source that is not a concrete mesh attachment of the
+    /// same slot, so its geometry cannot be resolved without recursion.
+    BrokenLink { slot: SlotId, attachment: AttachmentId },
 }
 
 impl fmt::Display for MeshBindingError {
@@ -48,6 +52,10 @@ impl fmt::Display for MeshBindingError {
             Self::MissingBone { node } => {
                 write!(f, "mesh bind references missing skeleton node {node:?}")
             }
+            Self::BrokenLink { slot, attachment } => write!(
+                f,
+                "linked mesh {attachment:?} in slot {slot:?} has no concrete mesh source in that slot"
+            ),
         }
     }
 }
@@ -89,6 +97,107 @@ fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
         .collect()
 }
 
+/// Concrete mesh data a slot draws, before any skinning.
+///
+/// A concrete `mesh` attachment supplies its own fields; a `linked_mesh`
+/// attachment supplies its own `asset` and `region` but borrows geometry, UVs,
+/// triangle indices and bone weights from the linked source. `source` is the
+/// canonical concrete mesh attachment id, equal to the attachment itself for a
+/// concrete mesh and the resolved link target otherwise.
+struct MeshGeometry<'a> {
+    vertices: &'a [Vec2],
+    uvs: &'a [Vec2],
+    triangles: &'a [[u16; 3]],
+    bone_influences: &'a [MeshBoneInfluence],
+    asset: &'a AssetId,
+    region: Option<[u16; 4]>,
+    source: &'a AttachmentId,
+}
+
+/// Resolve one attachment's mesh data, following at most one link hop.
+///
+/// A linked mesh is only valid when its source is a concrete `mesh` attachment
+/// of the same slot, so resolution never recurses and never crosses slots. Any
+/// other link is reported as [`MeshBindingError::BrokenLink`] rather than
+/// silently falling back to the link's own (absent) geometry.
+fn resolve_mesh_geometry<'a>(
+    document: &'a AnimDocument,
+    slot_id: &SlotId,
+    attachment_id: &'a AttachmentId,
+    kind: &'a AttachmentKind,
+) -> Result<MeshGeometry<'a>, MeshBindingError> {
+    match kind {
+        AttachmentKind::Mesh {
+            asset,
+            region,
+            vertices,
+            uvs,
+            triangles,
+            bone_influences,
+        } => Ok(MeshGeometry {
+            vertices,
+            uvs,
+            triangles,
+            bone_influences,
+            asset,
+            region: *region,
+            source: attachment_id,
+        }),
+        AttachmentKind::LinkedMesh {
+            source,
+            asset,
+            region,
+        } => {
+            let AttachmentKind::Mesh {
+                vertices,
+                uvs,
+                triangles,
+                bone_influences,
+                ..
+            } = linked_mesh_source(document, slot_id, source).ok_or_else(|| {
+                MeshBindingError::BrokenLink {
+                    slot: slot_id.clone(),
+                    attachment: attachment_id.clone(),
+                }
+            })?
+            else {
+                return Err(MeshBindingError::BrokenLink {
+                    slot: slot_id.clone(),
+                    attachment: attachment_id.clone(),
+                });
+            };
+            Ok(MeshGeometry {
+                vertices,
+                uvs,
+                triangles,
+                bone_influences,
+                asset,
+                region: *region,
+                source,
+            })
+        }
+        _ => Err(MeshBindingError::NotMesh {
+            slot: slot_id.clone(),
+        }),
+    }
+}
+
+/// Find a linked mesh's source attachment kind inside one slot.
+fn linked_mesh_source<'a>(
+    document: &'a AnimDocument,
+    slot_id: &SlotId,
+    source: &AttachmentId,
+) -> Option<&'a AttachmentKind> {
+    document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .filter(|slot_skin| &slot_skin.slot == slot_id)
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .find(|attachment| &attachment.id == source)
+        .map(|attachment| &attachment.kind)
+}
+
 /// Resolve a mesh slot's vertex positions in document space for one real
 /// [`Sample`].
 ///
@@ -112,22 +221,21 @@ pub fn skin_mesh_slot(
         .ok_or_else(|| MeshBindingError::UnknownSlot {
             slot: slot_id.clone(),
         })?;
+    let attachment_id =
+        slot.attachment_id
+            .as_ref()
+            .ok_or_else(|| MeshBindingError::MissingAttachment {
+                slot: slot_id.clone(),
+            })?;
     let kind = slot
         .kind
         .as_ref()
         .ok_or_else(|| MeshBindingError::MissingAttachment {
             slot: slot_id.clone(),
         })?;
-    let AttachmentKind::Mesh {
-        vertices,
-        bone_influences,
-        ..
-    } = kind
-    else {
-        return Err(MeshBindingError::NotMesh {
-            slot: slot_id.clone(),
-        });
-    };
+    let geometry = resolve_mesh_geometry(document, slot_id, attachment_id, kind)?;
+    let vertices = geometry.vertices;
+    let bone_influences = geometry.bone_influences;
 
     if bone_influences.is_empty() {
         let attachment_world =
@@ -215,8 +323,14 @@ pub fn skin_mesh_slot(
 pub struct MeshDraw {
     /// Slot that resolved this mesh.
     pub slot: SlotId,
-    /// Mesh attachment id in the active skin.
+    /// Mesh attachment id in the active skin. This is the target identity: for a
+    /// linked mesh it is the link, not the source it borrows geometry from.
     pub attachment: AttachmentId,
+    /// Canonical concrete mesh attachment supplying `positions`, `uvs` and
+    /// `indices`. Equal to `attachment` for a concrete mesh; the resolved link
+    /// source for a linked mesh, so a consumer can address the shared geometry
+    /// for future deformation without duplicating it.
+    pub source_attachment: AttachmentId,
     /// Layer owning the slot, used for back-to-front ordering.
     pub layer: LayerId,
     /// Slot draw order within its layer.
@@ -236,42 +350,50 @@ pub struct MeshDraw {
 /// Resolve every visible mesh drawable of one sample for rendering.
 ///
 /// Drawables keep the sample's `(layer index, draw_order, slot index)` order, so
-/// the result is already back-to-front. Non-mesh drawables are skipped. Position
-/// resolution reuses [`skin_mesh_slot`] for both rigid and weighted meshes, while
-/// `uvs`, `indices`, `asset` and `region` are carried through unchanged from the
-/// validated attachment so no mesh data is dropped.
+/// the result is already back-to-front. Non-mesh drawables are skipped. A linked
+/// mesh draws its own `asset` and `region` with the shared source geometry, UVs
+/// and weights, and reports the source attachment alongside its own identity.
+/// Position resolution reuses [`skin_mesh_slot`] for concrete, linked, rigid and
+/// weighted meshes, while `uvs`, `indices`, `asset` and `region` are carried
+/// through from the resolved attachment so no mesh data is dropped.
 ///
 /// # Errors
 ///
 /// Returns the underlying [`MeshBindingError`] when a visible mesh slot cannot be
 /// resolved, which for a validated document only happens after an invalid edit.
+/// A linked mesh whose source is no longer a concrete mesh of the same slot
+/// fails with [`MeshBindingError::BrokenLink`].
 pub fn mesh_drawables(
     document: &AnimDocument,
     sample: &Sample,
 ) -> Result<Vec<MeshDraw>, MeshBindingError> {
     let mut output = Vec::new();
     for drawable in &sample.drawables {
-        let AttachmentKind::Mesh {
-            asset,
-            region,
-            uvs,
-            triangles,
-            ..
-        } = &drawable.kind
-        else {
+        if !matches!(
+            drawable.kind,
+            AttachmentKind::Mesh { .. } | AttachmentKind::LinkedMesh { .. }
+        ) {
             continue;
-        };
+        }
+        let geometry = resolve_mesh_geometry(
+            document,
+            &drawable.slot,
+            &drawable.attachment_id,
+            &drawable.kind,
+        )?;
         let positions = skin_mesh_slot(document, sample, &drawable.slot)?;
         output.push(MeshDraw {
             slot: drawable.slot.clone(),
             attachment: drawable.attachment_id.clone(),
+            source_attachment: geometry.source.clone(),
             layer: drawable.layer.clone(),
             draw_order: drawable.draw_order,
-            asset: asset.clone(),
-            region: *region,
+            asset: geometry.asset.clone(),
+            region: geometry.region,
             positions,
-            uvs: uvs.clone(),
-            indices: triangles
+            uvs: geometry.uvs.to_vec(),
+            indices: geometry
+                .triangles
                 .iter()
                 .flat_map(|triangle| triangle.iter().map(|index| u32::from(*index)))
                 .collect(),
