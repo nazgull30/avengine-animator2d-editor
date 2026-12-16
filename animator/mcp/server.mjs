@@ -20,8 +20,8 @@
 //!   the factory module; tests import `main` and inject a stub owner through
 //!   the `factory` option, or run the fixture wrapper in `tests/`.
 
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { createSession, redactSecrets, SERVER_NAME, TARGET_TOOL_NAMES } from './protocol.mjs';
 import { runStdio } from './protocol-stdio.mjs';
@@ -425,9 +425,40 @@ export async function main({
   }
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+/**
+ * Decide whether this module is the process entry point.
+ *
+ * `import.meta.url` already holds the real path: Node resolves symlinks when it
+ * loads a module, while `process.argv[1]` keeps the path the caller typed. A
+ * symlinked directory therefore makes a direct run look like a plain import and
+ * the server silently does nothing — macOS maps `/var` to `/private/var`, so
+ * everything spawned from a temporary directory hits exactly that. Both sides
+ * are resolved instead, and an absent or unreadable entry path is never a
+ * direct run, so `node -e`, a REPL and an ordinary `import` stay inert.
+ *
+ * @param {string|undefined} [argv1] Entry path as received in `process.argv[1]`.
+ * @param {string} [moduleUrl] This module's URL, overridable for tests.
+ * @returns {boolean} True when the process was started as `node <this file>`.
+ */
+export function isDirectInvocation(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (typeof argv1 !== 'string' || argv1.length === 0) return false;
+  let modulePath;
+  try {
+    modulePath = fileURLToPath(moduleUrl);
+  } catch {
+    return false;
+  }
+  const resolve = (value) => {
+    try {
+      return realpathSync(value);
+    } catch {
+      return null;
+    }
+  };
+  const entry = resolve(argv1);
+  return entry !== null && entry === resolve(modulePath);
+}
 
-if (invokedDirectly) {
+if (isDirectInvocation()) {
   process.exitCode = await main();
 }

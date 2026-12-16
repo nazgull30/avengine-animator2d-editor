@@ -13,11 +13,21 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { isDirectInvocation } from '../server.mjs';
 
 import {
   BRIDGE_ONLY_TOOL_NAMES,
@@ -111,10 +121,29 @@ function scratchServer() {
   copyFileSync(FIXTURE, join(tests, 'protocol-fixture.mjs'));
   return {
     root,
+    nested,
     server: join(nested, 'server.mjs'),
     fixture: join(tests, 'protocol-fixture.mjs'),
   };
 }
+
+/**
+ * Minimal standalone owner for a scratch tree.
+ *
+ * A scratch copy has no `standalone.mjs`, so a direct run there can only reach
+ * a real session once the test supplies the factory itself.
+ */
+const STUB_STANDALONE = [
+  'export async function createStandalone() {',
+  '  return {',
+  '    async call() {',
+  '      return { content: [{ type: "text", text: "{\\"ok\\":true}" }] };',
+  '    },',
+  '    async close() {},',
+  '  };',
+  '}',
+  '',
+].join('\n');
 
 test('initialize negotiates a supported revision and reports the server', async () => {
   const latest = await run({ parts: [request(1, 'initialize', { protocolVersion: '2025-06-18' })] });
@@ -594,6 +623,124 @@ test('the server runs from a directory whose path contains spaces and reaches EO
       messages[1].result.tools.map((tool) => tool.name),
       TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
     );
+  } finally {
+    rmSync(scratch.root, { recursive: true, force: true });
+  }
+});
+
+test('direct invocation compares resolved paths, not the text the caller typed', (t) => {
+  const scratch = scratchServer();
+  try {
+    const link = join(scratch.root, 'symlinked server');
+    try {
+      symlinkSync(scratch.nested, link, 'dir');
+    } catch (error) {
+      t.skip(`directory symlinks are unavailable here: ${error.message}`);
+      return;
+    }
+    const moduleUrl = pathToFileURL(scratch.server).href;
+    assert.equal(isDirectInvocation(scratch.server, moduleUrl), true, 'the plain entry path is a direct run');
+    assert.equal(
+      isDirectInvocation(join(link, 'server.mjs'), moduleUrl),
+      true,
+      'a symlinked entry path is a direct run',
+    );
+    assert.equal(isDirectInvocation(scratch.fixture, moduleUrl), false, 'another module is not this entry point');
+    assert.equal(isDirectInvocation(process.execPath, moduleUrl), false, 'the interpreter is not this entry point');
+    assert.equal(isDirectInvocation('', moduleUrl), false, 'an empty argv[1] is never a direct run');
+    assert.equal(
+      isDirectInvocation(join(scratch.root, 'missing.mjs'), moduleUrl),
+      false,
+      'a missing path is never a direct run',
+    );
+    assert.equal(
+      isDirectInvocation(scratch.server, 'data:text/javascript,export {}'),
+      false,
+      'a module URL that is not a file is never a direct run',
+    );
+  } finally {
+    rmSync(scratch.root, { recursive: true, force: true });
+  }
+});
+
+test('a symlinked entry path starts the server and keeps the factory fixed', (t) => {
+  const scratch = scratchServer();
+  try {
+    const link = join(scratch.root, 'symlinked dir with spaces');
+    try {
+      symlinkSync(scratch.nested, link, 'dir');
+    } catch (error) {
+      t.skip(`directory symlinks are unavailable here: ${error.message}`);
+      return;
+    }
+    writeFileSync(join(dirname(scratch.server), 'standalone.mjs'), STUB_STANDALONE);
+    const entry = join(link, 'server.mjs');
+    const requests =
+      [
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }),
+        `${request(2, 'ping')}\n`,
+      ].join('\n');
+
+    const direct = spawnSync(process.execPath, [entry], {
+      input: requests,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...process.env, AVENGINE_ANIMATOR_MCP_BRIDGE: '' },
+    });
+    assert.equal(direct.error, undefined, String(direct.error));
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.equal(direct.stderr, '');
+    const messages = direct.stdout
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      messages.map((message) => message.id),
+      [1, 2],
+    );
+    assert.equal(messages[0].result.serverInfo.name, 'avengine-animator-mcp');
+    assert.deepEqual(messages[1].result, {});
+
+    // The product entry still ignores an environment-provided factory, so the
+    // symlinked run is a real direct run rather than a hijacked import.
+    const hijacked = spawnSync(process.execPath, [entry], {
+      input: `${request(3, 'ping')}\n`,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        AVENGINE_ANIMATOR_MCP_BRIDGE: '',
+        AVENGINE_ANIMATOR_MCP_FACTORY:
+          'data:text/javascript,export async function createStandalone(){return{async call(){return{}},async close(){}}};export const createBridge=createStandalone;',
+      },
+    });
+    assert.equal(hijacked.status, 0, hijacked.stderr);
+    assert.equal(hijacked.stderr, '');
+    assert.deepEqual(
+      JSON.parse(hijacked.stdout.trim()).result,
+      {},
+    );
+  } finally {
+    rmSync(scratch.root, { recursive: true, force: true });
+  }
+});
+
+test('importing the entry module stays inert: no main, no output, no factory load', () => {
+  const scratch = scratchServer();
+  try {
+    // No `standalone.mjs` exists here, so a direct run would exit 1 with a
+    // factory diagnostic; an import must instead return the module and stop.
+    const script = `const module = await import(${JSON.stringify(pathToFileURL(scratch.server).href)}); if (typeof module.main !== 'function' || !Array.isArray(module.tools)) process.exit(3);`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...process.env, AVENGINE_ANIMATOR_MCP_BRIDGE: '' },
+    });
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
   } finally {
     rmSync(scratch.root, { recursive: true, force: true });
   }
