@@ -115,7 +115,23 @@ export type AttachmentKind =
       asset: AssetId;
       region: ImageRegion | null;
       size: Vec2;
+    }
+  // Deformable textured mesh. `vertices` are attachment-local rig-unit points,
+  // `uvs` are region-relative 0..=1 texture coordinates parallel to them and
+  // `triangles` are counter-clockwise `vertices` index triples. Renderers read
+  // resolved geometry from `mesh_json` instead of transforming these points.
+  | {
+      kind: "mesh";
+      asset: AssetId;
+      region: ImageRegion | null;
+      vertices: Vec2[];
+      uvs: Vec2[];
+      triangles: [number, number, number][];
+      bone_influences: MeshBoneInfluence[];
     };
+
+/** One bone's per-vertex weights, parallel to a mesh's `vertices` array. */
+export type MeshBoneInfluence = { bone: NodeId; weights: number[] };
 
 export type Layer = {
   id: LayerId;
@@ -281,6 +297,30 @@ export type Sample = {
   nodes: NodeSample[];
   slots: SlotSample[];
   drawables: Drawable[];
+};
+
+/**
+ * One sampled mesh from `mesh_json`, in explicit coordinate spaces.
+ *
+ * `positions` are document-space rig units, Y-up, already resolved by the Rust
+ * skin helper for rigid and weighted meshes. Draw them under an identity
+ * document transform and never re-apply the slot's `attachment_world`.
+ * `uvs` are region-relative 0..=1 texture coordinates, Y down from the region's
+ * top-left, parallel to `positions`; `region` selects the source texture frame
+ * and adds no offset. `indices` are flattened counter-clockwise triangles.
+ */
+export type MeshDraw = {
+  slot: SlotId;
+  attachment: AttachmentId;
+  layer: LayerId;
+  draw_order: number;
+  asset: AssetId;
+  region: ImageRegion | null;
+  position_space: "document";
+  uv_space: "region";
+  positions: Vec2[];
+  uvs: Vec2[];
+  indices: number[];
 };
 
 export type PlaybackEvent = {

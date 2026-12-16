@@ -63,7 +63,7 @@ pub use angle::{
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
 };
-pub use mesh::{MeshBindingError, skin_mesh_slot};
+pub use mesh::{MeshBindingError, MeshDraw, mesh_drawables, skin_mesh_slot};
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
     mix,

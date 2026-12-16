@@ -77,6 +77,16 @@ missing attachments, non-mesh attachments and a missing slot bone. This helper
 only computes document-space positions; animated rendering and paint tooling
 remain follow-ups.
 
+`mesh_drawables(document, sample) -> Result<Vec<MeshDraw>, MeshBindingError>`
+wraps that helper into the render contract consumed by the WASM `mesh_json`
+adapter: one entry per visible mesh drawable in the sample's back-to-front
+order with `slot`, `attachment`, `layer`, `draw_order`, `asset`, `region`,
+`positions`, `uvs` and `indices`. `positions` are the helper's document-space
+rig-unit points (Y-up, already skinned) and `uvs` are the attachment's
+region-relative `0..=1` coordinates, so a renderer must not re-apply the slot's
+`attachment_world` or add the region offset. Non-mesh drawables are skipped and
+their wire format is unchanged.
+
 ## Playback events
 
 Sampling stays pure and event-free: [`Sample`] has no event list and

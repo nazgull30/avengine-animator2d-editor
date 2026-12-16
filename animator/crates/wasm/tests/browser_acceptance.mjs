@@ -1508,4 +1508,182 @@ console.log(
   "PASS JS/WASM procedural collision, invalid bindings, stale guard, insert/sample/export/undo",
 );
 
+// Mesh sample contract: `mesh_json` returns document-space rig-unit positions
+// (Y-up) already resolved by the runtime skin helper, region-relative 0..=1 UVs
+// and flattened indices, while the ordinary sample wire keeps the mesh
+// attachment untouched.
+const meshDocument = {
+  schema_version: 2,
+  name: "mesh_contract",
+  units: { pixels_per_unit: 1.0 },
+  skeleton: {
+    nodes: [
+      {
+        id: "root",
+        name: "Root",
+        parent: null,
+        rest: {
+          translation: { x: 5.0, y: 7.0 },
+          rotation_rad: 0.0,
+          scale: { x: 1.0, y: 1.0 },
+        },
+        local: {
+          translation: { x: 5.0, y: 7.0 },
+          rotation_rad: 0.0,
+          scale: { x: 1.0, y: 1.0 },
+        },
+        length: null,
+      },
+    ],
+  },
+  slots: [
+    {
+      id: "body",
+      name: "Body",
+      bone: "root",
+      layer: "base",
+      default_attachment: "hero_mesh",
+      draw_order: 0,
+    },
+  ],
+  skins: [
+    {
+      id: "default",
+      name: "Default",
+      slots: [
+        {
+          slot: "body",
+          attachments: [
+            {
+              id: "hero_mesh",
+              name: "Hero Mesh",
+              pivot: { offset: { x: 0.0, y: 0.0 }, rotation_rad: 0.0 },
+              kind: {
+                kind: "mesh",
+                asset: "hero",
+                region: [10, 20, 30, 40],
+                vertices: [
+                  { x: 0.0, y: 0.0 },
+                  { x: 2.0, y: 0.0 },
+                  { x: 0.0, y: 2.0 },
+                ],
+                uvs: [
+                  { x: 0.0, y: 0.0 },
+                  { x: 1.0, y: 0.0 },
+                  { x: 0.0, y: 1.0 },
+                ],
+                triangles: [[0, 1, 2]],
+                bone_influences: [],
+              },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  default_skin: "default",
+  layers: [
+    { id: "base", name: "Base", visible: true, locked: false, mask: null },
+  ],
+};
+const meshRequest = JSON.stringify({
+  clip: null,
+  pose: null,
+  skin: "default",
+  time_s: 0,
+});
+const meshApi = new Animator();
+assert(
+  parse(meshApi.load_json(JSON.stringify(meshDocument))).ok === true,
+  "mesh document load failed",
+);
+const meshEnvelope = parse(meshApi.mesh_json(meshRequest));
+assert(
+  meshEnvelope.ok === true && meshEnvelope.revision === 0,
+  "mesh_json failed",
+);
+assert(meshEnvelope.meshes.length === 1, "mesh_json must return one mesh");
+const mesh = meshEnvelope.meshes[0];
+assert(mesh.slot === "body", "mesh slot");
+assert(mesh.attachment === "hero_mesh", "mesh attachment");
+assert(mesh.layer === "base" && mesh.draw_order === 0, "mesh layer and draw order");
+assert(mesh.asset === "hero", "mesh asset");
+assert(mesh.region.join(",") === "10,20,30,40", "mesh region");
+assert(mesh.position_space === "document", "mesh position space");
+assert(mesh.uv_space === "region", "mesh uv space");
+assert(mesh.indices.join(",") === "0,1,2", "mesh indices");
+// Known Rust values for this fixture.
+const knownMeshPositions = [
+  [5, 7],
+  [7, 7],
+  [5, 9],
+];
+mesh.positions.forEach((point, index) => {
+  assert(
+    Math.abs(point.x - knownMeshPositions[index][0]) < 1e-9 &&
+      Math.abs(point.y - knownMeshPositions[index][1]) < 1e-9,
+    `mesh position ${index} is ${point.x},${point.y}`,
+  );
+});
+assert(
+  mesh.uvs.length === 3 &&
+    mesh.uvs[0].x === 0 &&
+    mesh.uvs[0].y === 0 &&
+    mesh.uvs[1].x === 1 &&
+    mesh.uvs[1].y === 0 &&
+    mesh.uvs[2].x === 0 &&
+    mesh.uvs[2].y === 1,
+  "mesh uvs are not region-relative 0..=1",
+);
+
+// The same positions follow independently from the sample's rigid world.
+const meshSample = parse(meshApi.sample_json(meshRequest));
+assert(meshSample.ok === true, "mesh sample failed");
+const meshDrawable = meshSample.sample.drawables.find(
+  (drawable) => drawable.slot === "body",
+);
+assert(meshDrawable.kind.kind === "mesh", "sample wire must keep the mesh kind");
+const meshWorld = meshDrawable.attachment_world;
+meshDrawable.kind.vertices.forEach((vertex, index) => {
+  const x = meshWorld.m11 * vertex.x + meshWorld.m12 * vertex.y + meshWorld.tx;
+  const y = meshWorld.m21 * vertex.x + meshWorld.m22 * vertex.y + meshWorld.ty;
+  assert(
+    Math.abs(x - mesh.positions[index].x) < 1e-9 &&
+      Math.abs(y - mesh.positions[index].y) < 1e-9,
+    `mesh position ${index} disagrees with attachment_world`,
+  );
+});
+
+// Weighted meshes reuse the runtime skin helper: one bone at weight 1 whose
+// local translation moves from 5 to 8 displaces every point by (3, 0).
+const weightedMeshDocument = JSON.parse(JSON.stringify(meshDocument));
+weightedMeshDocument.skeleton.nodes[0].local.translation.x = 8;
+weightedMeshDocument.skins[0].slots[0].attachments[0].kind.bone_influences = [
+  { bone: "root", weights: [1, 1, 1] },
+];
+const weightedMeshApi = new Animator();
+assert(
+  parse(weightedMeshApi.load_json(JSON.stringify(weightedMeshDocument))).ok ===
+    true,
+  "weighted mesh document load failed",
+);
+const weightedMesh = parse(weightedMeshApi.mesh_json(meshRequest));
+assert(weightedMesh.ok === true, "weighted mesh_json failed");
+const knownWeightedPositions = [
+  [8, 7],
+  [10, 7],
+  [8, 9],
+];
+weightedMesh.meshes[0].positions.forEach((point, index) => {
+  assert(
+    Math.abs(point.x - knownWeightedPositions[index][0]) < 1e-9 &&
+      Math.abs(point.y - knownWeightedPositions[index][1]) < 1e-9,
+    `weighted mesh position ${index} is ${point.x},${point.y}`,
+  );
+});
+assert(meshApi.revision() === 0, "mesh_json must not change the revision");
+console.log(
+  "PASS WASM mesh contract positions, indices, region-relative UVs and weighted skinning",
+);
+
 console.log("PASS all browser WASM acceptance checks");

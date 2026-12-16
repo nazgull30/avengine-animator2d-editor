@@ -2196,3 +2196,228 @@ fn texture_references_survive_the_wasm_session_and_both_exports() {
     assert_eq!(response["error"]["code"], "invalid_document");
     assert_eq!(rejected.is_loaded(), false);
 }
+
+// Rigid mesh fixture with identity rotation and translation (5, 7), so known
+// document-space vertices are the attachment-local points plus (5, 7). The
+// browser acceptance script asserts the same constants.
+const RIGID_MESH_JSON: &str = r#"{
+  "schema_version": 2,
+  "name": "mesh_contract",
+  "units": {"pixels_per_unit": 1.0},
+  "skeleton": {"nodes": [{
+    "id": "root",
+    "name": "Root",
+    "parent": null,
+    "rest": {"translation": {"x": 5.0, "y": 7.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "local": {"translation": {"x": 5.0, "y": 7.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "length": null
+  }]},
+  "slots": [{
+    "id": "body",
+    "name": "Body",
+    "bone": "root",
+    "layer": "base",
+    "default_attachment": "hero_mesh",
+    "draw_order": 0
+  }],
+  "skins": [{
+    "id": "default",
+    "name": "Default",
+    "slots": [{
+      "slot": "body",
+      "attachments": [{
+        "id": "hero_mesh",
+        "name": "Hero Mesh",
+        "pivot": {"offset": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0},
+        "kind": {
+          "kind": "mesh",
+          "asset": "hero",
+          "region": [10, 20, 30, 40],
+          "vertices": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 0.0, "y": 2.0}],
+          "uvs": [{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 0.0}, {"x": 0.0, "y": 1.0}],
+          "triangles": [[0, 1, 2]],
+          "bone_influences": []
+        }
+      }]
+    }]
+  }],
+  "default_skin": "default",
+  "layers": [{"id": "base", "name": "Base", "visible": true, "locked": false, "mask": null}]
+}"#;
+
+const IMAGE_MESH_JSON: &str = r#"{
+  "schema_version": 2,
+  "name": "image_mesh_contract",
+  "units": {"pixels_per_unit": 1.0},
+  "skeleton": {"nodes": [{
+    "id": "root",
+    "name": "Root",
+    "parent": null,
+    "rest": {"translation": {"x": 3.0, "y": 4.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "local": {"translation": {"x": 3.0, "y": 4.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "length": null
+  }]},
+  "slots": [{
+    "id": "body",
+    "name": "Body",
+    "bone": "root",
+    "layer": "base",
+    "default_attachment": "body_image",
+    "draw_order": 0
+  }],
+  "skins": [{
+    "id": "default",
+    "name": "Default",
+    "slots": [{
+      "slot": "body",
+      "attachments": [{
+        "id": "body_image",
+        "name": "Hero Body",
+        "pivot": {"offset": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0},
+        "kind": {
+          "kind": "image",
+          "asset": "hero_body",
+          "region": [2, 1, 4, 2],
+          "size": {"x": 4.0, "y": 2.0}
+        }
+      }]
+    }]
+  }],
+  "default_skin": "default",
+  "layers": [{"id": "base", "name": "Base", "visible": true, "locked": false, "mask": null}]
+}"#;
+
+fn mesh_request() -> &'static str {
+    r#"{"clip":null,"pose":null,"skin":"default","time_s":0.0}"#
+}
+
+#[test]
+fn mesh_json_reports_document_positions_and_region_relative_uvs() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(RIGID_MESH_JSON))["ok"], true);
+    let response = parse(&animator.mesh_json(mesh_request()));
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["revision"], 0);
+    let meshes = response["meshes"].as_array().expect("meshes array");
+    assert_eq!(meshes.len(), 1);
+    let mesh = &meshes[0];
+    assert_eq!(mesh["slot"], "body");
+    assert_eq!(mesh["attachment"], "hero_mesh");
+    assert_eq!(mesh["layer"], "base");
+    assert_eq!(mesh["draw_order"], 0);
+    assert_eq!(mesh["asset"], "hero");
+    assert_eq!(mesh["region"], serde_json::json!([10, 20, 30, 40]));
+    assert_eq!(mesh["position_space"], "document");
+    assert_eq!(mesh["uv_space"], "region");
+    assert_eq!(
+        mesh["positions"],
+        serde_json::json!([
+            {"x": 5.0, "y": 7.0},
+            {"x": 7.0, "y": 7.0},
+            {"x": 5.0, "y": 9.0}
+        ])
+    );
+    assert_eq!(
+        mesh["uvs"],
+        serde_json::json!([
+            {"x": 0.0, "y": 0.0},
+            {"x": 1.0, "y": 0.0},
+            {"x": 0.0, "y": 1.0}
+        ])
+    );
+    assert_eq!(mesh["indices"], serde_json::json!([0, 1, 2]));
+    // Read-only: the sample wire format is unchanged and still carries meshes.
+    let sampled = parse(&animator.sample_json(mesh_request()));
+    assert_eq!(sampled["sample"]["drawables"][0]["kind"]["kind"], "mesh");
+    assert_eq!(animator.revision(), 0.0);
+}
+
+#[test]
+fn mesh_json_matches_image_conversion_uvs_and_document_space() {
+    let mut document = AnimDocument::from_json(IMAGE_MESH_JSON).expect("image document parses");
+    let alpha = avengine_animator_document::ImageAlphaInput::new(4, 2, vec![1.0; 8]);
+    avengine_animator_document::convert_image_attachment_to_mesh(
+        &mut document,
+        &"body".into(),
+        &"body_image".into(),
+        &alpha,
+    )
+    .expect("solid mask converts to a mesh");
+    let content = document.to_json().expect("converted document serializes");
+
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(&content))["ok"], true);
+    let response = parse(&animator.mesh_json(mesh_request()));
+    assert_eq!(response["ok"], true);
+    let meshes = response["meshes"].as_array().expect("meshes array");
+    assert_eq!(meshes.len(), 1);
+    let mesh = &meshes[0];
+    assert_eq!(mesh["attachment"], "body_image");
+    assert_eq!(mesh["asset"], "hero_body");
+    assert_eq!(mesh["region"], serde_json::json!([2, 1, 4, 2]));
+    assert_eq!(mesh["position_space"], "document");
+    assert_eq!(mesh["uv_space"], "region");
+
+    let positions = mesh["positions"].as_array().expect("positions");
+    let uvs = mesh["uvs"].as_array().expect("uvs");
+    assert_eq!(positions.len(), 4);
+    assert_eq!(uvs.len(), 4);
+    // Region-relative UVs map through the displayed size and the root
+    // translation: local x = (u - 0.5) * 4, local y = (0.5 - v) * 2.
+    for (position, uv) in positions.iter().zip(uvs) {
+        let u = uv["x"].as_f64().expect("uv x");
+        let v = uv["y"].as_f64().expect("uv y");
+        assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
+        assert!((position["x"].as_f64().unwrap() - ((u - 0.5) * 4.0 + 3.0)).abs() < 1e-9);
+        assert!((position["y"].as_f64().unwrap() - ((0.5 - v) * 2.0 + 4.0)).abs() < 1e-9);
+    }
+    let indices = mesh["indices"].as_array().expect("indices");
+    assert_eq!(indices.len(), 6);
+    assert!(indices.iter().all(|index| index.as_u64().unwrap() < 4));
+    assert_eq!(animator.revision(), 0.0);
+}
+
+#[test]
+fn mesh_json_skins_weighted_meshes_through_the_runtime_helper() {
+    // One bone at weight 1 with a different local translation: the skin
+    // displacement is pose minus rest, so known points are vertices plus (8, 7).
+    let mut document: Value = serde_json::from_str(RIGID_MESH_JSON).expect("rigid mesh parses");
+    document["skeleton"]["nodes"][0]["local"]["translation"] =
+        serde_json::json!({"x": 8.0, "y": 7.0});
+    document["skins"][0]["slots"][0]["attachments"][0]["kind"]["bone_influences"] =
+        serde_json::json!([{"bone": "root", "weights": [1.0, 1.0, 1.0]}]);
+    let content = document.to_string();
+    assert_eq!(parse(&AnimDocument::from_json(&content).unwrap().to_json().unwrap())["schema_version"], 2);
+
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(&content))["ok"], true);
+    let response = parse(&animator.mesh_json(mesh_request()));
+    assert_eq!(response["ok"], true);
+    assert_eq!(
+        response["meshes"][0]["positions"],
+        serde_json::json!([
+            {"x": 8.0, "y": 7.0},
+            {"x": 10.0, "y": 7.0},
+            {"x": 8.0, "y": 9.0}
+        ])
+    );
+    assert_eq!(response["meshes"][0]["indices"], serde_json::json!([0, 1, 2]));
+
+    // Non-mesh documents return an empty list, never an error or stale mesh.
+    let mut rect = AnimatorWasm::new();
+    assert_eq!(parse(&rect.load_json(RIG_JSON))["ok"], true);
+    let empty = parse(&rect.mesh_json(mesh_request()));
+    assert_eq!(empty["ok"], true);
+    assert_eq!(empty["meshes"], serde_json::json!([]));
+}
+
+#[test]
+fn mesh_json_reports_binding_errors_without_mutation() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(RIGID_MESH_JSON))["ok"], true);
+    let missing = parse(&animator.mesh_json(r#"{"clip":null,"pose":null,"skin":"nope","time_s":0.0}"#));
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "sample_error");
+    assert_eq!(missing["revision"], 0);
+    assert_eq!(animator.revision(), 0.0);
+}
