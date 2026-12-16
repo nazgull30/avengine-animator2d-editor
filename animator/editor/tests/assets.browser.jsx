@@ -13,7 +13,7 @@ const image = (asset) => ({ kind: "image", asset });
 const ids = requiredImageIds({
   skins: [
     skin({ kind: "rect" }, image("kite.body")),
-    skin(image("kite.tail"), image("kite.body")),
+    skin({ kind: "mesh", asset: "kite.tail" }, image("kite.body")),
   ],
 });
 function render(requiredIds) {

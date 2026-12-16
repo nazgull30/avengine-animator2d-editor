@@ -507,14 +507,14 @@ check(
     }
     assert.match(
       adapter,
-      /export async function exportVideo\(\s*session: AnimatorSession,\s*images: ImageAssets,\s*options: VideoOptions,\s*signal: AbortSignal,\s*progress: \(fraction: number\) => void,\s*\): Promise<Blob>/,
+      /export async function exportVideo\(\s*session: AnimatorSession,\s*images: ImageAssets,\s*options: VideoOptions,\s*signal: AbortSignal,\s*progress: \(fraction: number\) => void,\s*previewPose\?: PreviewPose,\s*\): Promise<EncodedVideo>/,
     );
     for (const staticallyImported of [
       'from "../Stage"',
       'from "./render/stage"',
       'from "./encode"',
     ]) {
-      const statement = new RegExp(`^import[^;]*${staticallyImported.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m");
+      const statement = new RegExp(`^import(?! type )[^;]*${staticallyImported.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m");
       assert.equal(statement.test(adapter), false, `${staticallyImported} must be a lazy import`);
     }
     assert.match(adapter, /await import\("\.\/render\/stage"\)/);
@@ -546,7 +546,7 @@ check(
     for (const forbidden of ["fetch(", "XMLHttpRequest", "MediaRecorder", "AudioContext", "session.apply(", "session.batch("]) {
       assert.equal(adapter.includes(forbidden), false, `adapter must not use ${forbidden}`);
     }
-    assert.ok(adapter.includes(".sample("), "adapter must sample the real session");
+    assert.ok(adapter.includes("sampleForStage(session,"), "adapter must sample the real session including mesh geometry");
   },
 );
 

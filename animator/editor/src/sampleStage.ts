@@ -1,4 +1,5 @@
-import { Container, Graphics, Matrix, Sprite } from "pixi.js";
+import { Container, Graphics, Matrix, Mesh, MeshGeometry, Sprite, Texture } from "pixi.js";
+import type { MeshDraw } from "./session/types";
 import type { AssetId, ImageAssets, ImageRegion } from "./imageAssets";
 
 type Point = { x: number; y: number };
@@ -15,8 +16,6 @@ type Shape =
   | { kind: "circle"; radius: number }
   | { kind: "polygon"; points: Point[] }
   | { kind: "image"; asset: AssetId; region?: ImageRegion | null; size: Point }
-  // Mesh drawables need resolved document-space geometry from the session's
-  // mesh contract; this rigid-shape preview intentionally draws nothing yet.
   | {
       kind: "mesh";
       asset: AssetId;
@@ -28,6 +27,7 @@ type Shape =
 
 // Structural subset of runtime::Sample; the renderer never needs local poses.
 export type StageSample = {
+  meshes?: readonly MeshDraw[];
   nodes: readonly { id: string; world: Affine }[];
   slots: readonly { id: string; bone: string; visible: boolean }[];
   drawables: readonly {
@@ -89,18 +89,53 @@ function geometry(g: Graphics, shape: Shape) {
       g.rect(-x / 2, -y / 2, x, y);
       break;
     }
-    // Mesh attachments are sampled through the session mesh contract and are
-    // not drawn by this rigid-shape preview yet.
     case "mesh":
-      break;
+      return;
   }
   g.fill(0x89b6ff);
+}
+
+// Positions already include skinning and the attachment transform. Reflect Y
+// once, leaving region-relative UVs for Pixi's framed texture matrix.
+function meshView(previous: Container | undefined, draw: MeshDraw, texture?: Texture) {
+  const length = draw.positions.length * 2;
+  let mesh: Mesh;
+  if (
+    previous instanceof Mesh &&
+    previous.geometry.positions.length === length &&
+    previous.geometry.indices.length === draw.indices.length
+  ) {
+    mesh = previous;
+  } else {
+    previous?.destroy();
+    const geometry = new MeshGeometry({
+      positions: new Float32Array(length),
+      uvs: new Float32Array(length),
+      indices: new Uint32Array(draw.indices.length),
+    });
+    mesh = new Mesh({ geometry });
+    // Mesh does not own its geometry by default. ImageAssets owns the texture.
+    mesh.once("destroyed", () => geometry.destroy(true));
+  }
+  // Keep the same silhouette and hit testing even while the artwork is missing.
+  mesh.texture = texture ?? Texture.WHITE;
+  mesh.tint = texture ? 0xffffff : 0x89b6ff;
+  const { positions, uvs, indices } = mesh.geometry;
+  draw.positions.forEach(({ x, y }, i) => {
+    positions[2 * i] = x;
+    positions[2 * i + 1] = -y;
+    uvs[2 * i] = draw.uvs[i].x;
+    uvs[2 * i + 1] = draw.uvs[i].y;
+  });
+  indices.set(draw.indices);
+  for (const buffer of mesh.geometry.buffers) buffer.update();
+  return mesh;
 }
 
 export function sampleLayers(art: (index: number) => Graphics) {
   const body = new Container(),
     overlay = new Container();
-  const parts = new Map<string, { view: Graphics | Sprite; index?: number }>(),
+  const parts = new Map<string, { view: Graphics | Sprite | Mesh; index?: number }>(),
     marks = new Map<string, Graphics>();
   function update(
     sample: StageSample,
@@ -110,23 +145,32 @@ export function sampleLayers(art: (index: number) => Graphics) {
   ) {
     const diagnostics: string[] = [];
     const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
+    const meshes = sample.meshes && new Map(sample.meshes.map((mesh) => [mesh.attachment, mesh]));
     const active = new Set<string>();
     for (const d of sample.drawables) {
       const slot = slots.get(d.slot);
       if (!slot?.visible) continue;
       const id = d.attachment_id;
       const image = d.kind.kind === "image" ? d.kind : undefined;
-      const index = image ? undefined : artwork.get(id);
+      const mesh = d.kind.kind === "mesh" ? meshes?.get(id) : undefined;
+      if (d.kind.kind === "mesh" && (!mesh || mesh.slot !== d.slot)) {
+        diagnostics.push(`${id}: missing sampled mesh geometry`);
+        continue;
+      }
+      const source = mesh ?? image;
+      const index = source ? undefined : artwork.get(id);
       active.add(id);
       const result =
-        image &&
-        (images?.resolve(image.asset, image.region) ??
-          `${image.asset}: missing image`);
+        source &&
+        (images?.resolve(source.asset, source.region) ??
+          `${source.asset}: missing image`);
       if (typeof result === "string") diagnostics.push(`${id}: ${result}`);
       const texture = typeof result === "string" ? undefined : result;
       const previous = parts.get(id);
       let part = previous?.view;
-      if (texture) {
+      if (mesh) {
+        part = meshView(part, mesh, texture);
+      } else if (texture) {
         if (!(part instanceof Sprite)) {
           part?.destroy();
           part = new Sprite(texture);
@@ -141,12 +185,7 @@ export function sampleLayers(art: (index: number) => Graphics) {
       }
       part.label = id;
       parts.set(id, { view: part, index });
-      place(
-        part,
-        d.attachment_world,
-        index ? d.pivot.offset : undefined,
-        image?.size,
-      );
+      if (!mesh) place(part, d.attachment_world, index ? d.pivot.offset : undefined, image?.size);
       bind(part, slot.bone);
       body.addChild(part); // Re-adding an existing child moves it to the front.
     }
