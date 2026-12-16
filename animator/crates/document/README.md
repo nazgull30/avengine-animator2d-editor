@@ -204,16 +204,20 @@ vertex strictly inside the triangle at index `triangle`. `position` must be
 finite and strictly inside the open triangle; an edge or corner would create a
 degenerate triangle and is rejected. The vertex is appended to `vertices`, so
 every existing vertex index is preserved. Its UV and every bone weight are the
-barycentric interpolation of the three corners at `position`, clamped to the
-schema ranges. The addressed triangle becomes three counter-clockwise
-triangles; every other triangle is untouched. A mesh already at
-`MAX_MESH_VERTICES` is rejected.
+barycentric interpolation of the three corners at `position`, clamped to `0..=1`
+and renormalized across the bones so the committed weights sum to `1`. The new
+vertex joins no `bone_weight_locks` row. The addressed triangle becomes three
+counter-clockwise triangles; every other triangle is untouched. A mesh already
+at `MAX_MESH_VERTICES` is rejected.
 - `remove_mesh_vertex { slot, attachment, vertex }` — remove one vertex and
 retriangulate only the one-ring hole its incident triangles leave behind. Every
 retained triangle keeps its data, and its indices are explicitly remapped:
 indices above the removed vertex shift down by one, indices below keep their
-value. The removed vertex's UV and its weight in every influence are dropped at
-the same index, so the remaining weights are unchanged and still sum to `1`.
+value. The removed vertex's UV, its weight in every influence and its entry in
+every `bone_weight_locks` vertex list are dropped at the same index, so the
+remaining weights are unchanged and still sum to `1` and every surviving lock
+keeps the exact cells it pinned. A vertex pinned by any lock is rejected with
+`invalid_argument` rather than removed and unlocked.
 
 Supported removal topology is one manifold fan around the vertex: an interior
 vertex whose incident triangles form one closed cycle, or a boundary vertex
@@ -240,8 +244,8 @@ Wire examples:
 ```
 
 This slice is document-only. It adds no editor, WebAssembly or MCP tool surface,
-and it checks no vertex locks or deformation layers; those integrate against
-their own branches through the same atomic command and revision contract.
+and it checks no deformation layers; those integrate against their own branches
+through the same atomic command and revision contract.
 
 ### Version policy
 
@@ -362,6 +366,78 @@ reports impossible locks.
 triangles or options leave the input untouched. All-locked vertices within
 schema tolerance are unchanged and all-locked sums outside tolerance fail with
 `Normalization(ImpossibleLocks)`.
+
+### Mesh weight editing
+
+Six typed commands edit the existing `MeshBoneInfluence` data or the persistent
+lock set of one mesh attachment. They share the store contract: one staged
+clone, whole-document validation, one revision and one notification per command,
+one bounded undo state, and a failed command leaves document, revision and
+history untouched. A `batch` of them commits as one revision. Every command
+addresses the mesh by `slot` and `attachment`, and an unknown slot or attachment
+is `unknown_id`.
+
+- `set_mesh_vertex_weights { slot, attachment, vertices, bone_influences }` —
+  replace the complete distribution of the selected vertices. `bone_influences`
+  rows are parallel to `vertices` (not to the whole mesh); every weight must be
+  finite and within `0..=1`, and each selected vertex must sum to `1` within
+  `MESH_BONE_INFLUENCE_SUM_TOLERANCE`. Supplied bones may already influence the
+  mesh or be new to it. Existing bones missing from the rows lose their weight
+  on the selected vertices only.
+- `assign_automatic_mesh_weights { slot, attachment, chain, vertices, locks }` —
+  run `assign_automatic_mesh_weights` for the whole mesh and copy the result for
+  the selected vertices only. `locks` is parallel to `chain` and `vertices`;
+  `Some(weight)` pins that exact weight, `None` lets geometry assign it. Other
+  influences become `0` on the selected vertices, and a chain bone the mesh did
+  not use yet is appended as a new influence row with `0` elsewhere.
+- `normalize_mesh_weights { slot, attachment, vertices, locks }` — normalize the
+  selected vertices around `locks`, parallel to the current influence rows and
+  `vertices`. A mesh without influences is `invalid_argument`.
+- `smooth_mesh_weights { slot, attachment, vertices, locks, iterations,
+  strength, prune_threshold }` — run `smooth_mesh_weights` over the mesh
+  triangles and copy the selected vertices only. `iterations` counts passes;
+  `strength` and `prune_threshold` must be finite and within `0..=1`.
+- `prune_mesh_weights { slot, attachment, vertices, locks, threshold }` — zero
+  unlocked weights strictly below `threshold` on the selected vertices and
+  normalize, without smoothing. It reuses the smoothing helper with one pass and
+  `strength = 0`, so unlocked values are unchanged before pruning.
+- `set_mesh_weight_locks { slot, attachment, locks }` — replace the complete
+  persistent lock set of the mesh. `locks` is a list of
+  `MeshBoneWeightLock { bone, vertices }`; each bone must be a skeleton node with
+  a current `bone_influences` row, and each vertex list is non-empty, unique,
+  strictly increasing and in range. An empty list removes every lock, so
+  locking and unlocking are the same revisioned command. Duplicate bones, empty
+  or unsorted vertex lists and unknown nodes are `invalid_argument` or
+  `unknown_id` and leave the document untouched.
+
+Selection and locks:
+
+- `vertices` is a non-empty list of mesh vertex indices; repeated or out-of-range
+  indices and an empty lock row or column set are `invalid_argument`.
+- Locks persist in the mesh attachment as `bone_weight_locks`, keyed by bone
+  `NodeId` and vertex index. They store no value of their own: a lock pins the
+  weight the document already holds. A mesh without locks omits the field, so
+  unmodified documents round-trip byte-compatibly; see
+  [schema](../schema/src/document.rs) and `animator/README.md`.
+- Every command combines persistent locks with the per-call `locks` input by
+  bone identity, so an influence row order change never moves a lock to another
+  bone. A per-call `true`/`Some` value is monotone with a persistent lock, but an
+  explicit `Some(weight)` that disagrees with the stored locked value is an
+  `invalid_argument` conflict and the whole command is rejected atomically.
+- `set_mesh_vertex_weights` treats locked cells as fixed: a locked bone omitted
+  from the supplied rows keeps its stored values and that preserved mass counts
+  toward the per-vertex sum of 1, while supplying different bits for a locked
+  cell is rejected. `assign_automatic_mesh_weights` pins locked cells even when
+  the locked bone is outside the chain and rescales only the free mass to keep
+  the selected vertex summing to 1. Normalization, smoothing and pruning pin
+  locked cells bit-for-bit through the shared lock matrix.
+- Every region outside the selection keeps its exact stored values, bit for bit;
+  only the selected vertices are written back. Normalization and smoothing are
+  computed on the whole mesh, then copied at the selection, so neighbor
+  information stays correct without disturbing unselected vertices.
+- Helper rejections (bad weights, impossible locks, malformed triangles,
+  invalid strength or threshold) surface as `invalid_argument` with the helper's
+  message; schema failures after the edit surface as `invalid_document`.
 
 ## Checks
 

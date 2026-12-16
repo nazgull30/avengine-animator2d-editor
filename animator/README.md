@@ -371,6 +371,18 @@ without the field, so existing mesh documents round-trip byte-compatibly.
   non-empty, the weights for each vertex across all listed bones must sum to 1
   within `MESH_BONE_INFLUENCE_SUM_TOLERANCE` (`1e-6`), and a vertex with no
   total weight is rejected.
+- `bone_weight_locks` is an optional list of `MeshBoneWeightLock { bone:
+  NodeId, vertices: Vec<u32> }` rows that pins selected weights across later
+  mesh weight commands. A lock is keyed by bone identity and vertex index, never
+  by influence array position, and stores no weight of its own: the locked value
+  is the weight the document already holds at that cell. Lock bones must be
+  skeleton nodes with a matching `bone_influences` row; each vertex list is
+  non-empty, unique, strictly increasing and in range. The field is omitted when
+  empty, so a document without locks round-trips byte-compatibly. Accepted
+  deserialization aliases are `weight_locks` for `bone_weight_locks` and
+  `vertex_locks` for a lock's `vertices`; serialization writes the canonical
+  names. Locks are replaced atomically through the revisioned
+  `set_mesh_weight_locks` command, and an empty list unlocks the whole mesh.
 
 The schema validates and stores this data. The document crate also exports a
 reusable deterministic `normalize_mesh_weights` helper that accepts an explicit
@@ -385,7 +397,14 @@ transform, measures rest-space distances to the selected bone chain's segments
 (including zero-length point segments), resolves exact and positive-distance
 ties deterministically, honors explicit `Some(weight)` locks and returns
 normalized influences in chain order; see
-[document](crates/document/README.md#automatic-mesh-weights). The runtime
+[document](crates/document/README.md#automatic-mesh-weights). The document crate
+also exposes revisioned mesh weight editing commands for manual assignment,
+automatic weights, normalization, smoothing and pruning over a selected vertex
+subset, honoring explicit per-call locks and persistent document locks while
+preserving unselected vertices and locked values exactly; a revisioned
+`set_mesh_weight_locks` command replaces the persistent lock set. See
+[document](crates/document/README.md#mesh-weight-editing).
+The runtime
 `skin_mesh_slot(document, sample, slot_id)` helper evaluates per-vertex binding
 against a real `runtime::sample` result without painting weights or adding full
 animated rendering. Bind math:

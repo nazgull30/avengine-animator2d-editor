@@ -111,10 +111,11 @@ Stable error codes match the document store: `stale_revision`,
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
-  `convert_image_attachment_to_mesh`, `batch`) or the `commands` array
-  shorthand as one atomic `batch`. The convert command replaces one existing
-  image attachment with a textured mesh traced from caller-provided `alpha`
-  (`width`, `height`, row-major `coverage`, optional `threshold` and
+  `convert_image_attachment_to_mesh`, and the six mesh weight commands in
+  [Mesh weight commands](#mesh-weight-commands), `batch`) or the `commands`
+  array shorthand as one atomic `batch`. The convert command replaces one
+  existing image attachment with a textured mesh traced from caller-provided
+  `alpha` (`width`, `height`, row-major `coverage`, optional `threshold` and
   `grid_step`); the coverage must match the attachment's source region, and an
   empty mask, rejected topology or mismatched size leaves the document, the
   revision and history untouched. Because the alpha arrives in the command, the
@@ -301,14 +302,18 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twelve `type`-tagged variants, the nested `batch` `commands`, and the
-eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d` and
-`interpolation` are shared definitions too. Field names, required and optional
-fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
+lists all nineteen `type`-tagged variants, the nested `batch` `commands`, and the
+eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d`,
+`interpolation`, `coefficient`, `image_alpha` and the five mesh weight shapes
+(`mesh_vertices`, `mesh_locks`, `mesh_optional_locks`, `mesh_vertex_locks`,
+`mesh_bone_influences`) are shared definitions too. Field names, required and
+optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
 `coefficients`) and the limits the document crate enforces (`iterations
-1..=1024`, `fps 1..=120`, influence `value 0..=1`, spring `capacity 1..=256`,
-positive `tolerance`/`max_offset`, `damping 0..=1`) are visible there; the
-document crate remains the authority on validation.
+1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
+1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
+the document crate remains the authority on validation. The nine legacy tools
+fit their original 17 KiB standalone projection and the bridge projection keeps
+its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -333,6 +338,64 @@ against the schema v1 fixture: revision `1` and `2`):
 
 Empty `influence_tracks` are omitted from snapshots and exports, and
 `animator_apply` failure envelopes carry the unchanged store revision.
+
+## Mesh weight commands
+
+Six `Command` variants edit the bone influences and the persistent lock set of
+one existing mesh attachment through the same `animator_apply` route as every
+other command. Fields, selection rules, lock semantics and errors are specified
+in
+[`../crates/document/README.md#mesh-weight-editing`](../crates/document/README.md#mesh-weight-editing).
+Each call stages one document clone, commits one revision and one undo state,
+and a rejected call leaves document, revision and history untouched; a `batch`
+of them is still one revision.
+
+| `type` | fields |
+| --- | --- |
+| `set_mesh_vertex_weights` | `slot`, `attachment`, `vertices`, `bone_influences` |
+| `assign_automatic_mesh_weights` | `slot`, `attachment`, `chain`, `vertices`, `locks` |
+| `normalize_mesh_weights` | `slot`, `attachment`, `vertices`, `locks` |
+| `smooth_mesh_weights` | `slot`, `attachment`, `vertices`, `locks`, `iterations` (`0..=4294967295`, the Rust `u32`), `strength` (`0..=1`), `prune_threshold` (`0..=1`) |
+| `prune_mesh_weights` | `slot`, `attachment`, `vertices`, `locks`, `threshold` (`0..=1`) |
+| `set_mesh_weight_locks` | `slot`, `attachment`, `locks?` (defaults to `[]`, which unlocks the mesh) |
+
+Shapes beyond a bounded list stay the document crate's job, while the schema
+states what is already known: `vertices` is non-empty, distinct and inside the
+`u16` index space `0..=65535`; `bone_influences` holds at least one row and each
+row's `weights` is non-empty; every list is bounded at `maxItems: 65536`
+(`MAX_MESH_VERTICES`). The advertised schema closes every variant and leaves
+weight ranges, per-vertex sums, parallel-row lengths, lock conflicts and vertex
+ordering to Rust. One request therefore cannot ask the server to scan an
+unbounded target list, and the mesh weight payload is never walked by the Node
+layer.
+
+- `vertices` selects mesh vertex indices; every other vertex keeps its stored
+  values bit for bit.
+- `bone_influences` rows are parallel to `vertices`, not to the whole mesh: one
+  row per supplied bone with its weights for that selection.
+- `locks` is parallel to the mesh's current influence rows and to `vertices`.
+  `true` pins that weight for `normalize_mesh_weights`,
+  `smooth_mesh_weights` and `prune_mesh_weights`, so `mesh_locks` is a matrix of
+  booleans; for `assign_automatic_mesh_weights` the locks (`mesh_optional_locks`)
+  are parallel to `chain` and `vertices`, where a number in `0..=1` pins that
+  exact weight and `null` lets geometry assign it, matching the Rust
+  `Vec<Vec<Option<f64>>>` field.
+- `set_mesh_weight_locks` replaces the complete persistent set stored as
+  `bone_weight_locks` on the attachment: `[{ "bone": <node id>, "vertices":
+  [<index>...] }]`, keyed by bone identity. Every mesh weight command combines
+  those persistent locks with its per-call locks, so a locked cell stays
+  bit-exact and a disagreeing `Some(weight)` is rejected atomically.
+
+```json
+{"base_revision": 4, "command": {"type": "normalize_mesh_weights", "slot": "body", "attachment": "body_mesh", "vertices": [0, 1, 2], "locks": [[true, false], [false, false], [true, false]]}}
+```
+
+That request shape is advertised and covered by the Rust command tests; it is
+not replayed end to end here because the committed WebAssembly package predates
+these six variants. Rebuilding `../crates/wasm/pkg` through
+[`../crates/wasm/build.sh`](../crates/wasm/build.sh) is the only step needed to
+serve them from the standalone MCP process, since the adapter already forwards
+whole command JSON to the document store.
 
 ## Optional browser bridge transport
 
@@ -706,6 +769,7 @@ toolchain. Run them from the project root.
 
 ```sh
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
+node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -738,9 +802,14 @@ Both surfaces start from nothing and receive an identical request sequence; ever
 tool result text and `isError` flag must match byte for byte. Without
 `ANIMATOR_MCP_ORACLE` the check is skipped, so a checkout without a Rust build
 still passes. `tests/protocol-tools.mjs` additionally keeps `tools.json`
-structurally valid, keeps the shared `$defs` block resolvable and bounded, and —
-when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary — keeps the advertised
-definitions byte-for-byte identical to the previous server. The end-to-end editor
+structurally valid, keeps the shared `$defs` block resolvable and bounded,
+checks that every mesh weight command variant is closed, bounded and matches
+the Rust field types (boolean locks, optional numeric automatic locks, non-empty
+selections and influences, the `u16` vertex ceiling and the `u32` smoothing
+iteration range), and keeps the three size budgets — 17 KiB standalone, 10 KiB
+additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
+binary, it keeps the advertised definitions byte-for-byte identical to the
+previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
 
 ## Rebuilding the Rust reference

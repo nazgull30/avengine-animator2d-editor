@@ -12,10 +12,14 @@
 //!   counter-clockwise winding.
 //! - [`insert_mesh_vertex`] appends one vertex at the end of `vertices`, so
 //!   every existing index is preserved. The new vertex splits one triangle into
-//!   three by barycentric interpolation of UVs and bone weights.
+//!   three by barycentric interpolation of UVs and bone weights. Interpolated
+//!   weights are clamped and renormalized together, and the new vertex joins no
+//!   persistent lock.
 //! - [`remove_mesh_vertex`] drops one vertex, rewrites every remaining index
 //!   through an explicit remap (`index > removed` shifts down by one) and
 //!   retriangulates only the one-ring hole the incident triangles leave behind.
+//!   Persistent `bone_weight_locks` follow the same remap, and a vertex pinned
+//!   by a lock is rejected instead of being silently unlocked.
 //!
 //! Every helper works on a clone of the mesh payload and writes back only after
 //! all checks pass, so a rejection leaves the document unchanged. The schema
@@ -26,7 +30,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, MAX_MESH_VERTICES, MeshBoneInfluence, SlotId, Vec2,
+    AnimDocument, AttachmentId, AttachmentKind, MAX_MESH_VERTICES, MeshBoneInfluence,
+    MeshBoneWeightLock, SlotId, Vec2,
 };
 
 /// Largest one-ring hole a single vertex removal will retriangulate.
@@ -80,6 +85,15 @@ pub enum MeshVertexEditError {
     TooFewVertices { remaining: usize },
     /// Removing the vertex would leave no triangle.
     TooFewTriangles { remaining: usize },
+    /// A persistent weight lock pins one of this vertex's weights.
+    LockedVertex { vertex: u16 },
+    /// More than one mesh attachment matched the slot and attachment id.
+    AmbiguousAttachment {
+        slot: SlotId,
+        attachment: AttachmentId,
+    },
+    /// The interpolated weights of the inserted vertex cannot be normalized.
+    InsertedWeightsUnnormalizable { triangle: usize },
 }
 
 impl fmt::Display for MeshVertexEditError {
@@ -145,6 +159,18 @@ impl fmt::Display for MeshVertexEditError {
                 f,
                 "removing the vertex would leave {remaining} triangles, at least one is required"
             ),
+            Self::LockedVertex { vertex } => write!(
+                f,
+                "vertex {vertex} is pinned by a weight lock and cannot be removed"
+            ),
+            Self::AmbiguousAttachment { slot, attachment } => write!(
+                f,
+                "slot {slot:?} contributes more than one attachment {attachment:?}"
+            ),
+            Self::InsertedWeightsUnnormalizable { triangle } => write!(
+                f,
+                "the weights interpolated inside triangle {triangle} cannot be normalized"
+            ),
         }
     }
 }
@@ -173,6 +199,7 @@ struct MeshGeometry {
     uvs: Vec<Vec2>,
     triangles: Vec<[u16; 3]>,
     influences: Vec<MeshBoneInfluence>,
+    locks: Vec<MeshBoneWeightLock>,
 }
 
 type MeshLocation = (usize, usize, usize);
@@ -192,9 +219,16 @@ fn locate_mesh(
                 continue;
             }
             for (attachment_index, entry) in slot_skin.attachments.iter().enumerate() {
-                if &entry.id == attachment {
-                    found = Some((skin_index, slot_index, attachment_index));
+                if &entry.id != attachment {
+                    continue;
                 }
+                if found.is_some() {
+                    return Err(MeshVertexEditError::AmbiguousAttachment {
+                        slot: slot.clone(),
+                        attachment: attachment.clone(),
+                    });
+                }
+                found = Some((skin_index, slot_index, attachment_index));
             }
         }
     }
@@ -215,6 +249,7 @@ fn read_geometry(
         uvs,
         triangles,
         bone_influences,
+        bone_weight_locks,
         ..
     } = kind
     else {
@@ -227,6 +262,7 @@ fn read_geometry(
         uvs: uvs.clone(),
         triangles: triangles.clone(),
         influences: bone_influences.clone(),
+        locks: bone_weight_locks.clone(),
     })
 }
 
@@ -236,6 +272,7 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
         uvs,
         triangles,
         bone_influences,
+        bone_weight_locks,
         ..
     } = &mut document.skins[location.0].slots[location.1].attachments[location.2].kind
     else {
@@ -245,6 +282,7 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
     *uvs = geometry.uvs;
     *triangles = geometry.triangles;
     *bone_influences = geometry.influences;
+    *bone_weight_locks = geometry.locks;
 }
 
 /// Move one mesh vertex to `position`, preserving every other field.
@@ -317,9 +355,11 @@ fn move_vertex(
 ///
 /// The new vertex is appended to `vertices`, so every existing vertex index is
 /// preserved. Its UV and every bone weight are the barycentric interpolation of
-/// the three triangle corners at `position`; all other vertices, UVs, weights
-/// and triangles are untouched. The addressed triangle is replaced by three
-/// counter-clockwise triangles that keep the winding valid.
+/// the three triangle corners at `position`, clamped to `0..=1` and
+/// renormalized across bones so the committed weights sum to 1. All other
+/// vertices, UVs, weights, locks and triangles are untouched, and the new
+/// vertex is not added to any persistent weight lock. The addressed triangle is
+/// replaced by three counter-clockwise triangles that keep the winding valid.
 ///
 /// # Errors
 ///
@@ -328,7 +368,9 @@ fn move_vertex(
 /// [`MeshVertexEditError::UnknownTriangle`], [`MeshVertexEditError::NonFinitePosition`],
 /// [`MeshVertexEditError::VertexLimit`] and
 /// [`MeshVertexEditError::OutsideTriangle`] for a point on or outside the
-/// triangle (including an edge, which would create a degenerate triangle).
+/// triangle (including an edge, which would create a degenerate triangle), and
+/// [`MeshVertexEditError::InsertedWeightsUnnormalizable`] when the interpolated
+/// weights cannot be normalized.
 pub fn insert_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -396,15 +438,35 @@ fn insert_vertex(
         weight_b,
         weight_c,
     );
+    // Interpolate every bone weight first, then clamp and renormalize the whole
+    // column at once. Clamping each bone on its own could push the vertex sum
+    // away from 1 and leave the mesh unloadable, so the committed weights always
+    // satisfy the schema contract instead of relying on validation to reject.
+    let mut interpolated: Vec<f64> = Vec::with_capacity(geometry.influences.len());
+    for influence in &geometry.influences {
+        let weight = weight_a * influence.weights[usize::from(triangle[0])]
+            + weight_b * influence.weights[usize::from(triangle[1])]
+            + weight_c * influence.weights[usize::from(triangle[2])];
+        if weight.is_finite() {
+            interpolated.push(weight.clamp(0.0, 1.0));
+        } else {
+            return Err(MeshVertexEditError::InsertedWeightsUnnormalizable {
+                triangle: triangle_index,
+            });
+        }
+    }
+    let total: f64 = interpolated.iter().sum();
+    if !positive(total) || !total.is_finite() {
+        return Err(MeshVertexEditError::InsertedWeightsUnnormalizable {
+            triangle: triangle_index,
+        });
+    }
     geometry.vertices.push(position);
     geometry
         .uvs
         .push(Vec2::new(uv.x.clamp(0.0, 1.0), uv.y.clamp(0.0, 1.0)));
-    for influence in &mut geometry.influences {
-        let weight = weight_a * influence.weights[usize::from(triangle[0])]
-            + weight_b * influence.weights[usize::from(triangle[1])]
-            + weight_c * influence.weights[usize::from(triangle[2])];
-        influence.weights.push(weight.clamp(0.0, 1.0));
+    for (influence, weight) in geometry.influences.iter_mut().zip(&interpolated) {
+        influence.weights.push(weight / total);
     }
 
     let split = [
@@ -440,8 +502,12 @@ fn insert_vertex(
 /// The incident triangles are replaced by a local retriangulation of the ring
 /// polygon they leave behind. Every unaffected triangle keeps its data and its
 /// indices go through an explicit remap: indices above the removed vertex shift
-/// down by one, indices below stay. UVs and every bone weight for the removed
-/// vertex are dropped from the same index, so remaining weights are unchanged.
+/// down by one, indices below stay. UVs, every bone weight and every persistent
+/// `bone_weight_locks` index set for the removed vertex are dropped from the
+/// same index, so the remaining weights and lock cells are unchanged.
+///
+/// A vertex pinned by any persistent weight lock is rejected instead of being
+/// removed and unlocked.
 ///
 /// Supported topology is one manifold fan around the vertex: an interior
 /// vertex whose incident triangles form one closed cycle, or a boundary vertex
@@ -459,7 +525,8 @@ fn insert_vertex(
 /// [`MeshVertexEditError::UnretriangulatableRing`] for a self-intersecting or
 /// non-ear-clippable ring, [`MeshVertexEditError::RingTooLarge`],
 /// [`MeshVertexEditError::TooFewVertices`] and
-/// [`MeshVertexEditError::TooFewTriangles`].
+/// [`MeshVertexEditError::TooFewTriangles`], and
+/// [`MeshVertexEditError::LockedVertex`] for a vertex a persistent lock pins.
 pub fn remove_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -501,6 +568,23 @@ fn remove_vertex(
     }
     if incident.len() == geometry.triangles.len() {
         return Err(MeshVertexEditError::TooFewTriangles { remaining: 0 });
+    }
+    // The ring has at most one more neighbour than there are incident
+    // triangles, so this bound settles the large-ring case before the quadratic
+    // simplicity test and ear clipping allocate work for it.
+    if incident.len() > MAX_VERTEX_RING {
+        return Err(MeshVertexEditError::RingTooLarge {
+            vertex,
+            ring: incident.len() + 1,
+            limit: MAX_VERTEX_RING,
+        });
+    }
+    if geometry.locks.iter().any(|lock| {
+        lock.vertices
+            .iter()
+            .any(|entry| *entry == u32::from(vertex))
+    }) {
+        return Err(MeshVertexEditError::LockedVertex { vertex });
     }
     let incident_set: HashSet<usize> = incident.iter().copied().collect();
 
@@ -632,6 +716,20 @@ fn remove_vertex(
         influence.weights.remove(index);
     }
     geometry.triangles = triangles;
+    // Locks name vertices by index, so they follow the same explicit remap as
+    // the weights. A lock that loses its last vertex would be invalid under the
+    // schema contract, so the whole empty row is dropped; every surviving lock
+    // keeps its bone identity and the exact locked cells it had before.
+    let removed = u32::try_from(index).expect("mesh indices fit u32");
+    for lock in &mut geometry.locks {
+        lock.vertices = lock
+            .vertices
+            .iter()
+            .filter(|entry| **entry != removed)
+            .map(|entry| if *entry > removed { entry - 1 } else { *entry })
+            .collect();
+    }
+    geometry.locks.retain(|lock| !lock.vertices.is_empty());
 
     let summary = MeshVertexEditSummary {
         vertices: geometry.vertices.len(),
@@ -696,13 +794,32 @@ fn triangle_cross(a: Vec2, b: Vec2, c: Vec2) -> f64 {
 }
 
 fn polygon_signed_area(points: &[Vec2]) -> f64 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    // Translate to the first point and scale by the largest offset before the
+    // shoelace sum. Large absolute coordinates would otherwise cancel or
+    // overflow and could reverse the sign that chooses the clipping order.
+    let origin = points[0];
+    let scale = points.iter().fold(0.0_f64, |largest, point| {
+        largest
+            .max((point.x - origin.x).abs())
+            .max((point.y - origin.y).abs())
+    });
+    if !positive(scale) || !scale.is_finite() {
+        return 0.0;
+    }
     let mut total = 0.0;
     for index in 0..points.len() {
         let current = points[index];
         let next = points[(index + 1) % points.len()];
-        total += current.x * next.y - next.x * current.y;
+        let current_x = (current.x - origin.x) / scale;
+        let current_y = (current.y - origin.y) / scale;
+        let next_x = (next.x - origin.x) / scale;
+        let next_y = (next.y - origin.y) / scale;
+        total += current_x * next_y - next_x * current_y;
     }
-    total / 2.0
+    total / 2.0 * scale * scale
 }
 
 /// Whether `p` lies strictly inside the counter-clockwise triangle `(a, b, c)`.

@@ -25,6 +25,11 @@
 //     `duplicate` is the only way to add a second clip from an existing one;
 //   - masks, skins, poses and constraints are validated as references but are
 //     not editable here;
+//   - mesh weight inspection is its own bounded page: one mesh attachment is
+//     named by `slot`/`attachment`, the vertex range is filtered by an
+//     ascending cursor or an explicit index list, and the reply carries the
+//     weight and persistent lock flag of every cell of the returned vertices
+//     only. It never materialises the whole bone-by-vertex matrix;
 //   - prototypes cannot be reached from caller data (`__proto__`,
 //     `prototype`, `constructor` are refused everywhere), unknown keys are
 //     refused rather than ignored, and missing optional arrays are treated as
@@ -58,6 +63,19 @@ export const TARGET_KIND_ALIASES = Object.freeze({
 /** Default and maximum number of targets `selectTargets` returns. */
 export const DEFAULT_TARGET_LIMIT = 64;
 export const MAX_TARGET_LIMIT = 512;
+
+/** Query fields that turn `selectTargets` into one bounded mesh weight page. */
+export const MESH_QUERY_FIELDS = Object.freeze(["slot", "attachment", "vertices", "cursor"]);
+
+/**
+ * Upper bound on weight cells (vertices times influences) in one mesh page.
+ *
+ * `limit` bounds the vertices, but the influence count comes from the document,
+ * so a page is additionally narrowed until `vertices * bones` fits this budget.
+ * A narrowed page still reports `truncated` and a `next_cursor`, so a client
+ * reads the same vertices in more pages instead of one unbounded reply.
+ */
+export const MAX_MESH_BONE_CELLS = 8192;
 
 const MAX_ID_LEN = 128;
 // Same rule as `is_valid_id` in `crates/schema/src/id.rs`: ASCII only, so the
@@ -344,6 +362,173 @@ function attachmentsBySlot(document) {
   return map;
 }
 
+/**
+ * Resolve the one mesh attachment a mesh weight page addresses.
+ *
+ * `attachment` names an attachment id document-wide; `slot`, when given, must
+ * be the slot group that owns it. An attachment that exists but is not a mesh,
+ * a slot that does not own it, and a duplicate occurrence are separate
+ * refusals rather than a silent first match.
+ */
+function meshAttachmentOf(document, meshQuery) {
+  const groups = [];
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (!isPlainObject(group) || !isArray(group.attachments)) continue;
+      for (const attachment of group.attachments) {
+        if (isPlainObject(attachment) && attachment.id === meshQuery.attachment) {
+          groups.push({ slot: typeof group.slot === "string" ? group.slot : null, attachment });
+        }
+      }
+    }
+  }
+  if (groups.length === 0) {
+    fail("not_found", `attachment "${meshQuery.attachment}" does not exist`, {
+      kind: "attachment",
+      id: meshQuery.attachment,
+    });
+  }
+  const meshes = groups.filter(
+    ({ attachment }) => isPlainObject(attachment.kind) && attachment.kind.kind === "mesh",
+  );
+  if (meshes.length === 0) {
+    fail(
+      "invalid_value",
+      `attachment "${meshQuery.attachment}" is not a mesh attachment; only meshes carry weights and locks`,
+      { kind: "attachment", id: meshQuery.attachment },
+    );
+  }
+  const scoped =
+    meshQuery.slot === null ? meshes : meshes.filter((group) => group.slot === meshQuery.slot);
+  if (scoped.length === 0) {
+    fail(
+      "not_found",
+      `slot "${meshQuery.slot}" does not own attachment "${meshQuery.attachment}"`,
+      { kind: "attachment", id: meshQuery.attachment, slot: meshQuery.slot },
+    );
+  }
+  if (scoped.length > 1) {
+    fail(
+      "ambiguous_id",
+      `attachment "${meshQuery.attachment}" appears ${scoped.length} times in slot "${scoped[0].slot}"; narrow the query`,
+      { kind: "attachment", id: meshQuery.attachment, slot: scoped[0].slot, matches: scoped.length },
+    );
+  }
+  return scoped[0];
+}
+
+/**
+ * One bounded page of mesh weights and persistent lock flags.
+ *
+ * Only the returned vertices are expanded into cells; the vertex count, the
+ * bone count and the locked cell count are read from the array lengths and the
+ * lock list, never from a materialised matrix. Candidate order is ascending
+ * vertex index, so `next_cursor` is the exclusive lower bound of the next page
+ * and paging stays deterministic across calls and processes. A page is also
+ * narrowed to `MAX_MESH_BONE_CELLS` weight cells, so `limit: 512` over a mesh
+ * with many influences returns several pages instead of one large reply.
+ */
+function meshWeightSelection(document, normalized) {
+  const { slot, attachment } = meshAttachmentOf(document, normalized.mesh);
+  const kind = attachment.kind;
+  const vertexCount = isArray(kind.vertices) ? kind.vertices.length : 0;
+  const rawInfluences = isArray(kind.bone_influences)
+    ? kind.bone_influences
+    : isArray(kind.influences)
+      ? kind.influences
+      : [];
+  const bones = [];
+  for (const row of rawInfluences) {
+    if (!isPlainObject(row) || typeof row.bone !== "string") continue;
+    bones.push({ bone: row.bone, weights: isArray(row.weights) ? row.weights : [] });
+  }
+  const rawLocks = isArray(kind.bone_weight_locks)
+    ? kind.bone_weight_locks
+    : isArray(kind.weight_locks)
+      ? kind.weight_locks
+      : [];
+  const lockedByBone = new Map();
+  let lockedCellCount = 0;
+  for (const lock of rawLocks) {
+    if (!isPlainObject(lock) || typeof lock.bone !== "string") continue;
+    const indices = isArray(lock.vertices) ? lock.vertices : [];
+    let set = lockedByBone.get(lock.bone);
+    if (set === undefined) {
+      set = new Set();
+      lockedByBone.set(lock.bone, set);
+    }
+    for (const index of indices) {
+      if (!Number.isInteger(index) || index < 0) continue;
+      lockedCellCount += 1;
+      set.add(index);
+    }
+  }
+
+  if (normalized.mesh.vertices !== null) {
+    for (const index of normalized.mesh.vertices) {
+      if (index >= vertexCount) {
+        fail(
+          "invalid_value",
+          `query.vertices includes vertex ${index} but the mesh has ${vertexCount} vertices`,
+          { path: "query.vertices", vertex: index, vertex_count: vertexCount },
+        );
+      }
+    }
+  }
+
+  const cursor = normalized.mesh.cursor;
+  // `limit` bounds the vertices; the influence count is the document's, so the
+  // page is narrowed until the whole cell matrix fits the response budget.
+  const cellsPerVertex = bones.length;
+  const pageSize =
+    cellsPerVertex > 0
+      ? Math.min(normalized.limit, Math.max(1, Math.floor(MAX_MESH_BONE_CELLS / cellsPerVertex)))
+      : normalized.limit;
+  const limit = pageSize;
+  let pageIndices;
+  let nextCursor;
+  let truncated;
+  if (normalized.mesh.vertices !== null) {
+    const candidates = normalized.mesh.vertices.filter((index) => index >= cursor);
+    pageIndices = candidates.slice(0, limit);
+    truncated = candidates.length > pageIndices.length;
+    nextCursor = truncated ? pageIndices[pageIndices.length - 1] + 1 : null;
+  } else {
+    const start = Math.min(cursor, vertexCount);
+    const end = Math.min(vertexCount, start + limit);
+    pageIndices = [];
+    for (let index = start; index < end; index += 1) pageIndices.push(index);
+    truncated = end < vertexCount;
+    nextCursor = truncated ? end : null;
+  }
+
+  const vertices = pageIndices.map((index) => ({
+    index,
+    weights: bones.map((bone) => {
+      const value = bone.weights[index];
+      return {
+        bone: bone.bone,
+        weight: typeof value === "number" ? value : null,
+        locked: lockedByBone.get(bone.bone)?.has(index) === true,
+      };
+    }),
+  }));
+
+  return {
+    mesh: {
+      slot: slot ?? null,
+      attachment: attachment.id,
+      vertex_count: vertexCount,
+      bone_count: bones.length,
+      locked_cell_count: lockedCellCount,
+      vertices,
+      next_cursor: nextCursor,
+    },
+    truncated,
+  };
+}
+
 function countsOf(document) {
   const counts = {};
   for (const kind of ["node", "clip", "slot", "layer"]) {
@@ -370,14 +555,51 @@ function normalizeKind(value, path) {
   return kind;
 }
 
+function requireVertexIndex(value, path) {
+  const number = requireFiniteNumber(value, path);
+  if (!Number.isInteger(number) || number < 0) {
+    fail("invalid_value", `${path} must be a non-negative integer vertex index`, { path });
+  }
+  return number;
+}
+
+/** Ascending, deduplicated vertex filter of at most one page worth of indices. */
+function normalizeVertexFilter(value) {
+  const list = requireArray(value, "query.vertices");
+  if (list.length === 0) {
+    fail("invalid_value", "query.vertices must not be empty", { path: "query.vertices" });
+  }
+  if (list.length > MAX_TARGET_LIMIT) {
+    fail("invalid_value", `query.vertices accepts at most ${MAX_TARGET_LIMIT} indices`, {
+      path: "query.vertices",
+      max: MAX_TARGET_LIMIT,
+    });
+  }
+  const seen = new Set();
+  const indices = [];
+  for (const [index, entry] of list.entries()) {
+    const vertex = requireVertexIndex(entry, `query.vertices[${index}]`);
+    if (seen.has(vertex)) {
+      fail("invalid_value", `query.vertices repeats vertex ${vertex}`, {
+        path: `query.vertices[${index}]`,
+        vertex,
+      });
+    }
+    seen.add(vertex);
+    indices.push(vertex);
+  }
+  return indices.sort((left, right) => left - right);
+}
+
 function normalizeQuery(query) {
   const object = requireObject(query ?? {}, "query");
-  rejectUnknownKeys(object, ["kinds", "ids", "clip", "limit"], "query");
+  rejectUnknownKeys(object, ["kinds", "ids", "clip", "limit", ...MESH_QUERY_FIELDS], "query");
   const normalized = {
     kinds: null,
     ids: null,
     clip: null,
     limit: DEFAULT_TARGET_LIMIT,
+    mesh: null,
   };
   if (Object.hasOwn(object, "kinds")) {
     const list = requireArray(object.kinds, "query.kinds");
@@ -407,6 +629,31 @@ function normalizeQuery(query) {
       });
     }
     normalized.limit = limit;
+  }
+  const meshFields = MESH_QUERY_FIELDS.filter((key) => Object.hasOwn(object, key));
+  if (meshFields.length > 0) {
+    for (const key of ["kinds", "ids", "clip"]) {
+      if (Object.hasOwn(object, key)) {
+        fail(
+          "invalid_argument",
+          `query.${key} can not be combined with mesh weight fields (${meshFields.join(", ")})`,
+          { path: `query.${key}` },
+        );
+      }
+    }
+    if (!Object.hasOwn(object, "attachment")) {
+      fail("invalid_argument", "query.attachment is required to read mesh weights", {
+        path: "query.attachment",
+      });
+    }
+    normalized.mesh = {
+      attachment: requireId(object.attachment, "query.attachment"),
+      slot: Object.hasOwn(object, "slot") ? requireId(object.slot, "query.slot") : null,
+      vertices: Object.hasOwn(object, "vertices") ? normalizeVertexFilter(object.vertices) : null,
+      cursor: Object.hasOwn(object, "cursor") ? requireVertexIndex(object.cursor, "query.cursor") : 0,
+    };
+    normalized.kinds = [];
+    return normalized;
   }
   const kinds = normalized.kinds ?? ["node", "clip", "slot", "layer"];
   if (normalized.clip !== null && !kinds.includes("event")) {
@@ -520,10 +767,30 @@ function collectKind(document, kind, query, attachments) {
  * are returned in document order; with `ids` each id must resolve to exactly
  * one target, and an id that exists in more than one kind is reported as
  * `ambiguous_id` instead of being guessed.
+ *
+ * A query that names any of `slot`, `attachment`, `vertices` or `cursor` is a
+ * mesh weight page instead: `attachment` is required, `slot` narrows it to the
+ * owning slot group, `vertices` filters to explicit ascending indices, `cursor`
+ * is the inclusive lower bound of a continuation page, and `limit` bounds the
+ * number of vertices. The reply is `{kinds: [], counts: {}, returned,
+ * truncated, targets: [], mesh}` where `mesh` carries the vertex rows, each
+ * cell's weight and persistent lock flag, and `next_cursor` for the next page.
  */
 export function selectTargets(document, query) {
   const doc = requireDocument(document);
   const normalized = normalizeQuery(query);
+  if (normalized.mesh !== null) {
+    const page = meshWeightSelection(doc, normalized);
+    return {
+      ok: true,
+      kinds: [],
+      counts: {},
+      returned: page.mesh.vertices.length,
+      truncated: page.truncated,
+      targets: [],
+      mesh: page.mesh,
+    };
+  }
   const attachments = normalized.kinds.includes("slot") ? attachmentsBySlot(doc) : new Map();
 
   const grouped = new Map();
@@ -2078,6 +2345,16 @@ export const SELECT_TARGETS_INPUT_SCHEMA = Object.freeze({
     ids: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/animatorId" } },
     clip: { $ref: "#/$defs/animatorId" },
     limit: { type: "integer", minimum: 1, maximum: MAX_TARGET_LIMIT },
+    slot: { $ref: "#/$defs/animatorId" },
+    attachment: { $ref: "#/$defs/animatorId" },
+    vertices: {
+      type: "array",
+      minItems: 1,
+      maxItems: MAX_TARGET_LIMIT,
+      uniqueItems: true,
+      items: { type: "integer", minimum: 0 },
+    },
+    cursor: { type: "integer", minimum: 0 },
   },
   $defs: TARGETS_DEFS,
 });
@@ -2252,7 +2529,7 @@ export const TARGET_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: "animator_select",
     description:
-      "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. Optional base_revision refuses the read when the store has moved past it.",
+      "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell. Optional base_revision refuses the read when the store has moved past it.",
     inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
   }),
   Object.freeze({

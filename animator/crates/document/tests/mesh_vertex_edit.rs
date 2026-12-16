@@ -8,8 +8,8 @@ use avengine_animator_document::{
     Command, DocumentStore, ErrorCode, MeshVertexEditError, insert_mesh_vertex, remove_mesh_vertex,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, AttachmentKind, MeshBoneInfluence, NodeId,
-    SCHEMA_VERSION_V2, SlotId, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, MeshBoneInfluence, MeshBoneWeightLock,
+    NodeId, SCHEMA_VERSION_V2, SkinId, SlotId, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -106,6 +106,7 @@ fn document_with_root_weights(
                 weights: spine_weights,
             },
         ],
+        bone_weight_locks: Vec::new(),
     };
     document
 }
@@ -144,6 +145,7 @@ type MeshParts<'a> = (
     &'a [Vec2],
     &'a [[u16; 3]],
     &'a [MeshBoneInfluence],
+    &'a [MeshBoneWeightLock],
 );
 
 fn mesh_of(document: &AnimDocument) -> MeshParts<'_> {
@@ -152,12 +154,13 @@ fn mesh_of(document: &AnimDocument) -> MeshParts<'_> {
         uvs,
         triangles,
         bone_influences,
+        bone_weight_locks,
         ..
     } = &document.skins[0].slots[0].attachments[0].kind
     else {
         panic!("expected a mesh attachment");
     };
-    (vertices, uvs, triangles, bone_influences)
+    (vertices, uvs, triangles, bone_influences, bone_weight_locks)
 }
 
 fn triangle_area(vertices: &[Vec2], triangle: [u16; 3]) -> f64 {
@@ -223,8 +226,8 @@ fn move_keeps_uvs_weights_triangles_and_other_vertices() {
     let after = store.document();
     after.validate().expect("moved mesh validates");
 
-    let (before_vertices, before_uvs, before_triangles, before_weights) = mesh_of(&before);
-    let (vertices, uvs, triangles, weights) = mesh_of(after);
+    let (before_vertices, before_uvs, before_triangles, before_weights, _) = mesh_of(&before);
+    let (vertices, uvs, triangles, weights, _) = mesh_of(after);
     assert_eq!(vertices.len(), before_vertices.len());
     for index in 0..vertices.len() {
         if index == 4 {
@@ -308,8 +311,8 @@ fn insert_splits_one_triangle_with_interpolated_uvs_and_weights() {
     let after = store.document();
     after.validate().expect("inserted mesh validates");
 
-    let (before_vertices, before_uvs, before_triangles, before_weights) = mesh_of(&before);
-    let (vertices, uvs, triangles, weights) = mesh_of(after);
+    let (before_vertices, before_uvs, before_triangles, before_weights, _) = mesh_of(&before);
+    let (vertices, uvs, triangles, weights, _) = mesh_of(after);
     assert_eq!(vertices.len(), 10);
     assert_eq!(triangles.len(), 10);
     // Every existing index and payload is preserved; the new vertex is appended.
@@ -429,7 +432,7 @@ fn insert_rejects_edges_outside_points_unknown_triangles_and_the_vertex_limit() 
 fn remove_interior_vertex_retriangulates_the_hole_and_remaps_indices() {
     let mut store = DocumentStore::new(grid_document()).expect("mesh document validates");
     let before = store.document().clone();
-    let (before_vertices, before_uvs, _before_triangles, before_weights) = mesh_of(&before);
+    let (before_vertices, before_uvs, _before_triangles, before_weights, _) = mesh_of(&before);
     let revision = store
         .apply(
             0,
@@ -443,7 +446,7 @@ fn remove_interior_vertex_retriangulates_the_hole_and_remaps_indices() {
     assert_eq!(revision, 1);
     let after = store.document();
     after.validate().expect("removed mesh validates");
-    let (vertices, uvs, triangles, weights) = mesh_of(after);
+    let (vertices, uvs, triangles, weights, _) = mesh_of(after);
 
     assert_eq!(vertices.len(), 8);
     assert_eq!(triangles.len(), 6);
@@ -494,7 +497,7 @@ fn remove_interior_vertex_retriangulates_the_hole_and_remaps_indices() {
 fn remove_boundary_vertex_fills_the_open_fan() {
     let mut store = DocumentStore::new(grid_document()).expect("mesh document validates");
     let before = store.document().clone();
-    let (before_vertices, _, before_triangles, _) = mesh_of(&before);
+    let (before_vertices, _, before_triangles, _, _) = mesh_of(&before);
     store
         .apply(
             0,
@@ -505,7 +508,7 @@ fn remove_boundary_vertex_fills_the_open_fan() {
             },
         )
         .expect("the boundary fan is filled by its ring polygon");
-    let (vertices, _, triangles, weights) = mesh_of(store.document());
+    let (vertices, _, triangles, weights, _) = mesh_of(store.document());
     assert_eq!(vertices.len(), 8);
     assert_eq!(triangles.len(), 7);
     assert_weights_normalized(weights);
@@ -717,6 +720,234 @@ fn wire_commands_round_trip_through_json() {
     let response = store.apply_json(&request.to_string());
     assert!(response.contains("\"ok\":true"), "{response}");
     assert_eq!(store.revision(), 1);
-    let (vertices, _, _, _) = mesh_of(store.document());
+    let (vertices, _, _, _, _) = mesh_of(store.document());
     assert_eq!(vertices.len(), 8);
+}
+
+/// Replace the mesh's persistent weight locks with `(bone, vertices)` rows.
+fn with_locks(document: AnimDocument, rows: Vec<(&str, Vec<u32>)>) -> AnimDocument {
+    let mut document = document;
+    let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = &mut document.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected a mesh attachment");
+    };
+    *bone_weight_locks = rows
+        .into_iter()
+        .map(|(bone, vertices)| MeshBoneWeightLock {
+            bone: NodeId::from(bone),
+            vertices,
+        })
+        .collect();
+    document
+}
+
+#[test]
+fn remove_rejects_locked_vertices_and_rolls_back_the_batch() {
+    let locked = with_locks(
+        grid_document(),
+        vec![("root", vec![4]), ("spine", vec![5, 7])],
+    );
+    let mut store = DocumentStore::new(locked).expect("locked mesh document validates");
+    let before = store.snapshot();
+
+    let error = store
+        .apply(
+            0,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 4,
+            },
+        )
+        .expect_err("a locked vertex cannot be removed");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("weight lock"), "{}", error.message);
+    assert_eq!(store.revision(), 0);
+    assert_eq!(store.snapshot(), before);
+
+    let mut probe = with_locks(grid_document(), vec![("root", vec![4])]);
+    assert_eq!(
+        remove_mesh_vertex(&mut probe, &slot(), &attachment(), 4),
+        Err(MeshVertexEditError::LockedVertex { vertex: 4 })
+    );
+
+    // The whole enclosing batch rolls back, so the appended vertex and its
+    // weights do not survive the rejected removal.
+    let error = store
+        .apply(
+            0,
+            Command::Batch {
+                commands: vec![
+                    Command::InsertMeshVertex {
+                        slot: slot(),
+                        attachment: attachment(),
+                        triangle: 0,
+                        position: Vec2::new(0.25, 0.25),
+                    },
+                    Command::RemoveMeshVertex {
+                        slot: slot(),
+                        attachment: attachment(),
+                        vertex: 4,
+                    },
+                ],
+            },
+        )
+        .expect_err("the locked removal rejects the batch");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert_eq!(store.revision(), 0);
+    assert_eq!(store.snapshot(), before);
+}
+
+#[test]
+fn remove_remaps_surviving_locks_and_drops_emptied_rows() {
+    let locked = with_locks(
+        grid_document(),
+        vec![("root", vec![5]), ("spine", vec![3, 5, 7])],
+    );
+    let mut store = DocumentStore::new(locked).expect("locked mesh document validates");
+    let before = store.document().clone();
+    let (_, _, _, before_weights, _) = mesh_of(&before);
+    let locked_values: Vec<f64> = before_weights
+        .iter()
+        .map(|influence| influence.weights[5])
+        .collect();
+
+    store
+        .apply(
+            0,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 4,
+            },
+        )
+        .expect("an unlocked interior vertex is still removable");
+    let after = store.document();
+    after.validate().expect("the remapped locks validate");
+    let (_, _, _, weights, locks) = mesh_of(after);
+
+    // Lock index sets follow the same shift as the weights, keep the bone
+    // identity and stay strictly increasing.
+    assert_eq!(locks.len(), 2);
+    assert_eq!(locks[0].bone, NodeId::from("root"));
+    assert_eq!(locks[0].vertices, vec![4]);
+    assert_eq!(locks[1].bone, NodeId::from("spine"));
+    assert_eq!(locks[1].vertices, vec![3, 4, 6]);
+
+    // Old vertex 5 is new vertex 4 and still carries the exact locked value.
+    for (bone, value) in weights.iter().zip(&locked_values) {
+        assert_eq!(bone.weights[4].to_bits(), value.to_bits());
+    }
+    assert_weights_normalized(weights);
+}
+
+#[test]
+fn insert_keeps_locks_and_normalizes_the_new_weights() {
+    let locked = with_locks(grid_document(), vec![("root", vec![0, 4])]);
+    let mut store = DocumentStore::new(locked).expect("locked mesh document validates");
+    let before = store.document().clone();
+    let (_, _, _, before_weights, _) = mesh_of(&before);
+    let locked_bits: Vec<u64> = before_weights
+        .iter()
+        .map(|influence| influence.weights[4].to_bits())
+        .collect();
+
+    store
+        .apply(
+            0,
+            Command::InsertMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                triangle: 0,
+                position: Vec2::new(0.6, 0.2),
+            },
+        )
+        .expect("the split keeps every existing index");
+    let after = store.document();
+    after.validate().expect("the inserted weights validate");
+    let (vertices, uvs, _, weights, locks) = mesh_of(after);
+    assert_eq!(vertices.len(), 10);
+    assert_eq!(uvs.len(), 10);
+    assert_eq!(locks.len(), 1);
+    assert_eq!(locks[0].vertices, vec![0, 4]);
+    for (bone, bits) in weights.iter().zip(&locked_bits) {
+        assert_eq!(bone.weights[4].to_bits(), *bits);
+        assert_eq!(bone.weights.len(), 10);
+    }
+    assert_weights_normalized(weights);
+
+    // An unnormalized column cannot reach the document, but the helper repairs
+    // the interpolation instead of committing weights that fail validation.
+    let mut raw = document_with_root_weights(
+        vec![1.5; 4],
+        vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+            Vec2::new(5.0, 5.0),
+        ],
+        vec![Vec2::ZERO; 4],
+        vec![[0, 1, 2]],
+    );
+    insert_mesh_vertex(&mut raw, &slot(), &attachment(), 0, Vec2::new(0.2, 0.2))
+        .expect("clamped interpolation is renormalized");
+    let (_, _, _, weights, _) = mesh_of(&raw);
+    let total: f64 = weights.iter().map(|influence| influence.weights[4]).sum();
+    assert!(
+        (total - 1.0).abs() <= 1e-12,
+        "inserted weights sum to {total}"
+    );
+    for influence in weights {
+        assert!((0.0..=1.0).contains(&influence.weights[4]));
+    }
+}
+
+#[test]
+fn ambiguous_attachments_and_offset_rings_are_handled() {
+    // The same attachment id contributed by two skins cannot be addressed
+    // unambiguously, so the edit is rejected instead of picking one.
+    let mut ambiguous = grid_document();
+    let mut second = ambiguous.skins[0].clone();
+    second.id = SkinId::from("alternate");
+    ambiguous.skins.push(second);
+    assert_eq!(
+        remove_mesh_vertex(&mut ambiguous, &slot(), &attachment(), 4),
+        Err(MeshVertexEditError::AmbiguousAttachment {
+            slot: slot(),
+            attachment: attachment(),
+        })
+    );
+
+    // A far-offset mesh still retriangulates: the ring area is computed from
+    // translated, scaled coordinates instead of cancelling huge products.
+    let offset = 1.0e9;
+    let mut vertices = Vec::new();
+    for y in 0..3 {
+        for x in 0..3 {
+            vertices.push(Vec2::new(offset + f64::from(x), offset + f64::from(y)));
+        }
+    }
+    let shifted = document_with_root_weights(
+        vec![0.5; 9],
+        vertices,
+        vec![Vec2::ZERO; 9],
+        grid_triangles(),
+    );
+    let mut store = DocumentStore::new(shifted).expect("the shifted mesh validates");
+    store
+        .apply(
+            0,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 4,
+            },
+        )
+        .expect("the translated ring is retriangulated");
+    let (vertices, _, triangles, _, _) = mesh_of(store.document());
+    assert_eq!(vertices.len(), 8);
+    assert_valid_winding(vertices, triangles);
+    assert!((total_area(vertices, triangles) - 4.0).abs() <= 1e-6);
 }

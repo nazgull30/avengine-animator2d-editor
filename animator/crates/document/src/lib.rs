@@ -12,6 +12,7 @@
 pub mod auto_weights;
 pub mod image_mesh;
 pub mod mesh_vertex_edit;
+pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 
@@ -177,6 +178,101 @@ pub enum Command {
     /// this clip so the solved pose is never re-modified. This introduces
     /// per-clip influence tracks, so it upgrades a v1 document to schema v2.
     BakeModifiers { clip: ClipId, fps: u32 },
+    /// Replace the complete weight distribution of the selected mesh vertices.
+    ///
+    /// `vertices` are mesh vertex indices and must be non-empty, distinct and
+    /// in range. `bone_influences` is the complete distribution for those
+    /// vertices: each row's `weights` is parallel to `vertices` (not to the
+    /// whole mesh), values must be finite and within `0..=1`, and each selected
+    /// vertex must sum to `1` within `MESH_BONE_INFLUENCE_SUM_TOLERANCE`.
+    /// Supplied bones may already influence the mesh or be new to it. Existing
+    /// bones missing from the rows lose their weight on the selected vertices
+    /// only; every unselected vertex keeps its values exactly.
+    ///
+    /// Persistent `bone_weight_locks` are authoritative: a supplied weight for
+    /// a locked bone at a locked vertex must equal the stored value bit for bit
+    /// or the whole command is rejected as `invalid_argument`. A locked bone
+    /// missing from the rows keeps its locked values instead of being zeroed,
+    /// and that preserved mass counts toward the per-vertex sum of 1.
+    SetMeshVertexWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        bone_influences: Vec<avengine_animator_schema::MeshBoneInfluence>,
+    },
+    /// Assign automatic weights from a bone chain to the selected mesh vertices.
+    ///
+    /// `chain` is the selected bone order and becomes the influence order that
+    /// receives mass; `locks` is parallel to `chain` and `vertices`, where
+    /// `Some(weight)` pins that exact weight and `None` lets geometry assign it.
+    /// Only the selected vertices are replaced: their other influences become
+    /// `0`, while unselected vertices keep their values exactly.
+    ///
+    /// Persistent `bone_weight_locks` are pinned too. A per-call `Some(weight)`
+    /// that disagrees with a locked value is `invalid_argument`; a locked bone
+    /// outside the `chain` keeps its stored value and the remaining free chain
+    /// mass is rescaled to keep each selected vertex summing to 1.
+    AssignAutomaticMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        chain: Vec<NodeId>,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<Option<f64>>>,
+    },
+    /// Normalize the selected mesh vertices around explicit locks.
+    ///
+    /// `locks` is parallel to the mesh's existing influence rows and
+    /// `vertices`; `true` pins that weight bit-for-bit. Unselected vertices are
+    /// untouched. Persistent `bone_weight_locks` are combined with `locks` by
+    /// bone identity, so both stay pinned.
+    NormalizeMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<bool>>,
+    },
+    /// Smooth and normalize the selected mesh vertices over triangle adjacency.
+    ///
+    /// `locks` is parallel to the influence rows and `vertices`. `iterations`
+    /// counts smoothing passes, `strength` and `prune_threshold` are finite and
+    /// within `0..=1`. Unselected vertices keep their values exactly. Persistent
+    /// `bone_weight_locks` are combined with `locks` by bone identity.
+    SmoothMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<bool>>,
+        iterations: u32,
+        strength: f64,
+        prune_threshold: f64,
+    },
+    /// Prune small unlocked weights on the selected mesh vertices and
+    /// normalize, without smoothing. `threshold` is finite and within `0..=1`.
+    /// Unselected vertices keep their values exactly. Persistent
+    /// `bone_weight_locks` are combined with `locks` by bone identity.
+    PruneMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<bool>>,
+        threshold: f64,
+    },
+    /// Replace the complete persistent weight lock set of one mesh attachment.
+    ///
+    /// `locks` is the full list of `MeshBoneWeightLock { bone, vertices }` rows,
+    /// keyed by bone identity with unique, strictly increasing vertex indices.
+    /// Each bone must already be a skeleton node with a `bone_influences` row on
+    /// this mesh. An empty list removes every lock, so locking and unlocking are
+    /// the same revisioned command. Locks are stored in the document under
+    /// `bone_weight_locks` and honored by every mesh weight command until
+    /// removed; a mesh without locks omits the field and keeps older documents
+    /// byte-compatible.
+    SetMeshWeightLocks {
+        slot: SlotId,
+        attachment: AttachmentId,
+        #[serde(default)]
+        locks: Vec<avengine_animator_schema::MeshBoneWeightLock>,
+    },
     /// Replace one image attachment with a textured mesh attachment traced from
     /// caller-provided bounded alpha coverage.
     ///
@@ -830,6 +926,81 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             }
             Ok(())
         }
+        Command::SetMeshVertexWeights {
+            slot,
+            attachment,
+            vertices,
+            bone_influences,
+        } => crate::mesh_weight_edit::set_vertex_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &bone_influences,
+        ),
+        Command::AssignAutomaticMeshWeights {
+            slot,
+            attachment,
+            chain,
+            vertices,
+            locks,
+        } => crate::mesh_weight_edit::assign_automatic_weights(
+            document,
+            &slot,
+            &attachment,
+            &chain,
+            &vertices,
+            &locks,
+        ),
+        Command::NormalizeMeshWeights {
+            slot,
+            attachment,
+            vertices,
+            locks,
+        } => crate::mesh_weight_edit::normalize_selected_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &locks,
+        ),
+        Command::SmoothMeshWeights {
+            slot,
+            attachment,
+            vertices,
+            locks,
+            iterations,
+            strength,
+            prune_threshold,
+        } => crate::mesh_weight_edit::smooth_selected_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &locks,
+            iterations,
+            strength,
+            prune_threshold,
+        ),
+        Command::PruneMeshWeights {
+            slot,
+            attachment,
+            vertices,
+            locks,
+            threshold,
+        } => crate::mesh_weight_edit::prune_selected_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &locks,
+            threshold,
+        ),
+        Command::SetMeshWeightLocks {
+            slot,
+            attachment,
+            locks,
+        } => crate::mesh_weight_edit::set_weight_locks(document, &slot, &attachment, &locks),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command)?;

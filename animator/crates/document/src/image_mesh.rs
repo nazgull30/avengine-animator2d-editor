@@ -368,6 +368,7 @@ pub fn convert_image_attachment_to_mesh(
             uvs: geometry.uvs,
             triangles: geometry.triangles,
             bone_influences: Vec::new(),
+            bone_weight_locks: Vec::new(),
         };
     Ok(summary)
 }
