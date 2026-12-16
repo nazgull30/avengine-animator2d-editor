@@ -6,8 +6,9 @@
 //! command/revision interfaces are specified in `animator/README.md`.
 //!
 //! v1 stays the default and is preserved byte-compatibly. A document declaring
-//! [`SCHEMA_VERSION_V2`] may use the additive modifier-stack extensions; a v1
-//! document that carries any of them fails validation.
+//! [`SCHEMA_VERSION_V2`] may use the additive modifier-stack extensions and the
+//! version-gated mesh attachment; a v1 document that carries any of them fails
+//! validation.
 
 pub mod document;
 pub mod geometry;
@@ -17,10 +18,10 @@ pub mod validate;
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, Clip, Constraint,
     ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack, EventKey,
-    FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_SPRING_HISTORY_CAPACITY, Mask,
-    MIN_SPRING_HISTORY_CAPACITY, Node, NodeTransformTrack, Pose, PoseEntry, SCHEMA_VERSION,
-    SCHEMA_VERSION_V2, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin, Slot, SlotSkin,
-    SpringHistory, SpringSample, Vec2Key,
+    FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_MESH_VERTICES,
+    MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, Mask, Node, NodeTransformTrack, Pose,
+    PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton,
+    Skin, Slot, SlotSkin, SpringHistory, SpringSample, Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
 pub use id::{
