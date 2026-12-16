@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 
 use avengine_animator_runtime::{
-    trace_alpha_contours, triangulate_alpha_contours, AlphaContourSet, AlphaMask,
-    AlphaTriangulation, AlphaTriangulationError, ContourOptions, ContourVertex,
-    MAX_ALPHA_TRIANGULATION_INPUT_VERTICES, MAX_ALPHA_TRIANGULATION_VERTICES,
+    AlphaContourSet, AlphaMask, AlphaTriangulation, AlphaTriangulationError,
+    AlphaTriangulationOptions, ContourOptions, ContourVertex,
+    MAX_ALPHA_TRIANGULATION_INPUT_VERTICES, MAX_ALPHA_TRIANGULATION_TRIANGLES,
+    MAX_ALPHA_TRIANGULATION_VERTICES, trace_alpha_contours, triangulate_alpha_contours,
+    triangulate_alpha_contours_with_options,
 };
 
 fn mask(width: u32, height: u32, coverage: Vec<f32>) -> AlphaMask {
@@ -55,11 +57,7 @@ fn assert_positive_mesh(mesh: &AlphaTriangulation, max_x: u32, max_y: u32) {
 }
 
 fn ordered_edge(a: ContourVertex, b: ContourVertex) -> (ContourVertex, ContourVertex) {
-    if a <= b {
-        (a, b)
-    } else {
-        (b, a)
-    }
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 fn mesh_edges(mesh: &AlphaTriangulation) -> BTreeSet<(ContourVertex, ContourVertex)> {
@@ -395,4 +393,224 @@ fn error_is_displayable_and_std_error() {
     };
     assert!(error.to_string().contains("contour 1"));
     let _: &dyn std::error::Error = &error;
+}
+
+fn grid_mesh(contours: &AlphaContourSet, step: u32) -> AlphaTriangulation {
+    triangulate_alpha_contours_with_options(
+        contours,
+        AlphaTriangulationOptions::with_grid_step(step),
+    )
+    .expect("grid refinement of valid traced contours succeeds")
+}
+
+fn directed_edge_counts(
+    mesh: &AlphaTriangulation,
+) -> std::collections::BTreeMap<(ContourVertex, ContourVertex), usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for index in 0..mesh.triangle_count() {
+        let [a, b, c] = mesh.triangle_vertices(index).expect("triangle in range");
+        for (start, end) in [(a, b), (b, c), (c, a)] {
+            *counts.entry((start, end)).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+/// Every interior edge is used exactly once in each direction and every
+/// boundary edge exactly once, so no edge is split differently on either side.
+fn assert_conforming_edges(mesh: &AlphaTriangulation) {
+    let counts = directed_edge_counts(mesh);
+    for (&(start, end), &count) in &counts {
+        assert_eq!(count, 1, "directed edge ({start:?}, {end:?}) emitted twice");
+        let reverse = counts.get(&(end, start)).copied().unwrap_or(0);
+        assert!(
+            reverse <= 1,
+            "directed edge ({end:?}, {start:?}) emitted twice"
+        );
+    }
+}
+
+fn boundary_edges(mesh: &AlphaTriangulation) -> BTreeSet<(ContourVertex, ContourVertex)> {
+    let counts = directed_edge_counts(mesh);
+    let mut boundary = BTreeSet::new();
+    for (&(start, end), _) in &counts {
+        if !counts.contains_key(&(end, start)) {
+            boundary.insert(ordered_edge(start, end));
+        }
+    }
+    boundary
+}
+
+fn edge_length(a: ContourVertex, b: ContourVertex) -> u64 {
+    u64::from(a.x.abs_diff(b.x)) + u64::from(a.y.abs_diff(b.y))
+}
+
+fn contour_perimeter(contours: &AlphaContourSet) -> u64 {
+    let mut perimeter = 0;
+    for contour in contours.iter() {
+        let vertices = contour.vertices();
+        for index in 0..vertices.len() {
+            perimeter += edge_length(vertices[index], vertices[(index + 1) % vertices.len()]);
+        }
+    }
+    perimeter
+}
+
+fn on_some_contour_edge(contours: &AlphaContourSet, a: ContourVertex, b: ContourVertex) -> bool {
+    for contour in contours.iter() {
+        let vertices = contour.vertices();
+        for index in 0..vertices.len() {
+            let start = vertices[index];
+            let end = vertices[(index + 1) % vertices.len()];
+            if (start == a || end == a || strictly_on_segment(start, end, a))
+                && (start == b || end == b || strictly_on_segment(start, end, b))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The exact silhouette and area survive refinement: every boundary edge lies
+/// on a contour edge and the boundary length matches the contour perimeter.
+fn assert_exact_silhouette(contours: &AlphaContourSet, mesh: &AlphaTriangulation) {
+    assert_eq!(mesh.area(), contours.total_signed_area());
+    assert_positive_mesh(mesh, u32::MAX, u32::MAX);
+    assert_no_t_junctions(mesh);
+    assert_conforming_edges(mesh);
+    let boundary = boundary_edges(mesh);
+    let mut length = 0;
+    for &(a, b) in &boundary {
+        assert!(
+            on_some_contour_edge(contours, a, b),
+            "boundary edge ({a:?}, {b:?}) leaves the contour"
+        );
+        length += edge_length(a, b);
+    }
+    assert_eq!(length, contour_perimeter(contours));
+}
+
+/// Finer steps add interior vertices and triangles while the boundary-only
+/// default stays exactly as before.
+#[test]
+fn grid_density_adds_interior_vertices_and_triangles() {
+    let contours = trace(&mask(4, 3, vec![1.0; 12]));
+    let boundary = triangulate(&contours);
+    let coarse = grid_mesh(&contours, 3);
+    let medium = grid_mesh(&contours, 2);
+    let fine = grid_mesh(&contours, 1);
+    assert_eq!(boundary.triangle_count(), 2);
+    assert_eq!(boundary.vertices().len(), 4);
+    assert_eq!(coarse.triangle_count(), 4);
+    assert_eq!(coarse.vertices().len(), 6);
+    assert_eq!(medium.triangle_count(), 8);
+    assert_eq!(fine.triangle_count(), 24);
+    assert_eq!(fine.vertices().len(), 20);
+    for mesh in [&coarse, &medium, &fine] {
+        assert_eq!(mesh.area(), 12.0);
+        assert_eq!(mesh.area(), contours.total_signed_area());
+        assert_positive_mesh(mesh, 4, 3);
+    }
+    assert!(medium.vertices().contains(&ContourVertex::new(2, 2)));
+    assert!(fine.vertices().contains(&ContourVertex::new(1, 1)));
+    for mesh in [&boundary, &coarse, &medium, &fine] {
+        assert_exact_silhouette(&contours, mesh);
+    }
+}
+
+/// Explicit default options produce the byte-identical boundary-only mesh.
+#[test]
+fn default_options_preserve_boundary_only_mesh() {
+    let mut coverage = vec![1.0; 25];
+    coverage[2 * 5 + 2] = 0.0;
+    let contours = trace(&mask(5, 5, coverage));
+    let legacy = triangulate(&contours);
+    let default = triangulate_alpha_contours_with_options(&contours, Default::default())
+        .expect("default options triangulate");
+    let boundary_only = triangulate_alpha_contours_with_options(
+        &contours,
+        AlphaTriangulationOptions::boundary_only(),
+    )
+    .expect("boundary-only options triangulate");
+    assert_eq!(default, legacy);
+    assert_eq!(boundary_only, legacy);
+    assert_eq!(AlphaTriangulationOptions::default().grid_step, None);
+    assert_eq!(
+        AlphaTriangulationOptions::with_grid_step(2).grid_step,
+        Some(2)
+    );
+}
+
+/// Concave holes keep their exact area, winding and shared edges when refined.
+#[test]
+fn grid_refinement_preserves_area_and_shared_edges() {
+    let mut coverage = vec![1.0; 36];
+    for y in 1..5u32 {
+        for x in 1..5u32 {
+            coverage[(y * 6 + x) as usize] = 0.0;
+        }
+    }
+    coverage[6 + 1] = 1.0;
+    let contours = trace(&mask(6, 6, coverage));
+    let expected = contours.total_signed_area();
+    assert_eq!(expected, 36.0 - 16.0 + 1.0);
+    for step in [1u32, 2, 3] {
+        let mesh = grid_mesh(&contours, step);
+        assert_eq!(mesh.area(), expected, "step {step} changed the area");
+        assert_exact_silhouette(&contours, &mesh);
+        assert!(mesh.triangle_count() > 2);
+    }
+}
+
+/// Refinement is a pure deterministic function of the contour set and step.
+#[test]
+fn grid_refinement_is_deterministic() {
+    let mut coverage = vec![1.0; 49];
+    for y in 1..6u32 {
+        for x in 1..6u32 {
+            coverage[(y * 7 + x) as usize] = 0.0;
+        }
+    }
+    coverage[3 * 7 + 3] = 1.0;
+    let contours = trace(&mask(7, 7, coverage));
+    let first = grid_mesh(&contours, 2);
+    let second = grid_mesh(&contours, 2);
+    assert_eq!(first, second);
+    assert_eq!(first.vertices(), second.vertices());
+    assert_eq!(first.triangles(), second.triangles());
+}
+
+/// A zero step is rejected instead of producing an unbounded lattice.
+#[test]
+fn zero_grid_step_is_rejected() {
+    let contours = trace(&mask(2, 2, vec![1.0; 4]));
+    let error = triangulate_alpha_contours_with_options(
+        &contours,
+        AlphaTriangulationOptions::with_grid_step(0),
+    );
+    assert_eq!(error, Err(AlphaTriangulationError::InvalidGridStep));
+    assert!(
+        AlphaTriangulationError::InvalidGridStep
+            .to_string()
+            .contains("grid step")
+    );
+    assert!(triangulate_alpha_contours(&contours).is_ok());
+}
+
+/// Detecting an oversized lattice happens before rows or triangles allocate.
+#[test]
+fn grid_exceeding_triangle_cap_is_rejected_before_allocation() {
+    let contours = trace(&mask(512, 512, vec![1.0; 512 * 512]));
+    assert_eq!(contours.len(), 1);
+    let error = triangulate_alpha_contours_with_options(
+        &contours,
+        AlphaTriangulationOptions::with_grid_step(1),
+    );
+    assert_eq!(
+        error,
+        Err(AlphaTriangulationError::TooManyTriangles {
+            limit: MAX_ALPHA_TRIANGULATION_TRIANGLES,
+        })
+    );
 }
