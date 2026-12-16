@@ -49,6 +49,11 @@ pub enum MeshDiagonalEditError {
     },
     /// The resolved attachment is not a mesh.
     NotMesh { attachment: AttachmentId },
+    /// The resolved attachment is a linked mesh; its geometry lives on `source`.
+    LinkedMeshAttachment {
+        attachment: AttachmentId,
+        source: AttachmentId,
+    },
     /// The edge names the same vertex twice.
     DegenerateEdge { edge: [u16; 2] },
     /// One endpoint does not address the mesh `vertices` array.
@@ -82,6 +87,10 @@ impl fmt::Display for MeshDiagonalEditError {
             Self::NotMesh { attachment } => {
                 write!(f, "attachment {attachment:?} is not a mesh attachment")
             }
+            Self::LinkedMeshAttachment { attachment, source } => write!(
+                f,
+                "attachment {attachment:?} is a linked mesh; edit its source {source:?} instead"
+            ),
             Self::DegenerateEdge { edge } => {
                 write!(
                     f,
@@ -294,6 +303,7 @@ fn flip(
 ///
 /// [`MeshDiagonalEditError::UnknownSlot`],
 /// [`MeshDiagonalEditError::UnknownAttachment`], [`MeshDiagonalEditError::NotMesh`],
+/// [`MeshDiagonalEditError::LinkedMeshAttachment`],
 /// [`MeshDiagonalEditError::DegenerateEdge`], [`MeshDiagonalEditError::UnknownVertex`],
 /// [`MeshDiagonalEditError::BoundaryEdge`] for an edge used by fewer than two
 /// triangles, [`MeshDiagonalEditError::NonManifoldEdge`] for more than two uses
@@ -335,6 +345,9 @@ fn translate(
         }
         crate::mesh_vertex_edit::MeshVertexEditError::AmbiguousAttachment { slot, attachment } => {
             MeshDiagonalEditError::AmbiguousAttachment { slot, attachment }
+        }
+        crate::mesh_vertex_edit::MeshVertexEditError::LinkedMeshAttachment { attachment, source } => {
+            MeshDiagonalEditError::LinkedMeshAttachment { attachment, source }
         }
         _ => MeshDiagonalEditError::UnknownAttachment {
             slot: slot.clone(),

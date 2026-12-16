@@ -61,6 +61,10 @@ export function SkinPreview({
         path.lineTo(p.x, -p.y);
       }
       if (shape.vertices.length > 1) path.closePath();
+    } else if (shape.kind === "linked_mesh") {
+      // A link owns no vertices: its shared geometry is resolved by the stage
+      // from `source`. Preview only the joint origin instead of inventing a
+      // silhouette with this attachment's own (movable) pivot.
     } else {
       const w = shape.size.x / 2,
         h = shape.size.y / 2;

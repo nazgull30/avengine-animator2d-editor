@@ -1,4 +1,5 @@
 import type { Graphics } from "pixi.js";
+import type { AnimDocument, AttachmentKind } from "./session/types";
 import type { StageSample } from "./sampleStage";
 
 export const weightColors = ["#2563eb", "#22d3ee", "#fde047", "#fb923c", "#ef4444"];
@@ -16,11 +17,25 @@ export function influenceColor(weight: number) {
   return rgb;
 }
 
-export function drawInfluence(view: Graphics, sample: StageSample, attachment: string, bone: string, scale: number, painting = false) {
-  const mesh = sample.meshes?.find(m => m.attachment === attachment);
+// The concrete source can be in an inactive skin, absent from the sample.
+export function influenceTargets(doc: AnimDocument, skin: string) {
+  const sources = new Map<string, Extract<AttachmentKind, { kind: "mesh" }>>();
+  for (const { slots } of doc.skins) for (const { attachments } of slots) {
+    for (const { id, kind } of attachments) if (kind.kind === "mesh") sources.set(id, kind);
+  }
+  return doc.skins.find(s => s.id === skin)?.slots.flatMap(s => s.attachments.flatMap(a => {
+    const source = a.kind.kind === "linked_mesh" ? a.kind.source : a.id;
+    const kind = sources.get(source);
+    return kind?.bone_influences?.length ? [{ id: a.id, name: a.name, source, kind }] : [];
+  })) ?? [];
+}
+
+export type InfluenceTarget = ReturnType<typeof influenceTargets>[number];
+
+export function drawInfluence(view: Graphics, sample: StageSample, target: InfluenceTarget, bone: string, scale: number, painting = false) {
+  const mesh = sample.meshes?.find(m => m.attachment === target.id && m.source_attachment === target.source);
   if (!mesh || !sample.slots.some(s => s.id === mesh.slot && s.visible)) return;
-  const kind = sample.drawables.find(d => d.attachment_id === attachment && d.slot === mesh.slot)?.kind;
-  if (kind?.kind !== "mesh" || !kind.bone_influences?.length) return;
+  const { kind } = target;
   const weights = kind.bone_influences.find(row => row.bone === bone)?.weights;
   if (!weights && !painting) return;
   const locked = new Set(kind.bone_weight_locks?.find(row => row.bone === bone)?.vertices);

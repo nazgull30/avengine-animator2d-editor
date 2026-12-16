@@ -25,6 +25,12 @@ type Shape =
       triangles: number[][];
       bone_influences?: MeshBoneInfluence[];
       bone_weight_locks?: MeshBoneWeightLock[];
+    }
+  | {
+      kind: "linked_mesh";
+      source: string;
+      asset: AssetId;
+      region?: ImageRegion | null;
     };
 
 // Structural subset of runtime::Sample; the renderer never needs local poses.
@@ -154,8 +160,8 @@ export function sampleLayers(art: (index: number) => Graphics) {
       if (!slot?.visible) continue;
       const id = d.attachment_id;
       const image = d.kind.kind === "image" ? d.kind : undefined;
-      const mesh = d.kind.kind === "mesh" ? meshes?.get(id) : undefined;
-      if (d.kind.kind === "mesh" && (!mesh || mesh.slot !== d.slot)) {
+      const mesh = d.kind.kind === "mesh" || d.kind.kind === "linked_mesh" ? meshes?.get(id) : undefined;
+      if ((d.kind.kind === "mesh" || d.kind.kind === "linked_mesh") && (!mesh || mesh.slot !== d.slot)) {
         diagnostics.push(`${id}: missing sampled mesh geometry`);
         continue;
       }

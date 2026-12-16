@@ -36,3 +36,20 @@ test("saturation respects the locked budget and reduction splits between zero pe
   assert.deepEqual(vertices, [1, 3]);
   assert.deepEqual(rows.map(row => row.weights[1]), [0, 0.5, 0.5, 0]);
 });
+
+test("a brush stroke on a link edits the canonical source attachment", () => {
+  const kind = { bone_influences: [{ bone: "paint", weights: [0, 0] }, { bone: "a", weights: [1, 1] }] };
+  const positions = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
+  // A linked mesh draws its own identity but shares the source geometry, and the
+  // weight commands only accept concrete meshes.
+  const linked = { slot: "body", attachment: "link", source_attachment: "source", positions };
+  const plain = { slot: "body", attachment: "source", source_attachment: "source", positions };
+  const linkedStroke = weightStroke({ mesh: linked, kind, bone: "paint", radius: 2, delta: 0.5 });
+  linkedStroke.sweep({ x: 0, y: 0 });
+  const plainStroke = weightStroke({ mesh: plain, kind, bone: "paint", radius: 2, delta: 0.5 });
+  plainStroke.sweep({ x: 0, y: 0 });
+
+  assert.equal(linkedStroke.command.attachment, "source");
+  assert.deepEqual(linkedStroke.command, plainStroke.command);
+  assert.equal(linkedStroke.command.vertices.length, 1);
+});

@@ -1,4 +1,5 @@
 import { Application, Mesh } from "pixi.js";
+import { influenceTargets } from "../src/influence";
 import { scene } from "../src/Stage";
 import { ImageAssets } from "../src/imageAssets";
 import { createAnimatorSession } from "../src/session";
@@ -109,8 +110,9 @@ export async function testMesh() {
     capture("mesh-weighted");
     pixel(230, 90, [0, 255, 0]);
     pixel(130, 130, [255, 0, 0]);
+    const [target] = influenceTargets(session.snapshot().document, "default");
     const inspect = (selected, preview = false) => render({ sample: weighted, images, selected, preview,
-      camera: { x: 0, y: 0, zoom: 1 }, bones: false, influenceMesh: "cloth" });
+      camera: { x: 0, y: 0, zoom: 1 }, bones: false, influenceMesh: target });
     inspect("root");
     capture("influence-root");
     pixel(100, 110, [239, 68, 68]);
@@ -182,6 +184,59 @@ export async function testMesh() {
     frame.close();
     captures["mesh-gif"] = canvas.toDataURL();
     pixel(220, 80, [0, 255, 0], 16); // Allow GIF palette quantization.
+    // A second skin borrows the weighted swatch but shifts its pivot and
+    // samples a cyan tile in a different atlas, surrounded by orange.
+    cloth.schema_version = 3;
+    cloth.skins.push({ id: "summer", name: "Summer", slots: [{ slot: "cloth", attachments: [{
+      id: "silk", name: "Silk", pivot: { offset: point(12, 0), rotation_rad: 0 },
+      kind: { kind: "linked_mesh", source: "cloth", asset: "dyes", region: [64, 32, 32, 32] },
+    }] }] });
+    cloth.clips.push({ ...cloth.clips[0], id: "swap", name: "Swap",
+      attachment_tracks: [{ slot: "cloth", keys: [{ time_s: 0, attachment: "silk" }] }] });
+    ctx.fillStyle = "orange";
+    ctx.fillRect(0, 0, 320, 320);
+    ctx.fillStyle = "cyan";
+    ctx.fillRect(64, 32, 32, 32);
+    const dyes = await new Promise(resolve => canvas.toBlob(resolve));
+    await images.load("dyes", new File([dyes], "dyes.png", { type: "image/png" }));
+    session.loadJson(JSON.stringify(cloth));
+    const swap = { ...request, skin: "summer", clip: "swap" };
+    const silk = sampleForStage(session, swap);
+    const [link] = influenceTargets(session.snapshot().document, swap.skin);
+    check(link.id === "silk" && link.source === "cloth", "linked selector resolves inactive source");
+    check(!draw(silk).length, "linked diagnostics");
+    capture("linked");
+    pixel(230, 90, [0, 255, 255]);
+    pixel(106, 130, [0, 0, 0]);
+    const markers = (sample, influenceMesh) => render({ sample, images, selected: "root", influenceMesh,
+      camera: { x: 0, y: 0, zoom: 1 }, bones: false });
+    markers(silk, link);
+    capture("linked-lock");
+    pixel(272, 50, [34, 211, 238]);
+    pixel(279, 50, [255, 255, 255]);
+    draw(sampleForStage(session, request));
+    capture("linked-original");
+    check(captures["linked-original"] === captures["mesh-weighted"], "switch back restores source");
+    preview.src = "data:image/png;base64," + await renderPreview(session, images, swap, {
+      times_s: [0], cell_width: 320, cell_height: 320, columns: 1, bones: false,
+    });
+    await preview.decode();
+    capture("linked-preview", preview);
+    pixel(220, 100, [0, 255, 255]);
+    const exported = await exportVideo(session, images, {
+      clip: "swap", skin: "summer", format: "gif", preset: "compact", background: "#101418", repeats: 1,
+    }, new AbortController().signal, () => {});
+    const first = await createImageBitmap(exported);
+    ctx.drawImage(first, 0, 0, 320, 320);
+    first.close();
+    captures["linked-gif"] = canvas.toDataURL();
+    pixel(220, 100, [0, 255, 255], 16);
+    session.apply(session.snapshot().revision, { type: "detach_linked_mesh_attachment", slot: "cloth", attachment: "silk" });
+    const [detached] = influenceTargets(session.snapshot().document, swap.skin);
+    check(detached.source === "silk", "detached swatch owns weights");
+    markers(sampleForStage(session, swap), detached);
+    capture("linked-detached");
+    check(captures["linked-detached"] === captures["linked-lock"], "detach retains texture, pivot, weights and locks");
     check(!images.resolve("atlas").destroyed, "stages leave shared artwork alive");
     return captures;
   } finally {

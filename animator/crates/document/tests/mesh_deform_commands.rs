@@ -10,8 +10,8 @@
 use avengine_animator_document::{Command, DocumentStore, ErrorCode};
 use avengine_animator_runtime::sample_mesh_deform_offsets;
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, Clip, Interpolation, MeshDeformTrack,
-    MeshGeometryBinding, MeshVertexOffset, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, Interpolation, MeshDeformTrack,
+    MeshGeometryBinding, MeshVertexOffset, SkinId, SlotId, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -581,4 +581,88 @@ fn authored_keys_sample_known_positions_through_the_shared_runtime() {
     assert_eq!(end[0].offsets[1], Vec2::new(2.0, 0.0));
     let clamped = sample_mesh_deform_offsets(Some(clip), 2.0);
     assert_eq!(clamped[0].offsets, end[0].offsets);
+}
+
+#[test]
+fn linked_attachments_key_their_canonical_source_and_detach_independently() {
+    let mut store = store();
+    store
+        .apply(
+            0,
+            Command::CreateLinkedMeshAttachment {
+                source: attachment(),
+                skin: SkinId::from("default"),
+                id: AttachmentId::from("skin_link"),
+                name: String::from("Skin Link"),
+                asset: AssetId::from("hero"),
+                region: None,
+                pivot: None,
+            },
+        )
+        .expect("link is created");
+    let link = AttachmentId::from("skin_link");
+
+    // A key addressed to the link itself is rejected and names the source.
+    let error = store
+        .apply(
+            1,
+            Command::SetMeshDeformKey {
+                clip: "wave".into(),
+                attachment: link.clone(),
+                time_s: 0.0,
+                offsets: vec![off(1, 1.0, 0.0)],
+                interpolation: None,
+            },
+        )
+        .expect_err("a linked mesh cannot own a deformation track");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("linked mesh"), "{}", error.message);
+    assert!(error.message.contains("skin"), "{}", error.message);
+    assert!(store.document().clips[0].mesh_deform_tracks.is_empty());
+    assert_eq!(store.revision(), 1);
+
+    // Keys on the canonical source are the only authored state, and they sample
+    // once per track no matter how many links resolve that source.
+    store
+        .apply(1, set(0.0, vec![off(1, 1.0, 0.0)], None))
+        .expect("source key");
+    let samples = sample_mesh_deform_offsets(Some(&store.document().clips[0]), 0.0);
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].attachment, attachment());
+
+    // Detaching copies the current geometry into a concrete mesh, so it can own
+    // its own track while the source keeps the authored one.
+    store
+        .apply(
+            2,
+            Command::DetachLinkedMeshAttachment {
+                slot: SlotId::from("body"),
+                attachment: link.clone(),
+            },
+        )
+        .expect("link detaches");
+    store
+        .apply(
+            3,
+            Command::SetMeshDeformKey {
+                clip: "wave".into(),
+                attachment: link.clone(),
+                time_s: 0.5,
+                offsets: vec![off(1, 0.0, 1.0)],
+                interpolation: None,
+            },
+        )
+        .expect("the detached mesh owns an independent track");
+    let attachments: Vec<&str> = store.document().clips[0]
+        .mesh_deform_tracks
+        .iter()
+        .map(|track| track.attachment.as_str())
+        .collect();
+    assert_eq!(attachments, ["skin", "skin_link"]);
+    let detached = store.document().skins[0].slots[0]
+        .attachments
+        .iter()
+        .find(|entry| entry.id == link)
+        .expect("detached attachment stays");
+    assert!(matches!(detached.kind, AttachmentKind::Mesh { .. }));
 }

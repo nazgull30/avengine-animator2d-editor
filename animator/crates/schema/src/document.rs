@@ -26,8 +26,15 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// `animator/README.md`.
 pub const SCHEMA_VERSION_V2: u32 = 2;
 
+/// Opt-in linked-mesh extension schema version.
+///
+/// v3 is strictly additive over v1 and v2: every earlier document keeps
+/// parsing, validating and serializing byte-compatibly, and only a v3 document
+/// may carry a [`AttachmentKind::LinkedMesh`] attachment.
+pub const SCHEMA_VERSION_V3: u32 = 3;
+
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 2] = [SCHEMA_VERSION, SCHEMA_VERSION_V2];
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 3] = [SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3];
 
 /// Smallest accepted `SpringHistory::capacity`.
 pub const MIN_SPRING_HISTORY_CAPACITY: u32 = 1;
@@ -245,6 +252,27 @@ pub enum AttachmentKind {
         /// writes the canonical `bone_weight_locks` field name.
         #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "weight_locks")]
         bone_weight_locks: Vec<MeshBoneWeightLock>,
+    },
+    /// Linked textured mesh attachment. Reuses another attachment's geometry,
+    /// normalized UVs and bone weights instead of duplicating them in the
+    /// document, while carrying its own image reference so one mesh can be
+    /// drawn with a different texture. Requires schema v3.
+    ///
+    /// `source` is the stable id of a **concrete** [`AttachmentKind::Mesh`]
+    /// attachment that belongs to the same slot as this attachment. Links to
+    /// links, links to a non-mesh attachment, links to a missing attachment and
+    /// links to an attachment owned by another slot are rejected, so resolution
+    /// is always one hop and never recursive.
+    ///
+    /// `asset` and `region` are this attachment's own source image reference and
+    /// optional source-pixel sub-region, exactly like [`AttachmentKind::Mesh`].
+    /// The pivot is likewise this attachment's own target pivot. Geometry, UVs,
+    /// triangle indices and `bone_influences` come from `source` at sample time;
+    /// they are never copied into this attachment.
+    LinkedMesh {
+        source: AttachmentId,
+        asset: AssetId,
+        region: Option<[u16; 4]>,
     },
 }
 
