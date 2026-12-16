@@ -104,8 +104,22 @@ try {
         readTexture: async () => png,
       });
       const zip = await buildProjectZip(plan);
+      const oversizedPng = new Uint8Array(30);
+      oversizedPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const header = new DataView(oversizedPng.buffer);
+      header.setUint32(8, 13);
+      oversizedPng.set([0x49, 0x48, 0x44, 0x52], 12);
+      header.setUint32(16, 8193);
+      header.setUint32(20, 1);
+      const oversizedPlan = await planProjectWrite(null, {
+        documentText: scratch.exportRon().document,
+        textures: doc.textures,
+        readTexture: async () => oversizedPng,
+      });
+      const oversizedZip = await buildProjectZip(oversizedPlan);
       return {
         bytes: [...new Uint8Array(await zip.arrayBuffer())],
+        oversized: [...new Uint8Array(await oversizedZip.arrayBuffer())],
         png: [...new Uint8Array(await png.arrayBuffer())],
       };
     } finally {
@@ -194,9 +208,37 @@ try {
     true,
   );
   await capture("removed");
+  await page.evaluate(() => {
+    window.__decodeCalls = 0;
+    window.__decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function (...args) {
+      window.__decodeCalls++;
+      return window.__decode.apply(this, args);
+    };
+  });
+  try {
+    await load(fixture.oversized, "oversized.zip");
+    await source
+      .locator("option")
+      .filter({ hasText: "oversized.zip" })
+      .waitFor({ state: "attached" });
+    await click("Quiet wave");
+    await dialog
+      .locator(".motionMonitor svg line")
+      .first()
+      .waitFor({ state: "attached" });
+    assert.equal(await dialog.locator(".motionMonitor svg image").count(), 0);
+    assert.equal(await page.evaluate(() => window.__decodeCalls), 0);
+    await capture("oversized");
+    await click("Remove library");
+  } finally {
+    await page.evaluate(() => {
+      HTMLImageElement.prototype.decode = window.__decode;
+    });
+  }
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: invalid ZIP, both clips, original bytes, unchanged target, transfer/undo, reopen, remove/revoke",
+    "PASS: invalid ZIP, both clips, original bytes, unchanged target, transfer/undo, reopen, remove/revoke, oversized art skipped",
   );
 } catch (error) {
   await page?.screenshot({ path: resolve(dir, "failure.png") });

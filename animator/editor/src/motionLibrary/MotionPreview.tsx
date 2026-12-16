@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { imageHeaderPixels } from "../imageHeader";
 import { createAnimatorSession, type AnimatorSession } from "../session";
 import type { Sample } from "../session/types";
 import type { MotionSource } from "./catalog";
@@ -15,6 +16,16 @@ async function artwork(
       if (!Object.hasOwn(textures, id)) return;
       const source = await load(id, textures[id]);
       if (!source || signal.aborted) return;
+      if (typeof source !== "string") {
+        // Bound untrusted ZIP bytes before the browser decodes them. Missing or
+        // invalid art falls back to joints, like an absent texture.
+        const header = new Uint8Array(await source.slice(0, 30).arrayBuffer());
+        try {
+          imageHeaderPixels(header);
+        } catch {
+          return;
+        }
+      }
       const url =
         typeof source === "string" ? source : URL.createObjectURL(source);
       if (typeof source !== "string")
