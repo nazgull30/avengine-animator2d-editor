@@ -1,7 +1,8 @@
 //! Standalone local batch CLI for animator schema v1.
 //!
 //! Every command reads a validated RON or JSON document (format detected by
-//! content), uses the shared [`avengine_animator_document::DocumentStore`] and
+//! content after any leading UTF-8 byte order mark), uses the shared
+//! [`avengine_animator_document::DocumentStore`] and
 //! [`avengine_animator_runtime::sample`] implementations, writes converted or
 //! transformed document text to stdout by default, and reports failures as
 //! machine-readable JSON diagnostics with a nonzero exit code.
@@ -36,8 +37,9 @@ USAGE:
 
 INPUT:
   Documents are RON or JSON, detected by the first non-whitespace character
-  (`{` means JSON, otherwise RON). Every input is parsed and validated before
-  use. The input file is never modified.
+  (`{` means JSON, otherwise RON) after an optional leading UTF-8 byte order
+  mark. Every input is parsed and validated before use. The input file is
+  never modified.
 
 OUTPUT:
   Document text (convert, apply) and command results default to stdout.
@@ -331,17 +333,22 @@ fn read_commands_text(path: &str) -> Result<String, CliFailure> {
     }
 }
 
+fn strip_utf8_bom(input: &str) -> &str {
+    input.strip_prefix('\u{feff}').unwrap_or(input)
+}
+
 fn parse_document(input: &str) -> Result<(AnimDocument, &'static str), CliFailure> {
-    let trimmed = input.trim_start();
+    let content = strip_utf8_bom(input);
+    let trimmed = content.trim_start();
     if trimmed.is_empty() {
         return Err(CliFailure::parse_error("document content is empty"));
     }
     if trimmed.starts_with('{') {
-        AnimDocument::from_json(input)
+        AnimDocument::from_json(content)
             .map(|document| (document, "json"))
             .map_err(CliFailure::contract)
     } else {
-        AnimDocument::from_ron(input)
+        AnimDocument::from_ron(content)
             .map(|document| (document, "ron"))
             .map_err(CliFailure::contract)
     }
@@ -701,9 +708,10 @@ fn cmd_apply(args: &[String]) -> Result<String, CliFailure> {
     };
 
     let commands_text = read_commands_text(commands_path)?;
-    let command_file: CommandFile = serde_json::from_str(&commands_text).map_err(|error| {
-        CliFailure::parse_error(format!("parse command list `{commands_path}`: {error}"))
-    })?;
+    let command_file: CommandFile =
+        serde_json::from_str(strip_utf8_bom(&commands_text)).map_err(|error| {
+            CliFailure::parse_error(format!("parse command list `{commands_path}`: {error}"))
+        })?;
     let (commands, envelope_base_revision) = match command_file {
         CommandFile::List(commands) => (commands, None),
         CommandFile::Envelope(envelope) => (envelope.commands, envelope.base_revision),
