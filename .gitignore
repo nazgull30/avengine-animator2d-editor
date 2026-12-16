@@ -11,3 +11,8 @@ __pycache__/
 # Node dependencies and production bundles of the editor package.
 node_modules/
 animator/editor/dist/
+
+# Local Todo Kanso board
+/.kanso/
+/untitled.todo
+/untitled.todos

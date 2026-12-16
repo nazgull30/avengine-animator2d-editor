@@ -17,6 +17,12 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 
 ## Workflow
 
+Write all project documentation and Todo Kanso card content in English, including titles, acceptance criteria, notes and verification reports.
+
+For Orca orchestration, the coordinator manages Todo Kanso cards in `.kanso/todos` in the primary worktree. Delegate all source inspection, implementation, review and testing to workers. The coordinator reads concise reports only. Split phases into short tasks with explicit file ownership and acceptance checks. Include the CodeGraph instructions below in every technical dispatch.
+
+Workers use CodeGraph first for source discovery. Avoid grep, rg, ls and broad file dumps for navigation. If indexing misses a symbol, inspect only the relevant range. Report the lookup used, checks, outcome and blockers briefly. Coordinate one index writer per worktree. Check freshness before a wave, initialize missing worktree indexes once, and run `CODEGRAPH_NO_DAEMON=1 codegraph sync` after source changes, before dependent work and after integration. Verify freshness with `CODEGRAPH_NO_DAEMON=1 codegraph status`.
+
 1. Check `git status` and read the module guide for the area you plan to change. Keep unrelated work intact.
 2. Install Git LFS and run `git lfs pull` before using the examples or checking images. Follow [.gitattributes](.gitattributes) for binary assets. Check `git lfs status` when changing them.
 3. Run `npm run animator` for the integrated editor. For hot reload after the first build, run `npm --prefix animator/editor run dev`. The studio is Node-only; rebuild the WebAssembly package (and restart the launcher) only after changing the Rust crates.
