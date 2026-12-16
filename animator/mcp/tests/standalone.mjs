@@ -242,6 +242,96 @@ describe("standalone surface", () => {
     assert.match(envelope(badArgs).error.message, /parse arguments: missing field `time_s`/);
   });
 
+  test("a spring chain bakes reproducibly and the baked keys stay editable", async () => {
+    await openOrbit(tools);
+    const spring = (id, node, stiffness, damping) => ({
+      type: "add_constraint",
+      id,
+      name: id,
+      enabled: true,
+      kind: {
+        kind: "spring_bone",
+        node,
+        stiffness,
+        damping,
+        gravity: { x: 0, y: -9.8 },
+        max_offset: 20,
+        history: { capacity: 64 },
+      },
+    });
+    const head = (sample) => sample.nodes.find((node) => node.id === "head").local.translation;
+
+    // Two springs on one parent→child path: the chest link feeds the head link,
+    // so the sampled head position depends on both parameter sets.
+    const plain = envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: 0.3 })).sample;
+    const chest = envelope(
+      await tools.call("animator_apply", { base_revision: 0, command: spring("spring_chest", "chest", 8, 0.25) }),
+    );
+    assert.deepEqual(chest, { ok: true, revision: 1 });
+    const chest_only = envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: 0.3 })).sample;
+    const chained = envelope(
+      await tools.call("animator_apply", { base_revision: 1, command: spring("spring_head", "head", 20, 0.6) }),
+    );
+    assert.deepEqual(chained, { ok: true, revision: 2 });
+
+    const chained_sample = envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: 0.3 })).sample;
+    const repeated = envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: 0.3 })).sample;
+    assert.deepEqual(chained_sample.nodes, repeated.nodes);
+    assert.notDeepEqual(head(chest_only), head(chained_sample));
+    assert.notDeepEqual(head(plain), head(chained_sample));
+
+    // Spring-specific bake: every frame time of the baked clip reproduces the
+    // unbaked chain solve exactly, and both stack entries become zero influence.
+    const times = Array.from({ length: 41 }, (_, index) => index / 20);
+    const before = [];
+    for (const time_s of times) {
+      before.push(envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s })).sample);
+    }
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 2, command: { type: "bake_modifiers", clip: "wave", fps: 20 } })),
+      { ok: true, revision: 3 },
+    );
+    for (let index = 0; index < times.length; index += 1) {
+      const baked = envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: times[index] })).sample;
+      for (let node = 0; node < baked.nodes.length; node += 1) {
+        const unbaked = before[index].nodes[node].local;
+        const solved = baked.nodes[node].local;
+        assert.equal(solved.translation.x, unbaked.translation.x, `x ${baked.nodes[node].id} at ${times[index]}`);
+        assert.equal(solved.translation.y, unbaked.translation.y, `y ${baked.nodes[node].id} at ${times[index]}`);
+        assert.equal(solved.rotation_rad, unbaked.rotation_rad, `rotation ${baked.nodes[node].id} at ${times[index]}`);
+      }
+    }
+
+    const snapshot = envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document;
+    const clip = snapshot.clips.find((item) => item.id === "wave");
+    const track = clip.transform_tracks.find((item) => item.node === "head");
+    assert.equal(track.translation.length, 41);
+    assert.equal(track.rotation.length, 41);
+    assert.equal(track.scale.length, 41);
+    assert.deepEqual(
+      clip.influence_tracks.map((item) => [item.constraint, item.keys.map((key) => key.value)]),
+      [["ik_1", [0]], ["spring_chest", [0]], ["spring_head", [0]]],
+    );
+
+    // Baked keys are ordinary editable keys: replacing one is sampled exactly
+    // and is not re-solved by the still-present spring entries.
+    const bakedKey = track.translation.find((key) => key.time_s === 0.3);
+    const edited = { x: bakedKey.value.x + 5, y: bakedKey.value.y - 3 };
+    assert.deepEqual(
+      envelope(
+        await tools.call("animator_apply", {
+          base_revision: 3,
+          command: { type: "set_keyframe", clip: "wave", node: "head", channel: "translation", time_s: 0.3, value: edited, interpolation: { mode: "linear" } },
+        }),
+      ),
+      { ok: true, revision: 4 },
+    );
+    assert.deepEqual(head(envelope(await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: 0.3 })).sample), edited);
+    const editedSnapshot = envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document;
+    const editedTrack = editedSnapshot.clips.find((item) => item.id === "wave").transform_tracks.find((item) => item.node === "head");
+    assert.deepEqual(editedTrack.translation.find((key) => key.time_s === 0.3).value, edited);
+  });
+
   test("analyze reports a summary, a full report and honours base_revision", async () => {
     await openOrbit(tools);
     const summary = envelope(await tools.call("animator_analyze", { clip: "wave", skin: "orbit", sample_count: 5 }));

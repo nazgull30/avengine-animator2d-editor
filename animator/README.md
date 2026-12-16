@@ -483,6 +483,8 @@ v2 kinds, each requiring `schema_version: 2`:
   rotation; `min_rad <= max_rad` and the span may not exceed one full turn.
 - `spring_bone { node, stiffness >= 0, damping in 0..=1, gravity: Vec2,
   max_offset > 0, history }` — secondary motion over a bounded history buffer.
+  The integrated mass is fixed at one unit; `stiffness` (`omega^2`) and
+  `damping` (ratio) are the authored tuning knobs.
   `history { capacity, samples }` retains `1..=256` slots; `samples` holds at
   most `capacity` entries with strictly increasing non-negative `time_s`,
   each `{ time_s, offset: Vec2, velocity: Vec2 = 0 }`. History is a bounded

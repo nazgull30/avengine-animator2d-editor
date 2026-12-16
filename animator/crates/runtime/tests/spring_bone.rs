@@ -631,6 +631,52 @@ fn individual_lag_stays_tunable_along_a_fed_chain() {
     assert_eq!(arm_displacement(&soft), arm_displacement(&stiff));
 }
 
+/// The solver has a fixed unit point mass, so `stiffness` and `damping` are the
+/// authored tuning knobs of a chain link. Repeatability must hold for tuned
+/// parameters, and damping must decide how long a fed tip keeps settling.
+#[test]
+fn a_tuned_chain_repeats_identically_and_damping_tunes_the_settle() {
+    let chain_with_tip = |damping: f64| {
+        let mut doc = chain_doc(&["arm", "forearm"]);
+        if let ConstraintKind::SpringBone { damping: tip, .. } = &mut doc.constraints[1].kind {
+            *tip = damping;
+        }
+        doc.validate().unwrap();
+        doc
+    };
+    let light = chain_with_tip(0.05);
+    let heavy = chain_with_tip(0.95);
+    let rebuilt = chain_with_tip(0.05);
+
+    // The same document and time always yields the same chain, and an
+    // independently rebuilt document with the same parameters agrees exactly.
+    for time_s in [0.55, 0.7, 1.0, 1.5] {
+        let first = sample(&light, &request(Some("aim_cycle"), time_s)).unwrap();
+        let second = sample(&light, &request(Some("aim_cycle"), time_s)).unwrap();
+        let twin = sample(&rebuilt, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(first.nodes, second.nodes, "repeat at {time_s}");
+        assert_eq!(first.nodes, twin.nodes, "rebuild at {time_s}");
+    }
+
+    // The 0.6 rad drive stops at 0.5 s. Near-critical damping settles the fed
+    // tip quickly, while light damping keeps a measurably larger trail.
+    for time_s in [1.5, 2.0, 3.0] {
+        let light_trail = length(offset(
+            &sample(&light, &request(Some("aim_cycle"), time_s)).unwrap(),
+            "forearm",
+        ));
+        let heavy_trail = length(offset(
+            &sample(&heavy, &request(Some("aim_cycle"), time_s)).unwrap(),
+            "forearm",
+        ));
+        assert!(
+            light_trail > heavy_trail + 1e-3,
+            "damping must tune the settle at {time_s}: light {light_trail}, heavy {heavy_trail}"
+        );
+        assert!(light_trail <= 0.5 + 1e-9);
+    }
+}
+
 #[test]
 fn a_disabled_zero_weight_or_later_link_leaves_the_child_standalone() {
     let standalone = sample(&chain_doc(&["forearm"]), &request(Some("aim_cycle"), 0.25)).unwrap();

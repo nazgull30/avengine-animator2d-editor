@@ -632,7 +632,9 @@ All constraint math is deterministic and platform independent.
   `stiffness` is `omega^2` (`omega = min(sqrt(stiffness), 30)`), `damping` is a
   damping ratio in `0..=1` (`2 * damping * omega`), `gravity` is a document-space
   acceleration and `max_offset` bounds the displacement in the node's parent
-  space. Only local translation changes; the node keeps its authored rotation and
+  space. The integrated mass is fixed at one unit and is not an authored field;
+  `stiffness` and `damping` are the two per-entry tuning knobs. Only local
+  translation changes; the node keeps its authored rotation and
   scale. The solving rules:
   - **Bounded fixed-step replay.** Exactly `history.capacity` steps of `1/60 s`
     end at the sampled time, integrated with semi-implicit Euler under the
@@ -1316,7 +1318,9 @@ zero-influence no-op with no document mutation, the no-clip gravity
 `gravity / stiffness` equilibrium, the `max_offset` displacement bound and
 stack order, overlapping parent→child chains: an earlier spring's recorded
 movement changing the next link while the head link stays bit-identical to the
-same entry sampled alone, per-entry lag tuning along one feed, a disabled /
+same entry sampled alone, per-entry lag tuning along one feed, damping tuning of
+a fed tip's settle with repeated and independently rebuilt sampling staying
+bit-identical, a disabled /
 zero-influence / later-ordered link leaving its child standalone, unrelated
 branches neither feeding nor disturbing each other, chained purity under
 forward/reverse/shuffled seeks and a looping period, a chained stack staying
