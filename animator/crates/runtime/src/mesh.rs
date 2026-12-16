@@ -134,6 +134,7 @@ fn resolve_mesh_geometry<'a>(
             uvs,
             triangles,
             bone_influences,
+            ..
         } => Ok(MeshGeometry {
             vertices,
             uvs,

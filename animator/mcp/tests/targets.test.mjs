@@ -128,6 +128,67 @@ const tinyDocument = () => ({
   poses: [],
 });
 
+const MESH_SLOT = "slot.thigh";
+const MESH_ATTACHMENT = "thigh.mesh";
+const MESH_VERTICES = 10;
+
+/**
+ * A document with one weighted mesh over two bones.
+ *
+ * `thigh` weight at vertex `i` is `i / 10` and `shin` is the complement, so a
+ * page can assert which vertex each cell belongs to. Locks name bone identity,
+ * which is what makes them survive a reordered influence list.
+ */
+const meshDocument = ({ locks = [{ bone: "thigh", vertices: [2, 3] }], reverse = false } = {}) => {
+  const thigh = Array.from({ length: MESH_VERTICES }, (_unused, index) => index / 10);
+  const shin = thigh.map((weight) => 1 - weight);
+  const influences = [
+    { bone: "thigh", weights: thigh },
+    { bone: "shin", weights: shin },
+  ];
+  const kind = {
+    kind: "mesh",
+    asset: "hero_body",
+    vertices: thigh.map(() => ({ x: 0, y: 0 })),
+    uvs: thigh.map(() => ({ x: 0, y: 0 })),
+    triangles: [],
+    bone_influences: reverse ? [...influences].reverse() : influences,
+  };
+  if (locks.length > 0) kind.bone_weight_locks = locks;
+  return {
+    schema_version: 2,
+    name: "Mesh",
+    units: { pixels_per_unit: 1 },
+    skeleton: {
+      nodes: [
+        { id: "thigh", parent: null },
+        { id: "shin", parent: "thigh" },
+      ],
+    },
+    slots: [{ id: MESH_SLOT, bone: "thigh", layer: "body", draw_order: 0 }],
+    skins: [
+      {
+        id: "default",
+        slots: [
+          {
+            slot: MESH_SLOT,
+            attachments: [
+              { id: MESH_ATTACHMENT, name: "Thigh", pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 }, kind },
+              { id: "thigh.art", name: "Art", pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 }, kind: { kind: "rect", size: { x: 1, y: 1 } } },
+            ],
+          },
+        ],
+      },
+    ],
+    default_skin: "default",
+    layers: [{ id: "body", visible: true, locked: false, mask: null }],
+    clips: [],
+    poses: [],
+  };
+};
+
+const pageIndices = (page) => page.mesh.vertices.map((vertex) => vertex.index);
+
 describe("selectTargets", () => {
   test("reads every supported kind without a query", () => {
     const result = selectTargets(orbit);
@@ -210,6 +271,191 @@ describe("selectTargets", () => {
     const query = JSON.parse('{"__proto__": {"polluted": true}}');
     assert.equal(codeOf(() => selectTargets(doc, query)), "forbidden_key");
     assert.equal({}.polluted, undefined);
+  });
+});
+
+describe("mesh weight pages", () => {
+  test("pages vertices by an ascending cursor and never expands the matrix", () => {
+    const doc = meshDocument();
+    const first = selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: 3 });
+    assert.deepEqual(first.kinds, []);
+    assert.deepEqual(first.counts, {});
+    assert.deepEqual(first.targets, []);
+    assert.equal(first.returned, 3);
+    assert.equal(first.truncated, true);
+    assert.equal(first.mesh.slot, MESH_SLOT);
+    assert.equal(first.mesh.attachment, MESH_ATTACHMENT);
+    assert.equal(first.mesh.vertex_count, MESH_VERTICES);
+    assert.equal(first.mesh.bone_count, 2);
+    assert.deepEqual(pageIndices(first), [0, 1, 2]);
+    assert.equal(first.mesh.next_cursor, 3);
+    // The same query is answered identically, so a retry resumes in place.
+    assert.deepEqual(selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: 3 }), first);
+
+    const indices = [];
+    let cursor = 0;
+    let pages = 0;
+    for (;;) {
+      const page = selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: 3, cursor });
+      assert.ok(page.returned <= 3);
+      indices.push(...pageIndices(page));
+      pages += 1;
+      if (page.mesh.next_cursor === null) {
+        assert.equal(page.truncated, false);
+        break;
+      }
+      assert.equal(page.truncated, true);
+      assert.ok(page.mesh.next_cursor > cursor);
+      cursor = page.mesh.next_cursor;
+    }
+    assert.deepEqual(indices, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.equal(pages, 4);
+  });
+
+  test("limits stay inside the target caps", () => {
+    const doc = meshDocument();
+    assert.equal(
+      codeOf(() => selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: 0 })),
+      "invalid_value",
+    );
+    assert.equal(
+      codeOf(() =>
+        selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: MAX_TARGET_LIMIT + 1 }),
+      ),
+      "invalid_value",
+    );
+    const full = selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: MAX_TARGET_LIMIT });
+    assert.equal(full.returned, MESH_VERTICES);
+    assert.equal(full.truncated, false);
+    assert.equal(full.mesh.next_cursor, null);
+  });
+
+  test("an explicit vertex filter pages deterministically in ascending order", () => {
+    const doc = meshDocument();
+    const first = selectTargets(doc, {
+      slot: MESH_SLOT,
+      attachment: MESH_ATTACHMENT,
+      vertices: [9, 1, 5],
+      limit: 2,
+    });
+    assert.deepEqual(pageIndices(first), [1, 5]);
+    assert.equal(first.truncated, true);
+    assert.equal(first.mesh.next_cursor, 6);
+    assert.deepEqual(
+      first.mesh.vertices[0].weights.map((cell) => cell.bone),
+      ["thigh", "shin"],
+    );
+    assert.equal(first.mesh.vertices[0].weights[0].weight, 0.1);
+    assert.equal(first.mesh.vertices[0].weights[1].weight, 0.9);
+
+    const second = selectTargets(doc, {
+      slot: MESH_SLOT,
+      attachment: MESH_ATTACHMENT,
+      vertices: [9, 1, 5],
+      limit: 2,
+      cursor: first.mesh.next_cursor,
+    });
+    assert.deepEqual(pageIndices(second), [9]);
+    assert.equal(second.truncated, false);
+    assert.equal(second.mesh.next_cursor, null);
+    // A cursor past every requested vertex is an empty completed page.
+    const empty = selectTargets(doc, {
+      attachment: MESH_ATTACHMENT,
+      vertices: [1, 5],
+      cursor: 6,
+    });
+    assert.deepEqual(empty.mesh.vertices, []);
+    assert.equal(empty.returned, 0);
+    assert.equal(empty.truncated, false);
+    assert.equal(empty.mesh.next_cursor, null);
+  });
+
+  test("attachment and slot are resolved, not guessed", () => {
+    const doc = meshDocument();
+    assert.equal(
+      codeOf(() => selectTargets(doc, { attachment: "missing.mesh" })),
+      "not_found",
+    );
+    assert.equal(
+      codeOf(() => selectTargets(doc, { slot: MESH_SLOT, attachment: "thigh.art" })),
+      "invalid_value",
+    );
+    assert.equal(
+      codeOf(() => selectTargets(doc, { slot: "slot.arm", attachment: MESH_ATTACHMENT })),
+      "not_found",
+    );
+    const duplicate = meshDocument();
+    duplicate.skins[0].slots[0].attachments.push({
+      id: MESH_ATTACHMENT,
+      pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 },
+      kind: duplicate.skins[0].slots[0].attachments[0].kind,
+    });
+    assert.equal(codeOf(() => selectTargets(duplicate, { attachment: MESH_ATTACHMENT })), "ambiguous_id");
+    assert.equal(
+      codeOf(() => selectTargets(doc, { slot: MESH_SLOT, attachment: MESH_ATTACHMENT, kinds: ["slot"] })),
+      "invalid_argument",
+    );
+  });
+
+  test("malformed mesh filters are refused before any page is built", () => {
+    const doc = meshDocument();
+    const invalid = [
+      { slot: MESH_SLOT },
+      { attachment: 7 },
+      { attachment: MESH_ATTACHMENT, vertices: [] },
+      { attachment: MESH_ATTACHMENT, vertices: [1.5] },
+      { attachment: MESH_ATTACHMENT, vertices: [-1] },
+      { attachment: MESH_ATTACHMENT, vertices: [1, 1] },
+      { attachment: MESH_ATTACHMENT, vertices: [MESH_VERTICES] },
+      { attachment: MESH_ATTACHMENT, vertices: Array.from({ length: MAX_TARGET_LIMIT + 1 }, (_v, index) => index) },
+      { attachment: MESH_ATTACHMENT, cursor: -1 },
+      { attachment: MESH_ATTACHMENT, cursor: 1.5 },
+    ];
+    for (const query of invalid) {
+      assert.ok(
+        ["invalid_argument", "invalid_value"].includes(codeOf(() => selectTargets(doc, query))),
+        JSON.stringify(query),
+      );
+    }
+    assert.equal(
+      codeOf(() => selectTargets(doc, { attachment: MESH_ATTACHMENT, cursor: "2" })),
+      "invalid_argument",
+    );
+    assert.equal(
+      codeOf(() => selectTargets(doc, { attachment: MESH_ATTACHMENT, ids: [MESH_ATTACHMENT] })),
+      "invalid_argument",
+    );
+  });
+
+  test("persistent lock flags follow the bone identity and vertex", () => {
+    const doc = meshDocument();
+    const page = selectTargets(doc, { attachment: MESH_ATTACHMENT, limit: MESH_VERTICES });
+    assert.equal(page.mesh.locked_cell_count, 2);
+    const flags = (result) =>
+      Object.fromEntries(
+        result.mesh.vertices.map((vertex) => [
+          vertex.index,
+          Object.fromEntries(vertex.weights.map((cell) => [cell.bone, cell.locked])),
+        ]),
+      );
+    const expected = flags(page);
+    assert.deepEqual(expected[2], { thigh: true, shin: false });
+    assert.deepEqual(expected[3], { thigh: true, shin: false });
+    assert.deepEqual(expected[0], { thigh: false, shin: false });
+    assert.deepEqual(expected[9], { thigh: false, shin: false });
+
+    const reordered = selectTargets(meshDocument({ reverse: true }), {
+      attachment: MESH_ATTACHMENT,
+      limit: MESH_VERTICES,
+    });
+    assert.deepEqual(flags(reordered), expected);
+
+    const unlocked = selectTargets(meshDocument({ locks: [] }), { attachment: MESH_ATTACHMENT });
+    assert.equal(unlocked.mesh.locked_cell_count, 0);
+    assert.equal(
+      unlocked.mesh.vertices.every((vertex) => vertex.weights.every((cell) => cell.locked === false)),
+      true,
+    );
   });
 });
 
@@ -521,6 +767,19 @@ describe("patchTargets", () => {
   test("exported tool schemas describe the same operations", () => {
     assert.equal(SELECT_TARGETS_INPUT_SCHEMA.$defs.targetKind.enum.length, TARGET_KINDS.length);
     assert.equal(SELECT_TARGETS_INPUT_SCHEMA.additionalProperties, false);
+    assert.deepEqual(Object.keys(SELECT_TARGETS_INPUT_SCHEMA.properties), [
+      "kinds",
+      "ids",
+      "clip",
+      "limit",
+      "slot",
+      "attachment",
+      "vertices",
+      "cursor",
+    ]);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.vertices.maxItems, MAX_TARGET_LIMIT);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.vertices.items.minimum, 0);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.cursor.minimum, 0);
     assert.equal(PATCH_TARGETS_INPUT_SCHEMA.required[0], "operations");
     assert.equal(PATCH_TARGETS_INPUT_SCHEMA.properties.operations.maxItems, 256);
     const cases = PATCH_TARGETS_INPUT_SCHEMA.properties.operations.items.oneOf;

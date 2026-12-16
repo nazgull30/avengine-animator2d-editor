@@ -577,3 +577,318 @@ fn replacing_the_source_document_cannot_leave_a_dangling_link() {
     assert_eq!(replace_error.code, ErrorCode::InvalidDocument);
     assert_eq!(store.snapshot(), before);
 }
+
+const WEIGHTED_RON: &str = r#"(
+    schema_version: 2,
+    name: "linked_mesh_weights",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (nodes: [
+        (
+            id: "root",
+            name: "Root",
+            parent: None,
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "arm",
+            name: "Arm",
+            parent: Some("root"),
+            rest: (translation: (x: 1.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 1.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+    ]),
+    poses: [(
+        id: "raise",
+        name: "Raise",
+        nodes: [(
+            node: "arm",
+            transform: (translation: (x: 1.0, y: 2.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        )],
+    )],
+    slots: [(
+        id: "body",
+        name: "Body",
+        bone: "arm",
+        layer: "base",
+        default_attachment: Some("body_mesh"),
+        draw_order: 0,
+    )],
+    skins: [
+        (
+            id: "default",
+            name: "Default",
+            slots: [(
+                slot: "body",
+                attachments: [(
+                    id: "body_mesh",
+                    name: "Body Mesh",
+                    pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                    kind: (
+                        kind: "mesh",
+                        asset: "hero_body",
+                        region: None,
+                        vertices: [(x: 0.0, y: 0.0), (x: 1.0, y: 0.0), (x: 0.0, y: 1.0)],
+                        uvs: [(x: 0.0, y: 0.0), (x: 1.0, y: 0.0), (x: 0.0, y: 1.0)],
+                        triangles: [[0, 1, 2]],
+                        bone_influences: [
+                            (bone: "root", weights: [0.5, 0.5, 1.0]),
+                            (bone: "arm", weights: [0.5, 0.5, 0.0]),
+                        ],
+                    ),
+                )],
+            )],
+        ),
+        (id: "alt", name: "Alt", slots: []),
+    ],
+    default_skin: "default",
+    layers: [(id: "base", name: "Base", visible: true, locked: false, mask: None)],
+)"#;
+
+fn weighted_store() -> DocumentStore {
+    DocumentStore::new(AnimDocument::from_ron(WEIGHTED_RON).expect("weighted fixture validates"))
+        .expect("store")
+}
+
+/// Weighted soft-skinned positions at the `raise` pose with the original 0.5
+/// root / 0.5 arm split.
+const RAISE_SPLIT_POINTS: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 1.0), (1.0, 1.0)];
+
+fn assert_points(draw_points: &[Vec2], expected: &[(f64, f64)], context: &str) {
+    assert_eq!(draw_points.len(), expected.len(), "{context}: vertex count");
+    for (index, (point, want)) in draw_points.iter().zip(expected).enumerate() {
+        assert!(
+            (point.x - want.0).abs() < 1e-9 && (point.y - want.1).abs() < 1e-9,
+            "{context} vertex {index}: expected {want:?}, got {point:?}"
+        );
+    }
+}
+
+#[test]
+fn v3_documents_keep_running_v2_commands_without_a_version_downgrade() {
+    let mut store = mesh_store();
+    store
+        .apply(0, create_command("body_mesh", "alt", "body_link"))
+        .expect("link creation upgrades to v3");
+
+    store
+        .apply(
+            1,
+            Command::AddConstraint {
+                id: "look".into(),
+                name: "Look".to_owned(),
+                enabled: true,
+                blend: 1.0,
+                kind: avengine_animator_schema::ConstraintKind::LookAt {
+                    node: "root".into(),
+                    target: Vec2::new(1.0, 0.0),
+                    offset_rad: 0.0,
+                    max_angle_rad: None,
+                },
+            },
+        )
+        .expect("a v2 constraint is accepted by a v3 document");
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V3);
+
+    let mut with_clip = store.document().clone();
+    with_clip.clips.push(Clip {
+        id: ClipId::from("idle"),
+        name: "Idle".to_owned(),
+        duration_s: 1.0,
+        looping: false,
+        mask: None,
+        transform_tracks: vec![],
+        attachment_tracks: vec![],
+        draw_order_tracks: vec![],
+        influence_tracks: vec![],
+        events: vec![],
+    });
+    with_clip.validate().expect("clip fixture validates");
+    store
+        .apply(2, Command::ReplaceDocument { document: with_clip })
+        .expect("v3 document with a clip");
+    store
+        .apply(
+            3,
+            Command::SetInfluenceKey {
+                clip: ClipId::from("idle"),
+                constraint: "look".into(),
+                time_s: 0.5,
+                value: 0.25,
+                interpolation: Default::default(),
+            },
+        )
+        .expect("a v2 influence key is accepted by a v3 document");
+
+    let document = store.document();
+    assert_eq!(document.schema_version, SCHEMA_VERSION_V3);
+    assert_eq!(document.constraints.len(), 1);
+    assert_eq!(document.clips[0].influence_tracks.len(), 1);
+    assert!(matches!(
+        attachment(document, 1, 0, 0),
+        AttachmentKind::LinkedMesh { .. }
+    ));
+}
+
+#[test]
+fn source_weight_edits_propagate_to_linked_poses() {
+    let mut store = weighted_store();
+    store
+        .apply(0, create_command("body_mesh", "alt", "body_link"))
+        .expect("link creation");
+    store
+        .apply(
+            1,
+            Command::ReplaceDocument {
+                document: with_switch_clip(store.document()),
+            },
+        )
+        .expect("switch clip");
+
+    let shared_sample = sample(
+        store.document(),
+        &SampleRequest {
+            clip: Some("switch_alt".into()),
+            pose: Some("raise".into()),
+            skin: "alt".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("linked sample");
+    let shared_link = mesh_drawables(store.document(), &shared_sample)
+        .expect("linked draws")
+        .remove(0);
+    // The link renders the source's weighted 0.5/0.5 split.
+    let shared_points: Vec<Vec2> = shared_link.positions.clone();
+    assert_points(&shared_points, &RAISE_SPLIT_POINTS, "shared");
+
+    // Rebind vertices 0 and 1 to the root bone only through the canonical source.
+    store
+        .apply(
+            2,
+            Command::SetMeshVertexWeights {
+                slot: SlotId::from("body"),
+                attachment: AttachmentId::from("body_mesh"),
+                vertices: vec![0, 1],
+                bone_influences: vec![avengine_animator_schema::MeshBoneInfluence {
+                    bone: "root".into(),
+                    weights: vec![1.0, 1.0],
+                }],
+            },
+        )
+        .expect("source weight edit");
+
+    let document = store.document();
+    let source_sample = sample(
+        document,
+        &SampleRequest {
+            clip: None,
+            pose: Some("raise".into()),
+            skin: "default".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("source sample");
+    let linked_sample = sample(
+        document,
+        &SampleRequest {
+            clip: Some("switch_alt".into()),
+            pose: Some("raise".into()),
+            skin: "alt".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("link sample");
+    let source_draw = mesh_drawables(document, &source_sample)
+        .expect("source draws")
+        .remove(0);
+    let linked_draw = mesh_drawables(document, &linked_sample)
+        .expect("linked draws")
+        .remove(0);
+    // Vertex 0 is now root-only at (1, 0), vertex 1 at (2, 0); vertex 2 is unchanged.
+    let expected = [(1.0, 0.0), (2.0, 0.0), (1.0, 1.0)];
+    assert_points(&source_draw.positions, &expected, "edited source");
+    assert_points(&linked_draw.positions, &expected, "edited link");
+    assert_eq!(linked_draw.source_attachment, AttachmentId::from("body_mesh"));
+    assert_ne!(linked_draw.positions, shared_points);
+}
+
+#[test]
+fn detach_copies_weight_state_and_persistent_locks() {
+    let mut store = weighted_store();
+    store
+        .apply(0, create_command("body_mesh", "alt", "body_link"))
+        .expect("link creation");
+    store
+        .apply(
+            1,
+            Command::SetMeshWeightLocks {
+                slot: SlotId::from("body"),
+                attachment: AttachmentId::from("body_mesh"),
+                locks: vec![avengine_animator_schema::MeshBoneWeightLock {
+                    bone: "arm".into(),
+                    vertices: vec![0, 1],
+                }],
+            },
+        )
+        .expect("lock the arm weights on the canonical source");
+    let source_kind = attachment(store.document(), 0, 0, 0).clone();
+
+    store
+        .apply(
+            2,
+            Command::DetachLinkedMeshAttachment {
+                slot: SlotId::from("body"),
+                attachment: AttachmentId::from("body_link"),
+            },
+        )
+        .expect("detach");
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V3);
+
+    let AttachmentKind::Mesh {
+        bone_influences,
+        bone_weight_locks,
+        ..
+    } = attachment(store.document(), 1, 0, 0)
+    else {
+        panic!("the detached attachment must be a concrete mesh");
+    };
+    let AttachmentKind::Mesh {
+        bone_influences: source_influences,
+        bone_weight_locks: source_locks,
+        ..
+    } = &source_kind
+    else {
+        panic!("the source must be a concrete mesh");
+    };
+    assert_eq!(bone_influences, source_influences);
+    assert_eq!(bone_weight_locks, source_locks);
+    assert_eq!(bone_weight_locks.len(), 1);
+    assert_eq!(bone_weight_locks[0].bone.as_str(), "arm");
+    assert_eq!(bone_weight_locks[0].vertices, vec![0, 1]);
+
+    // The detached copy keeps honouring the copied lock.
+    let rejected = store
+        .apply(
+            3,
+            Command::SetMeshVertexWeights {
+                slot: SlotId::from("body"),
+                attachment: AttachmentId::from("body_link"),
+                vertices: vec![0],
+                bone_influences: vec![
+                    avengine_animator_schema::MeshBoneInfluence {
+                        bone: "root".into(),
+                        weights: vec![0.75],
+                    },
+                    avengine_animator_schema::MeshBoneInfluence {
+                        bone: "arm".into(),
+                        weights: vec![0.25],
+                    },
+                ],
+            },
+        )
+        .expect_err("the copied lock pins the arm weight");
+    assert_eq!(rejected.code, ErrorCode::InvalidArgument);
+}
