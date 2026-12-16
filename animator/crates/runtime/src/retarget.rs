@@ -1104,6 +1104,10 @@ pub fn retarget_clip(
         // `suppress` is the exception: it writes the *target's* own ids so the
         // target stack is inert for this clip and for no other.
         influence_tracks: suppress_target_influence_tracks(target, request.target_stack),
+        // Deformation tracks address source attachment ids and vertex indices;
+        // a retargeted clip starts without them rather than carrying stale
+        // topology into a different document.
+        mesh_deform_tracks: Vec::new(),
         events,
     };
 

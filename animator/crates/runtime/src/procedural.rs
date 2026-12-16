@@ -372,6 +372,7 @@ pub fn generate_breathing_clip(
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),
         influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
     };
     validate_generated_clip(document, &clip)?;
@@ -512,6 +513,7 @@ pub fn generate_walk_cycle_clip(
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),
         influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
     };
     validate_generated_clip(document, &clip)?;
