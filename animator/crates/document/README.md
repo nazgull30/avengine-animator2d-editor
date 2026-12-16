@@ -183,6 +183,66 @@ A mesh attachment requires schema v2, so the command upgrades a v1 document in
 the same revision; undo restores the previous v1 document with the image
 attachment byte for byte.
 
+### Mesh vertex editing
+
+Three commands edit the geometry of an existing `mesh` attachment. `slot` and
+`attachment` resolve the mesh exactly like the image conversion: an unknown
+slot or attachment is `unknown_id`, a non-mesh attachment or any rejected edit
+is `invalid_argument`. A mesh already requires schema v2, so these commands
+never change `schema_version`. Each command is one atomic revision with one
+notification, rolls back with its enclosing `batch`, and is undone or redone as
+a whole document state.
+
+- `move_mesh_vertex { slot, attachment, vertex, position }` — move one vertex
+to `position` in attachment-local rig units. `vertex` indexes `vertices` and
+`position` must be finite. Only that point changes: every UV, bone weight,
+triangle and other vertex stays byte-for-byte unchanged. The edit is rejected
+when an incident triangle would become clockwise, collinear or non-finite, so
+the stored positive counter-clockwise winding is never broken.
+- `insert_mesh_vertex { slot, attachment, triangle, position }` — insert one
+vertex strictly inside the triangle at index `triangle`. `position` must be
+finite and strictly inside the open triangle; an edge or corner would create a
+degenerate triangle and is rejected. The vertex is appended to `vertices`, so
+every existing vertex index is preserved. Its UV and every bone weight are the
+barycentric interpolation of the three corners at `position`, clamped to the
+schema ranges. The addressed triangle becomes three counter-clockwise
+triangles; every other triangle is untouched. A mesh already at
+`MAX_MESH_VERTICES` is rejected.
+- `remove_mesh_vertex { slot, attachment, vertex }` — remove one vertex and
+retriangulate only the one-ring hole its incident triangles leave behind. Every
+retained triangle keeps its data, and its indices are explicitly remapped:
+indices above the removed vertex shift down by one, indices below keep their
+value. The removed vertex's UV and its weight in every influence are dropped at
+the same index, so the remaining weights are unchanged and still sum to `1`.
+
+Supported removal topology is one manifold fan around the vertex: an interior
+vertex whose incident triangles form one closed cycle, or a boundary vertex
+whose incident triangles form one open chain. The ring polygon must be simple
+and ear-clippable in counter-clockwise order. Removal is rejected with
+`invalid_argument` for an unreferenced vertex, two or more fans or duplicate
+ring edges, a ring edge shared by more than one retained triangle, a
+self-intersecting or non-ear-clippable ring, a one-ring above `MAX_VERTEX_RING`
+(1024), or a removal that would leave fewer than three vertices or no triangle.
+
+Wire examples:
+
+```json
+{ "base_revision": 3, "command": { "type": "move_mesh_vertex",
+  "slot": "body", "attachment": "body_mesh", "vertex": 4,
+  "position": { "x": 1.25, "y": 1.0 } } }
+
+{ "base_revision": 4, "command": { "type": "insert_mesh_vertex",
+  "slot": "body", "attachment": "body_mesh", "triangle": 0,
+  "position": { "x": 0.66, "y": 0.33 } } }
+
+{ "base_revision": 5, "command": { "type": "remove_mesh_vertex",
+  "slot": "body", "attachment": "body_mesh", "vertex": 4 } }
+```
+
+This slice is document-only. It adds no editor, WebAssembly or MCP tool surface,
+and it checks no vertex locks or deformation layers; those integrate against
+their own branches through the same atomic command and revision contract.
+
 ### Version policy
 
 Documents stay at the version they were loaded with until a command needs more,
