@@ -539,17 +539,42 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 
 `Clip.mesh_deform_tracks: Vec<MeshDeformTrack>` is additive v2 content, absent
 from output when empty, so clips without deformation serialize exactly as
-before. `MeshDeformTrack { attachment: AttachmentId, keys: Vec<MeshDeformKey> }`
-holds `MeshDeformKey { time_s, offsets: Vec<MeshVertexOffset>, interpolation }`
-with `MeshVertexOffset { vertex: u16, offset: Vec2 }`.
+before. `MeshDeformTrack { attachment: AttachmentId, geometry:
+MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
+`MeshGeometryBinding { vertices: Vec<Vec2>, triangles: Vec<[u16; 3]> }` with
+`MeshDeformKey { time_s, offsets: Vec<MeshVertexOffset>, interpolation }` and
+`MeshVertexOffset { vertex: u16, offset: Vec2 }`.
 
 - A track addresses the mesh attachment by its **document-unique
   `AttachmentId`**, never by slot, skin or array index. The owning slot is
   resolved through the active skin at sample time, exactly like attachment
   tracks, so the reference stays stable when slots, skins or array order change.
-  At most one track per attachment per clip; the attachment must exist and its
-  kind must be `mesh` (an `image` or shape attachment has no vertices to
-  deform).
+  The target must be a canonical concrete mesh attachment of the same document;
+  linked or inherited mesh targets are not supported yet. At most one track per
+  attachment per clip; the attachment must exist and its kind must be `mesh` (an
+  `image` or shape attachment has no vertices to deform).
+- `geometry` is the **authoring binding**. An author records the attachment's
+  ordered `vertices` and ordered `triangles` when the track is created; the
+  editor does not recompute or repair it later. It is required, so a track can
+  never claim offsets without naming the exact geometry they were written for.
+  The binding is plain data rather than a content hash, so it stays stable
+  across the RON and JSON serializers and a mismatch can report the offending
+  field.
+- **Mismatch.** Validation compares the binding with the addressed mesh
+  attachment field by field: ordered vertex positions first
+  (`InvalidValue { path: "…geometry.vertices", .. }`, message "vertices were
+  replaced or reordered"), then ordered triangle index triples
+  (`…geometry.triangles`, "triangles were reordered or retriangulated").
+  Replaced vertices, swapped vertices and reordered or retriangulated triangles
+  are all rejected even when the vertex and triangle counts are unchanged, so
+  offsets cannot silently deform a different point or triangle.
+- **Edits.** A document edit that changes a tracked mesh's vertices, vertex
+  order or triangles invalidates every track bound to it, and validation fails
+  until the track is re-authored against the new geometry. The schema never
+  rewrites offsets, sorts vertices or rebinds triangles on its own; a tool that
+  intentionally retopologizes must update the binding, offsets and keys in the
+  same edit. Renaming, repivoting or reweighting the attachment does not change
+  the binding.
 - Offsets are sparse per key: a vertex absent from `offsets` has a zero offset at
   that key, so a track costs one entry per moving vertex per key rather than one
   entry per vertex. A key with no offsets is a valid all-zero state.
@@ -567,10 +592,10 @@ with `MeshVertexOffset { vertex: u16, offset: Vec2 }`.
 - `offsets` is ordered by strictly increasing `vertex` with no repeats. That
   order is the canonical encoding, so a reordered list is rejected rather than
   sorted, and a repeated vertex index is rejected. Every `vertex` must index an
-  existing `vertices` entry of the referenced mesh; because vertex order is the
-  stable identity, a removed, inserted or reordered vertex surfaces as an
-  out-of-range index or a reordered key rather than silently deforming the wrong
-  vertex. `InvalidKeys` reports the ordering and duplicate failures;
+  existing `vertices` entry of the referenced mesh. Because vertex order is the
+  stable identity, a removed, inserted or reordered vertex also fails the
+  `geometry` comparison before offsets are sampled.
+  `InvalidKeys` reports the ordering and duplicate failures;
   `InvalidValue { path: "…offsets[n].vertex", .. }` reports an index past the
   mesh.
 - `time_s` follows the same rule as other channels: finite, within
@@ -600,8 +625,9 @@ with `MeshVertexOffset { vertex: u16, offset: Vec2 }`.
   range, copy coefficients in `0..=1`, influence key ranges and one track per
   constraint per clip;
 - the sparse mesh deformation rules above: a v2 mesh attachment, one track per
-  attachment, non-empty strictly increasing keys inside the clip range,
-  strictly increasing unique in-range vertex indices and finite offsets.
+  attachment, a geometry binding exactly matching the attachment's ordered
+  vertices and triangles, non-empty strictly increasing keys inside the clip
+  range, strictly increasing unique in-range vertex indices and finite offsets.
 
 Errors are `ValidationError` enum variants, not string parsing.
 

@@ -8,8 +8,8 @@
 //! validation only; nothing is sampled, interpolated or skinned here.
 
 use avengine_animator_schema::{
-    AnimDocument, ContractError, Interpolation, MeshDeformKey, MeshDeformTrack, MeshVertexOffset,
-    SCHEMA_VERSION, SCHEMA_VERSION_V2, ValidationError, Vec2,
+    AnimDocument, ContractError, Interpolation, MeshDeformKey, MeshDeformTrack,
+    MeshGeometryBinding, MeshVertexOffset, SCHEMA_VERSION, SCHEMA_VERSION_V2, ValidationError, Vec2,
 };
 
 /// v1 document with a plain image attachment and one keyless clip. A
@@ -147,6 +147,19 @@ fn v2_mesh_document() -> AnimDocument {
     AnimDocument::from_ron(V2_MESH_RON).expect("v2 mesh document validates")
 }
 
+/// Geometry binding matching the four-vertex quad in [`V2_MESH_RON`].
+fn quad_geometry() -> MeshGeometryBinding {
+    MeshGeometryBinding {
+        vertices: vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(0.0, 1.0),
+        ],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+    }
+}
+
 fn offset(vertex: u16, x: f64, y: f64) -> MeshVertexOffset {
     MeshVertexOffset {
         vertex,
@@ -172,6 +185,7 @@ fn document_with_track(track: MeshDeformTrack) -> AnimDocument {
 fn valid_track() -> MeshDeformTrack {
     MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![
             key(0.0, vec![offset(0, 0.0, 0.0)]),
             key(1.0, vec![offset(0, 0.5, -0.5), offset(3, 0.25, 0.25)]),
@@ -238,6 +252,7 @@ fn sparse_offsets_may_name_a_subset_of_vertices() {
 fn a_key_with_no_offsets_is_a_valid_all_zero_state() {
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![key(0.0, Vec::new()), key(2.0, Vec::new())],
     });
     doc.validate().expect("an empty offsets list is a zero state");
@@ -263,6 +278,7 @@ fn v1_document_rejects_mesh_deform_tracks() {
     let mut doc = v1_document();
     doc.clips[0].mesh_deform_tracks = vec![MeshDeformTrack {
         attachment: "body_image".into(),
+        geometry: quad_geometry(),
         keys: vec![key(0.0, vec![offset(0, 0.0, 0.0)])],
     }];
     let error = doc.validate().expect_err("v1 cannot carry deform tracks");
@@ -311,6 +327,7 @@ fn a_non_mesh_attachment_cannot_carry_deformation() {
     };
     doc.clips[0].mesh_deform_tracks = vec![MeshDeformTrack {
         attachment: "body_image".into(),
+        geometry: quad_geometry(),
         keys: vec![key(0.0, vec![offset(0, 0.0, 0.0)])],
     }];
     let error = doc.validate().expect_err("image attachment is not a mesh");
@@ -343,6 +360,7 @@ fn only_one_track_per_attachment_is_allowed() {
 fn a_track_needs_at_least_one_key() {
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: Vec::new(),
     });
     let error = doc.validate().expect_err("empty keys");
@@ -360,6 +378,7 @@ fn a_track_needs_at_least_one_key() {
 fn key_times_must_be_strictly_increasing() {
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![
             key(0.5, vec![offset(0, 0.0, 0.0)]),
             key(0.5, vec![offset(0, 1.0, 0.0)]),
@@ -373,6 +392,7 @@ fn key_times_must_be_strictly_increasing() {
 
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![
             key(1.0, vec![offset(0, 0.0, 0.0)]),
             key(0.5, vec![offset(0, 1.0, 0.0)]),
@@ -387,6 +407,7 @@ fn key_times_must_stay_inside_the_clip_range() {
     for time_s in [-0.5, 2.5] {
         let doc = document_with_track(MeshDeformTrack {
             attachment: "body_mesh".into(),
+            geometry: quad_geometry(),
             keys: vec![key(time_s, vec![offset(0, 0.0, 0.0)])],
         });
         let error = doc.validate().expect_err("time outside clip");
@@ -398,6 +419,7 @@ fn key_times_must_stay_inside_the_clip_range() {
 
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![key(f64::NAN, vec![offset(0, 0.0, 0.0)])],
     });
     let error = doc.validate().expect_err("non-finite time");
@@ -423,6 +445,7 @@ fn key_interpolation_is_validated() {
 fn a_vertex_index_outside_the_mesh_is_incompatible_topology() {
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![key(0.0, vec![offset(4, 0.0, 0.0)])],
     });
     let error = doc.validate().expect_err("index past the quad");
@@ -439,6 +462,7 @@ fn a_vertex_index_outside_the_mesh_is_incompatible_topology() {
 fn reordered_vertex_indices_are_rejected_instead_of_sorted() {
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![key(0.0, vec![offset(2, 0.0, 0.0), offset(1, 0.0, 0.0)])],
     });
     let error = doc.validate().expect_err("reordered indices");
@@ -454,6 +478,7 @@ fn reordered_vertex_indices_are_rejected_instead_of_sorted() {
 fn duplicate_vertex_indices_are_rejected() {
     let doc = document_with_track(MeshDeformTrack {
         attachment: "body_mesh".into(),
+        geometry: quad_geometry(),
         keys: vec![key(0.0, vec![offset(1, 0.0, 0.0), offset(1, 0.5, 0.5)])],
     });
     let error = doc.validate().expect_err("duplicate vertex index");
@@ -470,6 +495,7 @@ fn non_finite_offsets_are_rejected() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let doc = document_with_track(MeshDeformTrack {
             attachment: "body_mesh".into(),
+            geometry: quad_geometry(),
             keys: vec![key(0.0, vec![offset(0, bad, 0.0)])],
         });
         let error = doc.validate().expect_err("non-finite offset");
@@ -488,4 +514,97 @@ fn unknown_fields_are_rejected_when_parsing() {
     );
     let error = AnimDocument::from_ron(&ron).expect_err("unknown offset field");
     assert!(matches!(error, ContractError::RonParse(_)), "{error:?}");
+}
+
+// ------------------------------------------------------ geometry binding
+
+#[test]
+fn track_geometry_binding_round_trips_through_ron_and_json() {
+    let doc = document_with_track(valid_track());
+    doc.validate().expect("binding validates");
+
+    let ron = doc.to_ron().expect("document serializes");
+    let json = doc.to_json().expect("document serializes");
+    assert!(ron.contains("geometry"), "RON: {ron}");
+    assert!(json.contains("\"geometry\""), "JSON: {json}");
+
+    let reparsed_ron = AnimDocument::from_ron(&ron).expect("RON reparses");
+    let reparsed_json = AnimDocument::from_json(&json).expect("JSON reparses");
+    assert_eq!(reparsed_ron, doc, "RON must preserve the binding exactly");
+    assert_eq!(reparsed_json, doc, "JSON must preserve the binding exactly");
+    assert_eq!(
+        reparsed_json.clips[0].mesh_deform_tracks[0].geometry,
+        quad_geometry()
+    );
+}
+
+#[test]
+fn replaced_vertices_with_the_same_count_are_rejected() {
+    let mut doc = document_with_track(valid_track());
+    if let avengine_animator_schema::AttachmentKind::Mesh { vertices, .. } =
+        &mut doc.skins[0].slots[0].attachments[0].kind
+    {
+        // Same vertex count, one point moved: an offset written for the old
+        // rest point would now deform the wrong geometry.
+        vertices[3] = Vec2::new(0.25, 1.0);
+    }
+    let error = doc.validate().expect_err("replaced vertex");
+    match error {
+        ValidationError::InvalidValue { path, message } => {
+            assert_eq!(
+                path,
+                "clips[0].mesh_deform_tracks[0].geometry.vertices"
+            );
+            assert!(message.contains("replaced or reordered"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn reordered_vertices_with_the_same_count_are_rejected() {
+    let mut track = valid_track();
+    track.geometry.vertices.swap(0, 2);
+    let error = document_with_track(track)
+        .validate()
+        .expect_err("reordered vertices");
+    match error {
+        ValidationError::InvalidValue { path, message } => {
+            assert_eq!(
+                path,
+                "clips[0].mesh_deform_tracks[0].geometry.vertices"
+            );
+            assert!(message.contains("reordered"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn reordered_triangles_are_rejected_even_with_the_same_count() {
+    let mut track = valid_track();
+    track.geometry.triangles = vec![[0, 2, 3], [0, 1, 2]];
+    let error = document_with_track(track)
+        .validate()
+        .expect_err("reordered triangles");
+    match error {
+        ValidationError::InvalidValue { path, message } => {
+            assert_eq!(
+                path,
+                "clips[0].mesh_deform_tracks[0].geometry.triangles"
+            );
+            assert!(message.contains("reordered or retriangulated"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn a_binding_with_an_extra_triangle_is_rejected() {
+    let mut track = valid_track();
+    track.geometry.triangles.push([1, 2, 3]);
+    let error = document_with_track(track)
+        .validate()
+        .expect_err("triangle count mismatch");
+    assert!(matches!(error, ValidationError::InvalidValue { .. }));
 }

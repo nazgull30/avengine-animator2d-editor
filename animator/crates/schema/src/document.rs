@@ -574,11 +574,31 @@ pub struct InfluenceTrack {
     pub keys: Vec<ScalarKey>,
 }
 
+/// Exact, order-sensitive geometry binding for one mesh deformation track.
+///
+/// It records the ordered rest vertices and triangle index triples the sparse
+/// offsets were authored against. Validation compares the record with the
+/// addressed mesh attachment, so a track whose target was re-triangulated, had
+/// vertices replaced or reordered, or was edited in any other way is rejected
+/// even when the vertex and triangle counts still match. The exact geometry is
+/// stored instead of a content hash because a hash is not a stable cross-
+/// serializer contract, and this document keeps its wire shape readable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshGeometryBinding {
+    /// Ordered attachment-local rest vertices, in `vertices` array order.
+    pub vertices: Vec<Vec2>,
+    /// Counter-clockwise triangle index triples, in `triangles` array order.
+    pub triangles: Vec<[u16; 3]>,
+}
+
 /// Sparse vertex deformation track for one mesh attachment in one clip.
 ///
 /// The track is keyed by the mesh `AttachmentId`, which is document-unique and
 /// therefore stable across skins and array order; the owning slot is resolved
-/// through the active skin at sample time, never stored here.
+/// through the active skin at sample time, never stored here. The target must
+/// be a canonical concrete mesh attachment in this document; linked or
+/// inherited mesh targets are not supported yet.
 ///
 /// Coordinate convention: an offset is a displacement in **attachment-local
 /// rig units**, in the same frame as `AttachmentKind::Mesh::vertices`, with the
@@ -595,6 +615,9 @@ pub struct InfluenceTrack {
 #[serde(deny_unknown_fields)]
 pub struct MeshDeformTrack {
     pub attachment: AttachmentId,
+    /// Exact geometry the offsets were authored against; validation rejects a
+    /// track whose attachment no longer matches it.
+    pub geometry: MeshGeometryBinding,
     #[serde(default)]
     pub keys: Vec<MeshDeformKey>,
 }
@@ -604,8 +627,10 @@ pub struct MeshDeformTrack {
 /// `offsets` must be ordered by strictly increasing `vertex` with no repeats;
 /// that order is the canonical encoding, so a reordered list is a different
 /// topology claim and is rejected instead of sorted. Every `vertex` must index
-/// an existing `vertices` entry of the referenced mesh, which is how an
-/// incompatible topology (vertex removed, inserted or reordered) is detected.
+/// an existing `vertices` entry of the referenced mesh. Incompatible topology
+/// is detected against the track's [`MeshGeometryBinding`], which catches a
+/// reordered triangle list or replaced/reordered vertices even when counts
+/// still match.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshDeformKey {

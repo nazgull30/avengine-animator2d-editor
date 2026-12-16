@@ -297,6 +297,22 @@ function cloneClip(clip: Clip): Clip {
       ...track,
       keys: track.keys.map((key) => ({ ...key })),
     })),
+    mesh_deform_tracks: clip.mesh_deform_tracks?.map((track) => ({
+      ...track,
+      geometry: {
+        vertices: track.geometry.vertices.map((point) => ({ ...point })),
+        triangles: track.geometry.triangles.map(
+          (triangle) => [...triangle] as [number, number, number],
+        ),
+      },
+      keys: track.keys.map((key) => ({
+        ...key,
+        offsets: key.offsets.map((entry) => ({
+          ...entry,
+          offset: { ...entry.offset },
+        })),
+      })),
+    })),
     events: clip.events.map((event) => ({
       ...event,
       payload: { ...event.payload },
