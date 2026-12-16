@@ -571,6 +571,17 @@ v2 kinds, each requiring `schema_version: 2`:
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
   scale_x = 1.0, scale_y = 1.0 }`; `1` copies fully, `0` leaves the channel
   untouched. `source` and `target` must differ.
+- `bone_path { chain, path, spacing, start }` — pins a contiguous root-to-tip
+  chain to an authored open or closed path. `chain` holds `1..=256` distinct,
+  known node ids with `chain[i].parent == chain[i - 1]`; `spacing` is a positive
+  finite length and `start` a finite arc length, so joint `i` sits at
+  `start + i * spacing` and takes the path tangent as its world rotation. The
+  path is `{ start: Vec2, segments, closed = false }` with `1..=4096`
+  `{ kind: "line", to }` or `{ kind: "cubic", control1, control2, to }`
+  segments; every point is finite and the whole path must not collapse to one
+  point. A closed path whose last point differs from `start` gets an implicit
+  closing line, an open path clamps distances into `0..=length` and a closed one
+  wraps with `rem_euclid`, so the same authored shape works for both.
 
 Per-clip influence (v2):
 
