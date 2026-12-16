@@ -958,6 +958,156 @@ fn chained_springs_stay_pure_under_seeks_and_loops() {
     }
 }
 
+/// One frame at the spring solver's fixed replay step, so a frame-aligned
+/// sequence places the replay windows end to end across the loop boundary.
+const FRAME_S: f64 = 1.0 / 60.0;
+
+/// A looping one-second `root` rotation driving a three-link non-unit-mass
+/// `body -> arm -> forearm` chain. The masses, stiffnesses and travel limits
+/// differ per link so a seek has to reproduce the fed chain, not one spring.
+fn loop_chain_doc() -> AnimDocument {
+    let mut doc = v2_base();
+    let clip = bare_clip(&mut doc, 1.0, true);
+    // The loop endpoint returns to the start value, so the seam is continuous:
+    // a wrapped seek cannot change which side of a discontinuous key it lands
+    // on just because `rem_euclid` shifted the phase by one ulp.
+    clip.transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.6),
+            scalar_key(1.0, 0.0),
+        ],
+    )];
+    for (id, node, mass, stiffness, damping, max_offset) in [
+        ("body_spring", "body", 0.5, 9.0, 0.5, 0.4),
+        ("arm_spring", "arm", 2.0, 14.0, 0.45, 0.35),
+        ("forearm_spring", "forearm", 3.5, 20.0, 0.4, 0.3),
+    ] {
+        let mut spec = chain_spec(id, node);
+        spec.mass = mass;
+        spec.stiffness = stiffness;
+        spec.damping = damping;
+        spec.max_offset = max_offset;
+        // Keep the replay window below one loop period so the origin crosses
+        // the loop boundary at low times, where the seed is rest.
+        spec.capacity = 30;
+        doc.constraints.push(spec.create());
+    }
+    doc.validate().unwrap();
+    doc
+}
+
+/// Compare every sampled node field within `epsilon`.
+fn assert_nodes_close(left: &Sample, right: &Sample, epsilon: f64, label: &str) {
+    assert_eq!(left.nodes.len(), right.nodes.len());
+    for (a, b) in left.nodes.iter().zip(&right.nodes) {
+        assert_eq!(a.id, b.id);
+        for (value, reference) in [
+            (a.local.translation.x, b.local.translation.x),
+            (a.local.translation.y, b.local.translation.y),
+            (a.local.rotation_rad, b.local.rotation_rad),
+            (a.local.scale.x, b.local.scale.x),
+            (a.local.scale.y, b.local.scale.y),
+            (a.world.m11, b.world.m11),
+            (a.world.m12, b.world.m12),
+            (a.world.m21, b.world.m21),
+            (a.world.m22, b.world.m22),
+            (a.world.tx, b.world.tx),
+            (a.world.ty, b.world.ty),
+        ] {
+            assert!(
+                (value - reference).abs() <= epsilon,
+                "{label}: expected {reference} but got {value} (eps {epsilon})"
+            );
+        }
+    }
+}
+
+/// Direct seeks at the same frame times must equal a sequential playback that
+/// sampled every earlier frame, for a non-unit-mass chain: the replay carries
+/// no live state from the previous frame. Repeated and nonmonotone seeks,
+/// including the wrapped loop boundary, change nothing.
+#[test]
+fn direct_seeks_match_sequential_playback_for_a_massive_chain() {
+    let doc = loop_chain_doc();
+    let before = doc.clone();
+
+    // Sequential playback: one sample per 1/60 s frame across two loops,
+    // including the exact `duration_s` seek that wraps to the start.
+    let playback: Vec<Sample> = (0..=120)
+        .map(|frame| sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap())
+        .collect();
+
+    // The tip really moves, so this is not a degenerate all-zero comparison.
+    assert!(length(offset(&playback[17], "forearm")) > 1e-3);
+    assert_eq!(playback[0].nodes, playback[60].nodes);
+
+    // Direct seeks in a repeated, nonmonotone order at the same frames.
+    let script = [
+        0usize, 17, 17, 60, 1, 119, 59, 120, 2, 45, 45, 90, 0, 30, 15, 90,
+    ];
+    for &frame in &script {
+        let direct = sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap();
+        assert_eq!(
+            direct.nodes, playback[frame].nodes,
+            "direct seek differs from sequential playback at frame {frame}"
+        );
+    }
+
+    // A backward sweep and the same frames reached from later loops.
+    for frame in (0..=120).rev() {
+        let time_s = frame as f64 * FRAME_S;
+        let direct = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(direct.nodes, playback[frame].nodes, "reverse frame {frame}");
+        if frame % 10 == 0 {
+            // `+ 3.0` is three whole loop periods, so only floating-point
+            // normalization separates the wrapped time from the frame time.
+            let wrapped = sample(&doc, &request(Some("aim_cycle"), time_s + 3.0)).unwrap();
+            assert_nodes_close(
+                &wrapped,
+                &playback[frame],
+                1e-9,
+                &format!("frame {frame} wrapped"),
+            );
+        }
+    }
+
+    // The wrapped end of the loop is the start, and sampling mutates nothing.
+    let at_end = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    assert_eq!(at_end.nodes, playback[0].nodes);
+    assert_eq!(doc, before);
+}
+
+/// The free `sample` entry point, the `Sampler` trait path on an independent
+/// document clone and a fresh direct seek agree bit for bit. Document scope is
+/// local: sampling one request leaves the document and later requests intact.
+#[test]
+fn spring_sampling_paths_and_document_clones_agree() {
+    let doc = loop_chain_doc();
+    let clone = doc.clone();
+
+    for time_s in [0.0, 0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95, 1.0] {
+        let direct = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let via_trait = <Sample as avengine_animator_runtime::Sampler>::evaluate(
+            &clone,
+            &request(Some("aim_cycle"), time_s),
+        )
+        .unwrap();
+        assert_eq!(
+            direct.nodes, via_trait.nodes,
+            "sample and Sampler paths differ at {time_s}"
+        );
+    }
+
+    // A clip switch away and back does not change the spring result.
+    let with_clip = sample(&doc, &request(Some("aim_cycle"), 0.4)).unwrap();
+    let _without_clip = sample(&doc, &request(None, 0.4)).unwrap();
+    let again = sample(&doc, &request(Some("aim_cycle"), 0.4)).unwrap();
+    assert_eq!(with_clip.nodes, again.nodes);
+    assert_eq!(doc, clone);
+}
+
 #[test]
 fn a_chained_stack_stays_bounded_at_extreme_parameters() {
     let mut doc = v2_base();
