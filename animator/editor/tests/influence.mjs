@@ -14,7 +14,7 @@ const slots = ["left", "right"].map((id, draw_order) => ({
 }));
 const fixture = {
   schema_version: 2, name: "Two pennants", units: { pixels_per_unit: 1 },
-  skeleton: { nodes: ["base", "end"].map((id, i) => ({
+  skeleton: { nodes: ["base", "end", "unused"].map((id, i) => ({
     id, name: id, parent: i ? "base" : null, rest: transform, local: transform, length: null,
   })) },
   slots, default_skin: "default",
@@ -59,9 +59,9 @@ try {
   await toggle.waitFor();
   const baseline = await save();
   await button("Show skeleton").click();
-  const yellowLocks = async () => {
+  const yellowVertices = async locked => {
     const png = await canvas.screenshot();
-    return page.evaluate(async data => {
+    const { xs, square } = await page.evaluate(async data => {
       const image = await createImageBitmap(new Blob([data], { type: "image/png" }));
       const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
       ctx.drawImage(image, 0, 0);
@@ -70,30 +70,50 @@ try {
       for (let i = 0; i < pixels.length; i += 4) {
         if (pixels[i] === 253 && pixels[i + 1] === 224 && pixels[i + 2] === 71) xs.push(i / 4 % image.width);
       }
-      return xs;
+      // Detect a white 15px square independently of the vertex fill.
+      const white = i => pixels[i] > 240 && pixels[i + 1] > 240 && pixels[i + 2] > 240;
+      const stride = image.width * 4;
+      const edge = (start, step) => {
+        for (let k = 1; k < 15; k++) if (!white(start + k * step)) return false;
+        return true;
+      };
+      for (let i = 0; i < pixels.length - 15 * stride; i += 4) {
+        if (white(i) && edge(i, 4) && edge(i, stride) && edge(i + 15 * stride, 4) && edge(i + 60, stride))
+          return { xs, square: i / 4 % image.width };
+      }
+      return { xs, square: null };
     }, new Uint8Array(png));
+    if (locked) assert(square !== null && Math.abs(square + 7 - xs[0]) <= 5, "white lock around vertex");
+    else assert.equal(square, null, "no lock outline");
+    return xs;
   };
-  assert.equal((await yellowLocks()).length, 0);
+  assert.equal((await yellowVertices(false)).length, 0);
   await toggle.click();
   const legend = page.locator(".influenceLegend");
   assert.match(await legend.innerText(), /base · base/);
-  const left = await yellowLocks();
+  assert.match(await legend.innerText(), /□ Locked/);
+  const left = await yellowVertices(true);
   assert(left.length > 30);
   await toggle.click();
-  assert.equal((await yellowLocks()).length, 0);
+  assert.equal((await yellowVertices(false)).length, 0);
   await toggle.click();
   await page.getByLabel("Influence mesh").selectOption("right");
-  const right = await yellowLocks();
+  const right = await yellowVertices(true);
   assert(right.length > 30 && Math.min(...right) > Math.max(...left));
   await page.locator(".tree").getByRole("button", { name: "end", exact: true }).click();
   assert.match(await legend.innerText(), /end · end/);
+  assert.deepEqual(await yellowVertices(false), right, "same 50% weight without lock");
   await page.screenshot({ path: `${dir}/selected.png` });
+  await page.locator(".tree").getByRole("button", { name: "unused", exact: true }).click();
+  assert.match(await legend.innerText(), /No influence for this bone/);
+  assert.equal((await yellowVertices(false)).length, 0);
+  await page.locator(".tree").getByRole("button", { name: "end", exact: true }).click();
   assert.deepEqual(await save(), baseline);
   await button("Layers and masks").click();
   await page.locator(".layerManager").getByLabel("Visible", { exact: true }).and(page.locator("input")).uncheck();
   await button("Close layers and masks").click();
   assert.match(await legend.innerText(), /hidden/);
-  assert.equal((await yellowLocks()).length, 0);
+  assert.equal((await yellowVertices(false)).length, 0);
   await button("Undo").click();
   assert.match(await legend.innerText(), /100%/);
   await toggle.click();

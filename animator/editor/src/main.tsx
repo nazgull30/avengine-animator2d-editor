@@ -882,6 +882,8 @@ function AnimatorEditor({
               <strong>{j?.name} · {selected}</strong>
               {!sample?.meshes?.some(m => m.attachment === influenceMesh && sample.slots.some(s => s.id === m.slot && s.visible))
                 ? <span>Mesh hidden or inactive</span>
+                : target?.kind.kind !== "mesh" || !target.kind.bone_influences.some(row => row.bone === selected)
+                ? <span>No influence for this bone</span>
                 : <><span>0%</span><i style={{ background: `linear-gradient(to right, ${weightColors.join(",")})` }} /><span>100%</span><span>□ Locked</span></>}
             </div>
           )}

@@ -22,10 +22,11 @@ export function drawInfluence(view: Graphics, sample: StageSample, attachment: s
   const kind = sample.drawables.find(d => d.attachment_id === attachment && d.slot === mesh.slot)?.kind;
   if (kind?.kind !== "mesh" || !kind.bone_influences?.length) return;
   const weights = kind.bone_influences.find(row => row.bone === bone)?.weights;
+  if (!weights) return;
   const locked = new Set(kind.bone_weight_locks?.find(row => row.bone === bone)?.vertices);
   mesh.positions.forEach(({ x, y }, i) => {
     const r = 5 / scale;
-    view.circle(x, -y, r).fill(color(weights?.[i] ?? 0)).stroke({ color: 0x10141b, width: 1 / scale });
+    view.circle(x, -y, r).fill(color(weights[i] ?? 0)).stroke({ color: 0x10141b, width: 1 / scale });
     if (locked.has(i)) {
       view.rect(x - 1.5 * r, -y - 1.5 * r, 3 * r, 3 * r)
         .stroke({ color: 0x10141b, width: 4 / scale });
