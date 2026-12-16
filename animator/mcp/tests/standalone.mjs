@@ -340,6 +340,235 @@ describe("standalone surface", () => {
     assert.match(generateParse.error.message, /^parse breathing request: missing field /);
   });
 
+  // Regression: the reference deserialises arguments from a JSON value, so its
+  // members are visited in sorted key order, a rejected nested member keeps that
+  // position, a missing member is reported last, and every argument failure is
+  // resolved before `base_revision` is looked at. Each expected message below is
+  // the byte-exact reference text.
+  test("analyze arguments fail in reference sorted order before the revision check", async () => {
+    await openOrbit(tools);
+    await tools.call("animator_apply", { base_revision: 0, command: keyframe("upper_arm.L", 0.25, 0.5) });
+
+    const parseMessage = async (args) => {
+      const result = await tools.call("animator_analyze", args);
+      assert.equal(result.isError, true);
+      const parsedError = envelope(result).error;
+      assert.equal(parsedError.code, "parse_error");
+      return parsedError.message;
+    };
+
+    // The documented case: a malformed thresholds member outranks a stale
+    // base_revision, while a clip the document does not have does not.
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, base_revision: 99, thresholds: { nope_units: 1 } }),
+      "parse arguments: unknown field `nope_units`, expected one of `joint_break_units`, `loop_gap_units`, " +
+        "`loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`, `ground_y_units`, `ground_nodes`",
+    );
+    const stale = envelope(
+      await tools.call("animator_analyze", { clip: "missing", skin: "orbit", sample_count: 3, base_revision: 99 }),
+    );
+    assert.equal(stale.error.code, "stale_revision");
+
+    // `base_revision` sorts before `clip`, so its type failure is reported.
+    assert.equal(
+      await parseMessage({ clip: 5, skin: "orbit", sample_count: 3, base_revision: "x" }),
+      'parse arguments: invalid type: string "x", expected f64',
+    );
+    // `mode` sorts before `thresholds` but after `contact_windows` and
+    // `joint_limits`, and those nested members are deserialised by the adapter.
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, thresholds: { nope_units: 1 }, mode: "bogus" }),
+      "parse arguments: unknown variant `bogus`, expected `summary` or `full`",
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, contact_windows: [{ a: 1 }], mode: "bogus" }),
+      "parse arguments: unknown field `a`, expected one of `node`, `start_s`, `end_s`, `max_slide_units`",
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, joint_limits: [{ b: 1 }], mode: "bogus" }),
+      "parse arguments: unknown field `b`, expected one of `node`, `min_rad`, `max_rad`",
+    );
+    // A member inside `thresholds` is visited sorted as well.
+    assert.equal(
+      await parseMessage({
+        clip: "wave",
+        skin: "orbit",
+        sample_count: 3,
+        thresholds: { speed_units_per_s: "x", loop_gap_units: "y" },
+      }),
+      'parse arguments: invalid type: string "y", expected f64',
+    );
+    // Unknown members fail at their own sorted position.
+    assert.equal(
+      await parseMessage({ aaa: 1, clip: 5, skin: "orbit", sample_count: 3 }),
+      "parse arguments: unknown field `aaa`, expected one of `clip`, `pose`, `skin`, `sample_count`, " +
+        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`",
+    );
+    assert.equal(
+      await parseMessage({ clip: 5, skin: "orbit", sample_count: 3, zzz: 1 }),
+      "parse arguments: invalid type: integer `5`, expected a string",
+    );
+    // A missing required member is only reported once present members parsed,
+    // including a rejected nested one.
+    assert.equal(
+      await parseMessage({ skin: "orbit", sample_count: 3, thresholds: { nope_units: 1 } }),
+      "parse arguments: unknown field `nope_units`, expected one of `joint_break_units`, `loop_gap_units`, " +
+        "`loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`, `ground_y_units`, `ground_nodes`",
+    );
+    assert.equal(await parseMessage({}), "parse arguments: missing field `clip`");
+    assert.equal(await parseMessage({ clip: "wave" }), "parse arguments: missing field `skin`");
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit" }),
+      "parse arguments: missing field `sample_count`",
+    );
+    // `sample_count` is a u32 in the reference argument struct.
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: "x" }),
+      'parse arguments: invalid type: string "x", expected u32',
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: -1 }),
+      "parse arguments: invalid value: integer `-1`, expected u32",
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 4_294_967_296 }),
+      "parse arguments: invalid value: integer `4294967296`, expected u32",
+    );
+    // An explicit null nested member is rejected by the adapter exactly as the
+    // reference rejects it, while a null `pose` stays optional.
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, contact_windows: null }),
+      "parse arguments: invalid type: null, expected a sequence",
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, thresholds: null }),
+      "parse arguments: invalid type: null, expected struct MotionThresholdArgs",
+    );
+
+    // The guards are untouched: a well-formed request still succeeds and still
+    // reports an unknown clip as a motion error, not as a parse error.
+    const summary = envelope(await tools.call("animator_analyze", { clip: "wave", skin: "orbit", sample_count: 3 }));
+    assert.equal(summary.ok, true);
+    assert.equal(summary.revision, 1);
+  });
+
+  // Regression: `animator_sample` has no `base_revision`, but its members follow
+  // the same reference order, so a bad `nodes` member outranks a bad `time_s`
+  // member and both outrank a missing `skin`.
+  test("sample arguments fail in reference sorted order", async () => {
+    await openOrbit(tools);
+    const parseMessage = async (args) => {
+      const result = await tools.call("animator_sample", args);
+      assert.equal(result.isError, true);
+      const parsedError = envelope(result).error;
+      assert.equal(parsedError.code, "parse_error");
+      return parsedError.message;
+    };
+
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", time_s: "x", nodes: 5 }),
+      "parse arguments: invalid type: integer `5`, expected a sequence",
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", time_s: "x" }),
+      'parse arguments: invalid type: string "x", expected f64',
+    );
+    assert.equal(
+      await parseMessage({ time_s: "x" }),
+      'parse arguments: invalid type: string "x", expected f64',
+    );
+    assert.equal(await parseMessage({}), "parse arguments: missing field `skin`");
+    assert.equal(await parseMessage({ clip: "wave" }), "parse arguments: missing field `skin`");
+    assert.equal(await parseMessage({ skin: "orbit" }), "parse arguments: missing field `time_s`");
+    assert.equal(
+      await parseMessage({ clip: 5, skin: "orbit", time_s: 0.3, nodes: 5 }),
+      "parse arguments: invalid type: integer `5`, expected a string",
+    );
+    assert.equal(
+      await parseMessage({ aaa: 1, clip: "wave", skin: "orbit", time_s: 0.3, nodes: 5 }),
+      "parse arguments: unknown field `aaa`, expected one of `clip`, `pose`, `skin`, `time_s`, `nodes`",
+    );
+    assert.equal(
+      await parseMessage({ clip: "wave", skin: "orbit", nodes: 5, zzz: 1 }),
+      "parse arguments: invalid type: integer `5`, expected a sequence",
+    );
+
+    // The guards are untouched: a valid request still samples.
+    const sampled = envelope(
+      await tools.call("animator_sample", { clip: "wave", skin: "orbit", time_s: 0.3, nodes: ["chest"] }),
+    );
+    assert.equal(sampled.ok, true);
+    assert.deepEqual(sampled.sample.nodes.map((node) => node.id), ["chest"]);
+  });
+
+  // Regression: the reference argument enums have data variants, so a non-string
+  // mode/format/kind is rejected with serde's `expected string or map` wording.
+  test("enum-valued arguments reject non-strings with the reference wording", async () => {
+    await openOrbit(tools);
+    const message = async (name, args) => envelope(await tools.call(name, args)).error.message;
+    assert.equal(
+      await message("animator_inspect", { mode: 5 }),
+      "parse arguments: invalid type: integer `5`, expected string or map",
+    );
+    assert.equal(
+      await message("animator_inspect", { mode: null }),
+      "parse arguments: invalid type: null, expected string or map",
+    );
+    assert.equal(
+      await message("animator_export", { format: 5 }),
+      "parse arguments: invalid type: integer `5`, expected string or map",
+    );
+    assert.equal(
+      await message("animator_analyze", { clip: "wave", skin: "orbit", sample_count: 3, mode: 5 }),
+      "parse arguments: invalid type: integer `5`, expected string or map",
+    );
+    assert.equal(
+      await message("animator_generate", { base_revision: 0, kind: null, request: {} }),
+      "parse arguments: invalid type: null, expected string or map",
+    );
+    // Unknown variants keep the enumerated wording.
+    assert.equal(
+      await message("animator_inspect", { mode: "bogus" }),
+      "parse arguments: unknown variant `bogus`, expected `summary` or `snapshot`",
+    );
+  });
+
+  // Regression: a `__proto__` member of a parsed JSON object is an own member, so
+  // it must survive argument handling and be rejected as an unknown field at
+  // every level. Re-keying nested members with plain assignment used to swallow
+  // it, silently accepting the request.
+  test("a __proto__ member from parsed JSON is rejected as an unknown field", async () => {
+    await openOrbit(tools);
+    // Arguments arrive as JSON text, exactly like a client request.
+    const argumentsFrom = (json) => JSON.parse(json);
+    const rejectedAsProto = async (json) => {
+      const args = argumentsFrom(json);
+      const result = await tools.call("animator_analyze", args);
+      assert.equal(result.isError, true);
+      const parsedError = envelope(result).error;
+      assert.equal(parsedError.code, "parse_error");
+      assert.match(parsedError.message, /^parse arguments: unknown field `__proto__`, expected one of /);
+    };
+
+    await rejectedAsProto('{"clip":"wave","skin":"orbit","sample_count":3,"thresholds":{"__proto__":{"polluted":true}}}');
+    await rejectedAsProto(
+      '{"clip":"wave","skin":"orbit","sample_count":3,"contact_windows":[{"__proto__":{"polluted":true}}]}',
+    );
+    await rejectedAsProto('{"__proto__":{"polluted":true},"clip":"wave","skin":"orbit","sample_count":3}');
+
+    // The rejected calls changed nothing: no revision, no polluted prototype.
+    const after = envelope(await tools.call("animator_inspect", {}));
+    assert.equal(after.ok, true);
+    assert.equal(after.revision, 0);
+    assert.equal({}.polluted, undefined);
+    assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+
+    // A valid analyze request still succeeds at the same revision.
+    const summary = envelope(await tools.call("animator_analyze", { clip: "wave", skin: "orbit", sample_count: 3 }));
+    assert.equal(summary.ok, true);
+    assert.equal(summary.revision, 0);
+  });
+
   test("export round-trips the document through RON and JSON", async () => {
     await openOrbit(tools);
     const before = envelope(await tools.call("animator_inspect", {}));

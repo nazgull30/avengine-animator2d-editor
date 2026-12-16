@@ -331,17 +331,66 @@ function requireObject(value, structName) {
 function rejectUnknownFields(value, fields) {
   for (const key of Object.keys(value)) {
     if (fields.includes(key)) continue;
-    const expected =
-      fields.length === 1
-        ? `\`${fields[0]}\``
-        : `one of ${fields.map((name) => `\`${name}\``).join(", ")}`;
-    throw new ArgumentError(`unknown field \`${key}\`, expected ${expected}`);
+    throw unknownFieldError(key, fields);
   }
+}
+
+/// Sorted member names of an arguments object.
+///
+/// The reference server deserialises arguments from a JSON value, whose object
+/// members are visited in sorted key order. A surface that reproduces that order
+/// reports the same first failure for a request with several invalid members.
+function sortedArgKeys(value) {
+  return [...Object.keys(value)].sort();
+}
+
+/// `unknown field` error for one member, listing the struct's fields in
+/// declaration order.
+function unknownFieldError(key, fields) {
+  const expected =
+    fields.length === 1
+      ? `\`${fields[0]}\``
+      : `one of ${fields.map((name) => `\`${name}\``).join(", ")}`;
+  return new ArgumentError(`unknown field \`${key}\`, expected ${expected}`);
+}
+
+/// Deep copy with every object's members in sorted key order.
+///
+/// The reference deserialises every nested request member from a JSON value, so
+/// a nested object's members are visited sorted too and the first invalid one in
+/// that order is reported. The adapter parses JSON text in the order it is
+/// given, so nested members are re-keyed before they reach it.
+///
+/// Members are created as own data properties (`Object.fromEntries`), never by
+/// assignment: a `__proto__` member of a parsed JSON object is an own property
+/// and must stay one, otherwise it would be dropped instead of reaching the
+/// adapter, which rejects it as an unknown field.
+function sortMemberKeys(value) {
+  if (Array.isArray(value)) return value.map(sortMemberKeys);
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sortMemberKeys(value[key])]),
+  );
 }
 
 function requireField(value, name) {
   if (!Object.hasOwn(value, name)) throw new ArgumentError(`missing field \`${name}\``);
   return value[name];
+}
+
+/// A `u32` argument member, with serde's wording. `animator_analyze`'s
+/// `sample_count` is a `u32` in the reference argument struct, so its messages
+/// say `u32` rather than `u64`.
+function expectU32(value) {
+  if (typeof value === "number" && Number.isInteger(value)) {
+    if (value < 0 || value > 4_294_967_295) {
+      throw new ArgumentError(`invalid value: integer \`${value}\`, expected u32`);
+    }
+    return value;
+  }
+  throw new ArgumentError(`invalid type: ${describeJson(value)}, expected u32`);
 }
 
 function expectU64(value, name) {
@@ -372,7 +421,9 @@ function expectOptionalId(value) {
 
 function expectVariant(value, variants) {
   if (typeof value !== "string") {
-    throw new ArgumentError(`invalid type: ${describeJson(value)}, expected variant identifier`);
+    // The reference argument enums have data variants, so serde reports
+    // `expected string or map` rather than `expected variant identifier`.
+    throw new ArgumentError(`invalid type: ${describeJson(value)}, expected string or map`);
   }
   if (variants.includes(value)) return value;
   const expected =
@@ -697,18 +748,36 @@ export async function createStandalone() {
 
   // --- animator_sample -----------------------------------------------------
 
+  // --- animator_sample -----------------------------------------------------
+
+  // Sample argument members in the order the reference struct declares them;
+  // present members are validated in sorted key order, missing members in this
+  // order.
+  const SAMPLE_ARG_FIELDS = ["clip", "pose", "skin", "time_s", "nodes"];
+
   function toolSample(args) {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
-    let parsed;
+    const parsed = { clip: null, pose: null, skin: undefined, time_s: undefined, nodes: null };
     try {
-      rejectUnknownFields(requireObject(args, "SampleArgs"), ["clip", "pose", "skin", "time_s", "nodes"]);
-      parsed = {
-        clip: Object.hasOwn(args, "clip") ? expectOptionalId(args.clip) : null,
-        pose: Object.hasOwn(args, "pose") ? expectOptionalId(args.pose) : null,
-        skin: expectString(requireField(args, "skin")),
-        time_s: expectF64(requireField(args, "time_s")),
-        nodes: Object.hasOwn(args, "nodes") && args.nodes !== null ? expectArray(args.nodes).map(expectString) : null,
-      };
+      const object = requireObject(args, "SampleArgs");
+      for (const key of sortedArgKeys(object)) {
+        if (!SAMPLE_ARG_FIELDS.includes(key)) throw unknownFieldError(key, SAMPLE_ARG_FIELDS);
+        if (key === "clip") {
+          parsed.clip = expectOptionalId(object.clip);
+        } else if (key === "nodes") {
+          parsed.nodes =
+            object.nodes === null ? null : expectArray(object.nodes).map(expectString);
+        } else if (key === "pose") {
+          parsed.pose = expectOptionalId(object.pose);
+        } else if (key === "skin") {
+          parsed.skin = expectString(object.skin);
+        } else if (key === "time_s") {
+          parsed.time_s = expectF64(object.time_s);
+        }
+      }
+      // A missing member is only reported once every present member parsed.
+      requireField(object, "skin");
+      requireField(object, "time_s");
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
       return toolText(
@@ -872,46 +941,164 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  // Analyze argument members in the order the reference struct declares them:
+  // that order appears in the `unknown field` list, and it decides which
+  // missing member is named. Present members are validated in sorted key order,
+  // because the reference deserialises arguments from a JSON value whose object
+  // members are visited sorted.
+  const ANALYZE_ARG_FIELDS = [
+    "clip",
+    "pose",
+    "skin",
+    "sample_count",
+    "contact_windows",
+    "joint_limits",
+    "thresholds",
+    "base_revision",
+    "mode",
+  ];
+  const ANALYZE_REQUIRED_FIELDS = ["clip", "skin", "sample_count"];
+  // Members the adapter deserialises itself; their rejection is only visible
+  // through the adapter, so their sorted position is resolved by probing.
+  const ANALYZE_NESTED_FIELDS = ["contact_windows", "joint_limits", "thresholds"];
+
   function toolAnalyze(args) {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
-    let parsed;
+    const current = revision();
+    const parsed = {
+      clip: undefined,
+      pose: null,
+      skin: undefined,
+      sample_count: undefined,
+      contact_windows: undefined,
+      joint_limits: undefined,
+      thresholds: undefined,
+      base_revision: undefined,
+      mode: "summary",
+    };
+    let envelope;
     try {
-      rejectUnknownFields(requireObject(args, "AnalyzeArgs"), [
-        "clip",
-        "pose",
-        "skin",
-        "sample_count",
-        "contact_windows",
-        "joint_limits",
-        "thresholds",
-        "base_revision",
-        "mode",
-      ]);
-      parsed = {
-        clip: expectString(requireField(args, "clip")),
-        pose: Object.hasOwn(args, "pose") ? expectOptionalId(args.pose) : null,
-        skin: expectString(requireField(args, "skin")),
-        sample_count: expectU64(requireField(args, "sample_count")),
-        contact_windows: args.contact_windows ?? undefined,
-        joint_limits: args.joint_limits ?? undefined,
-        thresholds: args.thresholds ?? undefined,
-        base_revision: Object.hasOwn(args, "base_revision") && args.base_revision !== null ? args.base_revision : undefined,
-        mode: Object.hasOwn(args, "mode") ? expectVariant(args.mode, ["summary", "full"]) : "summary",
+      const object = requireObject(args, "AnalyzeArgs");
+
+      /// Ask the adapter to deserialise the given nested members and return the
+      /// serde detail of a rejected one, or `null` when they parse.
+      const probeNested = (members) => {
+        const request = {
+          clip: typeof parsed.clip === "string" ? parsed.clip : "",
+          pose: typeof parsed.pose === "string" ? parsed.pose : null,
+          skin: typeof parsed.skin === "string" ? parsed.skin : "",
+          sample_count: typeof parsed.sample_count === "number" ? parsed.sample_count : 1,
+        };
+        for (const name of members) request[name] = sortMemberKeys(object[name]);
+        const probe = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
+        if (booleanValue(field(probe, "ok")) === true) return null;
+        const errorNode = field(probe, "error");
+        if (stringValue(field(errorNode, "code")) !== "parse_error") return null;
+        if (field(errorNode, "variant") !== undefined) return null;
+        return wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
       };
-      if (parsed.base_revision !== undefined) {
-        if (typeof parsed.base_revision !== "number") {
-          throw new ArgumentError(`invalid type: ${describeJson(parsed.base_revision)}, expected f64`);
+
+      // One pass over the members the reference surface validates itself.
+      let failure = null;
+      for (const key of sortedArgKeys(object)) {
+        if (!ANALYZE_ARG_FIELDS.includes(key)) {
+          failure = { key, error: unknownFieldError(key, ANALYZE_ARG_FIELDS) };
+          break;
+        }
+        if (ANALYZE_NESTED_FIELDS.includes(key)) continue;
+        try {
+          if (key === "base_revision") {
+            const value = object.base_revision;
+            if (value !== null) {
+              if (typeof value !== "number") {
+                throw new ArgumentError(`invalid type: ${describeJson(value)}, expected f64`);
+              }
+              parsed.base_revision = value;
+            }
+          } else if (key === "clip") {
+            parsed.clip = expectString(requireField(object, "clip"));
+          } else if (key === "mode") {
+            parsed.mode = expectVariant(object.mode, ["summary", "full"]);
+          } else if (key === "pose") {
+            parsed.pose = expectOptionalId(object.pose);
+          } else if (key === "sample_count") {
+            parsed.sample_count = expectU32(requireField(object, "sample_count"));
+          } else if (key === "skin") {
+            parsed.skin = expectString(requireField(object, "skin"));
+          }
+        } catch (error) {
+          if (!(error instanceof ArgumentError)) throw error;
+          failure = { key, error };
+          break;
         }
       }
+
+      const presentNested = ANALYZE_NESTED_FIELDS.filter((name) => Object.hasOwn(object, name));
+      if (failure !== null) {
+        // A rejected nested member only wins when it sorts before the failure
+        // already found.
+        const earlier = presentNested.filter((name) => name < failure.key);
+        if (earlier.length > 0) {
+          const detail = probeNested(earlier);
+          if (detail !== null) throw new ArgumentError(detail);
+        }
+        throw failure.error;
+      }
+
+      // Missing members come after every present member, including a rejected
+      // nested one.
+      const missing = ANALYZE_REQUIRED_FIELDS.filter((name) => !Object.hasOwn(object, name));
+      if (missing.length > 0) {
+        if (presentNested.length > 0) {
+          const detail = probeNested(presentNested);
+          if (detail !== null) throw new ArgumentError(detail);
+        }
+        throw new ArgumentError(`missing field \`${missing[0]}\``);
+      }
+
+      parsed.contact_windows = Object.hasOwn(object, "contact_windows") ? sortMemberKeys(object.contact_windows) : undefined;
+      parsed.joint_limits = Object.hasOwn(object, "joint_limits") ? sortMemberKeys(object.joint_limits) : undefined;
+      parsed.thresholds = Object.hasOwn(object, "thresholds") ? sortMemberKeys(object.thresholds) : undefined;
+
+      const request = {
+        clip: parsed.clip,
+        pose: parsed.pose,
+        skin: parsed.skin,
+        sample_count: parsed.sample_count,
+      };
+      if (parsed.contact_windows !== undefined) request.contact_windows = parsed.contact_windows;
+      if (parsed.joint_limits !== undefined) request.joint_limits = parsed.joint_limits;
+      if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
+
+      // The adapter deserialises the request itself, so a rejected
+      // `thresholds`/`contact_windows`/`joint_limits` member arrives as a serde
+      // `parse request: ...` failure. The reference server parses arguments
+      // before it looks at `base_revision` or the clip, so this failure is
+      // resolved before the revision checks and re-prefixed with the surface's
+      // own `parse arguments: ` wording and no byte position.
+      envelope = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
       return toolText(
-        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        commandFailure(current, simpleError("parse_error", `parse arguments: ${error.message}`)),
         true,
       );
     }
 
-    const current = revision();
+    const ok = booleanValue(field(envelope, "ok")) === true;
+    const errorNode = ok ? null : field(envelope, "error");
+    if (
+      errorNode !== null &&
+      stringValue(field(errorNode, "code")) === "parse_error" &&
+      field(errorNode, "variant") === undefined
+    ) {
+      const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+      return toolText(
+        failureEnvelope(current, simpleError("parse_error", `parse arguments: ${detail}`)),
+        true,
+      );
+    }
+
     if (parsed.base_revision !== undefined) {
       const value = parsed.base_revision;
       if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value) || value > MAX_JS_SAFE_INTEGER) {
@@ -936,32 +1123,7 @@ export async function createStandalone() {
       }
     }
 
-    const request = {
-      clip: parsed.clip,
-      pose: parsed.pose,
-      skin: parsed.skin,
-      sample_count: parsed.sample_count,
-    };
-    if (parsed.contact_windows !== undefined) request.contact_windows = parsed.contact_windows;
-    if (parsed.joint_limits !== undefined) request.joint_limits = parsed.joint_limits;
-    if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
-
-    const envelope = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
-    if (booleanValue(field(envelope, "ok")) !== true) {
-      const errorNode = field(envelope, "error");
-      // The adapter deserialises the analyze request itself, so a rejected
-      // `thresholds`/`contact_windows`/`joint_limits` member arrives as a
-      // serde `parse request: ...` message. The Rust server parses arguments
-      // with `serde_json::from_value` and answers `parse arguments: {detail}`
-      // with no byte position, so the surface prefix and suffix are rewritten
-      // here; the detail itself already matches serde's wording.
-      if (stringValue(field(errorNode, "code")) === "parse_error" && field(errorNode, "variant") === undefined) {
-        const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
-        return toolText(
-          failureEnvelope(current, simpleError("parse_error", `parse arguments: ${detail}`)),
-          true,
-        );
-      }
+    if (errorNode !== null) {
       return toolText(detailedFailure(current, sortedTree(errorNode)), true);
     }
     const report = field(envelope, "report");
