@@ -285,6 +285,20 @@ baking in
 | `remove_influence_key` | `clip`, `constraint`, `time_s` |
 | `bake_modifiers` | `clip`, `fps` (`1..=120`) |
 
+`bone_path` is one of the `kind` payloads these commands carry, so creation,
+update and removal need no dedicated tool: `add_constraint` with
+`kind: {kind: "bone_path", chain, path, spacing, start}` appends it,
+`update_constraint` with a complete `kind` replaces it, and `delete_constraint`
+removes it in one revision. `chain` is a contiguous root-to-tip node chain of at
+most 256 joints, `path` is `{start, segments, closed?}` with at least one
+`{kind: "line", to}` or `{kind: "cubic", control1, control2, to}` segment and
+at most 4096 segments, `spacing` is a positive finite length and `start` is a
+finite arc length. Joint `i` sits at `start + i * spacing`; an open path clamps
+and a closed path wraps with `rem_euclid`, and the world rotation follows the
+path tangent. The same open or closed path is rejected when it is finite-empty
+or collapses to a single point, so validation never weakens for a closed cubic
+that bulges out and back.
+
 `commands` is one atomic batch committed as a single revision; `command` sends a
 single one. A `two_bone_ik` kind advertises the same optional `stretch_limit`
 (`>= 0`) and `squash_limit` (`0..=1`) the document crate validates, so agents
@@ -333,8 +347,9 @@ binary instead of the bundled Node entry point.
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
 lists all twenty-eight `type`-tagged variants, the nested `batch`
-`commands`, and the eight `kind` payloads in `#/$defs/kinds`; `vec2`,
-`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch` and the
+`commands`, and the nine `kind` payloads in `#/$defs/kinds`; `vec2`,
+`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the nested
+`path`/`path_segment` shapes and the
 five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
 `vertex_locks`, `bone_influences`) are compact shared definitions too,
 together with the shared `u16` index range reused across commands. Field
@@ -350,11 +365,12 @@ with every variant closed and bounded, but the combined mesh weight, linked
 mesh, mesh vertex, sparse mesh deformation, mesh diagonal and mesh triangle
 diagnostic surface no longer fits the original 17 KiB standalone projection.
 Sharing every repeated shape and shortening the internal definition names paid
-for most of the growth; the merged surface measures 19981 B, 149 B more than the
-19832 B the linked mesh branch reached, and the standalone
-regression ceiling stays the next whole KiB, 20 KiB (20480 B). The
-additive projection measures 8863 B inside its 10 KiB budget and the bridge
-projection measures 39638 B inside its 40 KiB budget.
+for most of the growth; the merged surface measures 21377 B, inside the 21 KiB
+(21504 B) ceiling the closed bone path schema needed, since its start, line and
+cubic segments, bounded chain and spacing each require their own `$defs`
+shapes. The additive projection measures 8863 B inside its 10 KiB budget. The
+bridge projection measures 41034 B, so its budget moves to the next whole KiB,
+41 KiB (41984 B), because the bridge-only tools repeat those path shapes.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -1011,6 +1027,7 @@ node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bou
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
+node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -1049,8 +1066,9 @@ the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
 iteration range), checks the two linked mesh, the three mesh vertex,
 the three sparse mesh deformation and the mesh diagonal variants the same way,
-the diagonal keeping its exact `edge` pair closed and bounded, and keeps the
-three size budgets — 19 KiB standalone, 10 KiB additive, 40 KiB bridge. When
+the diagonal keeping its exact `edge` pair closed and bounded, keeps the bone
+path constraint and its nested path closed and bounded, and keeps the three
+size budgets — 21 KiB standalone, 10 KiB additive, 41 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor

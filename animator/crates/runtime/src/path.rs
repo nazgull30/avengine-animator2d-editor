@@ -1,10 +1,12 @@
 //! Arc-length parameterized open and closed paths for bone path constraints.
 //!
 //! A path is a start point plus ordered line or cubic Bezier segments, either
-//! open or closed. Sampling is a pure function of the resolved path and one
-//! distance in rig units; it never touches a document and never allocates on
-//! the sampling path. The model is intentionally small so a future bone path
-//! constraint can reuse [`Vec2`] and the document conventions below.
+//! open or closed. The authored shape ([`PathSpec`], [`PathSegment`]) is owned
+//! by the document contract so a `bone_path` constraint can store it; this
+//! module resolves it into [`PathGeometry`] and samples position and unit
+//! tangent by arc length. Sampling is a pure function of the resolved path and
+//! one distance in rig units; it never touches a document and never allocates
+//! on the sampling path.
 //!
 //! Conventions:
 //! - document space is right-handed with `+X` right and `+Y` up, lengths are
@@ -42,7 +44,7 @@ use serde::{Deserialize, Serialize};
 pub const PATH_LENGTH_TOLERANCE: f64 = 1e-9;
 
 /// Inclusive upper bound on authored plus implicit segments in one path.
-pub const PATH_MAX_SEGMENTS: usize = 4096;
+pub const PATH_MAX_SEGMENTS: usize = avengine_animator_schema::MAX_PATH_SEGMENTS;
 
 /// Upper bound on adaptive subdivision depth per cubic segment.
 pub const PATH_MAX_SUBDIVISION_DEPTH: u32 = 14;
@@ -66,71 +68,10 @@ pub const PATH_PARAMETER_BISECTION_STEPS: u32 = 48;
 /// Constant fallback direction for a path whose tangent is entirely undefined.
 pub const PATH_DEGENERATE_TANGENT: Vec2 = Vec2::new(1.0, 0.0);
 
-/// One authored path segment.
-///
-/// The segment start is implicit: the previous segment end, or the path start
-/// for the first segment.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PathSegment {
-    /// A straight segment ending at `to`.
-    Line { to: Vec2 },
-    /// A cubic Bezier segment with two control points ending at `to`.
-    Cubic {
-        control1: Vec2,
-        control2: Vec2,
-        to: Vec2,
-    },
-}
-
-impl PathSegment {
-    #[must_use]
-    pub const fn end(self) -> Vec2 {
-        match self {
-            Self::Line { to } | Self::Cubic { to, .. } => to,
-        }
-    }
-
-    fn is_finite(self) -> bool {
-        match self {
-            Self::Line { to } => to.is_finite(),
-            Self::Cubic {
-                control1,
-                control2,
-                to,
-            } => control1.is_finite() && control2.is_finite() && to.is_finite(),
-        }
-    }
-}
-
-/// Serializable path description that resolves into a [`PathGeometry`].
-///
-/// `{ start, segments, closed? }` round-trips through JSON and is the stable
-/// authoring shape a path constraint would store.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PathSpec {
-    pub start: Vec2,
-    pub segments: Vec<PathSegment>,
-    #[serde(default)]
-    pub closed: bool,
-}
-
-impl PathSpec {
-    #[must_use]
-    pub fn new(start: Vec2, segments: Vec<PathSegment>, closed: bool) -> Self {
-        Self {
-            start,
-            segments,
-            closed,
-        }
-    }
-
-    /// Validates and resolves this spec into a sampleable path.
-    pub fn resolve(&self) -> Result<PathGeometry, PathError> {
-        PathGeometry::new(self.start, &self.segments, self.closed)
-    }
-}
+/// One authored path segment, re-exported from the document contract.
+pub use avengine_animator_schema::PathSegment;
+/// Authored path description, re-exported from the document contract.
+pub use avengine_animator_schema::PathSpec;
 
 /// One point and tangent resolved from a path distance.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -350,6 +291,14 @@ impl PathGeometry {
             segments: self.authored.clone(),
             closed: self.closed,
         }
+    }
+
+    /// Validates and resolves an authored [`PathSpec`] into a sampleable path.
+    ///
+    /// The authored type comes from the document contract so a `bone_path`
+    /// constraint stores exactly what this geometry samples.
+    pub fn resolve(spec: &PathSpec) -> Result<Self, PathError> {
+        Self::new(spec.start, &spec.segments, spec.closed)
     }
 
     /// Samples position and unit tangent at an arc length in rig units.

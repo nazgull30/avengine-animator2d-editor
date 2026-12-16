@@ -9,6 +9,7 @@ use crate::id::{
     AssetId, AttachmentId, ClipId, ConstraintId, EventId, LayerId, MaskId, NodeId, PoseId, SkinId,
     SlotId,
 };
+use crate::path::PathSpec;
 
 /// Current schema version accepted by this crate for existing documents.
 ///
@@ -52,6 +53,12 @@ pub const MAX_MESH_VERTICES: usize = u16::MAX as usize + 1;
 /// Largest accepted absolute error when checking that one mesh vertex's bone
 /// influence weights sum to 1.
 pub const MESH_BONE_INFLUENCE_SUM_TOLERANCE: f64 = 1e-6;
+
+/// Largest accepted `bone_path` chain length.
+///
+/// A `bone_path` constraint pins every chain joint to the path, so the chain is
+/// bounded to keep one constraint's work and its path sampling finite.
+pub const MAX_BONE_PATH_CHAIN: usize = 256;
 
 /// Default `Constraint::blend` used when a document omits the field.
 pub const DEFAULT_BLEND: f64 = 1.0;
@@ -450,6 +457,16 @@ pub enum ConstraintKind {
         target: NodeId,
         #[serde(default)]
         coefficients: CopyCoefficients,
+    },
+    /// Place the contiguous bone chain `chain` along `path`, with joint `i` at
+    /// arc length `start + i * spacing` and its world rotation aligned to the
+    /// path tangent. An open path clamps and a closed path wraps. Requires
+    /// schema v2.
+    BonePath {
+        chain: Vec<NodeId>,
+        path: PathSpec,
+        spacing: f64,
+        start: f64,
     },
 }
 

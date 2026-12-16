@@ -958,6 +958,156 @@ fn chained_springs_stay_pure_under_seeks_and_loops() {
     }
 }
 
+/// One frame at the spring solver's fixed replay step, so a frame-aligned
+/// sequence places the replay windows end to end across the loop boundary.
+const FRAME_S: f64 = 1.0 / 60.0;
+
+/// A looping one-second `root` rotation driving a three-link non-unit-mass
+/// `body -> arm -> forearm` chain. The masses, stiffnesses and travel limits
+/// differ per link so a seek has to reproduce the fed chain, not one spring.
+fn loop_chain_doc() -> AnimDocument {
+    let mut doc = v2_base();
+    let clip = bare_clip(&mut doc, 1.0, true);
+    // The loop endpoint returns to the start value, so the seam is continuous:
+    // a wrapped seek cannot change which side of a discontinuous key it lands
+    // on just because `rem_euclid` shifted the phase by one ulp.
+    clip.transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.6),
+            scalar_key(1.0, 0.0),
+        ],
+    )];
+    for (id, node, mass, stiffness, damping, max_offset) in [
+        ("body_spring", "body", 0.5, 9.0, 0.5, 0.4),
+        ("arm_spring", "arm", 2.0, 14.0, 0.45, 0.35),
+        ("forearm_spring", "forearm", 3.5, 20.0, 0.4, 0.3),
+    ] {
+        let mut spec = chain_spec(id, node);
+        spec.mass = mass;
+        spec.stiffness = stiffness;
+        spec.damping = damping;
+        spec.max_offset = max_offset;
+        // Keep the replay window below one loop period so the origin crosses
+        // the loop boundary at low times, where the seed is rest.
+        spec.capacity = 30;
+        doc.constraints.push(spec.create());
+    }
+    doc.validate().unwrap();
+    doc
+}
+
+/// Compare every sampled node field within `epsilon`.
+fn assert_nodes_close(left: &Sample, right: &Sample, epsilon: f64, label: &str) {
+    assert_eq!(left.nodes.len(), right.nodes.len());
+    for (a, b) in left.nodes.iter().zip(&right.nodes) {
+        assert_eq!(a.id, b.id);
+        for (value, reference) in [
+            (a.local.translation.x, b.local.translation.x),
+            (a.local.translation.y, b.local.translation.y),
+            (a.local.rotation_rad, b.local.rotation_rad),
+            (a.local.scale.x, b.local.scale.x),
+            (a.local.scale.y, b.local.scale.y),
+            (a.world.m11, b.world.m11),
+            (a.world.m12, b.world.m12),
+            (a.world.m21, b.world.m21),
+            (a.world.m22, b.world.m22),
+            (a.world.tx, b.world.tx),
+            (a.world.ty, b.world.ty),
+        ] {
+            assert!(
+                (value - reference).abs() <= epsilon,
+                "{label}: expected {reference} but got {value} (eps {epsilon})"
+            );
+        }
+    }
+}
+
+/// Direct seeks at the same frame times must equal a sequential playback that
+/// sampled every earlier frame, for a non-unit-mass chain: the replay carries
+/// no live state from the previous frame. Repeated and nonmonotone seeks,
+/// including the wrapped loop boundary, change nothing.
+#[test]
+fn direct_seeks_match_sequential_playback_for_a_massive_chain() {
+    let doc = loop_chain_doc();
+    let before = doc.clone();
+
+    // Sequential playback: one sample per 1/60 s frame across two loops,
+    // including the exact `duration_s` seek that wraps to the start.
+    let playback: Vec<Sample> = (0..=120)
+        .map(|frame| sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap())
+        .collect();
+
+    // The tip really moves, so this is not a degenerate all-zero comparison.
+    assert!(length(offset(&playback[17], "forearm")) > 1e-3);
+    assert_eq!(playback[0].nodes, playback[60].nodes);
+
+    // Direct seeks in a repeated, nonmonotone order at the same frames.
+    let script = [
+        0usize, 17, 17, 60, 1, 119, 59, 120, 2, 45, 45, 90, 0, 30, 15, 90,
+    ];
+    for &frame in &script {
+        let direct = sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap();
+        assert_eq!(
+            direct.nodes, playback[frame].nodes,
+            "direct seek differs from sequential playback at frame {frame}"
+        );
+    }
+
+    // A backward sweep and the same frames reached from later loops.
+    for frame in (0..=120).rev() {
+        let time_s = frame as f64 * FRAME_S;
+        let direct = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(direct.nodes, playback[frame].nodes, "reverse frame {frame}");
+        if frame % 10 == 0 {
+            // `+ 3.0` is three whole loop periods, so only floating-point
+            // normalization separates the wrapped time from the frame time.
+            let wrapped = sample(&doc, &request(Some("aim_cycle"), time_s + 3.0)).unwrap();
+            assert_nodes_close(
+                &wrapped,
+                &playback[frame],
+                1e-9,
+                &format!("frame {frame} wrapped"),
+            );
+        }
+    }
+
+    // The wrapped end of the loop is the start, and sampling mutates nothing.
+    let at_end = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    assert_eq!(at_end.nodes, playback[0].nodes);
+    assert_eq!(doc, before);
+}
+
+/// The free `sample` entry point, the `Sampler` trait path on an independent
+/// document clone and a fresh direct seek agree bit for bit. Document scope is
+/// local: sampling one request leaves the document and later requests intact.
+#[test]
+fn spring_sampling_paths_and_document_clones_agree() {
+    let doc = loop_chain_doc();
+    let clone = doc.clone();
+
+    for time_s in [0.0, 0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95, 1.0] {
+        let direct = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let via_trait = <Sample as avengine_animator_runtime::Sampler>::evaluate(
+            &clone,
+            &request(Some("aim_cycle"), time_s),
+        )
+        .unwrap();
+        assert_eq!(
+            direct.nodes, via_trait.nodes,
+            "sample and Sampler paths differ at {time_s}"
+        );
+    }
+
+    // A clip switch away and back does not change the spring result.
+    let with_clip = sample(&doc, &request(Some("aim_cycle"), 0.4)).unwrap();
+    let _without_clip = sample(&doc, &request(None, 0.4)).unwrap();
+    let again = sample(&doc, &request(Some("aim_cycle"), 0.4)).unwrap();
+    assert_eq!(with_clip.nodes, again.nodes);
+    assert_eq!(doc, clone);
+}
+
 #[test]
 fn a_chained_stack_stays_bounded_at_extreme_parameters() {
     let mut doc = v2_base();
@@ -1023,5 +1173,243 @@ fn chained_sampling_cost_stays_proportional_to_the_spring_count() {
         chain_time <= single_time * 6 + Duration::from_millis(250),
         "a three-link chain must stay within a small multiple of one spring: \
          one spring {single_time:?}, three-link chain {chain_time:?}"
+    );
+}
+
+/// A looping one-second clip whose start and end poses differ: the root rotates
+/// `0.0 -> 0.3 -> 0.6` rad, so the authored jump sits exactly on the loop seam.
+/// Sampling just below `duration_s` and at it therefore reads opposite sides of
+/// that jump, while the same requested time stays a pure function of the
+/// document. The non-unit-mass chain is the same one the continuous-loop parity
+/// test uses.
+fn seam_chain_doc() -> AnimDocument {
+    let mut doc = v2_base();
+    let clip = bare_clip(&mut doc, 1.0, true);
+    clip.transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.3),
+            scalar_key(1.0, 0.6),
+        ],
+    )];
+    for (id, node, mass, stiffness, damping, max_offset) in [
+        ("body_spring", "body", 0.5, 9.0, 0.5, 0.4),
+        ("arm_spring", "arm", 2.0, 14.0, 0.45, 0.35),
+        ("forearm_spring", "forearm", 3.5, 20.0, 0.4, 0.3),
+    ] {
+        let mut spec = chain_spec(id, node);
+        spec.mass = mass;
+        spec.stiffness = stiffness;
+        spec.damping = damping;
+        spec.max_offset = max_offset;
+        // The window stays below one loop period, so its origin crosses the
+        // loop boundary at low times where the seed is rest.
+        spec.capacity = 30;
+        doc.constraints.push(spec.create());
+    }
+    doc.validate().unwrap();
+    doc
+}
+
+/// The remaining seam sensitivity of a looping clip with different start and end
+/// poses is the authored discontinuity, never drift at one requested frame.
+///
+/// At an identical frame time a direct seek is bit-identical to sequential
+/// playback, to a repeated seek and to a reverse sweep, and the exact seam wraps
+/// to the start frame. Adjacent representable times sit on opposite sides of the
+/// authored jump (this fixture measures `0.57` rig units of forearm lag between
+/// `1.0` and `next_down(1.0)`); each side is exactly reproducible and is not
+/// averaged across. A whole-period shifted request is a different `f64`, so its
+/// replay instants can land on the other side of the seam and legitimately
+/// differ: of the 121 frame times, 24 differ by up to `4.4e-2` under a `+3.0`
+/// shift, and each of those has a replay instant exactly on the seam in one
+/// representation; the remaining shifted times stay within `1e-12`. That shift
+/// is compared to itself only, so no tolerance pretends the seam is continuous.
+#[test]
+fn a_discontinuous_loop_seam_is_not_same_frame_drift() {
+    let doc = seam_chain_doc();
+    let before = doc.clone();
+
+    // Sequential playback at the fixed replay step across two loops.
+    let playback: Vec<Sample> = (0..=120)
+        .map(|frame| sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap())
+        .collect();
+
+    // Both sides of the authored jump are real motion, so this is not a
+    // degenerate comparison.
+    assert!(length(offset(&playback[17], "forearm")) > 1e-3);
+
+    // Same requested `f64` => bit-identical output, whatever the order or path.
+    // This is the property drift at one frame would break.
+    let script = [0usize, 17, 17, 60, 1, 119, 59, 120, 2, 45, 45, 90, 0, 30];
+    for &frame in &script {
+        let direct = sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap();
+        assert_eq!(
+            direct.nodes, playback[frame].nodes,
+            "direct seek differs from sequential playback at frame {frame}"
+        );
+    }
+    for frame in (0..=120).rev() {
+        let direct = sample(&doc, &request(Some("aim_cycle"), frame as f64 * FRAME_S)).unwrap();
+        assert_eq!(direct.nodes, playback[frame].nodes, "reverse frame {frame}");
+    }
+
+    // The exact seam wraps to the start frame bit for bit; it is not a separate
+    // third value and it is not smoothed toward the end pose.
+    let at_seam = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    let at_start = sample(&doc, &request(Some("aim_cycle"), 0.0)).unwrap();
+    assert_eq!(at_seam.nodes, at_start.nodes);
+    assert_eq!(at_seam.nodes, playback[0].nodes);
+
+    // Adjacent representable times around the seam. Each is sampled as a
+    // sequential-playback frame and as a direct seek at the same `f64`, so a
+    // repeating call on either side cannot drift.
+    let below = f64::from_bits(1.0f64.to_bits() - 1);
+    let above = f64::from_bits(1.0f64.to_bits() + 1);
+    let mut neighbouring = Vec::new();
+    for time_s in [below, 1.0, above] {
+        let playback_sample = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let direct = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(playback_sample.nodes, direct.nodes, "neighbour {time_s}");
+        neighbouring.push(playback_sample);
+    }
+    let (below_sample, seam_sample, above_sample) =
+        (&neighbouring[0], &neighbouring[1], &neighbouring[2]);
+
+    // Just above the seam is already the wrapped start pose, so it agrees with
+    // the seam itself to rounding. Just below it is still driven by the end
+    // pose, so it must not: the jump is the authored discontinuity, and no
+    // tolerance hides it or forces continuity.
+    assert_nodes_close(above_sample, seam_sample, 1e-12, "just above the seam");
+    let seam_lag = offset(seam_sample, "forearm");
+    let below_lag = offset(below_sample, "forearm");
+    let jump = (below_lag.x - seam_lag.x).hypot(below_lag.y - seam_lag.y);
+    assert!(
+        jump > 1e-2,
+        "expected the authored seam jump below the loop end, measured {jump}"
+    );
+
+    // A whole-period shift is a different `f64` request: its replay instants can
+    // land on the opposite side of the seam. It is only required to be a pure
+    // function of its own time, never equal to the unshifted frame.
+    for frame in [0usize, 1, 17, 45, 60, 90] {
+        let shifted = frame as f64 * FRAME_S + 3.0;
+        let first = sample(&doc, &request(Some("aim_cycle"), shifted)).unwrap();
+        let second = sample(&doc, &request(Some("aim_cycle"), shifted)).unwrap();
+        assert_eq!(first.nodes, second.nodes, "shifted frame {frame}");
+    }
+
+    // The free entry point and the `Sampler` trait agree on both seam sides too.
+    for time_s in [below, 1.0, above] {
+        let direct = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let via_trait = <Sample as avengine_animator_runtime::Sampler>::evaluate(
+            &doc,
+            &request(Some("aim_cycle"), time_s),
+        )
+        .unwrap();
+        assert_eq!(direct.nodes, via_trait.nodes, "paths differ at {time_s}");
+    }
+
+    assert_eq!(doc, before, "sampling mutated the document");
+}
+
+/// Largest absolute difference over the fields a whole-period shift must
+/// preserve: local translation/rotation and the resulting world translation.
+fn max_node_difference(left: &Sample, right: &Sample) -> f64 {
+    let mut largest: f64 = 0.0;
+    for (a, b) in left.nodes.iter().zip(&right.nodes) {
+        assert_eq!(a.id, b.id);
+        for (value, reference) in [
+            (a.local.translation.x, b.local.translation.x),
+            (a.local.translation.y, b.local.translation.y),
+            (a.local.rotation_rad, b.local.rotation_rad),
+            (a.world.tx, b.world.tx),
+            (a.world.ty, b.world.ty),
+        ] {
+            largest = largest.max((value - reference).abs());
+        }
+    }
+    largest
+}
+
+/// The same fixture as [`seam_chain_doc`] but with an authored end rotation.
+///
+/// `0.6` is the discontinuous seam used by the seam test; `0.0` makes the loop
+/// endpoint match the start, so the only difference between the two documents is
+/// the authored jump, not the replay.
+fn seam_chain_doc_with_end(end_rotation: f64) -> AnimDocument {
+    let mut doc = seam_chain_doc();
+    let clip = clip_mut(&mut doc, "aim_cycle");
+    clip.transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.3),
+            scalar_key(1.0, end_rotation),
+        ],
+    )];
+    doc.validate().unwrap();
+    doc
+}
+
+/// A whole-period shift repeats the clip phase, so any difference at a shifted
+/// frame is either the authored loop discontinuity or hidden replay state.
+///
+/// A `root` track whose end matches its start is exactly whole-period invariant:
+/// all `121` frame times agree within `1e-12` under `+1`, `+2`, `+3` and `+5`
+/// periods, so the replay carries no live state into a later loop. The
+/// discontinuous fixture differs only where the one authored jump crosses a
+/// replay instant: `24` of `121` frames under `+3.0`, up to `4.4e-2`, while
+/// every request repeated at the same `f64` stays bit-identical. That count and
+/// magnitude are the seam itself, never drift at an equivalent frame.
+#[test]
+fn whole_period_shifts_only_differ_across_an_authored_seam() {
+    let continuous = seam_chain_doc_with_end(0.0);
+    for shift in [1.0f64, 2.0, 3.0, 5.0] {
+        for frame in 0..=120usize {
+            let time_s = frame as f64 * FRAME_S;
+            let base = sample(&continuous, &request(Some("aim_cycle"), time_s)).unwrap();
+            let shifted =
+                sample(&continuous, &request(Some("aim_cycle"), time_s + shift)).unwrap();
+            let difference = max_node_difference(&base, &shifted);
+            assert!(
+                difference <= 1e-12,
+                "continuous loop drifted by {difference} at frame {frame} under +{shift}"
+            );
+        }
+    }
+
+    let discontinuous = seam_chain_doc();
+    let mut differing = 0usize;
+    let mut furthest: f64 = 0.0;
+    for frame in 0..=120usize {
+        let time_s = frame as f64 * FRAME_S;
+        let shifted = time_s + 3.0;
+        let base = sample(&discontinuous, &request(Some("aim_cycle"), time_s)).unwrap();
+        let moved = sample(&discontinuous, &request(Some("aim_cycle"), shifted)).unwrap();
+        // Same requested `f64` => bit-identical, shifted or not.
+        assert_eq!(
+            base.nodes,
+            sample(&discontinuous, &request(Some("aim_cycle"), time_s))
+                .unwrap()
+                .nodes
+        );
+        assert_eq!(
+            moved.nodes,
+            sample(&discontinuous, &request(Some("aim_cycle"), shifted))
+                .unwrap()
+                .nodes
+        );
+        let difference = max_node_difference(&base, &moved);
+        if difference > 1e-12 {
+            differing += 1;
+            furthest = furthest.max(difference);
+        }
+    }
+    assert_eq!(differing, 24, "the seam-neighbour count changed");
+    assert!(
+        (4.0e-2..=4.4e-2).contains(&furthest),
+        "the seam-neighbour magnitude changed: {furthest}"
     );
 }
