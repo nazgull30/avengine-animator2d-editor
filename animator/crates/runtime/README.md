@@ -60,7 +60,9 @@ Implemented in this slice:
   attachment-local space before the mesh binding pass (see below);
 - read-only triangle defect diagnostics (`diagnose_mesh_triangles`) reporting
   collapsed and inverted triangles in the evaluated mesh draws of one clip with
-  bounded findings (see below).
+  bounded findings (see below);
+- arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
+  paths, ready for a future bone path constraint (see below).
 
 Not implemented in this slice (separate follow-ups):
 
@@ -1234,6 +1236,76 @@ options keep the boundary-only mesh. See
 [ALPHA_TRIANGULATION.md](ALPHA_TRIANGULATION.md) for the full contract, error
 variants and limitations.
 
+## Path geometry
+
+`PathGeometry` resolves an open or closed path of line and cubic Bezier
+segments into arc-length sampling of position and unit tangent. It is pure
+geometry: it never touches a document and is not part of the schema contract.
+The intended consumer is a future bone path constraint, which is why the model
+reuses `Vec2`, rig units, radians and the `+X` right / `+Y` up document space.
+
+```rust
+use avengine_animator_runtime::{PathSegment, PathSpec};
+use avengine_animator_schema::Vec2;
+
+let spec = PathSpec::new(
+    Vec2::ZERO,
+    vec![
+        PathSegment::Line { to: Vec2::new(3.0, 4.0) },
+        PathSegment::Cubic {
+            control1: Vec2::new(5.0, 6.0),
+            control2: Vec2::new(7.0, 6.0),
+            to: Vec2::new(9.0, 4.0),
+        },
+    ],
+    false,
+);
+let path = spec.resolve()?;
+let sample = path.sample_at_length(2.5)?;
+// sample.position, sample.tangent (unit), sample.segment_index,
+// sample.segment_parameter
+```
+
+- A segment starts at the previous segment end (or `PathSpec::start` for the
+  first one) and ends at its `to` point.
+- A closed path whose last point differs from the start gets one implicit
+  closing `PathSegment::Line`, so the wrap is continuous; a closed path that
+  already returns to its start adds nothing. `PathGeometry::segments` reports
+  the authored list including that implicit line.
+- Segments shorter than `PATH_ZERO_LENGTH_EPSILON` are dropped from sampling
+  because they have no direction. They remain visible through
+  `PathGeometry::segments`, and `PathSample::segment_index` always names an
+  authored index.
+- An open path clamps a distance into `[0, length]`; a closed path wraps it with
+  `rem_euclid` into `[0, length)`, so `distance == length` samples the start. A
+  negative distance therefore reads backwards from the end.
+- At an interior join the outgoing segment supplies position and tangent, so a
+  corner reports the new direction. At the open end `length` reports the last
+  segment end.
+- Tangents are unit vectors. A cubic cusp whose derivative vanishes falls back
+  to the segment chord, then to the nearest non-degenerate derivative along the
+  curve, and finally to `(1, 0)`; the result is always finite and unit length.
+- Lengths integrate each cubic with 4-point Gauss-Legendre quadrature over
+  adaptively subdivided intervals. Refinement stops once `|whole - halves|` is
+  within `PATH_LENGTH_TOLERANCE` (1e-9 rig units) scaled by the interval's
+  parameter span, so total length error stays within that tolerance and every
+  result is bit-for-bit deterministic across runs.
+- Inverting a distance inside a cubic interval bisects the arc-length integral
+  for `PATH_PARAMETER_BISECTION_STEPS` (48) steps instead of interpolating the
+  raw parameter, so uneven speed along a segment cannot bias the sampled point.
+- `sample_at_normalized` treats its argument as a fraction of total arc length,
+  not of segment count.
+- Work is bounded by `PATH_MAX_SEGMENTS` (4096), `PATH_MAX_KNOTS_PER_SEGMENT`
+  (4096) and `PATH_MAX_SUBDIVISION_DEPTH` (14).
+- `PathSpec`, `PathSegment`, `PathSample` and `PathError` are serde types, and
+  `PathGeometry::spec` returns a description that resolves back to the same
+  path.
+
+`PathError` rejects a non-finite start or segment point, a non-finite sample
+distance or normalized parameter, an empty or fully zero-length path, too many
+segments or knots, and a non-finite resolved length. Every variant renders a
+message through `Display`.
+
 ## API
 
 ```rust
@@ -1368,3 +1440,14 @@ mutation, malformed preset validation on the neutral path, the absent/zero
 endpoints and clamped/wrapped fade times, smoothstep ramp monotonicity and
 symmetry, unchanged interior offsets and untouched non-preset nodes, malformed
 fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds; alpha contour triangulation: empty sets, rectangles, concave contours, diagonal islands, holes, islands nested in holes, concave holes, positive winding on every triangle, exact area conservation, determinism, displayable errors, and rejection of self-touching pinched holes, self-intersections, overlapping contours, non-axis edges, degenerate rings, unparented holes and invalid same-winding nesting; triangle defect diagnostics: healthy clips, a flattening scale collapsing both triangles at the flat sample with an undefined orientation, a sparse deform foldover inverting exactly one triangle, global mirroring reported as `mirrored` with no inversion and clockwise evaluated winding, weighted two-bone skinning staying clean, sparse deformation leaving unkeyed vertices at rest, bounded truncation with complete counts, and invalid clip/skin/pose/sample-count/threshold rejection; and bend volume measurements: a weighted reference bar whose bind pose is the authored mesh, a hand-derived blend match at 30/60/90/120 degrees, joint thinning against the exact blend determinant, minimum and whole-bar area loss, the first folded seam triangle near 117.9 degrees, an authored one-key sparse correction that restores bind thickness and the reference contour within `1e-9` while keeping every triangle's winding, the singular 180-degree cross-section, and a diagnostic report that normalises the 90-degree area loss away.
+
+Arc-length path checks cover an exact 3-4-5 straight length and midpoint, the
+outgoing side of a join and its one-sided neighbours, open-path clamping at
+both ends, implicit closure and wrapping of a closed square, a four-quarter
+cubic circle against the known unit-circle perimeter and quarter points, a
+nonuniform cubic whose arc-length midpoint differs from its raw parameter, the
+geometric midpoint of a symmetric cubic, normalized sampling as a fraction of
+total length, dropped zero-length segments, non-finite points/parameters and
+size limits, cusp and loop tangent fallbacks, finite unit tangents over a
+closed mixed path with repeated-call identity, and `PathSpec`/`PathSample`/
+`PathError` JSON roundtrips.
