@@ -635,6 +635,92 @@
                 "attachment": {
                   "type": "string"
                 },
+                "clip": {
+                  "type": "string"
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interp"
+                },
+                "offsets": {
+                  "items": {
+                    "$ref": "#/$defs/offset"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "from_time_s": {
+                  "type": "number"
+                },
+                "to_time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "move_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "from_time_s",
+                "to_time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
                 "slot": {
                   "type": "string"
                 },
@@ -1119,6 +1205,24 @@
           },
           "maxItems": 65536,
           "type": "array"
+        },
+        "offset": {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "$ref": "#/$defs/vec2"
+            },
+            "vertex": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offset",
+            "vertex"
+          ],
+          "type": "object"
         },
         "optional_locks": {
           "description": "Numeric locks per chain cell.",

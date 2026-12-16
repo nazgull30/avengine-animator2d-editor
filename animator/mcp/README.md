@@ -112,8 +112,10 @@ Stable error codes match the document store: `stale_revision`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
   `convert_image_attachment_to_mesh`, the six mesh weight commands in
-  [Mesh weight commands](#mesh-weight-commands) and the three mesh vertex
-  commands in [Mesh vertex commands](#mesh-vertex-commands), `batch`) or the `commands`
+  [Mesh weight commands](#mesh-weight-commands), the three mesh vertex
+  commands in [Mesh vertex commands](#mesh-vertex-commands) and the three mesh
+  deformation key commands in
+  [Mesh deformation key commands](#mesh-deformation-key-commands), `batch`) or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
   `alpha` (`width`, `height`, row-major `coverage`, optional `threshold` and
@@ -324,9 +326,9 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-two `type`-tagged variants, the nested `batch` `commands`, and
+lists all twenty-five `type`-tagged variants, the nested `batch` `commands`, and
 the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
-`interp`, `coef`, `alpha` and the five bounded mesh shapes (`vertices`,
+`interp`, `coef`, `alpha`, `offset` and the five bounded mesh shapes (`vertices`,
 `locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are shared
 definitions too, together with the `unit` range and `ch` channel set reused
 across commands. Field names, required and
@@ -335,8 +337,14 @@ optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
 1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
 1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
 the document crate remains the authority on validation. The nine legacy tools
-fit their original 17 KiB standalone projection, with room for upcoming
-commands, and the bridge projection keeps its 40 KiB budget.
+keep the compressed shared `$defs` block and concise descriptions, but the
+combined mesh vertex and mesh deformation command surface no longer fits the
+original 17 KiB standalone projection: sharing every repeated shape, shortening
+the internal definition names and tightening the descriptions paid for the
+three vertex commands, and the three sparse deformation commands need 832 bytes
+more (measured 18240 bytes against 17408). The standalone regression ceiling is
+therefore 18 KiB (18432 bytes), while the additive tools keep their 10 KiB
+budget and the bridge projection keeps its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -419,6 +427,57 @@ WebAssembly package is rebuilt through
 [`../crates/wasm/build.sh`](../crates/wasm/build.sh), which is the only step
 needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
+
+## Mesh deformation key commands
+
+Three `Command` variants author sparse mesh deformation keys on a clip through
+the same `animator_apply` route. A track is keyed by the document-unique mesh
+attachment id, so the field is `attachment` and no slot is named; the owning
+slot is resolved at sample time. Fields, merge rules, geometry binding and
+errors are specified in
+[`../crates/document/README.md#sparse-mesh-deformation-keys`](../crates/document/README.md#sparse-mesh-deformation-keys).
+Each call stages one document clone, commits one revision and one undo state,
+and a rejected call leaves document, revision and history untouched.
+
+| `type` | fields |
+| --- | --- |
+| `set_mesh_deform_key` | `clip`, `attachment`, `time_s`, `offsets?`, `interpolation?` |
+| `move_mesh_deform_key` | `clip`, `attachment`, `from_time_s`, `to_time_s` |
+| `remove_mesh_deform_key` | `clip`, `attachment`, `time_s` |
+
+`offsets` is a bounded sparse list of `{ vertex, offset }` entries, where
+`vertex` is a `u16` index and `offset` is a `vec2` in attachment-local rig units,
+advertised through `#/$defs/offset` with `maxItems: 65536`. The first write for
+an attachment creates the clip's track and captures its geometry binding from
+the current mesh, so later validation rejects a replaced or retriangulated mesh
+instead of reinterpreting offsets. Mesh deformation tracks require schema v2, so
+a v1 document is upgraded in the same revision.
+
+- `set_mesh_deform_key` merges only the supplied vertices into the key at the
+exact time: every other authored offset in that key, every other key and every
+authored easing is preserved. A zero offset removes that vertex's sparse entry;
+an absent vertex is the same authored state as a zero offset, so no zero is
+stored.
+- An empty `offsets` list at an existing time therefore changes nothing and
+cannot erase previously keyed unselected offsets. At a new time it creates a
+valid all-zero key, never an empty track.
+- `move_mesh_deform_key` preserves offsets and easing and rejects an occupied
+target time with `invalid_argument`; moving to the same time is a no-op.
+- `remove_mesh_deform_key` prunes the whole track once its last key is gone,
+because the schema rejects empty tracks; the next write creates a fresh track
+and geometry binding. A missing key or track is `unknown_id`.
+
+```json
+{"base_revision": 0, "commands": [{"type": "set_mesh_deform_key", "clip": "wave", "attachment": "orbit.thigh.L", "time_s": 0.0, "offsets": [{"vertex": 1, "offset": {"x": 0.5, "y": 1.0}}], "interpolation": {"mode": "stepped"}}, {"type": "set_mesh_deform_key", "clip": "wave", "attachment": "orbit.thigh.L", "time_s": 1.0, "offsets": []}]}
+```
+
+[`tests/standalone-mesh-deform.mjs`](tests/standalone-mesh-deform.mjs) replays
+this surface end to end against the committed WebAssembly package: batch apply as
+one revision, later-command rollback, preservation of unselected offsets, the
+all-zero versus explicit-zero cases, stale revisions, move/remove, undo/redo and
+the serialized key order. It also covers sparse track remapping after a vertex
+move, insert or removal, which rewrites the recorded rest geometry and the keyed
+offsets in the same revision.
 
 ## Mesh vertex commands
 
@@ -860,8 +919,10 @@ structurally valid, keeps the shared `$defs` block resolvable and bounded,
 checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
-iteration range), and keeps the three size budgets — 17 KiB standalone, 10 KiB
-additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
+iteration range), and keeps the three size budgets — 18 KiB standalone, 10 KiB
+additive, 40 KiB bridge. The measured projections are 18 425 B standalone
+(7 B of headroom), 8 752 B additive and 37 971 B bridge. When
+`AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
