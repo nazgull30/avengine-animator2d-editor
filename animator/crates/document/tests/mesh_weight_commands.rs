@@ -5,8 +5,8 @@
 
 use avengine_animator_document::{Command, DocumentStore, ErrorCode};
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentKind, MeshBoneInfluence, Node, NodeId, SCHEMA_VERSION_V2,
-    SlotId, Transform2d, Vec2,
+    AnimDocument, AssetId, AttachmentKind, MeshBoneInfluence, MeshBoneWeightLock, Node, NodeId,
+    SCHEMA_VERSION_V2, SlotId, Transform2d, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -99,6 +99,7 @@ fn document(bone_influences: Vec<MeshBoneInfluence>) -> AnimDocument {
         ],
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         bone_influences,
+        bone_weight_locks: Vec::new(),
     };
     doc
 }
@@ -536,4 +537,340 @@ fn mesh_weight_commands_share_the_json_wire_contract() {
     assert_eq!(failure["ok"], false);
     assert_eq!(failure["revision"], 1);
     assert_eq!(failure["error"]["code"], "invalid_argument");
+}
+
+fn lock(bone: &str, vertices: &[u32]) -> MeshBoneWeightLock {
+    MeshBoneWeightLock {
+        bone: NodeId::from(bone),
+        vertices: vertices.to_vec(),
+    }
+}
+
+fn locks(rows: &[(&str, &[u32])]) -> Command {
+    Command::SetMeshWeightLocks {
+        slot: slot(),
+        attachment: avengine_animator_schema::AttachmentId::from("body_mesh"),
+        locks: rows
+            .iter()
+            .map(|(bone, vertices)| lock(bone, vertices))
+            .collect(),
+    }
+}
+
+fn current_locks(store: &DocumentStore) -> Vec<MeshBoneWeightLock> {
+    let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = &store.document().skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("fixture attachment is a mesh");
+    };
+    bone_weight_locks.clone()
+}
+
+fn bool_locks(rows: usize, columns: usize, locked: &[(usize, usize)]) -> Vec<Vec<bool>> {
+    let mut matrix = vec![vec![false; columns]; rows];
+    for &(row, column) in locked {
+        matrix[row][column] = true;
+    }
+    matrix
+}
+
+#[test]
+fn persistent_locks_survive_calls_undo_and_unlock() {
+    let mut store = store_with(influences(&[
+        ("root", &[0.9, 0.1, 0.9, 0.1]),
+        ("tip", &[0.1, 0.9, 0.1, 0.9]),
+    ]));
+
+    assert_eq!(store.apply(0, locks(&[("tip", &[1])])).expect("lock"), 1);
+    assert_eq!(current_locks(&store), vec![lock("tip", &[1])]);
+
+    let revision = store
+        .apply(
+            1,
+            Command::SmoothMeshWeights {
+                slot: slot(),
+                attachment: avengine_animator_schema::AttachmentId::from("body_mesh"),
+                vertices: vec![1],
+                locks: bool_locks(2, 1, &[]),
+                iterations: 1,
+                strength: 1.0,
+                prune_threshold: 0.0,
+            },
+        )
+        .expect("smoothed with a persistent lock");
+    assert_eq!(revision, 2);
+    let weights = current_weights(&store);
+    // The lock matrix for this call was all false; the stored lock kept `tip`
+    // at vertex 1 bit-exactly and normalization moved the free `root` weight.
+    assert_eq!(row(&weights, "tip")[1].to_bits(), 0.9_f64.to_bits());
+    assert!((row(&weights, "root")[1] - 0.1).abs() <= 1e-12);
+
+    assert_eq!(store.undo(2).expect("undo smooth"), 3);
+    assert_eq!(store.revision(), 3);
+    assert_eq!(current_locks(&store), vec![lock("tip", &[1])]);
+    assert_eq!(row(&current_weights(&store), "tip")[1], 0.9);
+    assert_eq!(store.redo(3).expect("redo smooth"), 4);
+    assert_eq!(
+        row(&current_weights(&store), "tip")[1].to_bits(),
+        0.9_f64.to_bits()
+    );
+
+    assert_eq!(store.apply(4, locks(&[])).expect("unlock all"), 5);
+    assert!(current_locks(&store).is_empty());
+    let json = store.document().to_json().expect("document serializes");
+    assert!(!json.contains("bone_weight_locks"));
+    let mut expected = store.snapshot().document;
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = &mut expected.skins[0].slots[0].attachments[0].kind
+    {
+        *bone_weight_locks = Vec::new();
+    }
+    assert_eq!(store.document(), &expected);
+    assert_eq!(
+        AnimDocument::from_json(&json).expect("serialized document parses"),
+        expected
+    );
+
+    let stale = store
+        .apply(1, locks(&[("tip", &[1])]))
+        .expect_err("stale revision");
+    assert_eq!(stale.code, ErrorCode::StaleRevision);
+    assert!(current_locks(&store).is_empty());
+}
+
+#[test]
+fn manual_assignment_preserves_missing_locked_rows_and_rejects_conflicts() {
+    let mut store = store_with(influences(&[
+        ("root", &[0.5, 0.5, 0.5, 0.5]),
+        ("tip", &[0.5, 0.5, 0.5, 0.5]),
+    ]));
+    store.apply(0, locks(&[("tip", &[0])])).expect("lock tip");
+
+    // A locked row omitted from the manual distribution keeps its stored value,
+    // and that preserved mass counts toward the per-vertex sum of 1.
+    store
+        .apply(1, manual(&[0], &[("root", &[0.5])]))
+        .expect("preserved lock completes the sum");
+    let weights = current_weights(&store);
+    assert_eq!(row(&weights, "root")[0], 0.5);
+    assert_eq!(row(&weights, "tip")[0].to_bits(), 0.5_f64.to_bits());
+
+    // Supplying a different value for the locked cell is an impossible change.
+    let before = store.snapshot().document;
+    let error = store
+        .apply(2, manual(&[0], &[("root", &[1.0]), ("tip", &[0.0])]))
+        .expect_err("locked conflict rejected");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert_eq!(store.revision(), 2);
+    assert_eq!(store.document(), &before);
+
+    // Supplying exactly the locked bits is accepted.
+    store
+        .apply(2, manual(&[0], &[("root", &[0.5]), ("tip", &[0.5])]))
+        .expect("matching locked bits are accepted");
+    assert_eq!(
+        row(&current_weights(&store), "tip")[0].to_bits(),
+        0.5_f64.to_bits()
+    );
+}
+
+#[test]
+fn automatic_assignment_honors_locks_inside_and_outside_the_chain() {
+    let mut store = store_with(influences(&[
+        ("root", &[0.5, 0.5, 0.5, 0.5]),
+        ("arm", &[0.5, 0.5, 0.5, 0.5]),
+    ]));
+    store
+        .apply(0, locks(&[("arm", &[1])]))
+        .expect("lock arm outside the chain");
+
+    store
+        .apply(
+            1,
+            Command::AssignAutomaticMeshWeights {
+                slot: slot(),
+                attachment: avengine_animator_schema::AttachmentId::from("body_mesh"),
+                chain: vec![NodeId::from("root")],
+                vertices: vec![1],
+                locks: vec![vec![None]],
+            },
+        )
+        .expect("automatic weights preserve the non-chain lock");
+    let weights = current_weights(&store);
+    // The free root mass is rescaled so the selected vertex still sums to 1.
+    assert_eq!(row(&weights, "arm")[1].to_bits(), 0.5_f64.to_bits());
+    assert!((row(&weights, "root")[1] - 0.5).abs() <= 1e-12);
+    let total: f64 = weights.iter().map(|influence| influence.weights[1]).sum();
+    assert!((total - 1.0).abs() < 1e-6);
+
+    // A per-call value that disagrees with the stored lock is a conflict.
+    let before = store.snapshot().document;
+    let error = store
+        .apply(
+            2,
+            Command::AssignAutomaticMeshWeights {
+                slot: slot(),
+                attachment: avengine_animator_schema::AttachmentId::from("body_mesh"),
+                chain: vec![NodeId::from("arm")],
+                vertices: vec![1],
+                locks: vec![vec![Some(0.4)]],
+            },
+        )
+        .expect_err("conflicting per-call lock rejected");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert_eq!(store.revision(), 2);
+    assert_eq!(store.document(), &before);
+}
+
+#[test]
+fn persistent_locks_follow_bone_identity_across_influence_reordering() {
+    let mut store = store_with(influences(&[
+        ("root", &[0.1, 0.9, 0.1, 0.9]),
+        ("tip", &[0.9, 0.1, 0.9, 0.1]),
+    ]));
+    store.apply(0, locks(&[("tip", &[1])])).expect("lock tip");
+
+    // Reorder the influence rows and keep the lock block. A lock keyed by array
+    // position would now pin `root` instead of `tip`.
+    let mut reordered = store.snapshot().document;
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = &mut reordered.skins[0].slots[0].attachments[0].kind
+    {
+        bone_influences.reverse();
+    }
+    store
+        .apply(
+            1,
+            Command::ReplaceDocument {
+                document: reordered,
+            },
+        )
+        .expect("reordered rows keep the lock");
+    assert_eq!(current_weights(&store)[0].bone.as_str(), "tip");
+
+    store
+        .apply(
+            2,
+            Command::SmoothMeshWeights {
+                slot: slot(),
+                attachment: avengine_animator_schema::AttachmentId::from("body_mesh"),
+                vertices: vec![1],
+                locks: bool_locks(2, 1, &[]),
+                iterations: 1,
+                strength: 1.0,
+                prune_threshold: 0.0,
+            },
+        )
+        .expect("smoothing applies after reorder");
+    let weights = current_weights(&store);
+    assert_eq!(row(&weights, "tip")[1].to_bits(), 0.1_f64.to_bits());
+    assert!((row(&weights, "root")[1] - 0.9).abs() <= 1e-12);
+}
+
+#[test]
+fn lock_command_validates_references_atomically() {
+    let mut store = store_with(influences(&[
+        ("root", &[0.5, 0.5, 0.5, 0.5]),
+        ("tip", &[0.5, 0.5, 0.5, 0.5]),
+    ]));
+    let original = store.snapshot().document;
+
+    let cases = vec![
+        (
+            locks(&[("ghost", &[0])]),
+            ErrorCode::UnknownId,
+            "unknown node",
+        ),
+        (
+            locks(&[("arm", &[0])]),
+            ErrorCode::InvalidArgument,
+            "bone without a row",
+        ),
+        (
+            locks(&[("tip", &[0]), ("tip", &[1])]),
+            ErrorCode::InvalidArgument,
+            "duplicate bone",
+        ),
+        (
+            locks(&[("tip", &[])]),
+            ErrorCode::InvalidArgument,
+            "empty vertices",
+        ),
+        (
+            locks(&[("tip", &[9])]),
+            ErrorCode::InvalidArgument,
+            "out of range",
+        ),
+        (
+            locks(&[("tip", &[2, 1])]),
+            ErrorCode::InvalidArgument,
+            "unsorted",
+        ),
+        (
+            locks(&[("tip", &[1, 1])]),
+            ErrorCode::InvalidArgument,
+            "repeated vertex",
+        ),
+    ];
+    for (command, code, label) in cases {
+        let error = store.apply(0, command).expect_err(label);
+        assert_eq!(error.code, code, "{label}");
+        assert_eq!(store.revision(), 0, "{label}");
+        assert_eq!(store.document(), &original, "{label}");
+    }
+}
+
+#[test]
+fn weight_locks_share_the_json_wire_contract() {
+    let mut store = store_with(influences(&[
+        ("root", &[0.5, 0.5, 0.5, 0.5]),
+        ("tip", &[0.5, 0.5, 0.5, 0.5]),
+    ]));
+    let request = serde_json::json!({
+        "base_revision": 0,
+        "command": {
+            "type": "set_mesh_weight_locks",
+            "slot": "body",
+            "attachment": "body_mesh",
+            "locks": [{"bone": "tip", "vertices": [0, 2]}],
+        },
+    });
+    let response: serde_json::Value =
+        serde_json::from_str(&store.apply_json(&request.to_string())).expect("envelope parses");
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["revision"], 1);
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&store.snapshot_json()).expect("snapshot parses");
+    assert_eq!(
+        snapshot["document"]["skins"][0]["slots"][0]["attachments"][0]["kind"]["bone_weight_locks"]
+            [0]["bone"],
+        "tip"
+    );
+    assert_eq!(
+        snapshot["document"]["skins"][0]["slots"][0]["attachments"][0]["kind"]["bone_weight_locks"]
+            [0]["vertices"],
+        serde_json::json!([0, 2])
+    );
+
+    let failure: serde_json::Value = serde_json::from_str(
+        &store.apply_json(
+            &serde_json::json!({
+                "base_revision": 1,
+                "command": {
+                    "type": "set_mesh_weight_locks",
+                    "slot": "body",
+                    "attachment": "body_mesh",
+                    "locks": [{"bone": "ghost", "vertices": [0]}],
+                },
+            })
+            .to_string(),
+        ),
+    )
+    .expect("failure envelope parses");
+    assert_eq!(failure["ok"], false);
+    assert_eq!(failure["revision"], 1);
+    assert_eq!(failure["error"]["code"], "unknown_id");
 }

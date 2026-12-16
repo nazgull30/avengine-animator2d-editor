@@ -6,15 +6,18 @@
 //! their values bit-for-bit, and a failure leaves the document untouched
 //! because the caller applies commands to a staged clone.
 //!
-//! Locks are explicit command fields and are never stored in the document:
-//! there is no persistent lock matrix in the schema yet. Callers pass locks for
-//! the current call only.
+//! Persistent locks live in the document as `MeshBoneWeightLock { bone,
+//! vertices }` rows on the mesh attachment. They are keyed by bone identity and
+//! vertex, never by influence array position, and they store no weight of their
+//! own: the locked value is always the weight the document already holds. Every
+//! command here unions them with the per-call lock inputs, preserves the locked
+//! cells bit-for-bit and rejects an explicit per-call value that disagrees.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    MeshBoneInfluence, NodeId, SlotId,
+    MeshBoneInfluence, MeshBoneWeightLock, NodeId, SlotId,
 };
 
 use crate::CommandError;
@@ -100,6 +103,180 @@ fn mesh_info<'a>(
         )));
     };
     Ok((vertices, bone_influences))
+}
+
+fn mesh_locks<'a>(
+    kind: &'a AttachmentKind,
+    attachment_id: &AttachmentId,
+) -> Result<&'a [MeshBoneWeightLock], CommandError> {
+    let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = kind
+    else {
+        return Err(rejected(format!(
+            "attachment {} is not a mesh",
+            attachment_id.as_str()
+        )));
+    };
+    Ok(bone_weight_locks)
+}
+
+/// A locked cell: one bone identity at one vertex index.
+type CellKey = (NodeId, u32);
+
+/// Resolve every persistent lock to the exact value the document currently
+/// holds. Lock rows that name a bone without an influence row cannot be
+/// resolved and are rejected instead of being silently skipped.
+fn lock_cells(
+    influences: &[MeshBoneInfluence],
+    locks: &[MeshBoneWeightLock],
+) -> Result<HashMap<CellKey, f64>, CommandError> {
+    let mut cells = HashMap::new();
+    for lock in locks {
+        let row = influences
+            .iter()
+            .find(|influence| influence.bone == lock.bone)
+            .ok_or_else(|| {
+                rejected(format!(
+                    "mesh weight lock bone {} has no bone influences on this mesh",
+                    lock.bone.as_str()
+                ))
+            })?;
+        for &vertex in &lock.vertices {
+            let index = usize::try_from(vertex)
+                .ok()
+                .filter(|index| *index < row.weights.len())
+                .ok_or_else(|| {
+                    rejected(format!(
+                        "mesh weight lock vertex {vertex} is out of range for {} vertices",
+                        row.weights.len()
+                    ))
+                })?;
+            let key = (lock.bone.clone(), vertex);
+            if cells.insert(key.clone(), row.weights[index]).is_some() {
+                return Err(rejected(format!(
+                    "mesh weight lock repeats bone {} vertex {vertex}",
+                    key.0.as_str()
+                )));
+            }
+        }
+    }
+    Ok(cells)
+}
+
+/// Mark every persistently locked cell in an already expanded per-call boolean
+/// lock matrix, matching rows by bone identity so influence order is irrelevant.
+fn merge_bool_locks(
+    influences: &[MeshBoneInfluence],
+    expanded: &mut [Vec<bool>],
+    cells: &HashMap<CellKey, f64>,
+) -> Result<(), CommandError> {
+    if expanded.len() != influences.len() {
+        return Err(rejected("mesh weight lock matrix changed the bone count"));
+    }
+    let width = influences.first().map_or(0, |row| row.weights.len());
+    for row in expanded.iter() {
+        if row.len() != width {
+            return Err(rejected("mesh weight lock matrix changed the vertex count"));
+        }
+    }
+    for ((bone, vertex), _) in cells {
+        let Some(index) = influences
+            .iter()
+            .position(|influence| &influence.bone == bone)
+        else {
+            return Err(rejected(format!(
+                "mesh weight lock bone {} has no bone influences on this mesh",
+                bone.as_str()
+            )));
+        };
+        expanded[index][*vertex as usize] = true;
+    }
+    Ok(())
+}
+
+/// A per-call value that must survive unchanged because it is explicitly locked
+/// for this call or persistently locked in the document.
+struct FixedCell {
+    value: f64,
+}
+
+/// Verify that every fixed cell still holds its exact original bits.
+fn verify_fixed_cells(
+    rows: &[MeshBoneInfluence],
+    fixed: &HashMap<CellKey, FixedCell>,
+) -> Result<(), CommandError> {
+    for ((bone, vertex), cell) in fixed {
+        let Some(row) = rows.iter().find(|influence| &influence.bone == bone) else {
+            return Err(rejected(format!(
+                "mesh weight command removed locked bone {}",
+                bone.as_str()
+            )));
+        };
+        let value = row.weights[*vertex as usize];
+        if value.to_bits() != cell.value.to_bits() {
+            return Err(rejected(format!(
+                "mesh weight command changed locked weight for bone {} at vertex {vertex}",
+                bone.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Rescale the free cells of each selected vertex so the total returns to 1
+/// while every fixed cell keeps its exact bits. A locked mass above 1 is an
+/// impossible change and is rejected atomically.
+fn enforce_fixed_mass(
+    rows: &mut [MeshBoneInfluence],
+    indices: &[usize],
+    fixed: &HashMap<CellKey, FixedCell>,
+) -> Result<(), CommandError> {
+    for &index in indices {
+        let mut fixed_sum = 0.0;
+        let mut free_sum = 0.0;
+        for row in rows.iter() {
+            let weight = row.weights[index];
+            match fixed.get(&(row.bone.clone(), index as u32)) {
+                Some(cell) => {
+                    if weight.to_bits() != cell.value.to_bits() {
+                        return Err(rejected(format!(
+                            "mesh weight command changed locked weight for bone {} at vertex {index}",
+                            row.bone.as_str()
+                        )));
+                    }
+                    fixed_sum += weight;
+                }
+                None => free_sum += weight,
+            }
+        }
+        let total = fixed_sum + free_sum;
+        if (total - 1.0).abs() <= MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+            continue;
+        }
+        if fixed_sum > 1.0 + MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+            return Err(rejected(format!(
+                "locked mesh weights for vertex {index} sum to {fixed_sum}, above 1"
+            )));
+        }
+        let target = 1.0 - fixed_sum;
+        if free_sum <= 0.0 {
+            if target <= MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+                continue;
+            }
+            return Err(rejected(format!(
+                "locked mesh weights for vertex {index} leave no free mass to reach 1"
+            )));
+        }
+        let scale = target / free_sum;
+        for row in rows.iter_mut() {
+            if fixed.contains_key(&(row.bone.clone(), index as u32)) {
+                continue;
+            }
+            row.weights[index] *= scale;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve selected vertex indices, rejecting empty, repeated and out-of-range
@@ -232,7 +409,9 @@ fn write_back(
     Ok(())
 }
 
-fn check_manual_weights(rows: &[MeshBoneInfluence], indices: &[usize]) -> Result<(), CommandError> {
+/// Validate the structure of a manual distribution: unique bones, one weight
+/// per selected vertex, finite values within `0..=1`.
+fn check_manual_rows(rows: &[MeshBoneInfluence], indices: &[usize]) -> Result<(), CommandError> {
     let mut seen = HashSet::with_capacity(rows.len());
     for (row_index, row) in rows.iter().enumerate() {
         if !seen.insert(row.bone.as_str()) {
@@ -257,14 +436,6 @@ fn check_manual_weights(rows: &[MeshBoneInfluence], indices: &[usize]) -> Result
             }
         }
     }
-    for (slot, &index) in indices.iter().enumerate() {
-        let total: f64 = rows.iter().map(|row| row.weights[slot]).sum();
-        if (total - 1.0).abs() > MESH_BONE_INFLUENCE_SUM_TOLERANCE {
-            return Err(rejected(format!(
-                "manual mesh weights for vertex {index} must sum to 1, got {total}"
-            )));
-        }
-    }
     Ok(())
 }
 
@@ -276,14 +447,13 @@ pub(crate) fn set_vertex_weights(
     selection: &[u32],
     rows: &[MeshBoneInfluence],
 ) -> Result<(), CommandError> {
-    let (vertices, existing) = mesh_info(
-        find_attachment(document, slot_id, attachment_id)?,
-        attachment_id,
-    )?;
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (vertices, existing) = mesh_info(kind, attachment_id)?;
+    let locks = mesh_locks(kind, attachment_id)?.to_vec();
     let vertex_count = vertices.len();
     let indices = selection_indices(selection, vertex_count)?;
     check_row_widths(rows.len(), indices.len())?;
-    check_manual_weights(rows, &indices)?;
+    check_manual_rows(rows, &indices)?;
     for row in rows {
         if !document
             .skeleton
@@ -295,14 +465,47 @@ pub(crate) fn set_vertex_weights(
         }
     }
 
-    let mut merged = existing.to_vec();
+    let cells = lock_cells(existing, &locks)?;
+    for row in rows {
+        for (slot, &index) in indices.iter().enumerate() {
+            if let Some(locked) = cells.get(&(row.bone.clone(), index as u32)) {
+                if row.weights[slot].to_bits() != locked.to_bits() {
+                    return Err(rejected(format!(
+                        "manual mesh weight for bone {} at locked vertex {index} must equal its locked value {locked}",
+                        row.bone.as_str()
+                    )));
+                }
+            }
+        }
+    }
+
     let supplied: HashSet<&str> = rows.iter().map(|row| row.bone.as_str()).collect();
+    for (slot, &index) in indices.iter().enumerate() {
+        let mut total: f64 = rows.iter().map(|row| row.weights[slot]).sum();
+        for lock in &locks {
+            if supplied.contains(lock.bone.as_str()) || !lock.vertices.contains(&(index as u32)) {
+                continue;
+            }
+            if let Some(locked) = cells.get(&(lock.bone.clone(), index as u32)) {
+                total += *locked;
+            }
+        }
+        if !total.is_finite() || (total - 1.0).abs() > MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+            return Err(rejected(format!(
+                "manual mesh weights for vertex {index} must sum to 1 with locked values, got {total}"
+            )));
+        }
+    }
+
+    let mut merged = existing.to_vec();
     for influence in &mut merged {
         if supplied.contains(influence.bone.as_str()) {
             continue;
         }
         for &index in &indices {
-            influence.weights[index] = 0.0;
+            if !cells.contains_key(&(influence.bone.clone(), index as u32)) {
+                influence.weights[index] = 0.0;
+            }
         }
     }
     for row in rows {
@@ -339,7 +542,11 @@ pub(crate) fn set_vertex_weights(
         )));
     };
     *bone_influences = merged;
-    Ok(())
+
+    let fixed = fixed_from_cells(&cells);
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (_, after) = mesh_info(kind, attachment_id)?;
+    verify_fixed_cells(after, &fixed)
 }
 
 /// Compute automatic weights for the selected vertices from a bone chain.
@@ -351,14 +558,41 @@ pub(crate) fn assign_automatic_weights(
     selection: &[u32],
     locks: &[Vec<Option<f64>>],
 ) -> Result<(), CommandError> {
-    let (vertices, existing) = mesh_info(
-        find_attachment(document, slot_id, attachment_id)?,
-        attachment_id,
-    )?;
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (vertices, existing) = mesh_info(kind, attachment_id)?;
+    let persistent = mesh_locks(kind, attachment_id)?.to_vec();
     let vertex_count = vertices.len();
     let indices = selection_indices(selection, vertex_count)?;
     check_row_widths(chain.len(), indices.len())?;
-    let expanded = expand_option_locks(locks, chain.len(), &indices, vertex_count)?;
+    let mut expanded = expand_option_locks(locks, chain.len(), &indices, vertex_count)?;
+    let cells = lock_cells(existing, &persistent)?;
+
+    // Explicit per-call values and persistent locks become the fixed cells. A
+    // per-call value that disagrees with a stored lock is a conflict.
+    let mut fixed: HashMap<CellKey, FixedCell> = HashMap::new();
+    for (row, bone) in chain.iter().enumerate() {
+        for &index in &indices {
+            if let Some(locked) = cells.get(&(bone.clone(), index as u32)) {
+                if let Some(requested) = expanded[row][index] {
+                    if requested.to_bits() != locked.to_bits() {
+                        return Err(rejected(format!(
+                            "automatic mesh weight lock for bone {} at vertex {index} conflicts with the stored locked value {locked}",
+                            bone.as_str()
+                        )));
+                    }
+                }
+                expanded[row][index] = Some(*locked);
+                fixed.insert((bone.clone(), index as u32), FixedCell { value: *locked });
+            } else if let Some(requested) = expanded[row][index] {
+                fixed.insert((bone.clone(), index as u32), FixedCell { value: requested });
+            }
+        }
+    }
+    for ((bone, vertex), value) in &cells {
+        fixed
+            .entry((bone.clone(), *vertex))
+            .or_insert(FixedCell { value: *value });
+    }
 
     let computed =
         assign_automatic_mesh_weights(document, slot_id, attachment_id, chain, &expanded)
@@ -367,7 +601,9 @@ pub(crate) fn assign_automatic_weights(
     let mut merged = existing.to_vec();
     for influence in &mut merged {
         for &index in &indices {
-            influence.weights[index] = 0.0;
+            if !cells.contains_key(&(influence.bone.clone(), index as u32)) {
+                influence.weights[index] = 0.0;
+            }
         }
     }
     for row in &computed {
@@ -377,13 +613,17 @@ pub(crate) fn assign_automatic_weights(
         {
             Some(target) => {
                 for &index in &indices {
-                    target.weights[index] = row.weights[index];
+                    if !cells.contains_key(&(row.bone.clone(), index as u32)) {
+                        target.weights[index] = row.weights[index];
+                    }
                 }
             }
             None => {
                 let mut weights = vec![0.0; vertex_count];
                 for &index in &indices {
-                    weights[index] = row.weights[index];
+                    if !cells.contains_key(&(row.bone.clone(), index as u32)) {
+                        weights[index] = row.weights[index];
+                    }
                 }
                 merged.push(MeshBoneInfluence {
                     bone: row.bone.clone(),
@@ -392,6 +632,8 @@ pub(crate) fn assign_automatic_weights(
             }
         }
     }
+
+    enforce_fixed_mass(&mut merged, &indices, &fixed)?;
 
     let kind = find_attachment_mut(document, slot_id, attachment_id)?;
     let AttachmentKind::Mesh {
@@ -404,10 +646,13 @@ pub(crate) fn assign_automatic_weights(
         )));
     };
     *bone_influences = merged;
-    Ok(())
+
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (_, after) = mesh_info(kind, attachment_id)?;
+    verify_fixed_cells(after, &fixed)
 }
 
-/// Normalize the selected mesh vertices around explicit locks.
+/// Normalize the selected mesh vertices around explicit and persistent locks.
 pub(crate) fn normalize_selected_weights(
     document: &mut AnimDocument,
     slot_id: &SlotId,
@@ -415,22 +660,27 @@ pub(crate) fn normalize_selected_weights(
     selection: &[u32],
     locks: &[Vec<bool>],
 ) -> Result<(), CommandError> {
-    let (vertices, existing) = mesh_info(
-        find_attachment(document, slot_id, attachment_id)?,
-        attachment_id,
-    )?;
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (vertices, existing) = mesh_info(kind, attachment_id)?;
+    let persistent = mesh_locks(kind, attachment_id)?.to_vec();
     if existing.is_empty() {
         return Err(rejected("mesh has no bone influences to normalize"));
     }
     let vertex_count = vertices.len();
     let indices = selection_indices(selection, vertex_count)?;
-    let expanded = expand_bool_locks(locks, existing.len(), &indices, vertex_count)?;
+    let mut expanded = expand_bool_locks(locks, existing.len(), &indices, vertex_count)?;
+    let cells = lock_cells(existing, &persistent)?;
+    merge_bool_locks(existing, &mut expanded, &cells)?;
 
     let mut working = existing.to_vec();
     normalize_mesh_weights(&mut working, &expanded).map_err(|error| rejected(error.to_string()))?;
 
     let kind = find_attachment_mut(document, slot_id, attachment_id)?;
-    write_back(kind, attachment_id, &indices, &working)
+    write_back(kind, attachment_id, &indices, &working)?;
+
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (_, after) = mesh_info(kind, attachment_id)?;
+    verify_fixed_cells(after, &fixed_from_cells(&cells))
 }
 
 /// Smooth the selected mesh vertices over triangle adjacency.
@@ -446,6 +696,7 @@ pub(crate) fn smooth_selected_weights(
     prune_threshold: f64,
 ) -> Result<(), CommandError> {
     let kind = find_attachment(document, slot_id, attachment_id)?;
+    let persistent = mesh_locks(kind, attachment_id)?.to_vec();
     let AttachmentKind::Mesh {
         vertices,
         triangles,
@@ -463,7 +714,9 @@ pub(crate) fn smooth_selected_weights(
     }
     let vertex_count = vertices.len();
     let indices = selection_indices(selection, vertex_count)?;
-    let expanded = expand_bool_locks(locks, bone_influences.len(), &indices, vertex_count)?;
+    let mut expanded = expand_bool_locks(locks, bone_influences.len(), &indices, vertex_count)?;
+    let cells = lock_cells(bone_influences, &persistent)?;
+    merge_bool_locks(bone_influences, &mut expanded, &cells)?;
 
     let mut working = bone_influences.to_vec();
     smooth_mesh_weights(
@@ -477,7 +730,11 @@ pub(crate) fn smooth_selected_weights(
     .map_err(|error| rejected(error.to_string()))?;
 
     let kind = find_attachment_mut(document, slot_id, attachment_id)?;
-    write_back(kind, attachment_id, &indices, &working)
+    write_back(kind, attachment_id, &indices, &working)?;
+
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (_, after) = mesh_info(kind, attachment_id)?;
+    verify_fixed_cells(after, &fixed_from_cells(&cells))
 }
 
 /// Prune small unlocked weights on the selected vertices without smoothing.
@@ -502,4 +759,82 @@ pub(crate) fn prune_selected_weights(
         0.0,
         threshold,
     )
+}
+
+fn fixed_from_cells(cells: &HashMap<CellKey, f64>) -> HashMap<CellKey, FixedCell> {
+    cells
+        .iter()
+        .map(|(key, value)| (key.clone(), FixedCell { value: *value }))
+        .collect()
+}
+
+/// Replace the complete persistent weight lock set of one mesh attachment.
+pub(crate) fn set_weight_locks(
+    document: &mut AnimDocument,
+    slot_id: &SlotId,
+    attachment_id: &AttachmentId,
+    locks: &[MeshBoneWeightLock],
+) -> Result<(), CommandError> {
+    let kind = find_attachment(document, slot_id, attachment_id)?;
+    let (vertices, influences) = mesh_info(kind, attachment_id)?;
+    let vertex_count = vertices.len();
+    let mut seen: HashSet<NodeId> = HashSet::with_capacity(locks.len());
+    for (row, lock) in locks.iter().enumerate() {
+        if !document
+            .skeleton
+            .nodes
+            .iter()
+            .any(|node| node.id == lock.bone)
+        {
+            return Err(CommandError::unknown_id("node", lock.bone.as_str()));
+        }
+        if !influences
+            .iter()
+            .any(|influence| influence.bone == lock.bone)
+        {
+            return Err(rejected(format!(
+                "mesh weight lock block {row} names bone {} without bone influences on this mesh",
+                lock.bone.as_str()
+            )));
+        }
+        if !seen.insert(lock.bone.clone()) {
+            return Err(rejected(format!(
+                "mesh weight lock repeats bone {}",
+                lock.bone.as_str()
+            )));
+        }
+        if lock.vertices.is_empty() {
+            return Err(rejected(format!(
+                "mesh weight lock for bone {} needs at least one vertex",
+                lock.bone.as_str()
+            )));
+        }
+        let mut previous: Option<u32> = None;
+        for &vertex in &lock.vertices {
+            if usize::try_from(vertex).map_or(true, |index| index >= vertex_count) {
+                return Err(rejected(format!(
+                    "mesh weight lock vertex {vertex} is out of range for {vertex_count} vertices"
+                )));
+            }
+            if previous.is_some_and(|last| vertex <= last) {
+                return Err(rejected(
+                    "mesh weight lock vertices must be unique and strictly increasing",
+                ));
+            }
+            previous = Some(vertex);
+        }
+    }
+
+    let kind = find_attachment_mut(document, slot_id, attachment_id)?;
+    let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = kind
+    else {
+        return Err(rejected(format!(
+            "attachment {} is not a mesh",
+            attachment_id.as_str()
+        )));
+    };
+    *bone_weight_locks = locks.to_vec();
+    Ok(())
 }

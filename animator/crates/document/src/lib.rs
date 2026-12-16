@@ -178,6 +178,12 @@ pub enum Command {
     /// Supplied bones may already influence the mesh or be new to it. Existing
     /// bones missing from the rows lose their weight on the selected vertices
     /// only; every unselected vertex keeps its values exactly.
+    ///
+    /// Persistent `bone_weight_locks` are authoritative: a supplied weight for
+    /// a locked bone at a locked vertex must equal the stored value bit for bit
+    /// or the whole command is rejected as `invalid_argument`. A locked bone
+    /// missing from the rows keeps its locked values instead of being zeroed,
+    /// and that preserved mass counts toward the per-vertex sum of 1.
     SetMeshVertexWeights {
         slot: SlotId,
         attachment: AttachmentId,
@@ -191,6 +197,11 @@ pub enum Command {
     /// `Some(weight)` pins that exact weight and `None` lets geometry assign it.
     /// Only the selected vertices are replaced: their other influences become
     /// `0`, while unselected vertices keep their values exactly.
+    ///
+    /// Persistent `bone_weight_locks` are pinned too. A per-call `Some(weight)`
+    /// that disagrees with a locked value is `invalid_argument`; a locked bone
+    /// outside the `chain` keeps its stored value and the remaining free chain
+    /// mass is rescaled to keep each selected vertex summing to 1.
     AssignAutomaticMeshWeights {
         slot: SlotId,
         attachment: AttachmentId,
@@ -202,7 +213,8 @@ pub enum Command {
     ///
     /// `locks` is parallel to the mesh's existing influence rows and
     /// `vertices`; `true` pins that weight bit-for-bit. Unselected vertices are
-    /// untouched.
+    /// untouched. Persistent `bone_weight_locks` are combined with `locks` by
+    /// bone identity, so both stay pinned.
     NormalizeMeshWeights {
         slot: SlotId,
         attachment: AttachmentId,
@@ -213,7 +225,8 @@ pub enum Command {
     ///
     /// `locks` is parallel to the influence rows and `vertices`. `iterations`
     /// counts smoothing passes, `strength` and `prune_threshold` are finite and
-    /// within `0..=1`. Unselected vertices keep their values exactly.
+    /// within `0..=1`. Unselected vertices keep their values exactly. Persistent
+    /// `bone_weight_locks` are combined with `locks` by bone identity.
     SmoothMeshWeights {
         slot: SlotId,
         attachment: AttachmentId,
@@ -225,13 +238,30 @@ pub enum Command {
     },
     /// Prune small unlocked weights on the selected mesh vertices and
     /// normalize, without smoothing. `threshold` is finite and within `0..=1`.
-    /// Unselected vertices keep their values exactly.
+    /// Unselected vertices keep their values exactly. Persistent
+    /// `bone_weight_locks` are combined with `locks` by bone identity.
     PruneMeshWeights {
         slot: SlotId,
         attachment: AttachmentId,
         vertices: Vec<u32>,
         locks: Vec<Vec<bool>>,
         threshold: f64,
+    },
+    /// Replace the complete persistent weight lock set of one mesh attachment.
+    ///
+    /// `locks` is the full list of `MeshBoneWeightLock { bone, vertices }` rows,
+    /// keyed by bone identity with unique, strictly increasing vertex indices.
+    /// Each bone must already be a skeleton node with a `bone_influences` row on
+    /// this mesh. An empty list removes every lock, so locking and unlocking are
+    /// the same revisioned command. Locks are stored in the document under
+    /// `bone_weight_locks` and honored by every mesh weight command until
+    /// removed; a mesh without locks omits the field and keeps older documents
+    /// byte-compatible.
+    SetMeshWeightLocks {
+        slot: SlotId,
+        attachment: AttachmentId,
+        #[serde(default)]
+        locks: Vec<avengine_animator_schema::MeshBoneWeightLock>,
     },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
@@ -895,6 +925,11 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             &locks,
             threshold,
         ),
+        Command::SetMeshWeightLocks {
+            slot,
+            attachment,
+            locks,
+        } => crate::mesh_weight_edit::set_weight_locks(document, &slot, &attachment, &locks),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command)?;

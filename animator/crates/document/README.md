@@ -258,12 +258,13 @@ schema tolerance are unchanged and all-locked sums outside tolerance fail with
 
 ### Mesh weight editing
 
-Five typed commands edit the existing `MeshBoneInfluence` data of one mesh
-attachment. They share the store contract: one staged clone, whole-document
-validation, one revision and one notification per command, one bounded undo
-state, and a failed command leaves document, revision and history untouched. A
-`batch` of them commits as one revision. Every command addresses the mesh by
-`slot` and `attachment`, and an unknown slot or attachment is `unknown_id`.
+Six typed commands edit the existing `MeshBoneInfluence` data or the persistent
+lock set of one mesh attachment. They share the store contract: one staged
+clone, whole-document validation, one revision and one notification per command,
+one bounded undo state, and a failed command leaves document, revision and
+history untouched. A `batch` of them commits as one revision. Every command
+addresses the mesh by `slot` and `attachment`, and an unknown slot or attachment
+is `unknown_id`.
 
 - `set_mesh_vertex_weights { slot, attachment, vertices, bone_influences }` —
   replace the complete distribution of the selected vertices. `bone_influences`
@@ -289,14 +290,36 @@ state, and a failed command leaves document, revision and history untouched. A
   unlocked weights strictly below `threshold` on the selected vertices and
   normalize, without smoothing. It reuses the smoothing helper with one pass and
   `strength = 0`, so unlocked values are unchanged before pruning.
+- `set_mesh_weight_locks { slot, attachment, locks }` — replace the complete
+  persistent lock set of the mesh. `locks` is a list of
+  `MeshBoneWeightLock { bone, vertices }`; each bone must be a skeleton node with
+  a current `bone_influences` row, and each vertex list is non-empty, unique,
+  strictly increasing and in range. An empty list removes every lock, so
+  locking and unlocking are the same revisioned command. Duplicate bones, empty
+  or unsorted vertex lists and unknown nodes are `invalid_argument` or
+  `unknown_id` and leave the document untouched.
 
 Selection and locks:
 
 - `vertices` is a non-empty list of mesh vertex indices; repeated or out-of-range
   indices and an empty lock row or column set are `invalid_argument`.
-- Locks are explicit command fields for that call only. They are not stored in
-  the document: there is no persistent lock matrix in the schema, and adding one
-  is separate schema work. Hosts that need stable locks must resend them.
+- Locks persist in the mesh attachment as `bone_weight_locks`, keyed by bone
+  `NodeId` and vertex index. They store no value of their own: a lock pins the
+  weight the document already holds. A mesh without locks omits the field, so
+  unmodified documents round-trip byte-compatibly; see
+  [schema](../schema/src/document.rs) and `animator/README.md`.
+- Every command combines persistent locks with the per-call `locks` input by
+  bone identity, so an influence row order change never moves a lock to another
+  bone. A per-call `true`/`Some` value is monotone with a persistent lock, but an
+  explicit `Some(weight)` that disagrees with the stored locked value is an
+  `invalid_argument` conflict and the whole command is rejected atomically.
+- `set_mesh_vertex_weights` treats locked cells as fixed: a locked bone omitted
+  from the supplied rows keeps its stored values and that preserved mass counts
+  toward the per-vertex sum of 1, while supplying different bits for a locked
+  cell is rejected. `assign_automatic_mesh_weights` pins locked cells even when
+  the locked bone is outside the chain and rescales only the free mass to keep
+  the selected vertex summing to 1. Normalization, smoothing and pruning pin
+  locked cells bit-for-bit through the shared lock matrix.
 - Every region outside the selection keeps its exact stored values, bit for bit;
   only the selected vertices are written back. Normalization and smoothing are
   computed on the whole mesh, then copied at the selection, so neighbor

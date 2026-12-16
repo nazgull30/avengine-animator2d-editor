@@ -7,7 +7,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentKind, ContractError, MAX_MESH_VERTICES, MeshBoneInfluence,
-    Node, NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V2, Transform2d, ValidationError, Vec2,
+    MeshBoneWeightLock, Node, NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V2, Transform2d,
+    ValidationError, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -104,6 +105,7 @@ fn mesh_document(
         uvs,
         triangles,
         bone_influences: Vec::new(),
+        bone_weight_locks: Vec::new(),
     };
     doc
 }
@@ -184,6 +186,7 @@ fn mesh_roundtrips_through_ron_and_json() {
             uvs,
             triangles,
             bone_influences,
+            bone_weight_locks,
         } => {
             assert_eq!(asset.as_str(), "hero_body");
             assert_eq!(*region, Some([0, 0, 64, 64]));
@@ -191,6 +194,7 @@ fn mesh_roundtrips_through_ron_and_json() {
             assert_eq!(uvs, &quad_uvs());
             assert_eq!(triangles, &quad_triangles());
             assert!(bone_influences.is_empty());
+            assert!(bone_weight_locks.is_empty());
         }
         other => panic!("expected mesh attachment, got {other:?}"),
     }
@@ -617,4 +621,197 @@ fn image_region_validation_is_unchanged() {
         *region = Some([0, 0, 8, 0]);
     }
     assert_invalid(&doc, &format!("{KIND_PATH}.region"));
+}
+
+fn lock_path(index: usize, member: &str) -> String {
+    format!("{KIND_PATH}.bone_weight_locks[{index}].{member}")
+}
+
+fn locked_quad_document() -> AnimDocument {
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        *bone_weight_locks = vec![
+            MeshBoneWeightLock {
+                bone: NodeId::from("tip"),
+                vertices: vec![0, 2, 3],
+            },
+            MeshBoneWeightLock {
+                bone: NodeId::from("root"),
+                vertices: vec![1],
+            },
+        ];
+    }
+    doc
+}
+
+#[test]
+fn mesh_without_weight_locks_omits_the_field() {
+    let doc = weighted_quad_document();
+    let ron = doc.to_ron().expect("RON serialization");
+    let json = doc.to_json().expect("JSON serialization");
+    assert!(!ron.contains("bone_weight_locks"), "RON omits empty locks");
+    assert!(
+        !json.contains("bone_weight_locks"),
+        "JSON omits empty locks"
+    );
+    assert_eq!(AnimDocument::from_ron(&ron).expect("RON parses"), doc);
+    assert_eq!(AnimDocument::from_json(&json).expect("JSON parses"), doc);
+}
+
+#[test]
+fn mesh_weight_locks_roundtrip_through_ron_and_json() {
+    let doc = locked_quad_document();
+    doc.validate().expect("locked mesh validates");
+
+    let ron = doc.to_ron().expect("RON serialization");
+    assert!(ron.contains("bone_weight_locks"), "RON carries locks");
+    assert_eq!(AnimDocument::from_ron(&ron).expect("RON parses"), doc);
+
+    let json = doc.to_json().expect("JSON serialization");
+    assert!(json.contains("bone_weight_locks"), "JSON carries locks");
+    let from_json = AnimDocument::from_json(&json).expect("JSON parses");
+    assert_eq!(from_json, doc);
+    let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = &from_json.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected mesh attachment");
+    };
+    assert_eq!(bone_weight_locks.len(), 2);
+    assert_eq!(bone_weight_locks[0].bone.as_str(), "tip");
+    assert_eq!(bone_weight_locks[0].vertices, vec![0, 2, 3]);
+    assert_eq!(bone_weight_locks[1].bone.as_str(), "root");
+    assert_eq!(bone_weight_locks[1].vertices, vec![1]);
+}
+
+#[test]
+fn documented_weight_lock_aliases_parse_and_serialize_canonically() {
+    let doc = locked_quad_document();
+    let json = doc.to_json().expect("JSON serialization");
+    let mut value: serde_json::Value = serde_json::from_str(&json).expect("JSON parses");
+    let kind = &mut value["skins"][0]["slots"][0]["attachments"][0]["kind"];
+    let locks = kind["bone_weight_locks"]
+        .as_array_mut()
+        .expect("locks array");
+    for lock in locks.iter_mut() {
+        let object = lock.as_object_mut().expect("lock object");
+        let vertices = object.remove("vertices").expect("lock vertices");
+        object.insert("vertex_locks".to_owned(), vertices);
+    }
+    let aliased_locks = kind
+        .as_object_mut()
+        .expect("kind object")
+        .remove("bone_weight_locks")
+        .expect("locks field");
+    kind.as_object_mut()
+        .expect("kind object")
+        .insert("weight_locks".to_owned(), aliased_locks);
+    assert_eq!(
+        AnimDocument::from_json(&value.to_string()).expect("JSON aliases parse"),
+        doc
+    );
+
+    let canonical = doc.to_json().expect("canonical JSON");
+    assert!(canonical.contains("bone_weight_locks"));
+    assert!(!canonical.contains("\"weight_locks\""));
+    assert!(!canonical.contains("vertex_locks"));
+}
+
+#[test]
+fn rejects_malformed_mesh_weight_locks() {
+    // Unknown bone references are rejected by name.
+    let mut doc = locked_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_weight_locks[0].bone = NodeId::from("missing");
+    }
+    assert_eq!(
+        doc.validate(),
+        Err(ValidationError::UnknownReference {
+            kind: "node",
+            from: lock_path(0, "bone"),
+            target: "missing".to_owned(),
+        })
+    );
+
+    // A lock bone without an influence row has no value to protect.
+    let mut doc = locked_quad_document();
+    doc.skeleton.nodes.push(Node {
+        id: NodeId::from("extra"),
+        name: "Extra".to_owned(),
+        parent: Some(NodeId::from("root")),
+        rest: Transform2d::IDENTITY,
+        local: Transform2d::IDENTITY,
+        length: None,
+    });
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_weight_locks[0].bone = NodeId::from("extra");
+    }
+    match doc.validate() {
+        Err(ValidationError::InvalidValue { path, .. }) => assert_eq!(path, lock_path(0, "bone")),
+        other => panic!("expected InvalidValue for a lock without a row, got {other:?}"),
+    }
+
+    // A bone may appear in at most one lock row.
+    let mut doc = locked_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_weight_locks[1].bone = NodeId::from("tip");
+    }
+    assert_eq!(
+        doc.validate(),
+        Err(ValidationError::DuplicateReference {
+            kind: "node",
+            path: lock_path(1, "bone"),
+            target: "tip".to_owned(),
+        })
+    );
+
+    // A lock needs at least one vertex.
+    let mut doc = locked_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_weight_locks[0].vertices.clear();
+    }
+    assert_invalid(&doc, &lock_path(0, "vertices"));
+
+    // Lock vertices stay in range.
+    let mut doc = locked_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_weight_locks[0].vertices = vec![0, 4];
+    }
+    assert_invalid(
+        &doc,
+        &format!("{KIND_PATH}.bone_weight_locks[0].vertices[1]"),
+    );
+
+    // Lock vertices are unique and sorted.
+    for vertices in [vec![1, 1], vec![2, 1]] {
+        let mut doc = locked_quad_document();
+        if let AttachmentKind::Mesh {
+            bone_weight_locks, ..
+        } = attachment_kind_mut(&mut doc)
+        {
+            bone_weight_locks[0].vertices = vertices;
+        }
+        assert_invalid(
+            &doc,
+            &format!("{KIND_PATH}.bone_weight_locks[0].vertices[1]"),
+        );
+    }
 }
