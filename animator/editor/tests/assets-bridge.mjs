@@ -43,6 +43,7 @@ try {
     let session = await createAnimatorSession(), images = new ImageAssets(), epoch = 0;
     session.loadJson(JSON.stringify(newRig()));
     let ghost, confirm = () => true, opens = 0, rejected = 0;
+    const applied = [];
     const bridge = createAssets({
       current: () => ({ session, images, epoch }),
       async confirmOpen() { return confirm(); },
@@ -52,6 +53,7 @@ try {
       },
       replaceImages(next) { images.dispose(); images = next; },
       reference(file) { ghost = file; epoch++; },
+      applied(revision) { applied.push(revision); },
     });
     const seen = new Set();
     async function run(action, args = {}, fail = false) {
@@ -65,6 +67,43 @@ try {
     async function state() {
       const { revision, state } = await run('list');
       return { revision, state };
+    }
+    // One image attachment per skin; the fake store records the exact command
+    // and answers with a mesh so the bridge summary can be checked without a
+    // WASM rebuild that supports the conversion.
+    const imageDocument = (asset, kind = { kind: 'image', asset, region: null, size: { x: 2, y: 2 } }) => ({
+      textures: {},
+      skins: [{ id: 'skin', slots: [{ slot: 'body', attachments: [{
+        id: 'part', name: 'part',
+        pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 }, kind,
+      }] }] }],
+    });
+    function fakeSession(document) {
+      const state = { revision: 0, document, applies: [] };
+      return {
+        get revision() { return state.revision; },
+        get applies() { return state.applies; },
+        snapshot() { return { revision: state.revision, document: state.document }; },
+        bump() { state.revision += 1; },
+        apply(base, command) {
+          if (base !== state.revision) throw Error('stale revision');
+          state.applies.push({ base, command });
+          state.revision += 1;
+          const { width, height } = command.alpha;
+          const mesh = {
+            kind: 'mesh', asset: command.alpha.asset ?? 'test', region: null,
+            vertices: [[0, 0], [width, 0], [width, height]],
+            uvs: [[0, 0], [1, 0], [1, 1]], triangles: [[0, 1, 2]],
+            bone_influences: [],
+          };
+          const [slotSkin] = state.document.skins[0].slots;
+          state.document = { ...state.document, skins: [{ id: 'skin', slots: [{
+            ...slotSkin,
+            attachments: [{ ...slotSkin.attachments[0], kind: mesh }],
+          }] }] };
+          return state.revision;
+        },
+      };
     }
     async function upload(action, raw, mime, extra = {}) {
       const { transfer, chunk } = await run(action, { ...await state(), size: raw.length, mime, ...extra });
@@ -144,6 +183,60 @@ try {
       confirm = () => true;
       await run('finish', await incoming(bytes));
       assert(session !== before && opens === 1 && await raw(images.file('test')) === png, 'ZIP texture roundtrip');
+      // Conversion routing: the committed WASM predates the command, so a fake
+      // store records the exact edit while the bound artwork is decoded for real.
+      const realSession = session;
+      const plain = fakeSession(imageDocument('test'));
+      session = plain;
+      const plainState = await state();
+      const converted = await run('convert', { ...plainState, slot: 'body', attachment: 'part' });
+      assert(converted.revision === 1 && converted.vertices === 3 && converted.triangles === 1, 'convert summary');
+      assert(!('coverage' in converted) && !('alpha' in converted) && !('pixels' in converted), 'pixels leaked');
+      assert(applied.length === 1 && applied[0] === 1, 'convert refresh');
+      assert(plain.applies.length === 1, 'convert apply count');
+      const [{ base, command }] = plain.applies;
+      assert(base === plainState.revision, 'convert base revision');
+      assert(command.type === 'convert_image_attachment_to_mesh' && command.slot === 'body' && command.attachment === 'part', 'convert command shape');
+      assert(command.alpha.width === 512 && command.alpha.height === 512 && command.alpha.coverage.length === 512 * 512, 'alpha shape');
+      assert(command.alpha.coverage.every(value => typeof value === 'number' && value >= 0 && value <= 1), 'alpha range');
+      assert(!('threshold' in command.alpha) && !('grid_step' in command.alpha), 'defaults omitted');
+      await run('convert', { ...await state(), slot: 'body', attachment: 'part' }, true);
+      assert(plain.applies.length === 1, 'converted an existing mesh');
+      const optioned = fakeSession(imageDocument('test'));
+      session = optioned;
+      const optionState = await state();
+      const stepped = await run('convert', { ...optionState, slot: 'body', attachment: 'part', threshold: 0.4, grid_step: 2 });
+      assert(stepped.revision === 1, 'convert with options');
+      assert(optioned.applies[0].base === optionState.revision, 'option base revision');
+      assert(optioned.applies[0].command.alpha.threshold === 0.4 && optioned.applies[0].command.alpha.grid_step === 2, 'option passthrough');
+      const invalid = fakeSession(imageDocument('test'));
+      session = invalid;
+      const listed = await state();
+      for (const extra of [{ threshold: 2 }, { threshold: Number.NaN }, { grid_step: 0 }, { grid_step: 1.5 }, { grid_step: 65536 }, { path: '/x' }])
+        await run('convert', { ...listed, slot: 'body', attachment: 'part', ...extra }, true);
+      for (const target of [{ slot: 'body', attachment: 'missing' }, { slot: 'other', attachment: 'part' }, { slot: '../x', attachment: 'part' }])
+        await run('convert', { ...listed, ...target }, true);
+      assert(!invalid.applies.length, 'invalid convert applied');
+      session = fakeSession(imageDocument('test', { kind: 'rect', size: { x: 1, y: 1 } }));
+      await run('convert', { ...await state(), slot: 'body', attachment: 'part' }, true);
+      session = fakeSession(imageDocument('not-bound'));
+      await run('convert', { ...await state(), slot: 'body', attachment: 'part' }, true);
+      const staleImage = fakeSession(imageDocument('test'));
+      session = staleImage;
+      const staleConvert = await state();
+      const decodeBitmap = window.createImageBitmap;
+      window.createImageBitmap = async (...args) => { epoch++; return decodeBitmap(...args); };
+      try { await run('convert', { ...staleConvert, slot: 'body', attachment: 'part' }, true); }
+      finally { window.createImageBitmap = decodeBitmap; }
+      assert(!staleImage.applies.length, 'stale image state applied');
+      const staleRevision = fakeSession(imageDocument('test'));
+      session = staleRevision;
+      const staleListed = await state();
+      staleRevision.bump();
+      await run('convert', { ...staleListed, slot: 'body', attachment: 'part' }, true);
+      assert(!staleRevision.applies.length, 'stale document revision applied');
+      session = realSession;
+      assert(applied.length === 2, 'unexpected convert refresh');
       const expiring = await upload('reference', webp, 'image/webp');
       Object.defineProperty(performance, 'now', { value: () => Number.MAX_SAFE_INTEGER, configurable: true });
       try { await run('finish', expiring, true); } finally { delete performance.now; }

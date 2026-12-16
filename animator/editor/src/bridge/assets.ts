@@ -1,7 +1,8 @@
-import type { ImageAssets } from "../imageAssets";
+import type { ImageAssets, ImageRegion } from "../imageAssets";
+import { readAlphaMask } from "../imageAlpha";
 import { buildProjectZip, validateAssetId } from "../portable/io";
 import { prepareWrite } from "../projectUi/transfer";
-import type { AnimatorSession } from "../session";
+import type { AnimatorSession, Command } from "../session";
 import type { BridgeToolResult } from "./client";
 import { imageFile, imageLimit, packageLimit, stageProject, textureLimit, withBinding } from "./assetsMedia";
 
@@ -17,6 +18,8 @@ export type AssetHost = {
   open(project: Awaited<ReturnType<typeof stageProject>>): void;
   replaceImages(images: ImageAssets): void;
   reference(file?: File): void;
+  /** Optional refresh after a document edit made through this tool. */
+  applied?(revision: number): void;
 };
 
 const chunk = 768 * 1024;
@@ -51,6 +54,57 @@ function decode(data: unknown) {
 function fields(args: Record<string, unknown>, ...keys: string[]) {
   if (Object.keys(args).length !== keys.length + 1 || keys.some(k => !Object.hasOwn(args, k)))
     throw Error("Missing or unexpected argument");
+}
+
+type LooseAttachment = {
+  id?: unknown;
+  kind?: {
+    kind?: unknown;
+    asset?: unknown;
+    region?: unknown;
+    vertices?: unknown;
+    triangles?: unknown;
+  };
+};
+
+// The editor's shared attachment union does not carry the mesh kind yet, so the
+// conversion path reads only the fields it needs structurally. The last match
+// wins, mirroring the document command's own search order.
+function findAttachment(document: unknown, slot: string, attachment: string) {
+  const skins = (document as { skins?: unknown } | null)?.skins;
+  if (!Array.isArray(skins)) throw Error("Document has no skins");
+  let found: LooseAttachment | undefined;
+  for (const skin of skins) {
+    const entries = (skin as { slots?: unknown } | null)?.slots;
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if ((entry as { slot?: unknown } | null)?.slot !== slot) continue;
+      const attachments = (entry as { attachments?: unknown } | null)?.attachments;
+      if (!Array.isArray(attachments)) continue;
+      for (const item of attachments)
+        if ((item as LooseAttachment | null)?.id === attachment) found = item as LooseAttachment;
+    }
+  }
+  return found;
+}
+
+/** Resolve the bound artwork and source region of one image attachment. */
+function imageAttachment(document: unknown, slot: string, attachment: string) {
+  const kind = findAttachment(document, slot, attachment)?.kind;
+  if (!kind) throw Error(`Slot "${slot}" has no attachment "${attachment}"`);
+  if (kind.kind !== "image") throw Error(`Attachment "${attachment}" is not an image attachment`);
+  if (typeof kind.asset !== "string" || !kind.asset)
+    throw Error(`Attachment "${attachment}" has no artwork`);
+  const region = kind.region;
+  return { asset: kind.asset, region: (region ?? null) as ImageRegion | null };
+}
+
+/** Stored geometry counts of the converted mesh attachment. */
+function meshCounts(document: unknown, slot: string, attachment: string) {
+  const kind = findAttachment(document, slot, attachment)?.kind;
+  if (!kind || kind.kind !== "mesh") return undefined;
+  if (!Array.isArray(kind.vertices) || !Array.isArray(kind.triangles)) return undefined;
+  return { vertices: kind.vertices.length, triangles: kind.triangles.length };
 }
 
 /** One owner per authenticated bridge connection. Never reuse transfers on reconnect. */
@@ -184,6 +238,49 @@ export function createAssets(host: AssetHost) {
       } else host.reference();
       stamp = undefined;
       return { applied: true };
+    }
+    if (action === "convert") {
+      for (const key of Object.keys(args))
+        if (!["action", "state", "revision", "slot", "attachment", "threshold", "grid_step"].includes(key))
+          throw Error("Missing or unexpected argument");
+      const slot = validateAssetId(args.slot, "slot");
+      const attachment = validateAssetId(args.attachment, "attachment");
+      const threshold = args.threshold;
+      if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold) ||
+          threshold < 0 || threshold > 1))
+        throw Error("threshold must be a finite number 0..1");
+      const gridStep = args.grid_step;
+      if (gridStep !== undefined && (typeof gridStep !== "number" || !Number.isSafeInteger(gridStep) ||
+          gridStep < 1 || gridStep > 65535))
+        throw Error("grid_step must be an integer 1..65535");
+      const source = imageAttachment(base.session.snapshot().document, slot, attachment);
+      const file = base.images.file(source.asset);
+      if (!file) throw Error("Texture not bound");
+      // Bounds are checked before allocation. Every await is followed by the
+      // stamp check, so a swapped document or image registry cannot convert
+      // pixels that no longer belong to the listed revision.
+      const alpha = await readAlphaMask(file, source.region, () => check(base));
+      check(base);
+      const command = {
+        type: "convert_image_attachment_to_mesh",
+        slot,
+        attachment,
+        alpha: {
+          width: alpha.width,
+          height: alpha.height,
+          coverage: Array.from(alpha.coverage),
+          ...(threshold === undefined ? {} : { threshold }),
+          ...(gridStep === undefined ? {} : { grid_step: gridStep }),
+        },
+      };
+      // `base.session.apply` re-checks the revision in the same atomic edit, so
+      // a document change during extraction fails without a partial mesh.
+      const revision = base.session.apply(base.revision, command as unknown as Command);
+      const counts = meshCounts(base.session.snapshot().document, slot, attachment);
+      if (!counts) throw Error("Conversion summary unavailable");
+      stamp = undefined;
+      host.applied?.(revision);
+      return { revision, vertices: counts.vertices, triangles: counts.triangles };
     }
     if (action === "export") {
       fields(args, "state", "revision");
