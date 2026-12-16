@@ -19,11 +19,11 @@ use avengine_animator_runtime::{
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
     diagnose_motion, generate_breathing_clip, generate_walk_cycle_clip, mix, required_schema_version,
-    retarget_clip, sample, sample_angle_modifier, start_events,
+    mesh_drawables, retarget_clip, sample, sample_angle_modifier, start_events,
 };
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, Clip, ClipId, ContractError, MaskId, NodeId, PoseId, SkinId,
-    SlotId, ValidationError, Vec2,
+    AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, LayerId, MaskId, NodeId,
+    PoseId, SkinId, SlotId, ValidationError, Vec2,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -65,6 +65,32 @@ struct SampleSuccess<'a> {
     ok: bool,
     revision: u64,
     sample: &'a Sample,
+}
+
+/// One sampled mesh in the wire contract. `positions` are document-space rig
+/// units, Y-up and already skinned, so a renderer must not re-apply the slot's
+/// attachment world. `uvs` are region-relative `0..=1` coordinates, Y down from
+/// the region's top-left, and are parallel to `positions`.
+#[derive(Serialize)]
+struct MeshWire<'a> {
+    slot: &'a SlotId,
+    attachment: &'a AttachmentId,
+    layer: &'a LayerId,
+    draw_order: i32,
+    asset: &'a AssetId,
+    region: Option<[u16; 4]>,
+    position_space: &'static str,
+    uv_space: &'static str,
+    positions: &'a [Vec2],
+    uvs: &'a [Vec2],
+    indices: &'a [u32],
+}
+
+#[derive(Serialize)]
+struct MeshSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    meshes: Vec<MeshWire<'a>>,
 }
 
 #[derive(Serialize)]
@@ -463,6 +489,93 @@ impl AnimatorWasm {
             })
             .expect("sample_angle envelope serializes"),
             Err(error) => sample_angle_failure_json(revision, &error),
+        }
+    }
+
+    /// Sample the current document into render-ready mesh drawables.
+    ///
+    /// The request is an ordinary [`SampleRequest`]. Success returns
+    /// `{ ok, revision, meshes }` with one entry per visible mesh drawable in
+    /// the sample's back-to-front order, failures carry the unchanged revision.
+    ///
+    /// Each entry carries `slot`, `attachment`, `layer`, `draw_order`, `asset`,
+    /// `region`, `positions`, `uvs`, `indices` and the explicit
+    /// `position_space: "document"` and `uv_space: "region"` labels.
+    /// `positions` are document-space rig units, Y-up, already resolved by the
+    /// runtime `skin_mesh_slot` helper for rigid and weighted meshes, so a
+    /// renderer must not apply `attachment_world` again. `uvs` are
+    /// region-relative `0..=1` coordinates, Y down from the region's top-left,
+    /// and `indices` are flattened counter-clockwise triangle triples. Non-mesh
+    /// drawables are omitted; their existing wire format is unchanged.
+    ///
+    /// Read-only: the store, revision and history are unchanged. A sampling or
+    /// binding failure returns a `sample_error` or `mesh_error` envelope.
+    pub fn mesh_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: SampleRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        let sampled = match sample(store.document(), &request) {
+            Ok(sample) => sample,
+            Err(error) => {
+                let mut body = serde_json::to_value(&error).expect("sample error serializes");
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("code".into(), "sample_error".into());
+                    object.insert("message".into(), error.to_string().into());
+                }
+                return serde_json::to_string(&DetailedFailure {
+                    ok: false,
+                    revision,
+                    error: body,
+                })
+                .expect("mesh sample failure envelope serializes");
+            }
+        };
+        match mesh_drawables(store.document(), &sampled) {
+            Ok(meshes) => {
+                let meshes = meshes
+                    .iter()
+                    .map(|mesh| MeshWire {
+                        slot: &mesh.slot,
+                        attachment: &mesh.attachment,
+                        layer: &mesh.layer,
+                        draw_order: mesh.draw_order,
+                        asset: &mesh.asset,
+                        region: mesh.region,
+                        position_space: "document",
+                        uv_space: "region",
+                        positions: &mesh.positions,
+                        uvs: &mesh.uvs,
+                        indices: &mesh.indices,
+                    })
+                    .collect();
+                serde_json::to_string(&MeshSuccess {
+                    ok: true,
+                    revision,
+                    meshes,
+                })
+                .expect("mesh envelope serializes")
+            }
+            Err(error) => serde_json::to_string(&DetailedFailure {
+                ok: false,
+                revision,
+                error: serde_json::json!({
+                    "code": "mesh_error",
+                    "message": error.to_string(),
+                }),
+            })
+            .expect("mesh failure envelope serializes"),
         }
     }
 

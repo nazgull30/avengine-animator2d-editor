@@ -14,7 +14,17 @@ type Shape =
   | { kind: "rect"; size: Point }
   | { kind: "circle"; radius: number }
   | { kind: "polygon"; points: Point[] }
-  | { kind: "image"; asset: AssetId; region?: ImageRegion | null; size: Point };
+  | { kind: "image"; asset: AssetId; region?: ImageRegion | null; size: Point }
+  // Mesh drawables need resolved document-space geometry from the session's
+  // mesh contract; this rigid-shape preview intentionally draws nothing yet.
+  | {
+      kind: "mesh";
+      asset: AssetId;
+      region?: ImageRegion | null;
+      vertices: Point[];
+      uvs: Point[];
+      triangles: number[][];
+    };
 
 // Structural subset of runtime::Sample; the renderer never needs local poses.
 export type StageSample = {
@@ -79,6 +89,10 @@ function geometry(g: Graphics, shape: Shape) {
       g.rect(-x / 2, -y / 2, x, y);
       break;
     }
+    // Mesh attachments are sampled through the session mesh contract and are
+    // not drawn by this rigid-shape preview yet.
+    case "mesh":
+      break;
   }
   g.fill(0x89b6ff);
 }

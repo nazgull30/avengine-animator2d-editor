@@ -120,6 +120,7 @@ export type ErrorCode =
   | "unsupported_schema_version"
   | "not_loaded"
   | "sample_error"
+  | "mesh_error"
   | "playback_error"
   | "motion_error"
   | "mix_error"
@@ -167,6 +168,10 @@ export type SnapshotEnvelope =
 
 export type SampleEnvelope =
   | { ok: true; revision: number; sample: import("./types").Sample }
+  | FailureEnvelope;
+
+export type MeshEnvelope =
+  | { ok: true; revision: number; meshes: import("./types").MeshDraw[] }
   | FailureEnvelope;
 
 export type StartEventsRequest = {
