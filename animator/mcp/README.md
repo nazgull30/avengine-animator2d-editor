@@ -303,18 +303,19 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all nineteen `type`-tagged variants, the nested `batch` `commands`, and the
-eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d`,
-`interpolation`, `coefficient`, `image_alpha` and the five mesh weight shapes
-(`mesh_vertices`, `mesh_locks`, `mesh_optional_locks`, `mesh_vertex_locks`,
-`mesh_bone_influences`) are shared definitions too. Field names, required and
+lists all twenty-two `type`-tagged variants, the nested `batch` `commands`, and
+the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
+`interp`, `coef`, `alpha` and the five bounded mesh shapes (`vertices`,
+`locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are shared
+definitions too, together with the `unit` range and `ch` channel set reused
+across commands. Field names, required and
 optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
 `coefficients`) and the limits the document crate enforces (`iterations
 1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
 1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
 the document crate remains the authority on validation. The nine legacy tools
-fit their original 17 KiB standalone projection and the bridge projection keeps
-its 40 KiB budget.
+fit their original 17 KiB standalone projection, with room for upcoming
+commands, and the bridge projection keeps its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:

@@ -155,18 +155,20 @@ test('animator_apply advertises the document command and constraint shapes', () 
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
   assert.deepEqual(Object.keys(defs), [
+    'alpha',
+    'bone_influences',
+    'ch',
+    'coef',
     'command',
-    'coefficient',
-    'constraint_kind',
-    'image_alpha',
-    'interpolation',
-    'mesh_bone_influences',
-    'mesh_locks',
-    'mesh_optional_locks',
-    'mesh_vertex_locks',
-    'mesh_vertices',
+    'interp',
+    'kinds',
+    'locks',
+    'optional_locks',
     'transform2d',
+    'unit',
     'vec2',
+    'vertex_locks',
+    'vertices',
   ]);
   assert.deepEqual(apply.inputSchema.properties.command, { $ref: '#/$defs/command' });
   assert.deepEqual(apply.inputSchema.properties.commands.items, { $ref: '#/$defs/command' });
@@ -213,15 +215,15 @@ test('animator_apply advertises the document command and constraint shapes', () 
     (variant) => variant.properties.type.const === 'convert_image_attachment_to_mesh',
   );
   assert.deepEqual(convert.required, ['type', 'slot', 'attachment', 'alpha']);
-  assert.deepEqual(convert.properties.alpha, { $ref: '#/$defs/image_alpha' });
-  assert.deepEqual(defs.image_alpha.required, ['width', 'height', 'coverage']);
-  assert.match(defs.image_alpha.description, /row-major alpha coverage/i);
-  assert.deepEqual(defs.image_alpha.properties.threshold, {
+  assert.deepEqual(convert.properties.alpha, { $ref: '#/$defs/alpha' });
+  assert.deepEqual(defs.alpha.required, ['width', 'height', 'coverage']);
+  assert.match(defs.alpha.description, /row-major alpha coverage/i);
+  assert.deepEqual(defs.alpha.properties.threshold, {
     maximum: 1,
     minimum: 0,
     type: 'number',
   });
-  assert.equal(defs.image_alpha.additionalProperties, false);
+  assert.equal(defs.alpha.additionalProperties, false);
   assert.match(apply.description, /convert_image_attachment_to_mesh/);
   assert.match(apply.description, /alpha coverage/);
 
@@ -230,7 +232,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.ok(assets.inputSchema.oneOf.some((branch) => branch.properties.action.const === 'convert'));
   assert.match(assets.description, /convert an image attachment to a mesh/);
 
-  const kinds = defs.constraint_kind.oneOf.map((variant) => variant.properties.kind.const);
+  const kinds = defs.kinds.oneOf.map((variant) => variant.properties.kind.const);
   assert.deepEqual(kinds, [
     'ik',
     'transform',
@@ -283,38 +285,38 @@ test('the mesh weight command variants stay closed, bounded and complete', () =>
   // so one request cannot hand the server an unbounded target scan. Rust stays
   // the authority on shape, ranges and per-vertex sums.
   const bound = 65536;
-  assert.equal(defs.mesh_vertices.maxItems, bound);
-  assert.equal(defs.mesh_vertices.items.type, 'integer');
+  assert.equal(defs.vertices.maxItems, bound);
+  assert.equal(defs.vertices.items.type, 'integer');
   // A selection is non-empty and stays inside the u16 mesh index space.
-  assert.equal(defs.mesh_vertices.minItems, 1);
-  assert.equal(defs.mesh_vertices.items.minimum, 0);
-  assert.equal(defs.mesh_vertices.items.maximum, 65535);
-  assert.equal(defs.mesh_bone_influences.minItems, 1);
-  assert.equal(defs.mesh_bone_influences.items.properties.weights.minItems, 1);
-  assert.equal(defs.mesh_bone_influences.items.properties.weights.items.minimum, 0);
-  assert.equal(defs.mesh_bone_influences.items.properties.weights.items.maximum, 1);
+  assert.equal(defs.vertices.minItems, 1);
+  assert.equal(defs.vertices.items.minimum, 0);
+  assert.equal(defs.vertices.items.maximum, 65535);
+  assert.equal(defs.bone_influences.minItems, 1);
+  assert.equal(defs.bone_influences.items.properties.weights.minItems, 1);
+  assert.equal(defs.bone_influences.items.properties.weights.items.minimum, 0);
+  assert.equal(defs.bone_influences.items.properties.weights.items.maximum, 1);
   // Boolean locks for the three commands that pin existing weights, optional
   // numeric locks for automatic assignment (`Vec<Vec<Option<f64>>>`).
-  assert.equal(defs.mesh_locks.maxItems, bound);
-  assert.deepEqual(defs.mesh_locks.items.items, { type: 'boolean' });
-  assert.equal(defs.mesh_optional_locks.maxItems, bound);
-  assert.deepEqual(defs.mesh_optional_locks.items.items, {
+  assert.equal(defs.locks.maxItems, bound);
+  assert.deepEqual(defs.locks.items.items, { type: 'boolean' });
+  assert.equal(defs.optional_locks.maxItems, bound);
+  assert.deepEqual(defs.optional_locks.items.items, {
     maximum: 1,
     minimum: 0,
     type: ['number', 'null'],
   });
-  assert.equal(defs.mesh_vertex_locks.maxItems, bound);
-  assert.equal(defs.mesh_vertex_locks.items.required.includes('vertices'), true);
-  assert.deepEqual(defs.mesh_vertex_locks.items.properties.vertices, { $ref: '#/$defs/mesh_vertices' });
-  for (const name of ['mesh_vertices', 'mesh_bone_influences', 'mesh_locks', 'mesh_optional_locks', 'mesh_vertex_locks']) {
+  assert.equal(defs.vertex_locks.maxItems, bound);
+  assert.equal(defs.vertex_locks.items.required.includes('vertices'), true);
+  assert.deepEqual(defs.vertex_locks.items.properties.vertices, { $ref: '#/$defs/vertices' });
+  for (const name of ['vertices', 'bone_influences', 'locks', 'optional_locks', 'vertex_locks']) {
     assert.equal(typeof defs[name].description, 'string', `${name} must stay discoverable`);
     assert.ok(defs[name].description.length > 20, `${name} description is too thin`);
   }
   assert.deepEqual(variants.get('assign_automatic_mesh_weights').properties.locks, {
-    $ref: '#/$defs/mesh_optional_locks',
+    $ref: '#/$defs/optional_locks',
   });
   for (const tag of ['normalize_mesh_weights', 'smooth_mesh_weights', 'prune_mesh_weights']) {
-    assert.deepEqual(variants.get(tag).properties.locks, { $ref: '#/$defs/mesh_locks' }, tag);
+    assert.deepEqual(variants.get(tag).properties.locks, { $ref: '#/$defs/locks' }, tag);
   }
   assert.deepEqual(variants.get('smooth_mesh_weights').properties.iterations, {
     maximum: 4294967295,
@@ -405,10 +407,11 @@ test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
-  // The legacy nine tools stay inside an 18 KiB standalone projection (the
-  // original 17 KiB plus the three closed mesh vertex command variants), and
-  // the bridge projection keeps its own 40 KiB budget.
-  assert.ok(standalone.length < 18 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // The legacy nine tools stay inside their original 17 KiB standalone
+  // projection: the shared $defs block carries the bounded shapes and the
+  // descriptions stay concise so upcoming commands still fit. The bridge
+  // projection keeps its own 40 KiB budget.
+  assert.ok(standalone.length < 17 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
