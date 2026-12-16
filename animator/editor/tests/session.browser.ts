@@ -137,7 +137,7 @@ export async function test(orbitText: string, rigText: string) {
   );
   check(parseFailure.code === "parse_error", "malformed JSON error code");
   const invalidDocument = JSON.parse(orbitText);
-  invalidDocument.schema_version = 2;
+  invalidDocument.schema_version = 999;
   const versionFailure = expectError(
     () => session.loadJson(JSON.stringify(invalidDocument)),
     "unsupported_schema_version",

@@ -2,7 +2,7 @@ import { Application, Mesh } from "pixi.js";
 import { scene } from "../src/Stage";
 import { ImageAssets } from "../src/imageAssets";
 import { createAnimatorSession } from "../src/session";
-import { sampleForStage } from "../src/sampleForStage";
+import { angleForStage, mixForStage, sampleForStage } from "../src/sampleForStage";
 import { renderPreview } from "../src/preview";
 import { openStage } from "../src/video/render/stage";
 import { exportVideo } from "../src/video/exportVideo";
@@ -97,12 +97,40 @@ export async function testMesh() {
     check(mesh instanceof Mesh && mesh.parent.children.map(v => v.label).join() === "back,cloth,front", "draw order");
     mesh.onpointerdown({ button: 0 });
     check(selected === "root", "select mesh slot bone");
-    session.loadJson(JSON.stringify(fixture(true)));
+    const cloth = fixture(true);
+    cloth.clips.push({ ...cloth.clips[0], id: "lower", name: "Lower", transform_tracks: [{
+      node: "tip", rotation: [], scale: [],
+      translation: [{ time_s: 0, value: point(80, -80), interpolation: { mode: "linear" } }],
+    }] });
+    session.loadJson(JSON.stringify(cloth));
     const weighted = sampleForStage(session, request);
     check(!draw(weighted).length, "weighted diagnostics");
     capture("mesh-weighted");
     pixel(230, 90, [0, 255, 0]);
     pixel(130, 130, [255, 0, 0]);
+    // At x=230 the swatch is 13/16 across. Its right edge follows 75% of
+    // the tip displacement, so the green quadrant moves with each blend.
+    const composed = { skin: "default", pose: null, discrete_policy: "topmost_active_layer", base_revision: 0 };
+    const mixed = mixForStage(session, { ...composed,
+      layers: [{ clip: "lower", time_s: 0, weight: 0.5, mode: "override" }],
+    });
+    const faded = mixForStage(session, { ...composed,
+      from_clip: "hold", from_time_s: 0, to_clip: "lower", to_time_s: 0, blend: 0.75, mask: null,
+    });
+    const turned = angleForStage(session, { ...request, clip: "hold", time_s: 0.04 }, {
+      version: 1, clip: "hold", joints: [{ node: "root", weight: 1, min_deg: 0, max_deg: 90 }],
+    }, 90);
+    for (const [mode, sample, x, y] of [
+      ["mix", mixed, 230, 130], ["crossfade", faded, 230, 175],
+      // A quarter turn maps the weighted green point about (180,160).
+      ["angle", turned, 110, 110],
+    ]) {
+      check(!draw(sample).length, `${mode} diagnostics`);
+      capture(`mesh-${mode}`);
+      pixel(x, y, [0, 255, 0]);
+      pixel(180, 160, [255, 0, 255]);
+      check(mesh.parent.children.map(v => v.label).join() === "back,cloth,front", `${mode} layering`);
+    }
     check(app.stage.getChildByLabel("cloth", true) === mesh, "reuse mesh");
     const geometry = mesh.geometry;
     weighted.slots.find(s => s.id === "cloth").visible = false;
