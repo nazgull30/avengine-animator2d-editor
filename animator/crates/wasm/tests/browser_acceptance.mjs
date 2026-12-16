@@ -1686,4 +1686,144 @@ console.log(
   "PASS WASM mesh contract positions, indices, region-relative UVs and weighted skinning",
 );
 
+// Angle modifiers and mixed poses must publish the geometry of the pose they
+// report. Both endpoints evaluate their own sample and hand it to the
+// production mesh helper, so a quarter turn about the root at (5, 7) maps
+// (7, 7) to (5, 9) and (5, 9) to (3, 7) instead of leaving the start pose.
+const turnedMeshDocument = JSON.parse(JSON.stringify(meshDocument));
+turnedMeshDocument.clips = [
+  {
+    id: "turn",
+    name: "Turn",
+    duration_s: 1.0,
+    looping: false,
+    mask: null,
+    transform_tracks: [
+      {
+        node: "root",
+        translation: [],
+        scale: [],
+        rotation: [
+          { time_s: 0.0, value: 0.0, interpolation: { mode: "linear" } },
+          {
+            time_s: 1.0,
+            value: Math.PI / 2,
+            interpolation: { mode: "linear" },
+          },
+        ],
+      },
+    ],
+    attachment_tracks: [],
+    draw_order_tracks: [],
+    events: [],
+  },
+];
+const turnApi = new Animator();
+assert(
+  parse(turnApi.load_json(JSON.stringify(turnedMeshDocument))).ok === true,
+  "turning mesh document load failed",
+);
+const basePoints = [
+  [5, 7],
+  [7, 7],
+  [5, 9],
+];
+const turnedPoints = [
+  [5, 7],
+  [5, 9],
+  [3, 7],
+];
+function meshPoints(envelope, label) {
+  assert(envelope.ok === true, `${label} failed: ${JSON.stringify(envelope)}`);
+  assert(envelope.meshes.length === 1, `${label} must return one mesh`);
+  return envelope.meshes[0].positions.map((point) => [point.x, point.y]);
+}
+function assertPoints(actual, expected, label) {
+  assert(actual.length === expected.length, `${label} vertex count`);
+  actual.forEach((point, index) => {
+    assert(
+      Math.abs(point[0] - expected[index][0]) < 1e-9 &&
+        Math.abs(point[1] - expected[index][1]) < 1e-9,
+      `${label} position ${index} is ${point[0]},${point[1]}`,
+    );
+  });
+}
+const turnSample = { clip: "turn", pose: null, skin: "default", time_s: 0.0 };
+const turnRequest = (time_s) =>
+  JSON.stringify({ ...turnSample, time_s });
+assertPoints(
+  meshPoints(parse(turnApi.mesh_json(turnRequest(0))), "mesh_json t0"),
+  basePoints,
+  "mesh_json t0",
+);
+
+// Angle modifier: the mesh request and the sample request share one object.
+const anglePreset = {
+  version: 1,
+  clip: "turn",
+  joints: [{ node: "root", weight: 1.0, min_deg: 0.0, max_deg: 90.0 }],
+};
+const angleRequest = JSON.stringify({
+  sample: turnSample,
+  preset: anglePreset,
+  angle_deg: 90.0,
+});
+const angleMesh = parse(turnApi.mesh_angle_json(angleRequest));
+assertPoints(meshPoints(angleMesh, "mesh_angle_json"), turnedPoints, "mesh_angle_json");
+const angleSample = parse(turnApi.sample_angle_json(angleRequest));
+const angleWorld = angleSample.sample.drawables.find(
+  (drawable) => drawable.slot === "body",
+).attachment_world;
+angleMesh.meshes[0].positions.forEach((point, index) => {
+  const vertex = turnedMeshDocument.skins[0].slots[0].attachments[0].kind
+    .vertices[index];
+  const x =
+    angleWorld.m11 * vertex.x + angleWorld.m12 * vertex.y + angleWorld.tx;
+  const y =
+    angleWorld.m21 * vertex.x + angleWorld.m22 * vertex.y + angleWorld.ty;
+  assert(
+    Math.abs(x - point.x) < 1e-9 && Math.abs(y - point.y) < 1e-9,
+    `mesh_angle_json position ${index} disagrees with the angle sample`,
+  );
+});
+
+// Mix: one full-weight override layer at t=1 is the clip end pose.
+const mixMesh = parse(
+  turnApi.mesh_mix_json(
+    JSON.stringify({
+      pose: null,
+      skin: "default",
+      discrete_policy: "topmost_active_layer",
+      layers: [{ clip: "turn", time_s: 1.0, weight: 1.0, mode: "override" }],
+    }),
+  ),
+);
+assertPoints(meshPoints(mixMesh, "mesh_mix_json"), turnedPoints, "mesh_mix_json");
+
+// Crossfade: blend 0.5 of the clip ends is the ordinary t=0.5 pose.
+const crossfadeMesh = parse(
+  turnApi.mesh_crossfade_json(
+    JSON.stringify({
+      from_clip: "turn",
+      from_time_s: 0.0,
+      to_clip: "turn",
+      to_time_s: 1.0,
+      blend: 0.5,
+      mask: null,
+      pose: null,
+      skin: "default",
+      discrete_policy: "topmost_active_layer",
+    }),
+  ),
+);
+assertPoints(
+  meshPoints(crossfadeMesh, "mesh_crossfade_json"),
+  meshPoints(parse(turnApi.mesh_json(turnRequest(0.5))), "mesh_json t0.5"),
+  "mesh_crossfade_json",
+);
+assert(turnApi.revision() === 0, "mesh pose envelopes must not change the revision");
+console.log(
+  "PASS WASM angle modifier and mixed pose mesh envelopes follow the evaluated pose",
+);
+
 console.log("PASS all browser WASM acceptance checks");

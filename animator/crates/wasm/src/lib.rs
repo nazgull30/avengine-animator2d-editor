@@ -330,6 +330,73 @@ struct ProceduralSuccess<'a> {
     clip: &'a Clip,
 }
 
+fn runtime_mix_request(request: MixJsonRequest) -> RuntimeMixRequest {
+    RuntimeMixRequest {
+        pose: request.pose,
+        skin: request.skin,
+        layers: request.layers,
+        discrete_policy: request.discrete_policy,
+    }
+}
+
+fn runtime_crossfade_request(request: CrossfadeJsonRequest) -> CrossfadeRequest {
+    CrossfadeRequest {
+        from_clip: request.from_clip,
+        from_time_s: request.from_time_s,
+        to_clip: request.to_clip,
+        to_time_s: request.to_time_s,
+        blend: request.blend,
+        mask: request.mask,
+        pose: request.pose,
+        skin: request.skin,
+        discrete_policy: request.discrete_policy,
+    }
+}
+
+/// Serialize the production [`mesh_drawables`] result for one already
+/// evaluated sample as the `{ ok, revision, meshes }` envelope.
+///
+/// Every mesh endpoint shares this: geometry always comes from the runtime
+/// helper applied to the sample that endpoint actually evaluated, never from a
+/// second pose evaluation in JavaScript or from the ordinary sampler.
+fn mesh_wire_json(document: &AnimDocument, revision: u64, sample: &Sample) -> String {
+    match mesh_drawables(document, sample) {
+        Ok(meshes) => {
+            let meshes = meshes
+                .iter()
+                .map(|mesh| MeshWire {
+                    slot: &mesh.slot,
+                    attachment: &mesh.attachment,
+                    layer: &mesh.layer,
+                    draw_order: mesh.draw_order,
+                    asset: &mesh.asset,
+                    region: mesh.region,
+                    position_space: "document",
+                    uv_space: "region",
+                    positions: &mesh.positions,
+                    uvs: &mesh.uvs,
+                    indices: &mesh.indices,
+                })
+                .collect();
+            serde_json::to_string(&MeshSuccess {
+                ok: true,
+                revision,
+                meshes,
+            })
+            .expect("mesh envelope serializes")
+        }
+        Err(error) => serde_json::to_string(&DetailedFailure {
+            ok: false,
+            revision,
+            error: serde_json::json!({
+                "code": "mesh_error",
+                "message": error.to_string(),
+            }),
+        })
+        .expect("mesh failure envelope serializes"),
+    }
+}
+
 /// JS-facing handle around at most one Rust [`DocumentStore`].
 ///
 /// Construct with `new Animator()`, then load a validated document with
@@ -542,40 +609,122 @@ impl AnimatorWasm {
                 .expect("mesh sample failure envelope serializes");
             }
         };
-        match mesh_drawables(store.document(), &sampled) {
-            Ok(meshes) => {
-                let meshes = meshes
-                    .iter()
-                    .map(|mesh| MeshWire {
-                        slot: &mesh.slot,
-                        attachment: &mesh.attachment,
-                        layer: &mesh.layer,
-                        draw_order: mesh.draw_order,
-                        asset: &mesh.asset,
-                        region: mesh.region,
-                        position_space: "document",
-                        uv_space: "region",
-                        positions: &mesh.positions,
-                        uvs: &mesh.uvs,
-                        indices: &mesh.indices,
-                    })
-                    .collect();
-                serde_json::to_string(&MeshSuccess {
-                    ok: true,
+        mesh_wire_json(store.document(), revision, &sampled)
+    }
+
+    /// Sample render-ready mesh drawables for an angle-modifier pose.
+    ///
+    /// The request is exactly `sample_angle_json`'s `{ sample, preset,
+    /// angle_deg }` object, so one pose drives both envelopes. The pose is
+    /// evaluated by the runtime angle modifier and its drawables come from the
+    /// production [`mesh_drawables`] helper on that evaluated sample, never
+    /// from a rest- or clip-only evaluation. Positions therefore already carry
+    /// the modifier's offsets, skinning and the attachment transform.
+    ///
+    /// Success returns `{ ok, revision, meshes }`; modifier or sampler failures
+    /// carry the unchanged revision and the same `sample_angle_error` envelope
+    /// as `sample_angle_json`, and unresolvable meshes return `mesh_error`.
+    /// Read-only: the store, revision and history are unchanged.
+    pub fn mesh_angle_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: SampleAngleJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
                     revision,
-                    meshes,
-                })
-                .expect("mesh envelope serializes")
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
             }
-            Err(error) => serde_json::to_string(&DetailedFailure {
-                ok: false,
-                revision,
-                error: serde_json::json!({
-                    "code": "mesh_error",
-                    "message": error.to_string(),
-                }),
-            })
-            .expect("mesh failure envelope serializes"),
+        };
+        match sample_angle_modifier(
+            store.document(),
+            &request.sample,
+            &request.preset,
+            request.angle_deg,
+        ) {
+            Ok(sample) => mesh_wire_json(store.document(), revision, &sample),
+            Err(error) => sample_angle_failure_json(revision, &error),
+        }
+    }
+
+    /// Sample render-ready mesh drawables for a composed mix pose.
+    ///
+    /// The request is exactly `mix_json`'s `{ pose?, skin, layers,
+    /// discrete_policy, base_revision? }` object, so the mixed pose and its mesh
+    /// geometry come from one evaluation. Positions use the production runtime
+    /// [`mesh_drawables`] helper on the mix result, so blended locals reach the
+    /// geometry without a second sampler call.
+    ///
+    /// Success returns `{ ok, revision, meshes }`; mix failures keep the
+    /// `mix_error` envelope and staged revisions, and unresolvable meshes return
+    /// `mesh_error`. Read-only: the store, revision and history are unchanged.
+    pub fn mesh_mix_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: MixJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        match mix(store.document(), &runtime_mix_request(request)) {
+            Ok(sample) => mesh_wire_json(store.document(), revision, &sample),
+            Err(error) => mix_failure_json(revision, &error),
+        }
+    }
+
+    /// Sample render-ready mesh drawables for a crossfaded pose.
+    ///
+    /// The request is exactly `crossfade_json`'s `{ from_clip, from_time_s,
+    /// to_clip, to_time_s, blend, mask?, pose?, skin, discrete_policy,
+    /// base_revision? }` object. Geometry comes from the production runtime
+    /// [`mesh_drawables`] helper on the evaluated crossfade sample, so blended
+    /// world transforms reach the mesh without duplicating skinning in JS.
+    ///
+    /// Success returns `{ ok, revision, meshes }`; crossfade failures keep the
+    /// `mix_error` envelope and staged revisions, and unresolvable meshes return
+    /// `mesh_error`. Read-only: the store, revision and history are unchanged.
+    pub fn mesh_crossfade_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: CrossfadeJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        match crossfade(store.document(), &runtime_crossfade_request(request)) {
+            Ok(sample) => mesh_wire_json(store.document(), revision, &sample),
+            Err(error) => mix_failure_json(revision, &error),
         }
     }
 
@@ -732,12 +881,7 @@ impl AnimatorWasm {
                 return response;
             }
         }
-        let runtime_request = RuntimeMixRequest {
-            pose: request.pose,
-            skin: request.skin,
-            layers: request.layers,
-            discrete_policy: request.discrete_policy,
-        };
+        let runtime_request = runtime_mix_request(request);
         match mix(store.document(), &runtime_request) {
             Ok(sample) => serde_json::to_string(&MixSuccess {
                 ok: true,
@@ -775,17 +919,7 @@ impl AnimatorWasm {
                 return response;
             }
         }
-        let runtime_request = CrossfadeRequest {
-            from_clip: request.from_clip,
-            from_time_s: request.from_time_s,
-            to_clip: request.to_clip,
-            to_time_s: request.to_time_s,
-            blend: request.blend,
-            mask: request.mask,
-            pose: request.pose,
-            skin: request.skin,
-            discrete_policy: request.discrete_policy,
-        };
+        let runtime_request = runtime_crossfade_request(request);
         match crossfade(store.document(), &runtime_request) {
             Ok(sample) => serde_json::to_string(&MixSuccess {
                 ok: true,
