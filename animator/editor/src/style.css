@@ -554,6 +554,16 @@ h2 small {
   font-size: 12px;
 }
 .meshTools select { max-width: 150px; }
+.meshTools.correcting { width: 265px; max-height: calc(100% - 20px); overflow: auto; }
+.correcting form { width: 100%; display: grid; gap: 5px; }
+.correcting form :is(div, label) { display: flex; align-items: center; gap: 5px; }
+.correcting input {
+  flex: 1; min-width: 0; width: 0; padding: 4px;
+  background: #191c23; border: 1px solid var(--line); border-radius: 4px;
+}
+.correcting input:focus { border-color: var(--mint); }
+.correcting input:read-only { background: transparent; }
+.correcting [role=alert] { color: #ffad86; }
 .meshTools button { padding: 5px; }
 .meshTools button[aria-pressed=true] { color: var(--mint); }
 .meshTools span { flex-basis: 100%; overflow-wrap: anywhere; }
