@@ -17,6 +17,8 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 
 ## Workflow
 
+Write self-contained commit subjects and bodies in English, including merge messages. Describe the change without local Todo Kanso identifiers. Use descriptive branch names so generated merge subjects also make sense to readers without the local board.
+
 Use one dedicated Orca Git worktree per task. Multiple agents may work in parallel in the same task's worktree, including reviewers and testers. Assign disjoint write scopes and coordinate builds and index updates. Keep unrelated tasks in separate worktrees and the primary checkout on main for coordination and integration. Release each worker after its report. Once all workers on a task have finished and verification passes, merge into local main and remove the clean worktree and merged branch. Prefer Pi with opencode-go/deepseek-v4.1-flash for code and reserve openrouter-sail/deepseek/deepseek-v4.1-flash-1017 for fallback.
 
 Write all project documentation and Todo Kanso card content in English, including titles, acceptance criteria, notes and verification reports.
