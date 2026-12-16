@@ -494,6 +494,26 @@ h2 small {
   height: 100%;
   background: #6ecaad47;
 }
+.meshTools {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  max-width: calc(100% - 20px);
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.meshTools select { max-width: 150px; }
+.meshTools button { padding: 5px; }
+.meshTools button[aria-pressed=true] { color: var(--mint); }
+.meshTools span { flex-basis: 100%; overflow-wrap: anywhere; }
 .stage canvas {
   position: absolute;
   inset: 0;

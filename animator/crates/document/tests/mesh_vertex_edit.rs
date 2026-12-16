@@ -293,6 +293,24 @@ fn move_rejects_winding_flip_and_non_finite_positions_atomically() {
 }
 
 #[test]
+fn insert_into_rigid_mesh_keeps_influences_empty() {
+    let mut doc = grid_document();
+    let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = &mut doc.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected a mesh attachment");
+    };
+    bone_influences.clear();
+    insert_mesh_vertex(&mut doc, &slot(), &attachment(), 0, Vec2::new(0.6, 0.3))
+        .expect("a rigid mesh has no weights to normalize");
+    doc.validate().expect("rigid mesh validates");
+    let (vertices, _, _, weights, _) = mesh_of(&doc);
+    assert_eq!(vertices.len(), 10);
+    assert!(weights.is_empty());
+}
+
+#[test]
 fn insert_splits_one_triangle_with_interpolated_uvs_and_weights() {
     let mut store = DocumentStore::new(grid_document()).expect("mesh document validates");
     let before = store.document().clone();

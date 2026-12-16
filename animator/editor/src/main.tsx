@@ -865,6 +865,17 @@ function AnimatorEditor({
           </div>
           {sample ? (
             <Stage
+              meshEditing={setup ? {
+                sample, revision, layers: doc.layers,
+                apply(command) {
+                  play(false);
+                  session.apply(revision, command);
+                  const next = session.snapshot();
+                  refresh(next);
+                  report("");
+                  return next.revision;
+                },
+              } : undefined}
               backdrop={<ReferenceLayer controller={ghost} time_s={time_s} />}
               posing={mode === "Animate" && clip && !playing
                 ? { session, snapshot, clip, skin, time_s, autoKey, mutate }

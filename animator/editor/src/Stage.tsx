@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Application, Circle, Container, Graphics } from "pixi.js";
 import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
+import { MeshSetup, type MeshEditing } from "./MeshSetup";
 import { Gizmos } from "./gizmo/Gizmos";
 import type { Posing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
@@ -183,6 +184,7 @@ type Props = (
       select: (id: string) => void;
     }
 ) & {
+  meshEditing?: MeshEditing;
   backdrop?: React.ReactNode;
   pixelsPerUnit?: number;
   camera: Camera;
@@ -414,6 +416,9 @@ export function Stage(props: Props) {
       onLostPointerCapture={() => (drag.current = null)}
     >
       {props.backdrop}
+      {props.meshEditing && !props.preview && (
+        <MeshSetup {...props.meshEditing} view={{ x, y, scale }} pan={props.pan || !!c.fit} />
+      )}
       {props.sample && posing && Number.isFinite(scale) && scale > 0 && (
         <Gizmos posing={posing} selected={props.selected} select={props.select}
           base={props.sample} view={{ x, y, scale }} preview={setDraft} />

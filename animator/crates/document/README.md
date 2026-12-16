@@ -205,8 +205,9 @@ finite and strictly inside the open triangle; an edge or corner would create a
 degenerate triangle and is rejected. The vertex is appended to `vertices`, so
 every existing vertex index is preserved. Its UV and every bone weight are the
 barycentric interpolation of the three corners at `position`, clamped to `0..=1`
-and renormalized across the bones so the committed weights sum to `1`. The new
-vertex joins no `bone_weight_locks` row. The addressed triangle becomes three
+and renormalized across the bones so the committed weights sum to `1`. Rigid
+meshes have no weights to normalize and stay rigid. The new vertex joins no
+`bone_weight_locks` row. The addressed triangle becomes three
 counter-clockwise triangles; every other triangle is untouched. A mesh already
 at `MAX_MESH_VERTICES` is rejected.
 - `remove_mesh_vertex { slot, attachment, vertex }` — remove one vertex and

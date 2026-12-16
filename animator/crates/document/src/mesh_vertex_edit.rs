@@ -456,7 +456,8 @@ fn insert_vertex(
         }
     }
     let total: f64 = interpolated.iter().sum();
-    if !positive(total) || !total.is_finite() {
+    // A rigid mesh has no weight column to normalize.
+    if !interpolated.is_empty() && (!positive(total) || !total.is_finite()) {
         return Err(MeshVertexEditError::InsertedWeightsUnnormalizable {
             triangle: triangle_index,
         });

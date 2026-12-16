@@ -221,6 +221,14 @@ The [bridge](src/bridge/README.md) uses the editor’s current session, revision
 
 After `npm run build`, run `node tests/connect.mjs <capture-dir>` with the browser setup below; it starts the bundled Node MCP server by default, and `AVENGINE_ANIMATOR_MCP_BIN` replaces it with an external custom bridge binary. It uses ephemeral loopback ports, a temporary in-memory secret and the production preview. It checks bidirectional edits, shared history, guarded replacement, image reset and disconnect, and saves both editor screenshots and decoded MCP PNGs for the example clip, skeleton overlays, edits, image bindings and the IK fixture. The playhead is read from the Frame slider and the transport readout and must show a real frame and time before and after every preview; canvas assertions decode both captures, require the two control reads of the untouched pre-preview canvas to be bit-identical, and then require the post-preview capture to match them exactly, tolerating only a single one-step pixel at a site the control itself recorded as unstable in that run.
 
+## Mesh vertices in Setup
+
+Choose **Setup → Edit mesh**, then select a visible slot / attachment. The button is disabled if the current skin has no visible mesh. Drag a handle to move it, choose **Add vertex** and click strictly inside a triangle to split it, or select a handle and choose **Remove vertex**. **Done** leaves mesh mode. Wheel zoom and Alt-drag pan work while editing. Each accepted gesture is one revision and one Undo step. The handles and wireframe are editor-only, not part of Preview or exports.
+
+Unlock locked layers first. A weight lock protects its vertex from removal, not movement. A weighted mesh must be undeformed in Setup; return bones to rest before editing. The document store rejects flipped triangles, invalid boundaries and unsupported removals without changing the document. For example, removal is rejected when every triangle touches that vertex. See [mesh vertex commands](../crates/document/README.md#mesh-vertex-editing).
+
+After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks a transformed asymmetric mesh and a temporary mesh on a copy of Orbit.
+
 ## Sampled stage
 
 The shell supplies a [runtime Sample](../crates/runtime/README.md) as `sample`, a node ID as `selected` and `select(id: string)`. The older fixture props remain for comparison tests. Camera, grid, bones, pan and preview are shared. `src/sampleStage.ts` uses the supplied world matrices and drawable order directly. [Orbit](demo/README.md) IDs select the illustrated parts; other attachments draw centered rectangles, circles or closed polygons. Non-Orbit joints have point markers because samples omit bone lengths.
