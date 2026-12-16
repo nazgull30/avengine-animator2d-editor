@@ -1,7 +1,7 @@
 [
   {
     "name": "animator_open",
-    "description": "Parse a RON or JSON document.",
+    "description": "Parse and validate a RON or JSON document.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -17,11 +17,12 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect counts or a snapshot.",
+    "description": "Inspect: summary counts and ids, or a snapshot.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "mode": {
+          "default": "summary",
           "enum": [
             "summary",
             "snapshot"
@@ -34,12 +35,12 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply; convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment, detach_linked_mesh_attachment.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, and the mesh deformation key commands author per-clip offsets.",
     "inputSchema": {
       "$defs": {
         "alpha": {
           "additionalProperties": false,
-          "description": "Row-major alpha coverage.",
+          "description": "Row-major alpha coverage in 0..1.",
           "properties": {
             "coverage": {
               "items": {
@@ -249,6 +250,7 @@
                   "$ref": "#/$defs/kinds"
                 },
                 "name": {
+                  "default": "",
                   "type": "string"
                 },
                 "type": {
@@ -429,7 +431,8 @@
                 "attachment",
                 "alpha"
               ],
-              "type": "object"
+              "type": "object",
+              "description": "Mesh from explicit alpha coverage."
             },
             {
               "additionalProperties": false,
@@ -623,7 +626,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Link a skin slot to a mesh.",
+              "description": "Create a linked mesh attachment in skin for the slot that owns the concrete mesh source; geometry, UVs, triangles, influences and locks stay on source and resolve one hop at sample time, while asset and region name the link's own texture.",
               "properties": {
                 "asset": {
                   "type": "string"
@@ -679,7 +682,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Detach a link into a mesh.",
+              "description": "Replace one linked mesh attachment with an independent concrete mesh that copies the source vertices, UVs, triangles, influences and locks; identity, texture and placement are unchanged.",
               "properties": {
                 "attachment": {
                   "type": "string"
@@ -695,6 +698,92 @@
                 "type",
                 "slot",
                 "attachment"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interp"
+                },
+                "offsets": {
+                  "items": {
+                    "$ref": "#/$defs/offset"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "from_time_s": {
+                  "type": "number"
+                },
+                "to_time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "move_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "from_time_s",
+                "to_time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_mesh_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "attachment",
+                "time_s"
               ],
               "type": "object"
             },
@@ -954,6 +1043,7 @@
                   "type": "string"
                 },
                 "offset_rad": {
+                  "default": 0,
                   "type": "number"
                 },
                 "target": {
@@ -1173,7 +1263,7 @@
           ]
         },
         "locks": {
-          "description": "Boolean weight locks.",
+          "description": "Boolean locks per influence row.",
           "items": {
             "items": {
               "type": "boolean"
@@ -1184,8 +1274,26 @@
           "maxItems": 65536,
           "type": "array"
         },
+        "offset": {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "$ref": "#/$defs/vec2"
+            },
+            "vertex": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offset",
+            "vertex"
+          ],
+          "type": "object"
+        },
         "optional_locks": {
-          "description": "Optional numeric locks.",
+          "description": "Numeric locks per chain cell.",
           "items": {
             "items": {
               "maximum": 1,
@@ -1248,7 +1356,7 @@
           "type": "object"
         },
         "vertex_locks": {
-          "description": "Persistent bone locks.",
+          "description": "Persistent locks per bone.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1269,7 +1377,7 @@
           "type": "array"
         },
         "vertices": {
-          "description": "Mesh vertex indices 0..",
+          "description": "Mesh vertex indices 0..=65535.",
           "items": {
             "$ref": "#/$defs/u16"
           },
@@ -1314,7 +1422,7 @@
   },
   {
     "name": "animator_undo",
-    "description": "Undo the last mutation.",
+    "description": "Undo the last mutation when base_revision matches.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1331,7 +1439,7 @@
   },
   {
     "name": "animator_redo",
-    "description": "Redo the last undone change.",
+    "description": "Redo the last undone change when base_revision matches.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1348,7 +1456,7 @@
   },
   {
     "name": "animator_sample",
-    "description": "Sample a pose at time_s.",
+    "description": "Sample at time_s; nodes filters samples in order.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1389,7 +1497,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only diagnostics.",
+    "description": "Read-only motion diagnostics; mode=\"full\" adds issues.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1436,7 +1544,7 @@
         },
         "thresholds": {
           "additionalProperties": false,
-          "description": "Opt-in motion limits.",
+          "description": "Opt-in motion thresholds; unknown members are rejected.",
           "properties": {
             "ground_nodes": {
               "items": {
@@ -1494,11 +1602,12 @@
   },
   {
     "name": "animator_export",
-    "description": "Export as RON or JSON.",
+    "description": "Export the document as RON or JSON.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "format": {
+          "default": "json",
           "enum": [
             "ron",
             "json"
@@ -1511,7 +1620,7 @@
   },
   {
     "name": "animator_generate",
-    "description": "Generate a breathing/walk clip.",
+    "description": "Generate a looping breathing or walk-cycle clip.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1541,6 +1650,7 @@
                   "$ref": "#/$defs/easing"
                 },
                 "name": {
+                  "default": "",
                   "type": "string"
                 },
                 "torso": {
@@ -1612,6 +1722,7 @@
                   "type": "number"
                 },
                 "name": {
+                  "default": "",
                   "type": "string"
                 },
                 "phases": {
