@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "description": "Request per-capture approval to share the current editor stage as a transparent PNG (longest side at most 1024 px). Includes the current Pixi artwork, camera and rendered overlays. Excludes reference backdrop, DOM grid, gizmos, panels, dialogs, browser and desktop. Connected editor only; no document or history changes.",
+  "properties": {},
+  "additionalProperties": false
+}

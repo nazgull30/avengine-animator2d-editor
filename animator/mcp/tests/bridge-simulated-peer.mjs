@@ -19,7 +19,12 @@ import {
   TEST_ORIGIN,
   TEST_SECRET,
   clientFrame,
+  failureResult,
+  pngBase64,
   previewResult,
+  screenshotResult,
+  textResult,
+  viewState,
 } from "./bridge-peer.mjs";
 
 const VIDEO_ID = "0123456789abcdef0123456789abcdef";
@@ -852,4 +857,396 @@ test("no diagnostic ever contains the bridge secret", async (t) => {
     lines[0],
     `avengine-animator-mcp: bridge listening on ws://127.0.0.1:${bridge.port}/mcp`,
   );
+});
+
+// ---- bridge-only screenshot, assets, library and view -----------------------
+
+/** Send one result for a pending request and return the peer's next request. */
+async function callAndReply(bridge, peer, name, args, result) {
+  const pending = bridge.call(name, args);
+  const request = await peer.nextJson();
+  peer.sendText({ type: "tool_result", id: request.id, result });
+  return { pending, request };
+}
+
+test("screenshot results keep the text-plus-bounded-PNG shape", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const valid = await callAndReply(
+    bridge,
+    peer,
+    "animator_screenshot",
+    {},
+    screenshotResult({ revision: 9, width: 1024, height: 576 }),
+  );
+  const result = await valid.pending;
+  assert.equal(result.isError, false);
+  assert.equal(result.content.length, 2);
+  assert.equal(result.content[1].mimeType, "image/png");
+  assert.ok(result.content[0].text.includes('"mode":"stage"'));
+
+  // The evidence tool never writes a file or a path into the request.
+  assert.deepEqual(valid.request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_screenshot",
+    arguments: {},
+  });
+});
+
+test("a screenshot success for invalid arguments is a protocol error", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const { pending } = await callAndReply(
+    bridge,
+    peer,
+    "animator_screenshot",
+    { width: 640 },
+    screenshotResult(),
+  );
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.kind, "protocol");
+    assert.equal(error.message, "bridge protocol error: invalid tool result");
+    return true;
+  });
+  const closed = await peer.waitClosed();
+  assert.equal(closeCode(closed), 1002);
+  assert.equal(closeReason(closed), "invalid tool result");
+});
+
+test("screenshot cancellation and refusals stay text only", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  for (const [code, message] of [
+    ["permission_denied", "Stage screenshot was not approved."],
+    ["stage_unavailable", "A single visible editor stage is required."],
+    ["too_large", "Stage PNG exceeds the capture limit."],
+  ]) {
+    const { pending } = await callAndReply(
+      bridge,
+      peer,
+      "animator_screenshot",
+      {},
+      failureResult(code, message, 4),
+    );
+    const result = await pending;
+    assert.equal(result.isError, true);
+    assert.equal(result.content.length, 1);
+    const parsed = JSON.parse(result.content[0].text);
+    assert.equal(parsed.error.code, code);
+  }
+});
+
+test("malformed and oversize screenshot results are refused", async (t) => {
+  const cases = [
+    ["width above the capture bound", screenshotResult({ width: 1025 })],
+    ["height above the capture bound", screenshotResult({ height: 1025 })],
+    ["zero width", screenshotResult({ width: 0 })],
+    [
+      "wrong mode",
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ok: true, revision: 1, mode: "canvas", width: 640, height: 640 }),
+          },
+          { type: "image", data: pngBase64(64), mimeType: "image/png" },
+        ],
+        isError: false,
+      },
+    ],
+    [
+      "extra text field",
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              ok: true,
+              revision: 1,
+              mode: "stage",
+              width: 640,
+              height: 640,
+              path: "/tmp/stage.png",
+            }),
+          },
+          { type: "image", data: pngBase64(64), mimeType: "image/png" },
+        ],
+        isError: false,
+      },
+    ],
+    [
+      "wrong image mime",
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ok: true, revision: 1, mode: "stage", width: 640, height: 640 }),
+          },
+          { type: "image", data: pngBase64(64), mimeType: "image/jpeg" },
+        ],
+        isError: false,
+      },
+    ],
+    [
+      "non-PNG payload",
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ok: true, revision: 1, mode: "stage", width: 640, height: 640 }),
+          },
+          { type: "image", data: Buffer.alloc(64, 0x41).toString("base64"), mimeType: "image/png" },
+        ],
+        isError: false,
+      },
+    ],
+    [
+      "image only",
+      {
+        content: [{ type: "image", data: pngBase64(64), mimeType: "image/png" }],
+        isError: false,
+      },
+    ],
+    [
+      "two images",
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ok: true, revision: 1, mode: "stage", width: 640, height: 640 }),
+          },
+          { type: "image", data: pngBase64(64), mimeType: "image/png" },
+          { type: "image", data: pngBase64(64), mimeType: "image/png" },
+        ],
+        isError: false,
+      },
+    ],
+  ];
+  for (const [label, result] of cases) {
+    const { bridge } = await startBridge(t);
+    const peer = await authenticatedPeer(bridge);
+    const { pending } = await callAndReply(bridge, peer, "animator_screenshot", {}, result);
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    peer.destroy();
+  }
+});
+
+test("a screenshot PNG above the base64 cap is refused", async (t) => {
+  const { bridge } = await startBridge(t, {
+    timeouts: { handshakeMs: 1_000, authMs: 1_000, toolMs: 10_000, writeMs: 10_000 },
+  });
+  const peer = await authenticatedPeer(bridge);
+
+  // 4,718,592 raw bytes is exactly 6 MiB of unpadded base64: the cap itself.
+  const rawAtCap = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(4_718_592 - 8),
+  ]);
+  const atCap = rawAtCap.toString("base64");
+  assert.equal(atCap.length, 6 * 1024 * 1024);
+
+  const text = JSON.stringify({ ok: true, revision: 2, mode: "stage", width: 1024, height: 1024 });
+  const pending = bridge.call("animator_screenshot", {});
+  const request = await peer.nextJson();
+  const frame = clientFrame(
+    0x1,
+    Buffer.from(
+      JSON.stringify({
+        type: "tool_result",
+        id: request.id,
+        result: {
+          content: [
+            { type: "text", text },
+            { type: "image", data: atCap, mimeType: "image/png" },
+          ],
+          isError: false,
+        },
+      }),
+      "utf8",
+    ),
+  );
+  peer.writeSplit(frame, 128 * 1024);
+  const result = await pending;
+  assert.equal(result.content[1].data.length, atCap.length);
+
+  // One base64 group above the cap is a protocol violation, not a silent drop.
+  const over = Buffer.concat([rawAtCap, Buffer.alloc(3)]).toString("base64");
+  assert.ok(over.length > 6 * 1024 * 1024, `over ${over.length}`);
+  const refused = bridge.call("animator_screenshot", {});
+  const refusedRequest = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: refusedRequest.id,
+    result: {
+      content: [
+        { type: "text", text },
+        { type: "image", data: over, mimeType: "image/png" },
+      ],
+      isError: false,
+    },
+  });
+  await assert.rejects(refused, (error) => error.kind === "protocol");
+  assert.equal(closeReason(await peer.waitClosed()), "invalid tool result");
+});
+
+test("asset text results pass through with bounded 1 MiB chunks", async (t) => {
+  const { bridge } = await startBridge(t, {
+    timeouts: { handshakeMs: 1_000, authMs: 1_000, toolMs: 5_000, writeMs: 5_000 },
+  });
+  const peer = await authenticatedPeer(bridge);
+  const transfer = "9a1b2c3d-4e5f-4708-9a1b-2c3d4e5f6708";
+
+  const list = await callAndReply(bridge, peer, "animator_assets", { action: "list" }, textResult({
+    revision: 5,
+    state: "state-token",
+    textures: [{ asset: "body", bound: false }],
+  }));
+  assert.equal((await list.pending).isError, false);
+
+  // A full 768 KiB chunk is 1 MiB of canonical base64; both directions carry it.
+  const chunkBytes = Buffer.alloc(768 * 1024, 0x5a);
+  const chunk = chunkBytes.toString("base64");
+  assert.equal(chunk.length, 1024 * 1024);
+  const writeArgs = { action: "write", transfer, offset: 0, data: chunk };
+  const write = await callAndReply(
+    bridge,
+    peer,
+    "animator_assets",
+    writeArgs,
+    textResult({ offset: chunkBytes.length }),
+  );
+  const writeRequest = write.request;
+  assert.equal(writeRequest.name, "animator_assets");
+  assert.equal(writeRequest.arguments.data.length, 1024 * 1024);
+  assert.equal((await write.pending).isError, false);
+
+  const read = await callAndReply(
+    bridge,
+    peer,
+    "animator_assets",
+    { action: "read", transfer, offset: 0 },
+    textResult({ data: chunk, offset: chunkBytes.length, done: true }),
+  );
+  const readResult = await read.pending;
+  assert.equal(readResult.isError, false);
+  assert.equal(JSON.parse(readResult.content[0].text).data.length, 1024 * 1024);
+
+  // A chunk above the 1 MiB base64 bound is refused.
+  const over = await callAndReply(
+    bridge,
+    peer,
+    "animator_assets",
+    { action: "read", transfer, offset: 0 },
+    textResult({ data: `${chunk}AAAA`, offset: 0, done: false }),
+  );
+  await assert.rejects(over.pending, (error) => error.kind === "protocol");
+});
+
+test("malformed asset results are refused", async (t) => {
+  const cases = [
+    ["two text items", { content: [{ type: "text", text: "{}" }, { type: "text", text: "{}" }], isError: false }],
+    ["image item", { content: [{ type: "image", data: pngBase64(8), mimeType: "image/png" }], isError: false }],
+    ["non-JSON text", { content: [{ type: "text", text: "not json" }], isError: false }],
+    ["empty object", textResult({})],
+    ["success carrying error", textResult({ revision: 1, error: "boom" })],
+    ["failure flag without error text", textResult({ error: "" }, true)],
+    ["failure with extra field", textResult({ error: "boom", offset: 0 }, true)],
+    ["non-canonical chunk base64", textResult({ data: "AAAAA", offset: 4, done: false })],
+    ["negative offset", textResult({ offset: -1 })],
+    ["non-boolean done", textResult({ offset: 4, done: "yes" })],
+  ];
+  for (const [label, result] of cases) {
+    const { bridge } = await startBridge(t);
+    const peer = await authenticatedPeer(bridge);
+    const { pending } = await callAndReply(bridge, peer, "animator_assets", { action: "list" }, result);
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    peer.destroy();
+  }
+});
+
+test("library and view envelopes must agree with their isError flag", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+
+  const listed = await callAndReply(
+    bridge,
+    peer,
+    "animator_library",
+    { action: "list" },
+    textResult({ ok: true, revision: 3, entries: [], total: 0, skipped: 0 }),
+  );
+  assert.equal((await listed.pending).isError, false);
+
+  const saved = await callAndReply(
+    bridge,
+    peer,
+    "animator_library",
+    { action: "save", base_revision: 3, label: "Orbit idle" },
+    textResult(
+      { ok: false, revision: 3, error: { code: "duplicate_label", message: "Label exists" } },
+      true,
+    ),
+  );
+  const failure = await saved.pending;
+  assert.equal(failure.isError, true);
+  assert.equal(JSON.parse(failure.content[0].text).error.code, "duplicate_label");
+
+  const read = await callAndReply(
+    bridge,
+    peer,
+    "animator_view",
+    {},
+    textResult({ ok: true, revision: 3, view: viewState() }),
+  );
+  assert.equal((await read.pending).isError, false);
+
+  const cases = [
+    ["ok false with a success flag", { ok: false, revision: 3, error: { code: "x", message: "y" } }, false],
+    ["ok true with an error flag", { ok: true, revision: 3, page: [] }, true],
+    ["missing revision", { ok: true, entries: [] }, false],
+    ["negative revision", { ok: true, revision: -1, entries: [] }, false],
+    ["success without payload", { ok: true, revision: 3 }, false],
+    ["success carrying error", { ok: true, revision: 3, entries: [], error: "x" }, false],
+    ["error without message", { ok: false, revision: 3, error: { code: "x" } }, true],
+    ["empty error code", { ok: false, revision: 3, error: { code: "", message: "y" } }, true],
+    ["error with extra field", { ok: false, revision: 3, error: { code: "x", message: "y" }, page: [] }, true],
+  ];
+  for (const [label, value, isError] of cases) {
+    const isolated = await startBridge(t);
+    const isolatedPeer = await authenticatedPeer(isolated.bridge);
+    const { pending } = await callAndReply(
+      isolated.bridge,
+      isolatedPeer,
+      "animator_library",
+      { action: "list" },
+      textResult(value, isError),
+    );
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    isolatedPeer.destroy();
+  }
+});
+
+test("a view state outside the editor contract is refused", async (t) => {
+  const cases = [
+    ["time beyond duration", viewState({ time_s: 2 })],
+    ["missing fit_pending", viewState({ fit_pending: undefined })],
+    ["non-finite zoom", viewState({ zoom: 0 })],
+    ["bad pan", viewState({ pan: { x: 0 } })],
+    ["non-string mode", viewState({ mode: 3 })],
+    ["unknown field", viewState({ extra: true })],
+  ];
+  for (const [label, state] of cases) {
+    const { bridge } = await startBridge(t);
+    const peer = await authenticatedPeer(bridge);
+    const { pending } = await callAndReply(
+      bridge,
+      peer,
+      "animator_view",
+      {},
+      textResult({ ok: true, revision: 1, view: state }),
+    );
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    peer.destroy();
+  }
 });

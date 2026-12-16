@@ -1,0 +1,212 @@
+# Targeted editing helpers (`animator/mcp/targets.mjs`)
+
+Additive first step of the Node MCP improvement work: a pure helper pair over
+the existing document shape, with no transport, no Rust and no WASM change.
+
+```js
+import { selectTargets, patchTargets } from "./targets.mjs";
+```
+
+Two entry points, one error type:
+
+| export | shape | purpose |
+| --- | --- | --- |
+| `selectTargets(document, query?)` | `{ok, kinds, counts, returned, truncated, targets}` | compact addressed read |
+| `patchTargets(document, operations)` | `{document, applied, counts}` | new whole document for one atomic `replace_document` |
+| `TargetsError` | `error.code`, `error.details` | every refusal; nothing is mutated before it throws |
+| `SELECT_TARGETS_INPUT_SCHEMA`, `PATCH_TARGETS_INPUT_SCHEMA` | draft 2020-12 | `tools/list` input schemas |
+| `TARGETS_SCHEMA_FRAGMENTS` | shared `$defs`, kinds, error codes | hoist into another tool's `$defs` |
+| `TARGET_KINDS`, `TARGET_KIND_ALIASES`, `DEFAULT_TARGET_LIMIT`, `MAX_TARGET_LIMIT` | constants | server-side defaults |
+
+`document` is the object under `animator_inspect`'s `snapshot` result
+(`animator.snapshot_json().document`), i.e. the schema-v1/v2 JSON form of
+`AnimDocument`. Schema authority stays in `avengine-animator-schema`: this helper
+validates a patch before submission, and the store still validates the whole
+document on `replace_document`.
+
+## Kinds and addressed ids
+
+`node` (alias `joint`, `bone`), `clip`, `slot`, `layer`, `event`.
+
+`event` is clip-scoped: it needs `clip` plus the event's own `id`. Ids must match
+the schema rule `^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$` (ASCII, max 128 bytes).
+
+Ids are stable. There is no rename path: `update` refuses an `id` field with
+`id_rename`, `create` borrows a fresh id, and `duplicate` is the only way to add
+a second clip from an existing one.
+
+## `selectTargets`
+
+```js
+selectTargets(document, { kinds: ["node", "clip"], ids: ["pelvis", "wave"] });
+// { ok: true,
+//   kinds: ["node", "clip"],
+//   counts: { node: 14, clip: 2 },
+//   returned: 2,
+//   truncated: false,
+//   targets: [
+//     { kind: "node", id: "pelvis", name: "Pelvis", parent: "root", length: 0,
+//       rest: {...}, local: {...} },
+//     { kind: "clip", id: "wave", name: "Wave", duration_s: 2, looping: true,
+//       mask: null, transform_track_count: 12, attachment_track_count: 0,
+//       draw_order_track_count: 0, influence_track_count: 0, event_count: 0 } ] }
+```
+
+Query fields (all optional, unknown fields are refused):
+
+- `kinds`: any of `node`, `clip`, `slot`, `layer`, `event`; default is
+  `["node","clip","slot","layer"]`. Requesting `event` requires `clip`.
+- `ids`: addressed lookup. Each id must resolve to exactly one target; an id
+  that exists in two kinds is `ambiguous_id`, an unknown one is `not_found`.
+- `clip`: clip id for `event` targets; refused without `kind: event`.
+- `limit`: integer `1..512`, default `64`; `truncated` reports a cut.
+
+`counts` are document totals for the requested kinds; `returned` and `targets`
+are the (possibly filtered and truncated) page. A slot target carries the
+attachment ids that any skin offers for that slot; a layer target carries its
+`slot_count`.
+
+Events are returned as `{kind:"event", id, clip, index, time_s, payload}`.
+
+## `patchTargets`
+
+```js
+const { document: next, counts } = patchTargets(document, [
+  { op: "create", kind: "node", value: { id: "tail", parent: "pelvis", length: 12 } },
+  { op: "create", kind: "slot", value: { id: "slot.tail", bone: "tail", layer: "body" } },
+  { op: "create", kind: "layer", value: { id: "fx", name: "FX" } },
+  { op: "create", kind: "clip", value: { id: "idle", name: "Idle", duration_s: 1.5 } },
+  { op: "create", kind: "event", clip: "idle", value: { id: "breath", time_s: 1.4 } },
+  { op: "duplicate", kind: "clip", id: "idle" },                 // -> "idle-copy"
+  { op: "update", kind: "node", id: "tail", fields: { length: 20 } },
+  { op: "update", kind: "clip", id: "idle", fields: { looping: false } },
+  { op: "update", kind: "clip", id: "idle", fields: { mask: null } },
+  { op: "update", kind: "layer", id: "fx", fields: { visible: false } },
+  { op: "update", kind: "event", clip: "idle", id: "breath", fields: { time_s: 1.0 } },
+  { op: "delete", kind: "event", clip: "idle", id: "breath" },
+]);
+
+const applied = await animator_apply({
+  base_revision: revision,
+  command: { type: "replace_document", document: next },
+});
+```
+
+Operation keys (unknown keys are refused everywhere):
+
+| `op` | keys | notes |
+| --- | --- | --- |
+| `create` | `kind`, `value`, `clip` (event only) | `value` = the flat entity fields |
+| `update` | `kind`, `id`, `fields`, `clip` (event only) | `fields` = flat, allow-listed, at least one key |
+| `delete` | `kind`, `id`, `clip` (event only) | refuses when something still references it |
+| `duplicate` | `kind: "clip"`, `id`, `newId?`, `name?` | deep copy; `newId` defaults to `<id>-copy` |
+
+Flat field sets (no deep paths):
+
+- `node`: `name`, `parent` (id or `null`), `rest`, `local` (complete `Transform2d`),
+  `length` (number or `null`).
+- `clip`: `name`, `duration_s`, `looping`, `mask` (id or `null`).
+- `slot`: `name`, `bone`, `layer`, `default_attachment` (id or `null`), `draw_order` (i32).
+- `layer`: `name`, `visible`, `locked`, `mask` (id or `null`).
+- `event`: `time_s`, `payload` (string→string map).
+
+`create` defaults follow the schema and the editor: identity `rest`/`local`,
+`name ""` (layers require a non-empty name), `duration_s 1`, `looping true`,
+`visible true`, `locked false`, `draw_order 0`, empty track and event lists.
+Missing optional collections are created on first write; a missing collection
+reads as empty.
+
+`applied` echoes each operation with `{index, op, kind, id}`; `duplicate` adds
+`newId`, `delete slot` adds `skin` and `skin_groups_removed`.
+
+### Guarantees
+
+- The input document is never mutated (deep plain clone, `defineProperty` writes
+  so a `__proto__` key can never become a prototype assignment).
+- A refusal throws `TargetsError` and returns no document, so the caller keeps
+  the original — an invalid patch therefore rolls back without store-side
+  compensation.
+- References are checked: unknown parents, bones, layers, masks, attachments,
+  constraint/pose/mask targets and clip tracks are `dangling_reference`; a
+  reparent cycle, a non-positive `duration_s`, a key or event beyond the clip
+  duration and a looping event at or past `duration_s` are `invalid_value`.
+- The check is a whole-document scan diffed against the same scan of the input:
+  a document that already had a violation still loads, and a patch can only fail
+  for a violation it introduced.
+- Deletions follow the editor's own refusal rules: a root node, a node with
+  children/slots/tracks/poses/masks/constraints (`node_in_use`), a slot used by
+  another skin group, a mask or a clip track (`slot_in_use`), a layer that still
+  owns slots (`layer_in_use`), and any edit under a locked layer
+  (`layer_locked`). Removing a slot cascades its single owning skin group, the
+  same way the editor's slot removal does.
+- Event ids are unique per clip within this helper (the schema allows repeats);
+  addressing a repeated event id is `ambiguous_id` instead of a guess.
+
+### Error codes
+
+`invalid_argument`, `invalid_id`, `invalid_value`, `unknown_field`,
+`unknown_kind`, `unsupported_operation`, `forbidden_key`, `not_found`,
+`duplicate_id`, `duplicate_layer_id`, `ambiguous_id`, `id_rename`,
+`dangling_reference`, `layer_locked`, `layer_in_use`, `node_in_use`,
+`slot_in_use`.
+
+## Tool integration
+
+The two helpers are live as the additive MCP tools `animator_select` and
+`animator_patch`, in both standalone and bridge mode, with no protocol revision
+change. `server.mjs` composes them above the transport:
+
+```
+call(animator_select, {base_revision?, kinds?, ids?, clip?, limit?})
+  -> owner.call("animator_inspect", {mode:"snapshot"})   # one read
+  -> selectTargets(document, query)                       # pure
+  -> {ok:true, revision, kinds, counts, returned, truncated, targets}
+
+call(animator_patch, {base_revision, operations})
+  -> owner.call("animator_inspect", {mode:"snapshot"})   # one read
+  -> patchTargets(document, operations)                   # pure, may throw
+  -> owner.call("animator_apply", {base_revision, command:{type:"replace_document", document}})
+  -> {ok:true, revision, base_revision, applied, counts}
+```
+
+Rules the wrapper enforces:
+
+- `base_revision` is required for `animator_patch` and is the revision the
+  snapshot reported; a mismatch is `revision_conflict` with `expected`/`actual`
+  and no store call. For `animator_select` it is optional and only guards the
+  read.
+- Unknown arguments are refused (`invalid_argument`) before the store is read, so
+  a refused argument list carries no `revision` field.
+- A `TargetsError` becomes `{ok:false, revision, error:{code, message, details?}}`
+  and no `animator_apply` is issued; a store refusal is forwarded unchanged.
+- Every call, legacy or composed, is serialized through one queue, so a read and
+  its write cannot be split by another tool call and the bridge never has two
+  requests pending. Legacy names, arguments and results are unchanged.
+- The response never echoes the document: `animator_select` returns compact
+  targets, `animator_patch` returns the applied-operation echo and counts.
+
+The two `tools/list` definitions ship in `tools.json` as
+`TARGET_TOOL_DEFINITIONS` (name, description, pruned `$defs`-local input schema)
+after the nine legacy names and before the two bridge-only names, so the legacy
+list stays byte-comparable with the previous server.
+
+## Checks
+
+```sh
+TMPDIR=<t7 temp> node --test animator/mcp/tests/targets.test.mjs
+TMPDIR=<t7 temp> node --test animator/mcp/tests/targets-tools.test.mjs
+```
+
+The first suite covers the pure helper against Orbit, the schema v2 fixture and a
+small hand-written document, then exercises the real store through
+`createStandalone()`: one `replace_document` applies a broad patch atomically, a
+refused patch leaves the revision and document unchanged, `animator_undo`
+restores the replaced document, and the compact read stays well under the
+document size.
+
+The second suite covers the composition: the exact call sequence against a
+recording owner, argument and revision refusals before any write, the advertised
+`tools/list` agreement, a real `node server.mjs` stdio process (list, open,
+select, valid patch, refused patch, stale patch, undo), and the loopback bridge
+with a simulated browser peer that confirms only `animator_inspect` and
+`animator_apply` cross the wire, in order, at the revision the read reported.

@@ -10,9 +10,11 @@ import {
   manageConnection,
   type ConnectionState,
 } from "./bridge/managed";
+import type { AssetHost } from "./bridge/assets";
 import type { ImageAssets } from "./imageAssets";
 import { renderPreview } from "./preview";
 import type { AnimatorSession } from "./session";
+import { executeView, type EditorView } from "./bridge/view";
 
 export type ActiveEditor = {
   session: AnimatorSession;
@@ -20,6 +22,8 @@ export type ActiveEditor = {
   clip: string | null;
   skin: string;
   dirty: boolean;
+  view: EditorView;
+  assets: AssetHost;
   changed: (event: BridgeChangeEvent) => void;
 };
 
@@ -75,11 +79,17 @@ export function useConnection() {
     update: (state: BridgeConnectionStatus["state"]) => void,
   ) {
     try {
+      function assets() {
+        if (client.current !== peer || !active.current) throw Error("No active editor");
+        return active.current.assets;
+      }
       const peer: BrowserMcpBridgeClient = new BrowserMcpBridgeClient({
         port,
         secret,
         getSession: () =>
           client.current === peer ? (active.current?.session ?? null) : null,
+        // Setup previews rest pose but retains the selected library clip.
+        getSelectedClip: () => active.current?.view.state.clip ?? null,
         guardOpen: ({ session }) => {
           const editor = active.current;
           return (
@@ -91,6 +101,14 @@ export function useConnection() {
           );
         },
         onChange: (event) => active.current?.changed(event),
+        assetHost: {
+          current: () => assets().current(),
+          confirmOpen: () => assets().confirmOpen(),
+          open: (project) => assets().open(project),
+          replaceImages: (next) => assets().replaceImages(next),
+          reference: (file) => assets().reference(file),
+        },
+        onView: (args) => executeView(active.current!.session, args, () => active.current!.view),
         onPreview: async (request) => {
           const editor = active.current;
           if (!editor || client.current !== peer)

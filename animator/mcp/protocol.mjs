@@ -36,12 +36,28 @@ export const ERROR_CODES = Object.freeze({
 
 /**
  * Tool names that only exist while the process is backed by the browser
- * bridge. Standalone stdio mode never advertises or accepts them.
+ * bridge: the two transport tools of the previous server, then the additive
+ * live-view, asset, library and stage-screenshot tools. Standalone stdio mode
+ * never advertises or accepts them, and the mode split stays a name list so a
+ * further bridge-only tool is a name addition rather than a change to the
+ * filtering rule.
  */
 export const BRIDGE_ONLY_TOOL_NAMES = Object.freeze([
   'animator_preview',
   'animator_export_video',
+  'animator_view',
+  'animator_assets',
+  'animator_library',
+  'animator_screenshot',
 ]);
+
+/** The bridge-only names the previous server already advertised. */
+export const PREVIOUS_BRIDGE_TOOL_NAMES = Object.freeze(BRIDGE_ONLY_TOOL_NAMES.slice(0, 2));
+
+/** Additive bridge-only names introduced after the previous server. */
+export const ADDITIVE_BRIDGE_TOOL_NAMES = Object.freeze(
+  BRIDGE_ONLY_TOOL_NAMES.filter((name) => !PREVIOUS_BRIDGE_TOOL_NAMES.includes(name)),
+);
 
 /** The standalone tool names, in advertised order. */
 export const STANDALONE_TOOL_NAMES = Object.freeze([
@@ -54,6 +70,24 @@ export const STANDALONE_TOOL_NAMES = Object.freeze([
   'animator_analyze',
   'animator_export',
   'animator_generate',
+]);
+
+/**
+ * Additive tools present in both modes.
+ *
+ * `server.mjs` composes them from the legacy document tools: one
+ * `animator_inspect` snapshot, then a local targeted read or one
+ * `animator_apply` `replace_document` at the caller's revision. They are
+ * strictly additional names — the nine standalone names above and the bridge-only
+ * names below are unchanged, which is what keeps the legacy `tools/list`
+ * projection byte-comparable with the previous server.
+ */
+export const TARGET_TOOL_NAMES = Object.freeze(['animator_select', 'animator_patch']);
+
+/** The tool names inherited from the previous server, in advertised order. */
+export const LEGACY_TOOL_NAMES = Object.freeze([
+  ...STANDALONE_TOOL_NAMES,
+  ...PREVIOUS_BRIDGE_TOOL_NAMES,
 ]);
 
 /** Error type for a JSON-RPC error response, carrying its numeric code. */
@@ -92,8 +126,12 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all eleven tools with the two bridge-only entries last, so
- * standalone mode filters by name and bridge mode advertises the full list.
+ * `tools.json` lists all seventeen tools in three blocks: the nine legacy
+ * standalone names, the two additive target tools, then the bridge-only entries
+ * last. Standalone mode filters the bridge-only names by name and bridge mode
+ * advertises the full list, so the two target tools are live in both modes and
+ * `animator_view`, `animator_assets`, `animator_library` and
+ * `animator_screenshot` stay bridge-only.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.

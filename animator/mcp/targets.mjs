@@ -1,0 +1,2264 @@
+// Targeted read and targeted patch helpers for the Animator MCP surface.
+//
+// This module is deliberately isolated: it imports nothing, owns no store, no
+// transport and no process state. It is pure document math over the JSON
+// document shape produced by `animator.snapshot_json()` (schema v1/v2 as parsed
+// by `avengine-animator-schema`).
+//
+//   selectTargets(document, query?)  -> compact, addressed read of nodes,
+//                                       clips, slots, layers and clip events.
+//   patchTargets(document, operations) -> a new whole document, or a
+//                                       `TargetsError` and no mutation.
+//
+// The patch result is shaped for exactly one atomic `replace_document` command
+// submitted through the existing document store (`animator_apply` with the
+// caller's `base_revision`). The input document is never mutated: `patchTargets`
+// works on a plain deep clone and only returns it once every operation applied
+// and the reference scan introduced no new violation. A rejected patch
+// therefore leaves the caller holding the untouched original, which is what
+// makes a failed edit roll back without a store-side compensation.
+//
+// Deliberate limits of this slice:
+//   - no arbitrary deep paths; every operation names a `kind`, a stable `id`
+//     and a flat field bag whose keys are allow-listed per kind;
+//   - ids are stable: a rename is refused, create borrows a new id, and
+//     `duplicate` is the only way to add a second clip from an existing one;
+//   - masks, skins, poses and constraints are validated as references but are
+//     not editable here;
+//   - prototypes cannot be reached from caller data (`__proto__`,
+//     `prototype`, `constructor` are refused everywhere), unknown keys are
+//     refused rather than ignored, and missing optional arrays are treated as
+//     empty and created on first write.
+//
+// The whole-document reference scan runs before and after the patch and only
+// failures that the patch *introduced* are reported. A document that already
+// had a violation keeps loading; a patch cannot add one.
+
+/** Target kinds this module can address by stable id. */
+export const TARGET_KINDS = Object.freeze(["node", "clip", "slot", "layer", "event"]);
+
+/** Accepted spellings for each kind; anything else is `unknown_kind`. */
+export const TARGET_KIND_ALIASES = Object.freeze({
+  node: "node",
+  nodes: "node",
+  joint: "node",
+  joints: "node",
+  bone: "node",
+  bones: "node",
+  clip: "clip",
+  clips: "clip",
+  slot: "slot",
+  slots: "slot",
+  layer: "layer",
+  layers: "layer",
+  event: "event",
+  events: "event",
+});
+
+/** Default and maximum number of targets `selectTargets` returns. */
+export const DEFAULT_TARGET_LIMIT = 64;
+export const MAX_TARGET_LIMIT = 512;
+
+const MAX_ID_LEN = 128;
+// Same rule as `is_valid_id` in `crates/schema/src/id.rs`: ASCII only, so the
+// character length and the byte length agree.
+const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+
+/** Failure raised by both entry points; nothing is ever mutated when thrown. */
+export class TargetsError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = "TargetsError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const fail = (code, message, details = {}) => {
+  throw new TargetsError(code, message, details);
+};
+
+// --- low-level guards ------------------------------------------------------
+
+const isPlainObject = (value) =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isArray = Array.isArray;
+
+const ownKeys = (value) => Object.keys(value);
+
+function defineKey(target, key, value) {
+  // `Object.defineProperty` never invokes a setter, so a document key named
+  // `__proto__` can not be turned into a prototype assignment while cloning.
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+const MAX_SCAN_DEPTH = 64;
+
+function assertNoForbiddenKeys(value, path, seen = new Set(), depth = 0) {
+  if (value === null || typeof value !== "object") return;
+  if (depth > MAX_SCAN_DEPTH) {
+    fail("invalid_argument", `${path} is nested deeper than ${MAX_SCAN_DEPTH} levels`, { path });
+  }
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      assertNoForbiddenKeys(value[index], `${path}[${index}]`, seen, depth + 1);
+    }
+    return;
+  }
+  for (const key of ownKeys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      fail("forbidden_key", `${path}.${key} is refused: prototype keys are not data`, {
+        path: `${path}.${key}`,
+      });
+    }
+    assertNoForbiddenKeys(value[key], `${path}.${key}`, seen, depth + 1);
+  }
+}
+
+function cloneValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (isArray(value)) {
+    const copy = new Array(value.length);
+    for (let index = 0; index < value.length; index += 1) copy[index] = cloneValue(value[index]);
+    return copy;
+  }
+  const copy = {};
+  for (const key of ownKeys(value)) defineKey(copy, key, cloneValue(value[key]));
+  return copy;
+}
+
+function rejectUnknownKeys(object, allowed, path) {
+  for (const key of ownKeys(object)) {
+    if (!allowed.includes(key)) {
+      fail("unknown_field", `${path}.${key} is not a supported field; allowed: ${allowed.join(", ")}`, {
+        path: `${path}.${key}`,
+        allowed: [...allowed],
+      });
+    }
+  }
+}
+
+function requireObject(value, path) {
+  if (!isPlainObject(value)) fail("invalid_argument", `${path} must be an object`, { path });
+  assertNoForbiddenKeys(value, path);
+  return value;
+}
+
+function requireArray(value, path) {
+  if (!isArray(value)) fail("invalid_argument", `${path} must be an array`, { path });
+  return value;
+}
+
+function requireString(value, path) {
+  if (typeof value !== "string") fail("invalid_argument", `${path} must be a string`, { path });
+  return value;
+}
+
+function requireBoolean(value, path) {
+  if (typeof value !== "boolean") fail("invalid_argument", `${path} must be a boolean`, { path });
+  return value;
+}
+
+function requireFiniteNumber(value, path) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    fail("invalid_argument", `${path} must be a finite number`, { path });
+  }
+  return value;
+}
+
+function requireId(value, path) {
+  const id = requireString(value, path);
+  if (!ID_PATTERN.test(id) || id.length > MAX_ID_LEN) {
+    fail("invalid_id", `${path} "${id}" is not a valid animator id (${ID_PATTERN})`, {
+      path,
+      id,
+    });
+  }
+  return id;
+}
+
+function requireOptionalId(value, path) {
+  if (value === null || value === undefined) return null;
+  return requireId(value, path);
+}
+
+function requireName(value, path, { required = false } = {}) {
+  const name = requireString(value, path);
+  if (required && name.trim().length === 0) {
+    fail("invalid_value", `${path} must not be empty`, { path });
+  }
+  return name;
+}
+
+function requireVec2(value, path) {
+  const object = requireObject(value, path);
+  rejectUnknownKeys(object, ["x", "y"], path);
+  return {
+    x: requireFiniteNumber(object.x, `${path}.x`),
+    y: requireFiniteNumber(object.y, `${path}.y`),
+  };
+}
+
+function requireTransform(value, path) {
+  const object = requireObject(value, path);
+  rejectUnknownKeys(object, ["translation", "rotation_rad", "scale"], path);
+  return {
+    translation: requireVec2(object.translation, `${path}.translation`),
+    rotation_rad: requireFiniteNumber(object.rotation_rad, `${path}.rotation_rad`),
+    scale: requireVec2(object.scale, `${path}.scale`),
+  };
+}
+
+function requirePayload(value, path) {
+  const object = requireObject(value, path);
+  const payload = {};
+  for (const key of ownKeys(object)) {
+    if (key.length === 0) fail("invalid_value", `${path} keys must be non-empty`, { path });
+    defineKey(payload, key, requireString(object[key], `${path}[${JSON.stringify(key)}]`));
+  }
+  return payload;
+}
+
+const identityTransform = () => ({
+  translation: { x: 0, y: 0 },
+  rotation_rad: 0,
+  scale: { x: 1, y: 1 },
+});
+
+// --- document readers ------------------------------------------------------
+
+function requireDocument(document) {
+  if (!isPlainObject(document)) {
+    fail("invalid_argument", "document must be a plain object", { path: "document" });
+  }
+  assertNoForbiddenKeys(document, "document");
+  return document;
+}
+
+/** Read `path` inside `document`; a missing step yields `undefined`. */
+function readPath(document, path) {
+  let cursor = document;
+  for (const key of path) {
+    if (!isPlainObject(cursor) || !Object.hasOwn(cursor, key)) return undefined;
+    cursor = cursor[key];
+  }
+  return cursor;
+}
+
+/** Read a collection, treating a missing step or key as an empty list. */
+function readCollection(document, path) {
+  const value = readPath(document, path);
+  if (value === undefined || value === null) return [];
+  return isArray(value) ? value : [];
+}
+
+/** Read a collection for writing, creating missing containers and arrays. */
+function writableCollection(document, path) {
+  let cursor = document;
+  for (let index = 0; index < path.length; index += 1) {
+    const key = path[index];
+    const last = index === path.length - 1;
+    if (!Object.hasOwn(cursor, key) || cursor[key] === undefined || cursor[key] === null) {
+      defineKey(cursor, key, last ? [] : {});
+    }
+    const next = cursor[key];
+    const expected = last ? isArray(next) : isPlainObject(next);
+    if (!expected) {
+      fail(
+        "invalid_value",
+        `document.${path.slice(0, index + 1).join(".")} must be ${last ? "an array" : "an object"}`,
+        { path: `document.${path.slice(0, index + 1).join(".")}` },
+      );
+    }
+    cursor = next;
+  }
+  return cursor;
+}
+
+const COLLECTIONS = Object.freeze({
+  node: ["skeleton", "nodes"],
+  clip: ["clips"],
+  slot: ["slots"],
+  layer: ["layers"],
+});
+
+/** All entries of `kind`, skipping non-object entries (reported by the scan). */
+function entriesOf(document, kind) {
+  if (kind === "event") return [];
+  const list = readCollection(document, COLLECTIONS[kind]);
+  return list.filter((entry) => isPlainObject(entry));
+}
+
+/** Find one entry by stable id; duplicates are an ambiguity, not a guess. */
+function findUniqueEntry(list, id, kind, path) {
+  const matches = list.filter((entry) => isPlainObject(entry) && entry.id === id);
+  if (matches.length === 0) {
+    fail("not_found", `${kind} "${id}" does not exist`, { kind, id, path });
+  }
+  if (matches.length > 1) {
+    fail("ambiguous_id", `${kind} id "${id}" appears ${matches.length} times in ${path}`, {
+      kind,
+      id,
+      path,
+      matches: matches.length,
+    });
+  }
+  return matches[0];
+}
+
+function eventEntriesOf(document, clipId) {
+  const clips = readCollection(document, COLLECTIONS.clip);
+  const clip = clips.find((entry) => isPlainObject(entry) && entry.id === clipId);
+  if (!clip) return [];
+  const events = isArray(clip.events) ? clip.events : [];
+  return events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => isPlainObject(event));
+}
+
+function attachmentsBySlot(document) {
+  const map = new Map();
+  const skins = readCollection(document, ["skins"]);
+  for (const skin of skins) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (!isPlainObject(group)) continue;
+      const list = isArray(group.attachments) ? group.attachments : [];
+      const ids = map.get(group.slot) ?? [];
+      for (const attachment of list) {
+        if (isPlainObject(attachment) && typeof attachment.id === "string") ids.push(attachment.id);
+      }
+      map.set(group.slot, ids);
+    }
+  }
+  return map;
+}
+
+function countsOf(document) {
+  const counts = {};
+  for (const kind of ["node", "clip", "slot", "layer"]) {
+    counts[kind] = readCollection(document, COLLECTIONS[kind]).length;
+  }
+  counts.event = readCollection(document, COLLECTIONS.clip).reduce(
+    (total, clip) => total + (isPlainObject(clip) && isArray(clip.events) ? clip.events.length : 0),
+    0,
+  );
+  return counts;
+}
+
+// --- selectTargets ---------------------------------------------------------
+
+function normalizeKind(value, path) {
+  const text = requireString(value, path);
+  const kind = TARGET_KIND_ALIASES[text];
+  if (!kind) {
+    fail("unknown_kind", `${path} "${text}" is not one of ${TARGET_KINDS.join(", ")}`, {
+      path,
+      kind: text,
+    });
+  }
+  return kind;
+}
+
+function normalizeQuery(query) {
+  const object = requireObject(query ?? {}, "query");
+  rejectUnknownKeys(object, ["kinds", "ids", "clip", "limit"], "query");
+  const normalized = {
+    kinds: null,
+    ids: null,
+    clip: null,
+    limit: DEFAULT_TARGET_LIMIT,
+  };
+  if (Object.hasOwn(object, "kinds")) {
+    const list = requireArray(object.kinds, "query.kinds");
+    if (list.length === 0) fail("invalid_argument", "query.kinds must not be empty", { path: "query.kinds" });
+    const kinds = [];
+    for (const [index, value] of list.entries()) {
+      const kind = normalizeKind(value, `query.kinds[${index}]`);
+      if (!kinds.includes(kind)) kinds.push(kind);
+    }
+    normalized.kinds = kinds;
+  }
+  if (Object.hasOwn(object, "ids")) {
+    const list = requireArray(object.ids, "query.ids");
+    const ids = [];
+    for (const [index, value] of list.entries()) {
+      const id = requireString(value, `query.ids[${index}]`);
+      if (!ids.includes(id)) ids.push(id);
+    }
+    normalized.ids = ids;
+  }
+  if (Object.hasOwn(object, "clip")) normalized.clip = requireId(object.clip, "query.clip");
+  if (Object.hasOwn(object, "limit")) {
+    const limit = requireFiniteNumber(object.limit, "query.limit");
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TARGET_LIMIT) {
+      fail("invalid_value", `query.limit must be an integer within 1..=${MAX_TARGET_LIMIT}`, {
+        path: "query.limit",
+      });
+    }
+    normalized.limit = limit;
+  }
+  const kinds = normalized.kinds ?? ["node", "clip", "slot", "layer"];
+  if (normalized.clip !== null && !kinds.includes("event")) {
+    fail("invalid_argument", "query.clip is only meaningful when kind event is requested", {
+      path: "query.clip",
+    });
+  }
+  if (kinds.includes("event") && normalized.clip === null) {
+    fail("invalid_argument", "query.clip is required to select clip events", {
+      path: "query.clip",
+    });
+  }
+  normalized.kinds = kinds;
+  return normalized;
+}
+
+function targetEntry(kind, entry, extra) {
+  switch (kind) {
+    case "node":
+      return {
+        kind,
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        parent: entry.parent ?? null,
+        length: entry.length ?? null,
+        rest: entry.rest,
+        local: entry.local,
+      };
+    case "clip":
+      return {
+        kind,
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        duration_s: entry.duration_s,
+        looping: entry.looping === true,
+        mask: entry.mask ?? null,
+        transform_track_count: isArray(entry.transform_tracks) ? entry.transform_tracks.length : 0,
+        attachment_track_count: isArray(entry.attachment_tracks) ? entry.attachment_tracks.length : 0,
+        draw_order_track_count: isArray(entry.draw_order_tracks) ? entry.draw_order_tracks.length : 0,
+        influence_track_count: isArray(entry.influence_tracks) ? entry.influence_tracks.length : 0,
+        event_count: isArray(entry.events) ? entry.events.length : 0,
+      };
+    case "slot":
+      return {
+        kind,
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        bone: entry.bone,
+        layer: entry.layer,
+        default_attachment: entry.default_attachment ?? null,
+        draw_order: entry.draw_order,
+        attachments: extra?.attachments ?? [],
+      };
+    case "layer":
+      return {
+        kind,
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        visible: entry.visible === true,
+        locked: entry.locked === true,
+        mask: entry.mask ?? null,
+        slot_count: extra?.slot_count ?? 0,
+      };
+    case "event":
+      return {
+        kind,
+        id: entry.id,
+        clip: extra.clip,
+        index: extra.index,
+        time_s: entry.time_s,
+        payload: isPlainObject(entry.payload) ? entry.payload : {},
+      };
+    default:
+      return fail("unknown_kind", `unknown target kind "${kind}"`, { kind });
+  }
+}
+
+function collectKind(document, kind, query, attachments) {
+  if (kind === "event") {
+    const clips = entriesOf(document, "clip");
+    if (!clips.some((clip) => clip.id === query.clip)) {
+      fail("not_found", `clip "${query.clip}" does not exist`, { kind: "clip", id: query.clip });
+    }
+    return eventEntriesOf(document, query.clip)
+      .map(({ event, index }) =>
+        targetEntry("event", event, { clip: query.clip, index }),
+      )
+      .sort((left, right) => left.index - right.index);
+  }
+  const entries = entriesOf(document, kind);
+  if (kind === "slot") {
+    return entries.map((entry) =>
+      targetEntry("slot", entry, { attachments: attachments.get(entry.id) ?? [] }),
+    );
+  }
+  if (kind === "layer") {
+    const slots = entriesOf(document, "slot");
+    return entries.map((entry) =>
+      targetEntry("layer", entry, {
+        slot_count: slots.filter((slot) => slot.layer === entry.id).length,
+      }),
+    );
+  }
+  return entries.map((entry) => targetEntry(kind, entry));
+}
+
+/**
+ * Compact addressed read.
+ *
+ * `query` is `{kinds?, ids?, clip?, limit?}`. Without `ids` the requested kinds
+ * are returned in document order; with `ids` each id must resolve to exactly
+ * one target, and an id that exists in more than one kind is reported as
+ * `ambiguous_id` instead of being guessed.
+ */
+export function selectTargets(document, query) {
+  const doc = requireDocument(document);
+  const normalized = normalizeQuery(query);
+  const attachments = normalized.kinds.includes("slot") ? attachmentsBySlot(doc) : new Map();
+
+  const grouped = new Map();
+  for (const kind of normalized.kinds) grouped.set(kind, collectKind(doc, kind, normalized, attachments));
+
+  const counted = {};
+  for (const kind of normalized.kinds) counted[kind] = grouped.get(kind).length;
+
+  let targets;
+  if (normalized.ids !== null) {
+    targets = [];
+    for (const id of normalized.ids) {
+      const matches = [];
+      for (const kind of normalized.kinds) {
+        for (const target of grouped.get(kind)) {
+          if (target.id === id) matches.push(target);
+        }
+      }
+      if (matches.length === 0) {
+        fail("not_found", `no ${normalized.kinds.join("/")} target has id "${id}"`, {
+          id,
+          kinds: normalized.kinds,
+        });
+      }
+      if (matches.length > 1) {
+        fail(
+          "ambiguous_id",
+          `id "${id}" exists in ${matches.length} targets (${matches.map((m) => m.kind).join(", ")}); narrow query.kinds`,
+          { id, kinds: matches.map((match) => match.kind) },
+        );
+      }
+      targets.push(matches[0]);
+    }
+  } else {
+    targets = normalized.kinds.flatMap((kind) => grouped.get(kind));
+  }
+
+  const truncated = targets.length > normalized.limit;
+  if (truncated) targets = targets.slice(0, normalized.limit);
+
+  return {
+    ok: true,
+    kinds: [...normalized.kinds],
+    counts: counted,
+    returned: targets.length,
+    truncated,
+    targets,
+  };
+}
+
+// --- patchTargets ----------------------------------------------------------
+
+const CREATE_FIELDS = Object.freeze({
+  node: ["id", "name", "parent", "rest", "local", "length"],
+  clip: ["id", "name", "duration_s", "looping", "mask"],
+  slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order"],
+  layer: ["id", "name", "visible", "locked", "mask"],
+  event: ["id", "time_s", "payload"],
+});
+
+const UPDATE_FIELDS = Object.freeze({
+  node: ["name", "parent", "rest", "local", "length"],
+  clip: ["name", "duration_s", "looping", "mask"],
+  slot: ["name", "bone", "layer", "default_attachment", "draw_order"],
+  layer: ["name", "visible", "locked", "mask"],
+  event: ["time_s", "payload"],
+});
+
+const OP_FIELDS = Object.freeze({
+  create: ["op", "kind", "clip", "value"],
+  update: ["op", "kind", "clip", "id", "fields"],
+  delete: ["op", "kind", "clip", "id"],
+  duplicate: ["op", "kind", "id", "newId", "name"],
+});
+
+const I32_MIN = -2147483648;
+const I32_MAX = 2147483647;
+
+function normalizeOperation(value, index) {
+  const object = requireObject(value, `operations[${index}]`);
+  const op = requireString(object.op, `operations[${index}].op`);
+  if (!Object.hasOwn(OP_FIELDS, op)) {
+    fail(
+      "unsupported_operation",
+      `operations[${index}].op "${op}" is not one of ${ownKeys(OP_FIELDS).join(", ")}`,
+      { path: `operations[${index}].op`, op },
+    );
+  }
+  rejectUnknownKeys(object, OP_FIELDS[op], `operations[${index}]`);
+  if (!Object.hasOwn(object, "kind")) {
+    fail("invalid_argument", `operations[${index}].kind is required`, {
+      path: `operations[${index}].kind`,
+    });
+  }
+  const kind = normalizeKind(object.kind, `operations[${index}].kind`);
+  const path = `operations[${index}]`;
+  const clip = Object.hasOwn(object, "clip") ? requireId(object.clip, `${path}.clip`) : null;
+  if (kind === "event" && clip === null && op !== "duplicate") {
+    fail("invalid_argument", `${path}.clip is required for event operations`, { path: `${path}.clip` });
+  }
+  if (kind !== "event" && clip !== null) {
+    fail("unknown_field", `${path}.clip is only valid for kind "event"`, { path: `${path}.clip` });
+  }
+  if (op === "duplicate" && kind !== "clip") {
+    fail("unsupported_operation", `${path}: duplicate supports kind "clip" only`, {
+      path,
+      kind,
+    });
+  }
+  return { op, kind, clip, object, path };
+}
+
+function assertKindEditable(kind) {
+  if (!TARGET_KINDS.includes(kind)) {
+    fail("unsupported_operation", `kind "${kind}" is not editable in this slice`, { kind });
+  }
+}
+
+function currentLayerOfSlot(document, slot) {
+  const layers = entriesOf(document, "layer");
+  return layers.find((layer) => layer.id === slot.layer) ?? null;
+}
+
+function assertLayerUnlocked(document, layerId, action, path) {
+  const layer = entriesOf(document, "layer").find((entry) => entry.id === layerId);
+  if (layer && layer.locked === true) {
+    fail("layer_locked", `layer "${layerId}" is locked; ${action} is refused`, {
+      path,
+      layer: layerId,
+    });
+  }
+}
+
+/** Ids already used by `kind`; used both for create and duplicate checks. */
+function usedIds(document, kind) {
+  return new Set(entriesOf(document, kind).map((entry) => entry.id));
+}
+
+function assertUnusedId(document, kind, id, path, code) {
+  if (usedIds(document, kind).has(id)) {
+    fail(code, `${kind} id "${id}" is already used`, { path, kind, id });
+  }
+}
+
+function assertNodeExists(document, nodeId, path) {
+  const nodes = entriesOf(document, "node");
+  if (!nodes.some((node) => node.id === nodeId)) {
+    fail("dangling_reference", `${path} references unknown node "${nodeId}"`, {
+      path,
+      kind: "node",
+      id: nodeId,
+    });
+  }
+}
+
+function assertLayerExists(document, layerId, path) {
+  const layers = entriesOf(document, "layer");
+  if (!layers.some((layer) => layer.id === layerId)) {
+    fail("dangling_reference", `${path} references unknown layer "${layerId}"`, {
+      path,
+      kind: "layer",
+      id: layerId,
+    });
+  }
+}
+
+function assertMaskExists(document, maskId, path) {
+  const masks = readCollection(document, ["masks"]);
+  if (!masks.some((mask) => isPlainObject(mask) && mask.id === maskId)) {
+    fail("dangling_reference", `${path} references unknown mask "${maskId}"`, {
+      path,
+      kind: "mask",
+      id: maskId,
+    });
+  }
+}
+
+function assertAttachmentOfSlot(document, slot, attachmentId, path) {
+  const owned = attachmentsBySlot(document).get(slot.id) ?? [];
+  if (!owned.includes(attachmentId)) {
+    fail(
+      "dangling_reference",
+      `${path} references attachment "${attachmentId}" which slot "${slot.id}" does not own in any skin`,
+      { path, kind: "attachment", id: attachmentId, slot: slot.id },
+    );
+  }
+}
+
+/// True when `candidateParent` is `nodeId` itself or one of its descendants, so
+/// reparenting onto it would close a cycle.
+function wouldCycle(document, nodeId, candidateParent) {
+  const byId = new Map(entriesOf(document, "node").map((node) => [node.id, node]));
+  const guard = new Set();
+  let cursor = candidateParent;
+  while (cursor !== null && cursor !== undefined && !guard.has(cursor)) {
+    if (cursor === nodeId) return true;
+    guard.add(cursor);
+    cursor = byId.get(cursor)?.parent ?? null;
+  }
+  return false;
+}
+
+function createNode(document, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.node, `${path}.value`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  assertUnusedId(document, "node", id, `${path}.value.id`, "duplicate_id");
+  const node = { id, name: "", parent: null, rest: identityTransform(), local: identityTransform(), length: null };
+  if (Object.hasOwn(fields, "name")) node.name = requireName(fields.name, `${path}.value.name`);
+  if (Object.hasOwn(fields, "parent")) {
+    node.parent = requireOptionalId(fields.parent, `${path}.value.parent`);
+    if (node.parent !== null) assertNodeExists(document, node.parent, `${path}.value.parent`);
+  }
+  if (Object.hasOwn(fields, "rest")) node.rest = requireTransform(fields.rest, `${path}.value.rest`);
+  if (Object.hasOwn(fields, "local")) node.local = requireTransform(fields.local, `${path}.value.local`);
+  if (Object.hasOwn(fields, "length")) {
+    node.length =
+      fields.length === null ? null : requireFiniteNumber(fields.length, `${path}.value.length`);
+  }
+  const nodes = writableCollection(document, COLLECTIONS.node);
+  nodes.push(node);
+  return node;
+}
+
+function updateNode(document, id, value, path) {
+  const fields = requireObject(value, `${path}.fields`);
+  rejectUnknownKeys(fields, UPDATE_FIELDS.node, `${path}.fields`);
+  const nodes = writableCollection(document, COLLECTIONS.node);
+  const node = findUniqueEntry(nodes, id, "node", "document.skeleton.nodes");
+  if (Object.hasOwn(fields, "name")) node.name = requireName(fields.name, `${path}.fields.name`);
+  if (Object.hasOwn(fields, "parent")) {
+    const parent = requireOptionalId(fields.parent, `${path}.fields.parent`);
+    if (parent !== null) {
+      assertNodeExists(document, parent, `${path}.fields.parent`);
+      if (parent === id) {
+        fail("invalid_value", `${path}.fields.parent must not be the node itself`, {
+          path: `${path}.fields.parent`,
+        });
+      }
+      if (wouldCycle(document, id, parent)) {
+        fail("invalid_value", `${path}.fields.parent would create a cycle`, {
+          path: `${path}.fields.parent`,
+          parent,
+          node: id,
+        });
+      }
+    }
+    node.parent = parent;
+  }
+  if (Object.hasOwn(fields, "rest")) node.rest = requireTransform(fields.rest, `${path}.fields.rest`);
+  if (Object.hasOwn(fields, "local")) node.local = requireTransform(fields.local, `${path}.fields.local`);
+  if (Object.hasOwn(fields, "length")) {
+    node.length =
+      fields.length === null ? null : requireFiniteNumber(fields.length, `${path}.fields.length`);
+  }
+  return node;
+}
+
+function nodeUses(document, id) {
+  const child = entriesOf(document, "node").find((node) => node.parent === id);
+  if (child) return `Move or delete child joints first (child "${child.id}").`;
+  const slot = entriesOf(document, "slot").find((entry) => entry.bone === id);
+  if (slot) return `Used by slot "${slot.id}".`;
+  for (const clip of entriesOf(document, "clip")) {
+    const tracks = isArray(clip.transform_tracks) ? clip.transform_tracks : [];
+    if (tracks.some((track) => isPlainObject(track) && track.node === id)) {
+      return `Used by a transform track in clip "${clip.id}".`;
+    }
+  }
+  for (const pose of readCollection(document, ["poses"])) {
+    if (!isPlainObject(pose) || !isArray(pose.nodes)) continue;
+    if (pose.nodes.some((entry) => isPlainObject(entry) && entry.node === id)) {
+      return `Used by pose "${pose.id}".`;
+    }
+  }
+  for (const mask of readCollection(document, ["masks"])) {
+    if (!isPlainObject(mask) || !isArray(mask.nodes)) continue;
+    if (mask.nodes.includes(id)) return `Used by mask "${mask.id}".`;
+  }
+  for (const constraint of readCollection(document, ["constraints"])) {
+    if (!isPlainObject(constraint) || !isPlainObject(constraint.kind)) continue;
+    if (constraintNodeRefs(constraint).includes(id)) {
+      return `Used by constraint "${constraint.id}".`;
+    }
+  }
+  return null;
+}
+
+function deleteNode(document, id, path) {
+  const nodes = writableCollection(document, COLLECTIONS.node);
+  const node = findUniqueEntry(nodes, id, "node", "document.skeleton.nodes");
+  if (node.parent === null) {
+    fail("node_in_use", `Root joints cannot be deleted (node "${id}")`, { path, node: id });
+  }
+  const reason = nodeUses(document, id);
+  if (reason !== null) {
+    fail("node_in_use", `node "${id}" can not be deleted: ${reason}`, { path, node: id, reason });
+  }
+  nodes.splice(nodes.indexOf(node), 1);
+  return node;
+}
+
+function createClip(document, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.clip, `${path}.value`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  assertUnusedId(document, "clip", id, `${path}.value.id`, "duplicate_id");
+  const clip = {
+    id,
+    name: "",
+    duration_s: 1,
+    looping: true,
+    mask: null,
+    transform_tracks: [],
+    attachment_tracks: [],
+    draw_order_tracks: [],
+    events: [],
+  };
+  if (Object.hasOwn(fields, "name")) clip.name = requireName(fields.name, `${path}.value.name`);
+  if (Object.hasOwn(fields, "duration_s")) {
+    const duration = requireFiniteNumber(fields.duration_s, `${path}.value.duration_s`);
+    if (!(duration > 0)) {
+      fail("invalid_value", `${path}.value.duration_s must be greater than zero`, {
+        path: `${path}.value.duration_s`,
+      });
+    }
+    clip.duration_s = duration;
+  }
+  if (Object.hasOwn(fields, "looping")) {
+    clip.looping = requireBoolean(fields.looping, `${path}.value.looping`);
+  }
+  if (Object.hasOwn(fields, "mask")) {
+    clip.mask = requireOptionalId(fields.mask, `${path}.value.mask`);
+    if (clip.mask !== null) assertMaskExists(document, clip.mask, `${path}.value.mask`);
+  }
+  writableCollection(document, COLLECTIONS.clip).push(clip);
+  return clip;
+}
+
+function updateClip(document, id, value, path) {
+  const fields = requireObject(value, `${path}.fields`);
+  rejectUnknownKeys(fields, UPDATE_FIELDS.clip, `${path}.fields`);
+  const clips = writableCollection(document, COLLECTIONS.clip);
+  const clip = findUniqueEntry(clips, id, "clip", "document.clips");
+  if (Object.hasOwn(fields, "name")) clip.name = requireName(fields.name, `${path}.fields.name`);
+  if (Object.hasOwn(fields, "duration_s")) {
+    const duration = requireFiniteNumber(fields.duration_s, `${path}.fields.duration_s`);
+    if (!(duration > 0)) {
+      fail("invalid_value", `${path}.fields.duration_s must be greater than zero`, {
+        path: `${path}.fields.duration_s`,
+      });
+    }
+    clip.duration_s = duration;
+  }
+  if (Object.hasOwn(fields, "looping")) {
+    clip.looping = requireBoolean(fields.looping, `${path}.fields.looping`);
+  }
+  if (Object.hasOwn(fields, "mask")) {
+    const mask = requireOptionalId(fields.mask, `${path}.fields.mask`);
+    if (mask !== null) assertMaskExists(document, mask, `${path}.fields.mask`);
+    clip.mask = mask;
+  }
+  return clip;
+}
+
+function deleteClip(document, id) {
+  const clips = writableCollection(document, COLLECTIONS.clip);
+  const clip = findUniqueEntry(clips, id, "clip", "document.clips");
+  clips.splice(clips.indexOf(clip), 1);
+  return clip;
+}
+
+function duplicateClipId(document, sourceId) {
+  const used = usedIds(document, "clip");
+  const base = `${sourceId}-copy`;
+  if (!used.has(base)) return base;
+  for (let index = 2; index < 1000; index += 1) {
+    const candidate = `${base}-${index}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return fail("duplicate_id", `no free duplicate id for clip "${sourceId}"`, { clip: sourceId });
+}
+
+function duplicateClip(document, id, object, path) {
+  const clips = writableCollection(document, COLLECTIONS.clip);
+  const source = findUniqueEntry(clips, id, "clip", "document.clips");
+  const newId = Object.hasOwn(object, "newId")
+    ? requireId(object.newId, `${path}.newId`)
+    : duplicateClipId(document, id);
+  assertUnusedId(document, "clip", newId, `${path}.newId`, "duplicate_id");
+  const copy = cloneValue(source);
+  copy.id = newId;
+  if (Object.hasOwn(object, "name")) {
+    copy.name = requireName(object.name, `${path}.name`);
+  } else if (typeof source.name === "string") {
+    copy.name = source.name.length === 0 ? "" : `${source.name} copy`;
+  }
+  clips.push(copy);
+  return copy;
+}
+
+function createSlot(document, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.slot, `${path}.value`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  assertUnusedId(document, "slot", id, `${path}.value.id`, "duplicate_id");
+  if (!Object.hasOwn(fields, "bone")) {
+    fail("invalid_argument", `${path}.value.bone is required`, { path: `${path}.value.bone` });
+  }
+  if (!Object.hasOwn(fields, "layer")) {
+    fail("invalid_argument", `${path}.value.layer is required`, { path: `${path}.value.layer` });
+  }
+  const bone = requireId(fields.bone, `${path}.value.bone`);
+  const layer = requireId(fields.layer, `${path}.value.layer`);
+  assertNodeExists(document, bone, `${path}.value.bone`);
+  assertLayerExists(document, layer, `${path}.value.layer`);
+  const slot = {
+    id,
+    name: "",
+    bone,
+    layer,
+    default_attachment: null,
+    draw_order: 0,
+  };
+  if (Object.hasOwn(fields, "name")) slot.name = requireName(fields.name, `${path}.value.name`);
+  if (Object.hasOwn(fields, "draw_order")) {
+    const order = requireFiniteNumber(fields.draw_order, `${path}.value.draw_order`);
+    if (!Number.isInteger(order) || order < I32_MIN || order > I32_MAX) {
+      fail("invalid_value", `${path}.value.draw_order must be a 32-bit integer`, {
+        path: `${path}.value.draw_order`,
+      });
+    }
+    slot.draw_order = order;
+  }
+  writableCollection(document, COLLECTIONS.slot).push(slot);
+  if (Object.hasOwn(fields, "default_attachment")) {
+    const attachment = requireOptionalId(fields.default_attachment, `${path}.value.default_attachment`);
+    if (attachment !== null) {
+      assertAttachmentOfSlot(document, slot, attachment, `${path}.value.default_attachment`);
+    }
+    slot.default_attachment = attachment;
+  }
+  return slot;
+}
+
+function updateSlot(document, id, value, path) {
+  const fields = requireObject(value, `${path}.fields`);
+  rejectUnknownKeys(fields, UPDATE_FIELDS.slot, `${path}.fields`);
+  const slots = writableCollection(document, COLLECTIONS.slot);
+  const slot = findUniqueEntry(slots, id, "slot", "document.slots");
+  assertLayerUnlocked(document, slot.layer, "slot edit", path);
+  if (Object.hasOwn(fields, "name")) slot.name = requireName(fields.name, `${path}.fields.name`);
+  if (Object.hasOwn(fields, "bone")) {
+    const bone = requireId(fields.bone, `${path}.fields.bone`);
+    assertNodeExists(document, bone, `${path}.fields.bone`);
+    slot.bone = bone;
+  }
+  if (Object.hasOwn(fields, "layer")) {
+    const layer = requireId(fields.layer, `${path}.fields.layer`);
+    assertLayerExists(document, layer, `${path}.fields.layer`);
+    slot.layer = layer;
+  }
+  if (Object.hasOwn(fields, "draw_order")) {
+    const order = requireFiniteNumber(fields.draw_order, `${path}.fields.draw_order`);
+    if (!Number.isInteger(order) || order < I32_MIN || order > I32_MAX) {
+      fail("invalid_value", `${path}.fields.draw_order must be a 32-bit integer`, {
+        path: `${path}.fields.draw_order`,
+      });
+    }
+    slot.draw_order = order;
+  }
+  if (Object.hasOwn(fields, "default_attachment")) {
+    const attachment = requireOptionalId(fields.default_attachment, `${path}.fields.default_attachment`);
+    if (attachment !== null) {
+      assertAttachmentOfSlot(document, slot, attachment, `${path}.fields.default_attachment`);
+    }
+    slot.default_attachment = attachment;
+  }
+  return slot;
+}
+
+function slotUses(document, slot) {
+  const groups = [];
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (isPlainObject(group) && group.slot === slot.id) groups.push({ skin, group });
+    }
+  }
+  if (groups.length !== 1 || (isArray(groups[0].group.attachments) ? groups[0].group.attachments.length : 0) !== 1) {
+    return `Other attachments or skins use this slot (${groups.length} skin group(s)).`;
+  }
+  for (const mask of readCollection(document, ["masks"])) {
+    if (isPlainObject(mask) && isArray(mask.slots) && mask.slots.includes(slot.id)) {
+      return `Used by mask "${mask.id}".`;
+    }
+  }
+  for (const clip of entriesOf(document, "clip")) {
+    const drawOrder = isArray(clip.draw_order_tracks) ? clip.draw_order_tracks : [];
+    const attachment = isArray(clip.attachment_tracks) ? clip.attachment_tracks : [];
+    if (drawOrder.some((track) => isPlainObject(track) && track.slot === slot.id)) {
+      return `Used by a draw order track in clip "${clip.id}".`;
+    }
+    const keyed = attachment.some(
+      (track) =>
+        isPlainObject(track) &&
+        (track.slot === slot.id ||
+          (isArray(track.keys) &&
+            track.keys.some(
+              (key) => isPlainObject(key) && key.attachment === slot.default_attachment,
+            ))),
+    );
+    if (keyed) return `Used by an attachment track in clip "${clip.id}".`;
+  }
+  return { skin: groups[0].skin, group: groups[0].group };
+}
+
+function deleteSlot(document, id, path) {
+  const slots = writableCollection(document, COLLECTIONS.slot);
+  const slot = findUniqueEntry(slots, id, "slot", "document.slots");
+  assertLayerUnlocked(document, slot.layer, "slot removal", path);
+  const usage = slotUses(document, slot);
+  if (typeof usage === "string") {
+    fail("slot_in_use", `slot "${id}" can not be deleted: ${usage}`, { path, slot: id, reason: usage });
+  }
+  // Cascade the single owning skin group, matching the editor's slot removal,
+  // which drops the slot and its group in one commit.
+  const group = usage.group;
+  const skin = usage.skin;
+  const groups = skin.slots;
+  groups.splice(groups.indexOf(group), 1);
+  slots.splice(slots.indexOf(slot), 1);
+  return { slot, skin: skin.id, skin_groups_removed: 1 };
+}
+
+function createLayer(document, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.layer, `${path}.value`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  assertUnusedId(document, "layer", id, `${path}.value.id`, "duplicate_layer_id");
+  if (!Object.hasOwn(fields, "name")) {
+    fail("invalid_argument", `${path}.value.name is required`, { path: `${path}.value.name` });
+  }
+  const layer = {
+    id,
+    name: requireName(fields.name, `${path}.value.name`, { required: true }),
+    visible: true,
+    locked: false,
+    mask: null,
+  };
+  if (Object.hasOwn(fields, "visible")) {
+    layer.visible = requireBoolean(fields.visible, `${path}.value.visible`);
+  }
+  if (Object.hasOwn(fields, "locked")) {
+    layer.locked = requireBoolean(fields.locked, `${path}.value.locked`);
+  }
+  if (Object.hasOwn(fields, "mask")) {
+    layer.mask = requireOptionalId(fields.mask, `${path}.value.mask`);
+    if (layer.mask !== null) assertMaskExists(document, layer.mask, `${path}.value.mask`);
+  }
+  writableCollection(document, COLLECTIONS.layer).push(layer);
+  return layer;
+}
+
+function updateLayer(document, id, value, path) {
+  const fields = requireObject(value, `${path}.fields`);
+  rejectUnknownKeys(fields, UPDATE_FIELDS.layer, `${path}.fields`);
+  const layers = writableCollection(document, COLLECTIONS.layer);
+  const layer = findUniqueEntry(layers, id, "layer", "document.layers");
+  assertLayerUnlocked(document, id, "layer edit", path);
+  if (Object.hasOwn(fields, "name")) {
+    layer.name = requireName(fields.name, `${path}.fields.name`, { required: true });
+  }
+  if (Object.hasOwn(fields, "visible")) {
+    layer.visible = requireBoolean(fields.visible, `${path}.fields.visible`);
+  }
+  if (Object.hasOwn(fields, "locked")) {
+    layer.locked = requireBoolean(fields.locked, `${path}.fields.locked`);
+  }
+  if (Object.hasOwn(fields, "mask")) {
+    const mask = requireOptionalId(fields.mask, `${path}.fields.mask`);
+    if (mask !== null) assertMaskExists(document, mask, `${path}.fields.mask`);
+    layer.mask = mask;
+  }
+  return layer;
+}
+
+function deleteLayer(document, id, path) {
+  const layers = writableCollection(document, COLLECTIONS.layer);
+  const layer = findUniqueEntry(layers, id, "layer", "document.layers");
+  assertLayerUnlocked(document, id, "layer removal", path);
+  const holders = entriesOf(document, "slot")
+    .filter((slot) => slot.layer === id)
+    .map((slot) => slot.id);
+  if (holders.length > 0) {
+    fail(
+      "layer_in_use",
+      `layer "${id}" still owns ${holders.length} slot(s): ${holders.join(", ")}`,
+      { path, layer: id, slots: holders, count: holders.length },
+    );
+  }
+  layers.splice(layers.indexOf(layer), 1);
+  return layer;
+}
+
+function findClipForEvents(document, clipId) {
+  const clips = writableCollection(document, COLLECTIONS.clip);
+  const clip = findUniqueEntry(clips, clipId, "clip", "document.clips");
+  if (!Object.hasOwn(clip, "events") || clip.events === null) defineKey(clip, "events", []);
+  if (!isArray(clip.events)) {
+    fail("invalid_value", `clip "${clipId}".events must be an array`, {
+      path: `document.clips[${clipId}].events`,
+    });
+  }
+  return clip;
+}
+
+function findUniqueEvent(clip, clipId, eventId, path) {
+  const matches = clip.events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => isPlainObject(event) && event.id === eventId);
+  if (matches.length === 0) {
+    fail("not_found", `clip "${clipId}" has no event "${eventId}"`, {
+      path,
+      clip: clipId,
+      id: eventId,
+    });
+  }
+  if (matches.length > 1) {
+    fail(
+      "ambiguous_id",
+      `clip "${clipId}" has ${matches.length} events with id "${eventId}"`,
+      { path, clip: clipId, id: eventId, matches: matches.length },
+    );
+  }
+  return matches[0];
+}
+
+function createEvent(document, clipId, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.event, `${path}.value`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  if (!Object.hasOwn(fields, "time_s")) {
+    fail("invalid_argument", `${path}.value.time_s is required`, { path: `${path}.value.time_s` });
+  }
+  const time = requireFiniteNumber(fields.time_s, `${path}.value.time_s`);
+  if (time < 0) {
+    fail("invalid_value", `${path}.value.time_s must not be negative`, {
+      path: `${path}.value.time_s`,
+    });
+  }
+  const payload = Object.hasOwn(fields, "payload")
+    ? requirePayload(fields.payload, `${path}.value.payload`)
+    : {};
+  const clip = findClipForEvents(document, clipId);
+  if (clip.events.some((event) => isPlainObject(event) && event.id === id)) {
+    fail("duplicate_id", `clip "${clipId}" already has an event "${id}"`, {
+      path: `${path}.value.id`,
+      clip: clipId,
+      id,
+    });
+  }
+  const event = { id, time_s: time, payload };
+  clip.events.push(event);
+  return { clip, event };
+}
+
+function updateEvent(document, clipId, eventId, value, path) {
+  const fields = requireObject(value, `${path}.fields`);
+  rejectUnknownKeys(fields, UPDATE_FIELDS.event, `${path}.fields`);
+  const clip = findClipForEvents(document, clipId);
+  const { event } = findUniqueEvent(clip, clipId, eventId, path);
+  if (Object.hasOwn(fields, "time_s")) {
+    const time = requireFiniteNumber(fields.time_s, `${path}.fields.time_s`);
+    if (time < 0) {
+      fail("invalid_value", `${path}.fields.time_s must not be negative`, {
+        path: `${path}.fields.time_s`,
+      });
+    }
+    event.time_s = time;
+  }
+  if (Object.hasOwn(fields, "payload")) {
+    event.payload = requirePayload(fields.payload, `${path}.fields.payload`);
+  }
+  return { clip, event };
+}
+
+function deleteEvent(document, clipId, eventId, path) {
+  const clip = findClipForEvents(document, clipId);
+  const { event, index } = findUniqueEvent(clip, clipId, eventId, path);
+  clip.events.splice(index, 1);
+  return { clip, event };
+}
+
+function applyOperation(document, index, operation) {
+  const { op, kind, clip, object, path } = normalizeOperation(operation, index);
+  const idField = Object.hasOwn(object, "id") ? object.id : null;
+
+  if (op === "duplicate") {
+    if (idField === null) {
+      fail("invalid_argument", `${path}.id is required`, { path: `${path}.id` });
+    }
+    const sourceId = requireId(idField, `${path}.id`);
+    const copy = duplicateClip(document, sourceId, object, path);
+    return { index, op, kind, id: sourceId, newId: copy.id };
+  }
+
+  if (op === "create") {
+    assertKindEditable(kind);
+    if (!Object.hasOwn(object, "value")) {
+      fail("invalid_argument", `${path}.value is required`, { path: `${path}.value` });
+    }
+    switch (kind) {
+      case "node": {
+        const node = createNode(document, object.value, path);
+        return { index, op, kind, id: node.id };
+      }
+      case "clip": {
+        const created = createClip(document, object.value, path);
+        return { index, op, kind, id: created.id };
+      }
+      case "slot": {
+        const slot = createSlot(document, object.value, path);
+        return { index, op, kind, id: slot.id };
+      }
+      case "layer": {
+        const layer = createLayer(document, object.value, path);
+        return { index, op, kind, id: layer.id };
+      }
+      case "event": {
+        const { event } = createEvent(document, clip, object.value, path);
+        return { index, op, kind, id: event.id, clip };
+      }
+      default:
+        return fail("unsupported_operation", `${path}: create does not support kind "${kind}"`, {
+          path,
+          kind,
+        });
+    }
+  }
+
+  if (kind === "event" && idField === null) {
+    fail("invalid_argument", `${path}.id is required`, { path: `${path}.id` });
+  }
+  const id = idField === null ? null : requireString(idField, `${path}.id`);
+
+  if (op === "update") {
+    assertKindEditable(kind);
+    if (!Object.hasOwn(object, "fields")) {
+      fail("invalid_argument", `${path}.fields is required`, { path: `${path}.fields` });
+    }
+    const fields = object.fields;
+    if (isPlainObject(fields) && Object.hasOwn(fields, "id")) {
+      fail("id_rename", `${path}.fields.id is refused: ids are stable`, {
+        path: `${path}.fields.id`,
+        id,
+      });
+    }
+    switch (kind) {
+      case "node": {
+        const node = updateNode(document, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: node.id };
+      }
+      case "clip": {
+        const updated = updateClip(document, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: updated.id };
+      }
+      case "slot": {
+        const updated = updateSlot(document, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: updated.id };
+      }
+      case "layer": {
+        const updated = updateLayer(document, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: updated.id };
+      }
+      case "event": {
+        const updated = updateEvent(document, clip, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: updated.event.id, clip };
+      }
+      default:
+        return fail("unsupported_operation", `${path}: update does not support kind "${kind}"`, {
+          path,
+          kind,
+        });
+    }
+  }
+
+  // delete
+  assertKindEditable(kind);
+  switch (kind) {
+    case "node": {
+      const node = deleteNode(document, requireId(id, `${path}.id`), path);
+      return { index, op, kind, id: node.id };
+    }
+    case "clip": {
+      const removed = deleteClip(document, requireId(id, `${path}.id`));
+      return { index, op, kind, id: removed.id };
+    }
+    case "slot": {
+      const removed = deleteSlot(document, requireId(id, `${path}.id`), path);
+      return {
+        index,
+        op,
+        kind,
+        id: removed.slot.id,
+        skin: removed.skin,
+        skin_groups_removed: removed.skin_groups_removed,
+      };
+    }
+    case "layer": {
+      const removed = deleteLayer(document, requireId(id, `${path}.id`), path);
+      return { index, op, kind, id: removed.id };
+    }
+    case "event": {
+      const removed = deleteEvent(document, clip, requireId(id, `${path}.id`), path);
+      return { index, op, kind, id: removed.event.id, clip };
+    }
+    default:
+      return fail("unsupported_operation", `${path}: delete does not support kind "${kind}"`, {
+        path,
+        kind,
+      });
+  }
+}
+
+/**
+ * Apply `operations` and return the resulting whole document.
+ *
+ * The returned object is `{document, applied, counts}`. `document` is a fresh
+ * plain object suitable for one `replace_document`; the input is untouched.
+ * Any refusal throws `TargetsError` and no document is produced.
+ */
+export function patchTargets(document, operations) {
+  const doc = requireDocument(document);
+  const list = requireArray(operations ?? [], "operations");
+  assertNoForbiddenKeys(list, "operations");
+  for (const [index, operation] of list.entries()) {
+    requireObject(operation, `operations[${index}]`);
+    if (Object.hasOwn(operation, "op")) {
+      const op = requireString(operation.op, `operations[${index}].op`);
+      if (Object.hasOwn(OP_FIELDS, op)) {
+        rejectUnknownKeys(operation, OP_FIELDS[op], `operations[${index}]`);
+      }
+    }
+    for (const key of ["value", "fields"]) {
+      if (Object.hasOwn(operation, key)) requireObject(operation[key], `operations[${index}].${key}`);
+    }
+  }
+
+  const working = cloneValue(doc);
+  const applied = [];
+  for (const [index, operation] of list.entries()) {
+    applied.push(applyOperation(working, index, operation));
+  }
+
+  const before = collectViolations(doc);
+  const after = collectViolations(working);
+  const known = new Set(before.map((violation) => violation.key));
+  const introduced = after.filter((violation) => !known.has(violation.key));
+  if (introduced.length > 0) {
+    const first = introduced[0];
+    fail(first.code, `patch would leave an invalid document: ${first.message}`, {
+      violation: first,
+      violations: introduced.slice(0, 8),
+      count: introduced.length,
+    });
+  }
+
+  return { document: working, applied, counts: countsOf(working) };
+}
+
+// --- whole-document reference scan -----------------------------------------
+//
+// The scan is a pre/post diff: it exists to refuse a patch that *introduces* an
+// invalid document, not to police documents that already loaded. Violations are
+// keyed by semantic ids so that an insertion or removal elsewhere in a list does
+// not turn a pre-existing violation into a false "new" one.
+
+function constraintNodeRefs(constraint) {
+  const refs = [];
+  const kind = constraint.kind;
+  if (!isPlainObject(kind)) return refs;
+  if (isArray(kind.chain)) {
+    for (const node of kind.chain) if (typeof node === "string") refs.push(node);
+  }
+  for (const key of ["target", "node", "root", "mid", "tip", "source", "pole_node"]) {
+    if (typeof kind[key] === "string") refs.push(kind[key]);
+  }
+  return refs;
+}
+
+function collectViolations(document) {
+  const violations = [];
+  const push = (code, key, path, message) =>
+    violations.push({ code, key, path, message });
+
+  const nodes = readCollection(document, ["skeleton", "nodes"]);
+  const nodeIds = new Set();
+  for (const node of nodes) {
+    if (!isPlainObject(node) || typeof node.id !== "string") {
+      push("invalid_entry", "node:#malformed", "skeleton.nodes", "node entry is not an object with an id");
+      continue;
+    }
+    if (!ID_PATTERN.test(node.id) || node.id.length > MAX_ID_LEN) {
+      push("invalid_id", `node:${node.id}:id`, "skeleton.nodes", `node id "${node.id}" is invalid`);
+    }
+    if (nodeIds.has(node.id)) {
+      push("duplicate_id", `node:${node.id}:unique`, "skeleton.nodes", `node id "${node.id}" is repeated`);
+    }
+    nodeIds.add(node.id);
+  }
+  for (const node of nodes) {
+    if (!isPlainObject(node) || typeof node.id !== "string") continue;
+    const parent = node.parent ?? null;
+    if (parent !== null && !nodeIds.has(parent)) {
+      push(
+        "dangling_reference",
+        `node:${node.id}:parent:${parent}`,
+        "skeleton.nodes",
+        `node "${node.id}" has unknown parent "${parent}"`,
+      );
+    }
+    if (parent === node.id) {
+      push("invalid_value", `node:${node.id}:self_parent`, "skeleton.nodes", `node "${node.id}" is its own parent`);
+    }
+  }
+  // cycle detection, keyed by the node where the walk closes
+  const parentOf = new Map(
+    nodes
+      .filter((node) => isPlainObject(node) && typeof node.id === "string")
+      .map((node) => [node.id, node.parent ?? null]),
+  );
+  for (const id of parentOf.keys()) {
+    const seen = new Set([id]);
+    let cursor = parentOf.get(id);
+    while (cursor !== null && cursor !== undefined) {
+      if (seen.has(cursor)) {
+        push("invalid_value", `node:${id}:cycle`, "skeleton.nodes", `node "${id}" is in a parent cycle`);
+        break;
+      }
+      seen.add(cursor);
+      cursor = parentOf.get(cursor) ?? null;
+    }
+  }
+
+  const slots = readCollection(document, ["slots"]);
+  const layerIds = new Set(
+    readCollection(document, ["layers"])
+      .filter((layer) => isPlainObject(layer) && typeof layer.id === "string")
+      .map((layer) => layer.id),
+  );
+  const maskIds = new Set(
+    readCollection(document, ["masks"])
+      .filter((mask) => isPlainObject(mask) && typeof mask.id === "string")
+      .map((mask) => mask.id),
+  );
+  const slotIds = new Set();
+  for (const slot of slots) {
+    if (!isPlainObject(slot) || typeof slot.id !== "string") {
+      push("invalid_entry", "slot:#malformed", "slots", "slot entry is not an object with an id");
+      continue;
+    }
+    if (!ID_PATTERN.test(slot.id) || slot.id.length > MAX_ID_LEN) {
+      push("invalid_id", `slot:${slot.id}:id`, "slots", `slot id "${slot.id}" is invalid`);
+    }
+    if (slotIds.has(slot.id)) {
+      push("duplicate_id", `slot:${slot.id}:unique`, "slots", `slot id "${slot.id}" is repeated`);
+    }
+    slotIds.add(slot.id);
+    if (typeof slot.bone === "string" && !nodeIds.has(slot.bone)) {
+      push(
+        "dangling_reference",
+        `slot:${slot.id}:bone:${slot.bone}`,
+        "slots",
+        `slot "${slot.id}" uses unknown node "${slot.bone}"`,
+      );
+    }
+    if (typeof slot.layer === "string" && !layerIds.has(slot.layer)) {
+      push(
+        "dangling_reference",
+        `slot:${slot.id}:layer:${slot.layer}`,
+        "slots",
+        `slot "${slot.id}" uses unknown layer "${slot.layer}"`,
+      );
+    }
+  }
+
+  const attachments = attachmentsBySlot(document);
+  for (const slot of slots) {
+    if (!isPlainObject(slot) || typeof slot.id !== "string") continue;
+    const attachment = slot.default_attachment ?? null;
+    if (attachment === null) continue;
+    const owned = attachments.get(slot.id) ?? [];
+    if (!owned.includes(attachment)) {
+      push(
+        "dangling_reference",
+        `slot:${slot.id}:default_attachment:${attachment}`,
+        "slots",
+        `slot "${slot.id}" defaults to attachment "${attachment}" it does not own`,
+      );
+    }
+  }
+  const defaultSkin = typeof document.default_skin === "string" ? document.default_skin : null;
+  if (defaultSkin !== null) {
+    const skin = readCollection(document, ["skins"]).find(
+      (entry) => isPlainObject(entry) && entry.id === defaultSkin,
+    );
+    if (skin) {
+      const owned = new Set();
+      for (const group of isArray(skin.slots) ? skin.slots : []) {
+        if (!isPlainObject(group)) continue;
+        for (const attachment of isArray(group.attachments) ? group.attachments : []) {
+          if (isPlainObject(attachment) && typeof attachment.id === "string") {
+            owned.add(`${group.slot}\u0000${attachment.id}`);
+          }
+        }
+      }
+      for (const slot of slots) {
+        if (!isPlainObject(slot) || typeof slot.id !== "string") continue;
+        const attachment = slot.default_attachment ?? null;
+        if (attachment === null) continue;
+        if (!owned.has(`${slot.id}\u0000${attachment}`)) {
+          push(
+            "dangling_reference",
+            `slot:${slot.id}:default_skin_attachment:${attachment}`,
+            "slots",
+            `slot "${slot.id}" default attachment "${attachment}" is missing from default skin "${defaultSkin}"`,
+          );
+        }
+      }
+    }
+  }
+
+  const layerSeen = new Set();
+  for (const layer of readCollection(document, ["layers"])) {
+    if (!isPlainObject(layer) || typeof layer.id !== "string") {
+      push("invalid_entry", "layer:#malformed", "layers", "layer entry is not an object with an id");
+      continue;
+    }
+    if (!ID_PATTERN.test(layer.id) || layer.id.length > MAX_ID_LEN) {
+      push("invalid_id", `layer:${layer.id}:id`, "layers", `layer id "${layer.id}" is invalid`);
+    }
+    if (layerSeen.has(layer.id)) {
+      push("duplicate_id", `layer:${layer.id}:unique`, "layers", `layer id "${layer.id}" is repeated`);
+    }
+    layerSeen.add(layer.id);
+    if (layer.mask !== null && layer.mask !== undefined && !maskIds.has(layer.mask)) {
+      push(
+        "dangling_reference",
+        `layer:${layer.id}:mask:${layer.mask}`,
+        "layers",
+        `layer "${layer.id}" uses unknown mask "${layer.mask}"`,
+      );
+    }
+  }
+
+  for (const mask of readCollection(document, ["masks"])) {
+    if (!isPlainObject(mask) || typeof mask.id !== "string") continue;
+    for (const node of isArray(mask.nodes) ? mask.nodes : []) {
+      if (typeof node === "string" && !nodeIds.has(node)) {
+        push(
+          "dangling_reference",
+          `mask:${mask.id}:node:${node}`,
+          "masks",
+          `mask "${mask.id}" uses unknown node "${node}"`,
+        );
+      }
+    }
+    for (const slot of isArray(mask.slots) ? mask.slots : []) {
+      if (typeof slot === "string" && !slotIds.has(slot)) {
+        push(
+          "dangling_reference",
+          `mask:${mask.id}:slot:${slot}`,
+          "masks",
+          `mask "${mask.id}" uses unknown slot "${slot}"`,
+        );
+      }
+    }
+  }
+
+  const constraintIds = new Set(
+    readCollection(document, ["constraints"])
+      .filter((entry) => isPlainObject(entry) && typeof entry.id === "string")
+      .map((entry) => entry.id),
+  );
+  for (const constraint of readCollection(document, ["constraints"])) {
+    if (!isPlainObject(constraint)) continue;
+    for (const node of constraintNodeRefs(constraint)) {
+      if (!nodeIds.has(node)) {
+        push(
+          "dangling_reference",
+          `constraint:${constraint.id}:node:${node}`,
+          "constraints",
+          `constraint "${constraint.id}" uses unknown node "${node}"`,
+        );
+      }
+    }
+  }
+
+  for (const pose of readCollection(document, ["poses"])) {
+    if (!isPlainObject(pose)) continue;
+    for (const entry of isArray(pose.nodes) ? pose.nodes : []) {
+      if (isPlainObject(entry) && typeof entry.node === "string" && !nodeIds.has(entry.node)) {
+        push(
+          "dangling_reference",
+          `pose:${pose.id}:node:${entry.node}`,
+          "poses",
+          `pose "${pose.id}" uses unknown node "${entry.node}"`,
+        );
+      }
+    }
+  }
+
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin)) continue;
+    for (const group of isArray(skin.slots) ? skin.slots : []) {
+      if (!isPlainObject(group)) continue;
+      if (typeof group.slot === "string" && !slotIds.has(group.slot)) {
+        push(
+          "dangling_reference",
+          `skin:${skin.id}:slot:${group.slot}`,
+          "skins",
+          `skin "${skin.id}" has a group for unknown slot "${group.slot}"`,
+        );
+      }
+    }
+  }
+
+  const clipSeen = new Set();
+  for (const clip of readCollection(document, ["clips"])) {
+    if (!isPlainObject(clip) || typeof clip.id !== "string") {
+      push("invalid_entry", "clip:#malformed", "clips", "clip entry is not an object with an id");
+      continue;
+    }
+    if (!ID_PATTERN.test(clip.id) || clip.id.length > MAX_ID_LEN) {
+      push("invalid_id", `clip:${clip.id}:id`, "clips", `clip id "${clip.id}" is invalid`);
+    }
+    if (clipSeen.has(clip.id)) {
+      push("duplicate_id", `clip:${clip.id}:unique`, "clips", `clip id "${clip.id}" is repeated`);
+    }
+    clipSeen.add(clip.id);
+    const duration = typeof clip.duration_s === "number" ? clip.duration_s : null;
+    if (duration === null || !Number.isFinite(duration) || !(duration > 0)) {
+      push(
+        "invalid_value",
+        `clip:${clip.id}:duration`,
+        "clips",
+        `clip "${clip.id}" duration_s must be a finite number greater than zero`,
+      );
+    }
+    if (clip.mask !== null && clip.mask !== undefined && !maskIds.has(clip.mask)) {
+      push(
+        "dangling_reference",
+        `clip:${clip.id}:mask:${clip.mask}`,
+        "clips",
+        `clip "${clip.id}" uses unknown mask "${clip.mask}"`,
+      );
+    }
+    const trackNodes = new Set();
+    for (const track of isArray(clip.transform_tracks) ? clip.transform_tracks : []) {
+      if (!isPlainObject(track)) continue;
+      if (typeof track.node === "string") {
+        if (!nodeIds.has(track.node)) {
+          push(
+            "dangling_reference",
+            `clip:${clip.id}:transform_track:${track.node}`,
+            "clips",
+            `clip "${clip.id}" has a transform track for unknown node "${track.node}"`,
+          );
+        }
+        if (trackNodes.has(track.node)) {
+          push(
+            "duplicate_reference",
+            `clip:${clip.id}:transform_track_dup:${track.node}`,
+            "clips",
+            `clip "${clip.id}" has two transform tracks for node "${track.node}"`,
+          );
+        }
+        trackNodes.add(track.node);
+      }
+      if (duration !== null) {
+        for (const channel of ["translation", "rotation", "scale"]) {
+          const keys = isArray(track[channel]) ? track[channel] : [];
+          let previous = null;
+          for (const key of keys) {
+            if (!isPlainObject(key) || typeof key.time_s !== "number") continue;
+            if (key.time_s < 0 || key.time_s > duration) {
+              push(
+                "invalid_value",
+                `clip:${clip.id}:key_time:${track.node}:${channel}:${key.time_s}`,
+                "clips",
+                `clip "${clip.id}" has a ${channel} key at ${key.time_s}s beyond duration ${duration}s`,
+              );
+            }
+            if (previous !== null && key.time_s <= previous) {
+              push(
+                "invalid_value",
+                `clip:${clip.id}:key_order:${track.node}:${channel}:${key.time_s}`,
+                "clips",
+                `clip "${clip.id}" ${channel} keys are not strictly increasing`,
+              );
+            }
+            previous = key.time_s;
+          }
+        }
+      }
+    }
+    for (const [field, kind] of [
+      ["attachment_tracks", "attachment"],
+      ["draw_order_tracks", "draw order"],
+    ]) {
+      for (const track of isArray(clip[field]) ? clip[field] : []) {
+        if (!isPlainObject(track) || typeof track.slot !== "string") continue;
+        if (!slotIds.has(track.slot)) {
+          push(
+            "dangling_reference",
+            `clip:${clip.id}:${field}:${track.slot}`,
+            "clips",
+            `clip "${clip.id}" has an ${kind} track for unknown slot "${track.slot}"`,
+          );
+        }
+      }
+    }
+    for (const track of isArray(clip.influence_tracks) ? clip.influence_tracks : []) {
+      if (!isPlainObject(track) || typeof track.constraint !== "string") continue;
+      if (!constraintIds.has(track.constraint)) {
+        push(
+          "dangling_reference",
+          `clip:${clip.id}:influence_track:${track.constraint}`,
+          "clips",
+          `clip "${clip.id}" has an influence track for unknown constraint "${track.constraint}"`,
+        );
+      }
+    }
+    const eventSeen = new Set();
+    for (const event of isArray(clip.events) ? clip.events : []) {
+      if (!isPlainObject(event) || typeof event.id !== "string") {
+        push("invalid_entry", `clip:${clip.id}:event:#malformed`, "clips", `clip "${clip.id}" has a malformed event`);
+        continue;
+      }
+      if (eventSeen.has(event.id)) {
+        push(
+          "duplicate_id",
+          `clip:${clip.id}:event:${event.id}:unique`,
+          "clips",
+          `clip "${clip.id}" has two events with id "${event.id}"`,
+        );
+      }
+      eventSeen.add(event.id);
+      if (duration === null || typeof event.time_s !== "number") continue;
+      if (event.time_s < 0 || event.time_s > duration) {
+        push(
+          "invalid_value",
+          `clip:${clip.id}:event:${event.id}:time:${event.time_s}`,
+          "clips",
+          `clip "${clip.id}" event "${event.id}" at ${event.time_s}s is outside 0..=${duration}s`,
+        );
+      }
+      if (clip.looping === true && event.time_s >= duration) {
+        push(
+          "invalid_value",
+          `clip:${clip.id}:event:${event.id}:looping_time`,
+          "clips",
+          `clip "${clip.id}" is looping and event "${event.id}" is not before duration_s`,
+        );
+      }
+    }
+  }
+
+  return violations;
+}
+
+// --- JSON schema fragments for tool integration ----------------------------
+//
+// These are draft 2020-12 fragments for `tools/list`. The two input schemas are
+// complete; the shared `$defs` are exported separately so a server can hoist them
+// into one `$defs` block and reference them from both tools.
+
+const TRANSFORM_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["translation", "rotation_rad", "scale"],
+  properties: {
+    translation: { $ref: "#/$defs/vec2" },
+    rotation_rad: { type: "number" },
+    scale: { $ref: "#/$defs/vec2" },
+  },
+});
+
+const TARGETS_DEFS = Object.freeze({
+  vec2: {
+    type: "object",
+    additionalProperties: false,
+    required: ["x", "y"],
+    properties: { x: { type: "number" }, y: { type: "number" } },
+  },
+  transform: TRANSFORM_SCHEMA,
+  targetKind: { type: "string", enum: ["node", "clip", "slot", "layer", "event"] },
+  animatorId: {
+    type: "string",
+    maxLength: MAX_ID_LEN,
+    pattern: "^[A-Za-z_][A-Za-z0-9_.:-]*$",
+  },
+  payload: {
+    type: "object",
+    propertyNames: { minLength: 1 },
+    additionalProperties: { type: "string" },
+  },
+  nodeCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id"],
+    properties: {
+      id: { $ref: "#/$defs/animatorId" },
+      name: { type: "string" },
+      parent: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      rest: { $ref: "#/$defs/transform" },
+      local: { $ref: "#/$defs/transform" },
+      length: { anyOf: [{ type: "number" }, { type: "null" }] },
+    },
+  },
+  nodeFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      name: { type: "string" },
+      parent: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      rest: { $ref: "#/$defs/transform" },
+      local: { $ref: "#/$defs/transform" },
+      length: { anyOf: [{ type: "number" }, { type: "null" }] },
+    },
+  },
+  clipCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id"],
+    properties: {
+      id: { $ref: "#/$defs/animatorId" },
+      name: { type: "string" },
+      duration_s: { type: "number", exclusiveMinimum: 0 },
+      looping: { type: "boolean" },
+      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+    },
+  },
+  clipFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      name: { type: "string" },
+      duration_s: { type: "number", exclusiveMinimum: 0 },
+      looping: { type: "boolean" },
+      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+    },
+  },
+  slotCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "bone", "layer"],
+    properties: {
+      id: { $ref: "#/$defs/animatorId" },
+      name: { type: "string" },
+      bone: { $ref: "#/$defs/animatorId" },
+      layer: { $ref: "#/$defs/animatorId" },
+      default_attachment: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      draw_order: { type: "integer" },
+    },
+  },
+  slotFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      name: { type: "string" },
+      bone: { $ref: "#/$defs/animatorId" },
+      layer: { $ref: "#/$defs/animatorId" },
+      default_attachment: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      draw_order: { type: "integer" },
+    },
+  },
+  layerCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "name"],
+    properties: {
+      id: { $ref: "#/$defs/animatorId" },
+      name: { type: "string", minLength: 1 },
+      visible: { type: "boolean" },
+      locked: { type: "boolean" },
+      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+    },
+  },
+  layerFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      name: { type: "string", minLength: 1 },
+      visible: { type: "boolean" },
+      locked: { type: "boolean" },
+      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+    },
+  },
+  eventCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "time_s"],
+    properties: {
+      id: { $ref: "#/$defs/animatorId" },
+      time_s: { type: "number", minimum: 0 },
+      payload: { $ref: "#/$defs/payload" },
+    },
+  },
+  eventFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      time_s: { type: "number", minimum: 0 },
+      payload: { $ref: "#/$defs/payload" },
+    },
+  },
+});
+
+const CREATE_CASES = [
+  {
+    title: "create node",
+    properties: {
+      op: { const: "create" },
+      kind: { const: "node" },
+      value: { $ref: "#/$defs/nodeCreate" },
+    },
+  },
+  {
+    title: "create clip",
+    properties: {
+      op: { const: "create" },
+      kind: { const: "clip" },
+      value: { $ref: "#/$defs/clipCreate" },
+    },
+  },
+  {
+    title: "create slot",
+    properties: {
+      op: { const: "create" },
+      kind: { const: "slot" },
+      value: { $ref: "#/$defs/slotCreate" },
+    },
+  },
+  {
+    title: "create layer",
+    properties: {
+      op: { const: "create" },
+      kind: { const: "layer" },
+      value: { $ref: "#/$defs/layerCreate" },
+    },
+  },
+  {
+    title: "create clip event",
+    required: ["clip"],
+    properties: {
+      op: { const: "create" },
+      kind: { const: "event" },
+      clip: { $ref: "#/$defs/animatorId" },
+      value: { $ref: "#/$defs/eventCreate" },
+    },
+  },
+];
+
+const UPDATE_CASES = [
+  {
+    title: "update node",
+    properties: {
+      op: { const: "update" },
+      kind: { const: "node" },
+      id: { $ref: "#/$defs/animatorId" },
+      fields: { $ref: "#/$defs/nodeFields" },
+    },
+  },
+  {
+    title: "update clip",
+    properties: {
+      op: { const: "update" },
+      kind: { const: "clip" },
+      id: { $ref: "#/$defs/animatorId" },
+      fields: { $ref: "#/$defs/clipFields" },
+    },
+  },
+  {
+    title: "update slot",
+    properties: {
+      op: { const: "update" },
+      kind: { const: "slot" },
+      id: { $ref: "#/$defs/animatorId" },
+      fields: { $ref: "#/$defs/slotFields" },
+    },
+  },
+  {
+    title: "update layer",
+    properties: {
+      op: { const: "update" },
+      kind: { const: "layer" },
+      id: { $ref: "#/$defs/animatorId" },
+      fields: { $ref: "#/$defs/layerFields" },
+    },
+  },
+  {
+    title: "update clip event",
+    required: ["clip"],
+    properties: {
+      op: { const: "update" },
+      kind: { const: "event" },
+      clip: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/animatorId" },
+      fields: { $ref: "#/$defs/eventFields" },
+    },
+  },
+];
+
+const DELETE_CASES = ["node", "clip", "slot", "layer", "event"].map((kind) => ({
+  title: `delete ${kind}`,
+  ...(kind === "event" ? { required: ["clip"] } : {}),
+  properties: {
+    op: { const: "delete" },
+    kind: { const: kind },
+    id: { $ref: "#/$defs/animatorId" },
+    ...(kind === "event" ? { clip: { $ref: "#/$defs/animatorId" } } : {}),
+  },
+}));
+
+const toOperation = (entry) => ({
+  type: "object",
+  title: entry.title,
+  additionalProperties: false,
+  required: ["op", "kind", ...(entry.required ?? [])],
+  properties: entry.properties,
+});
+
+/** Input schema for `selectTargets`. */
+export const SELECT_TARGETS_INPUT_SCHEMA = Object.freeze({
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kinds: {
+      type: "array",
+      minItems: 1,
+      uniqueItems: true,
+      items: { $ref: "#/$defs/targetKind" },
+    },
+    ids: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/animatorId" } },
+    clip: { $ref: "#/$defs/animatorId" },
+    limit: { type: "integer", minimum: 1, maximum: MAX_TARGET_LIMIT },
+  },
+  $defs: TARGETS_DEFS,
+});
+
+/** Input schema for `patchTargets`; one atomic `replace_document` payload. */
+export const PATCH_TARGETS_INPUT_SCHEMA = Object.freeze({
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  type: "object",
+  additionalProperties: false,
+  required: ["operations"],
+  properties: {
+    operations: {
+      type: "array",
+      minItems: 1,
+      maxItems: 256,
+      items: {
+        oneOf: [
+          ...CREATE_CASES.map(toOperation),
+          ...UPDATE_CASES.map(toOperation),
+          ...DELETE_CASES.map(toOperation),
+          toOperation({
+            title: "duplicate clip",
+            properties: {
+              op: { const: "duplicate" },
+              kind: { const: "clip" },
+              id: { $ref: "#/$defs/animatorId" },
+              newId: { $ref: "#/$defs/animatorId" },
+              name: { type: "string" },
+            },
+          }),
+        ],
+      },
+    },
+    base_revision: { type: "integer", minimum: 0 },
+  },
+  $defs: TARGETS_DEFS,
+});
+
+/** Shared `$defs` for a server that hoists fragments into one block. */
+export const TARGETS_SCHEMA_FRAGMENTS = Object.freeze({
+  kinds: TARGET_KINDS,
+  kindsAliases: TARGET_KIND_ALIASES,
+  defaults: Object.freeze({ limit: DEFAULT_TARGET_LIMIT, maxLimit: MAX_TARGET_LIMIT }),
+  errors: Object.freeze([
+    "invalid_argument",
+    "invalid_id",
+    "invalid_value",
+    "unknown_field",
+    "unknown_kind",
+    "unsupported_operation",
+    "forbidden_key",
+    "not_found",
+    "duplicate_id",
+    "duplicate_layer_id",
+    "ambiguous_id",
+    "id_rename",
+    "dangling_reference",
+    "layer_locked",
+    "layer_in_use",
+    "node_in_use",
+    "slot_in_use",
+  ]),
+  $defs: TARGETS_DEFS,
+  selectInput: SELECT_TARGETS_INPUT_SCHEMA,
+  patchInput: PATCH_TARGETS_INPUT_SCHEMA,
+});
+
+// ---------------------------------------------------------------------------
+// MCP tool definitions
+//
+// The two additive tools the stdio server advertises next to the nine legacy
+// standalone names. `server.mjs` composes them from the existing document tools
+// (one `animator_inspect` snapshot, then one `animator_apply`
+// `replace_document`), so the schema is the only thing they own here: no
+// transport, no store access, no protocol revision.
+// ---------------------------------------------------------------------------
+
+/**
+ * Collect the `$defs` entries reachable from one property block.
+ *
+ * A tool only ships the definitions it actually references: the helper schemas
+ * share one block, while `animator_select` has no use for the operation cases
+ * of `animator_patch`. Unused definitions would also fail the structural
+ * `tools/list` check, so they are pruned rather than declared.
+ *
+ * @param {object} properties Schema property block.
+ * @param {object} defs Complete `$defs` block.
+ * @returns {Set<string>} Reachable definition names.
+ */
+function reachableDefs(properties, defs) {
+  const used = new Set();
+  const visit = (value) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
+    }
+    if (typeof value !== "object" || value === null) return;
+    if (typeof value.$ref === "string" && value.$ref.startsWith("#/$defs/")) {
+      const key = value.$ref.slice("#/$defs/".length);
+      if (!used.has(key) && Object.hasOwn(defs, key)) {
+        used.add(key);
+        visit(defs[key]);
+      }
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (key !== "$ref") visit(entry);
+    }
+  };
+  visit(properties);
+  return used;
+}
+
+/**
+ * Re-key an input schema as a tool schema, in the key order the other
+ * `tools.json` entries use. `$schema`/`title` are document-level keywords an
+ * MCP `inputSchema` does not carry; `$defs` stays local to the tool and is
+ * pruned to the definitions the tool references.
+ *
+ * @param {{properties: object, required?: string[], $defs: object}} source Helper schema.
+ * @param {string[]} required Required argument names.
+ * @returns {object} Closed object schema for one `tools/list` entry.
+ */
+function toolSchema(source, required = []) {
+  const properties = {};
+  for (const key of Object.keys(source.properties).sort()) properties[key] = source.properties[key];
+  const schema = { additionalProperties: false, properties };
+  if (required.length > 0) schema.required = [...required].sort();
+  schema.type = "object";
+  const used = reachableDefs(properties, source.$defs);
+  const defs = {};
+  for (const key of [...used].sort()) defs[key] = source.$defs[key];
+  schema.$defs = defs;
+  return schema;
+}
+
+/** The revision argument both target tools accept; the value the store must be at. */
+const BASE_REVISION_PROPERTY = Object.freeze({ minimum: 0, type: "integer" });
+
+const SELECT_TOOL_SOURCE = Object.freeze({
+  properties: {
+    ...SELECT_TARGETS_INPUT_SCHEMA.properties,
+    base_revision: BASE_REVISION_PROPERTY,
+  },
+  required: [],
+  $defs: TARGETS_DEFS,
+});
+
+const PATCH_TOOL_SOURCE = Object.freeze({
+  properties: {
+    ...PATCH_TARGETS_INPUT_SCHEMA.properties,
+    base_revision: BASE_REVISION_PROPERTY,
+  },
+  required: ["operations", "base_revision"],
+  $defs: TARGETS_DEFS,
+});
+
+/** Input schema for the `animator_select` tool: the query plus one optional revision. */
+export const SELECT_TARGETS_TOOL_INPUT_SCHEMA = Object.freeze(toolSchema(SELECT_TOOL_SOURCE));
+
+/** Input schema for the `animator_patch` tool: the operations and a required revision. */
+export const PATCH_TARGETS_TOOL_INPUT_SCHEMA = Object.freeze(
+  toolSchema(PATCH_TOOL_SOURCE, ["operations", "base_revision"]),
+);
+
+/**
+ * The two additive `tools/list` entries, in advertised order.
+ *
+ * `tests/targets.bindings.test.mjs` asserts `tools.json` carries exactly these
+ * definitions, so the JSON copy can never drift from the helper schemas.
+ */
+export const TARGET_TOOL_DEFINITIONS = Object.freeze([
+  Object.freeze({
+    name: "animator_select",
+    description:
+      "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. Optional base_revision refuses the read when the store has moved past it.",
+    inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
+  }),
+  Object.freeze({
+    name: "animator_patch",
+    description:
+      "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
+    inputSchema: PATCH_TARGETS_TOOL_INPUT_SCHEMA,
+  }),
+]);

@@ -1,0 +1,9 @@
+# animator_library (live browser only)
+
+The [input schema](library.schema.json) covers three actions. Only a successful transfer changes the editor document and adds one undo step. Saving without `clip` uses the selected clip, not the first clip. Do not retry mutations automatically.
+
+- `{"action":"list","query":"orbit","limit":10}` searches saved and bundled metadata, not imported tab-only projects. Optional `source`, `category` and `offset` narrow the page. `total` counts matches before paging; `skipped` counts unreadable records. No snapshots or textures are returned.
+- `{"action":"save","base_revision":0,"label":"Orbit idle"}` saves the selected clip ID and full RON snapshot at that revision in this browser's Motion Library. Optionally pass `clip` and `category`. The store rejects duplicate labels. This is not a document edit and document undo does not remove a library entry.
+- `{"action":"transfer","base_revision":0,"source":"saved","id":"<entry.id>","target_clip":"idle_copy","bake_fps":30,"target_stack":"suppress"}` appends one clip. Use `source` and `id` from list; pass `updated_at` from a saved entry to reject a changed snapshot. Omit the timestamp for bundled entries. `node_map` overrides automatic joint suggestions by source ID; use distinct target IDs. Slots, attachments and masks match by ID. Active source modifiers require scratch baking; active target modifiers require explicit `live` or `suppress`. Unresolved mappings and existing clip IDs fail without editing. One undo restores the target, including its schema version.
+
+Run `node tests/library-bridge.mjs` from `animator/editor` with Playwright available and optional `CHROMIUM_PATH`. The test uses Orbit, a temporary Vite output directory and a private browser context with intercepted local requests, not a live bridge.

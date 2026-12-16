@@ -23,10 +23,11 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { createSession, redactSecrets, SERVER_NAME } from './protocol.mjs';
+import { createSession, redactSecrets, SERVER_NAME, TARGET_TOOL_NAMES } from './protocol.mjs';
 import { runStdio } from './protocol-stdio.mjs';
+import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 
-/** Advertised tool definitions, all eleven with the bridge-only ones last. */
+/** Advertised tool definitions, all seventeen with the bridge-only ones last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
 const FACTORY_MODULES = {
@@ -88,6 +89,238 @@ export async function createFactory({ mode }) {
     throw new Error(`${specifier} ${expected}() must resolve to { call, close }`);
   }
   return created;
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Wrap one document owner so the two additive target tools are live.
+ *
+ * `animator_select` and `animator_patch` are composed here, not implemented by
+ * a transport: the wrapper takes exactly one `animator_inspect`
+ * `mode=snapshot` read, computes the new document with the pure helpers in
+ * `targets.mjs`, and applies it as exactly one `animator_apply`
+ * `replace_document` at the caller's `base_revision`. A refused operation or a
+ * refused store command therefore writes nothing, and a stale
+ * `base_revision` is reported instead of overwriting a newer document.
+ *
+ * Every call is serialized through one queue. That keeps a composed sequence
+ * (read, then write) indivisible: no other tool call can land between the two
+ * halves, and the bridge never has two requests pending, so a replaced peer or
+ * a second tab cannot interleave with a sequence it did not start. Legacy
+ * tools are still forwarded to the owner unchanged — same name, same
+ * arguments, same result.
+ *
+ * @param {{call: Function, close?: Function}} owner Injected document owner.
+ * @returns {{call: (name: string, args: object) => Promise<object>, close?: Function}}
+ *   Owner plus the two composed tools.
+ */
+export function composeTargets(owner) {
+  if (owner === null || typeof owner !== 'object' || typeof owner.call !== 'function') {
+    throw new TypeError('composeTargets(owner) requires an owner with { call }');
+  }
+  const composed = TARGET_TOOL_NAMES;
+  let tail = Promise.resolve();
+
+  function serialize(task) {
+    const run = tail.then(task, task);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  function textResult(text, isError) {
+    return { content: [{ type: 'text', text }], isError: isError === true };
+  }
+
+  function fail(body) {
+    return textResult(JSON.stringify({ ok: false, ...body }), true);
+  }
+
+  function succeed(body) {
+    return textResult(JSON.stringify({ ok: true, ...body }), false);
+  }
+
+  /** Parse the JSON text of one CallToolResult, or `null` when it is not JSON. */
+  function envelopeOf(result) {
+    if (!isPlainObject(result) || !Array.isArray(result.content)) return null;
+    const first = result.content[0];
+    if (!isPlainObject(first) || typeof first.text !== 'string') return null;
+    try {
+      const parsed = JSON.parse(first.text);
+      return isPlainObject(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Re-emit a store failure compactly, keeping its code and revision. */
+  function failFromEnvelope(envelope, fallbackCode, fallbackMessage) {
+    const revision = envelope?.revision;
+    const error = isPlainObject(envelope?.error)
+      ? envelope.error
+      : { code: fallbackCode, message: fallbackMessage };
+    const body = isPlainObject(error) ? error : { message: String(error) };
+    return fail({
+      ...(Number.isSafeInteger(revision) ? { revision } : {}),
+      error: body,
+    });
+  }
+
+  function invalid(message, path) {
+    return fail({ error: { code: 'invalid_argument', message, ...(path ? { path } : {}) } });
+  }
+
+  /**
+   * Validate the argument object of one composed tool.
+   *
+   * @param {string} name Composed tool name.
+   * @param {unknown} args Arguments from `tools/call`.
+   * @returns {{base_revision: number|null, rest: object}|{error: object}}
+   */
+  function parseArgs(name, args) {
+    if (!isPlainObject(args)) return { error: invalid('arguments must be an object') };
+    const patch = name === 'animator_patch';
+    const allowed = patch
+      ? ['base_revision', 'operations']
+      : ['base_revision', 'clip', 'ids', 'kinds', 'limit'];
+    for (const key of Object.keys(args)) {
+      if (!allowed.includes(key)) {
+        return {
+          error: invalid(`unknown argument ${key}; allowed: ${allowed.join(', ')}`, `arguments.${key}`),
+        };
+      }
+    }
+    let baseRevision = null;
+    if (Object.hasOwn(args, 'base_revision') && args.base_revision !== null && args.base_revision !== undefined) {
+      const value = args.base_revision;
+      if (!Number.isSafeInteger(value) || value < 0) {
+        return { error: invalid('base_revision must be a non-negative integer', 'arguments.base_revision') };
+      }
+      baseRevision = value;
+    } else if (patch) {
+      return { error: invalid('base_revision is required', 'arguments.base_revision') };
+    }
+    const rest = {};
+    for (const key of allowed) {
+      if (key === 'base_revision') continue;
+      if (Object.hasOwn(args, key) && args[key] !== undefined) rest[key] = args[key];
+    }
+    return { base_revision: baseRevision, rest };
+  }
+
+  /** One inspect snapshot: the store's document plus the revision it was read at. */
+  async function snapshot() {
+    const result = await owner.call('animator_inspect', { mode: 'snapshot' });
+    const envelope = envelopeOf(result);
+    if (result?.isError === true || envelope === null || envelope.ok !== true) {
+      return { failure: failFromEnvelope(envelope, 'internal_error', 'animator_inspect returned no snapshot') };
+    }
+    if (!Number.isSafeInteger(envelope.revision) || !isPlainObject(envelope.document)) {
+      return {
+        failure: fail({
+          error: {
+            code: 'internal_error',
+            message: 'animator_inspect returned no document or revision',
+          },
+        }),
+      };
+    }
+    return { revision: envelope.revision, document: envelope.document };
+  }
+
+  function helperFailure(error, revision) {
+    if (!(error instanceof TargetsError)) throw error;
+    const body = {
+      code: typeof error.code === 'string' ? error.code : 'invalid_argument',
+      message: error instanceof Error ? error.message : String(error),
+    };
+    if (isPlainObject(error.details)) body.details = error.details;
+    return fail({ ...(Number.isSafeInteger(revision) ? { revision } : {}), error: body });
+  }
+
+  async function selectCall(parsed) {
+    const read = await snapshot();
+    if (read.failure !== undefined) return read.failure;
+    const { revision, document } = read;
+    if (parsed.base_revision !== null && parsed.base_revision !== revision) {
+      return fail({
+        revision,
+        error: {
+          code: 'revision_conflict',
+          message: `base_revision ${parsed.base_revision} is not the current revision ${revision}`,
+          expected: revision,
+          actual: parsed.base_revision,
+        },
+      });
+    }
+    let selection;
+    try {
+      selection = selectTargets(document, parsed.rest);
+    } catch (error) {
+      return helperFailure(error, revision);
+    }
+    const { ok: _ok, ...rest } = selection;
+    return succeed({ revision, ...rest });
+  }
+
+  async function patchCall(parsed) {
+    const read = await snapshot();
+    if (read.failure !== undefined) return read.failure;
+    const { revision, document } = read;
+    if (parsed.base_revision !== revision) {
+      return fail({
+        revision,
+        error: {
+          code: 'revision_conflict',
+          message: `base_revision ${parsed.base_revision} is not the current revision ${revision}`,
+          expected: revision,
+          actual: parsed.base_revision,
+        },
+      });
+    }
+    if (!Array.isArray(parsed.rest.operations)) {
+      return invalid('operations must be an array', 'arguments.operations');
+    }
+    let patch;
+    try {
+      patch = patchTargets(document, parsed.rest.operations);
+    } catch (error) {
+      return helperFailure(error, revision);
+    }
+    const applied = await owner.call('animator_apply', {
+      base_revision: revision,
+      command: { type: 'replace_document', document: patch.document },
+    });
+    const envelope = envelopeOf(applied);
+    if (applied?.isError === true || envelope === null || envelope.ok !== true) {
+      return failFromEnvelope(envelope, 'internal_error', 'animator_apply returned no result');
+    }
+    return succeed({
+      revision: Number.isSafeInteger(envelope.revision) ? envelope.revision : revision + 1,
+      base_revision: revision,
+      applied: patch.applied,
+      counts: patch.counts,
+    });
+  }
+
+  return {
+    async call(name, args) {
+      if (!composed.includes(name)) return serialize(() => owner.call(name, args));
+      return serialize(async () => {
+        const parsed = parseArgs(name, args ?? {});
+        if (parsed.error !== undefined) return parsed.error;
+        return name === 'animator_patch' ? patchCall(parsed) : selectCall(parsed);
+      });
+    },
+    ...(typeof owner.close === 'function'
+      ? { close: (...closeArgs) => owner.close(...closeArgs) }
+      : {}),
+  };
 }
 
 /**
@@ -157,6 +390,9 @@ export async function main({
         return fail(error.message);
       }
     }
+    // The additive target tools are composed here, above the transport: the
+    // owner below still sees only the legacy document tools.
+    owner = composeTargets(owner);
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

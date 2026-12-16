@@ -36,6 +36,12 @@ export class ImageAssets {
   private listeners = new Set<() => void>();
   private revisions = new Map<AssetId, number>();
   private published = 0;
+  private started = 0;
+
+  /** Includes failed replacements, which leave the published generation intact. */
+  get loadStarts() { return this.started; }
+  get loading() { return this.pending.size !== 0; }
+
   private disposed = false;
 
   /**
@@ -82,6 +88,7 @@ export class ImageAssets {
     if (!/^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/.test(id))
       throw Error("invalid AssetId");
     const request = Symbol();
+    this.started++;
     this.pending.set(id, request);
     let next: Entry;
     let bitmap: ImageBitmap | undefined;

@@ -23,6 +23,7 @@
 import net from "node:net";
 
 import {
+  ASSETS_TOOL_NAME,
   BRIDGE_AUTH_TIMEOUT_MS,
   BRIDGE_HANDSHAKE_TIMEOUT_MS,
   BRIDGE_PROTOCOL,
@@ -30,11 +31,14 @@ import {
   BRIDGE_WRITE_TIMEOUT_MS,
   BridgeError,
   EXPORT_VIDEO_TOOL_NAME,
+  LIBRARY_TOOL_NAME,
   MAX_BRIDGE_MESSAGE_BYTES,
   MAX_VIDEO_TRANSFERS,
   PREVIEW_TOOL_NAME,
   READ_FAIL,
+  SCREENSHOT_TOOL_NAME,
   SocketSource,
+  VIEW_TOOL_NAME,
   bridgeConfigFromEnv,
   constantTimeEqual,
   encodeCloseFrame,
@@ -49,7 +53,10 @@ import {
   isObject,
   previewTextItem,
   previewTimesIfValid,
+  validAssetsToolResult,
+  validEnvelopeToolResult,
   validPreviewToolResult,
+  validScreenshotToolResult,
   validToolResult,
   validVideoChunkText,
   validVideoEndedText,
@@ -161,6 +168,14 @@ class BridgeRuntime {
     } else if (name === EXPORT_VIDEO_TOOL_NAME) {
       const parsed = videoExportCallIfValid(arguments_);
       kind = { kind: "video_export", call: parsed === null ? null : parsed.call };
+    } else if (name === SCREENSHOT_TOOL_NAME) {
+      kind = { kind: "screenshot", empty_arguments: emptyArguments(arguments_) };
+    } else if (name === ASSETS_TOOL_NAME) {
+      kind = { kind: "assets" };
+    } else if (name === LIBRARY_TOOL_NAME) {
+      kind = { kind: "library" };
+    } else if (name === VIEW_TOOL_NAME) {
+      kind = { kind: "view" };
     } else {
       kind = { kind: "generic" };
     }
@@ -442,6 +457,17 @@ class BridgeRuntime {
     if (kind.kind === "preview") {
       return validPreviewToolResult(kind.times === null ? null : kind.times.times_s, result);
     }
+    if (kind.kind === "screenshot") {
+      // A success image is only accepted for an empty argument object; the
+      // editor restricts the tool to `{}` and reports every other shape as an
+      // error result.
+      if (isObject(result) && result.isError === false && !kind.empty_arguments) return false;
+      return validScreenshotToolResult(result);
+    }
+    if (kind.kind === "assets") return validAssetsToolResult(result);
+    if (kind.kind === "library" || kind.kind === "view") {
+      return validEnvelopeToolResult(result, kind.kind);
+    }
     return this.#validVideoResult(kind.call, result);
   }
 
@@ -577,6 +603,12 @@ class BridgeRuntime {
     this.video.splice(index, 1);
     return true;
   }
+}
+
+/** `animator_screenshot` accepts only an absent or empty argument object. */
+function emptyArguments(arguments_) {
+  if (arguments_ === undefined) return true;
+  return isObject(arguments_) && Object.keys(arguments_).length === 0;
 }
 
 function encodeClosePayload(code, reason) {

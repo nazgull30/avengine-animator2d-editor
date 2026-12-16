@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Application, Circle, Container, Graphics } from "pixi.js";
+import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { Gizmos } from "./gizmo/Gizmos";
 import type { Posing } from "./gizmo/pose";
@@ -363,6 +364,7 @@ export function Stage(props: Props) {
         }
         ready = true;
         el.append(app.canvas);
+        if (import.meta.env.MODE !== "pages") registerScreenshotStage(app);
         const render = scene(app);
         draw.current = (p) => setDiagnostics(render(p).join("; "));
         resize.observe(el);

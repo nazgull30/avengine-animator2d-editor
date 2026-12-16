@@ -94,7 +94,7 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'tools.json'];
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'targets.mjs', 'tools.json'];
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.
@@ -198,7 +198,7 @@ test('tools/list advertises the mode list and tools/call validates its params', 
   const standalone = await run({ parts: [request(2, 'tools/list', {})] });
   assert.deepEqual(
     standalone.messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.slice(0, 9).map((tool) => tool.name),
+    TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
   );
 
   const bridge = await run({ parts: [request(2, 'tools/list')], bridge: true });
@@ -483,7 +483,7 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises eleven tools and returns image content items', () => {
+test('bridge mode advertises seventeen tools and returns image content items', () => {
   const result = spawnFixture({
     scenario: 'bridge',
     env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },
@@ -592,7 +592,7 @@ test('the server runs from a directory whose path contains spaces and reaches EO
     assert.equal(messages[0].result.serverInfo.name, 'avengine-animator-mcp');
     assert.deepEqual(
       messages[1].result.tools.map((tool) => tool.name),
-      TOOLS.slice(0, 9).map((tool) => tool.name),
+      TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
     );
   } finally {
     rmSync(scratch.root, { recursive: true, force: true });

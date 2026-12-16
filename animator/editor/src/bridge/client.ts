@@ -27,6 +27,9 @@ import {
   videoFailure,
   videoToolResult,
 } from "./video";
+import { createAssets, type AssetHost } from "./assets";
+import { executeLibrary } from "./library";
+import { toolScreenshot } from "./screenshot";
 
 export const BRIDGE_PROTOCOL = "avengine-animator-mcp-bridge-v1";
 
@@ -42,6 +45,10 @@ export const TOOL_NAMES = [
   "animator_generate",
   "animator_preview",
   "animator_export_video",
+  "animator_view",
+  "animator_assets",
+  "animator_library",
+  "animator_screenshot",
 ] as const;
 
 export type BridgeToolName = (typeof TOOL_NAMES)[number];
@@ -124,6 +131,9 @@ export type BrowserMcpBridgeOptions = {
   secret: string;
   /** Returns the caller's active session; the client never creates one. */
   getSession: () => AnimatorSession | null;
+  onView?: (args: Record<string, unknown>) => BridgeEnvelope;
+  getSelectedClip?: () => string | null;
+  assetHost?: AssetHost;
   /** Called after a successful MCP-driven open, apply, undo or redo. */
   onChange?: (event: BridgeChangeEvent) => void;
   /** Called on transport state transitions (never includes the secret). */
@@ -416,6 +426,8 @@ function successText(envelope: BridgeEnvelope): BridgeToolResult {
 }
 
 type ToolEnvironment = {
+  onView?: BrowserMcpBridgeOptions["onView"];
+  getSelectedClip?: BrowserMcpBridgeOptions["getSelectedClip"];
   getSession: () => AnimatorSession | null;
   onChange?: (event: BridgeChangeEvent) => void;
   guardOpen?: (request: BridgeOpenRequest) => boolean | Promise<boolean>;
@@ -433,7 +445,7 @@ function notifyChange(env: ToolEnvironment, event: BridgeChangeEvent): void {
 
 async function executeTool(
   env: ToolEnvironment,
-  name: Exclude<BridgeToolName, "animator_preview" | "animator_export_video">,
+  name: Exclude<BridgeToolName, "animator_preview" | "animator_export_video" | "animator_assets" | "animator_screenshot">,
   args: Record<string, unknown>,
 ): Promise<BridgeEnvelope> {
   let session: AnimatorSession | null;
@@ -452,6 +464,15 @@ async function executeTool(
         return await toolOpen(env, session, args);
       case "animator_inspect":
         return toolInspect(session, args);
+      case "animator_view":
+        if (!isLoaded(session)) return failure(0, "not_loaded", "no document is loaded");
+        return env.onView?.(args) ?? failure(currentRevision(session), "invalid_argument", "live view unavailable");
+      case "animator_library": {
+        const result = await executeLibrary(session, args, env.getSelectedClip?.() ?? null);
+        if (result.ok && args.action === "transfer" && env.getSession() === session)
+          notifyChange(env, { type: "apply", revision: result.revision });
+        return result;
+      }
       case "animator_apply":
         return toolApply(env, session, args);
       case "animator_undo":
@@ -1139,6 +1160,8 @@ export class BrowserMcpBridgeClient {
   private closePromise: Promise<void> | null = null;
 
   private readonly video: VideoJobTable | null;
+  private readonly assetHost?: AssetHost;
+  private assets?: ReturnType<typeof createAssets>;
 
   constructor(options: BrowserMcpBridgeOptions) {
     this.port = validatePort(options.port);
@@ -1148,6 +1171,8 @@ export class BrowserMcpBridgeClient {
       onChange: options.onChange,
       guardOpen: options.guardOpen,
       onPreview: options.onPreview,
+      onView: options.onView,
+      getSelectedClip: options.getSelectedClip,
       video: options.onVideoExport
         ? new VideoJobTable({
             run: options.onVideoExport,
@@ -1159,6 +1184,7 @@ export class BrowserMcpBridgeClient {
         : null,
     };
     this.video = this.env.video;
+    this.assetHost = options.assetHost;
     this.onConnectionStatus = options.onConnectionStatus;
     this.createWebSocket =
       options.createWebSocket ??
@@ -1257,6 +1283,7 @@ export class BrowserMcpBridgeClient {
       this.connected = false;
       // A lost session cannot finish or hand over bytes: cancel and free them.
       this.video?.dispose();
+      this.assets?.close();
       const code = event.code;
       const reason = event.reason;
       if (this.userClosed) {
@@ -1289,7 +1316,7 @@ export class BrowserMcpBridgeClient {
 
   private handleMessage(data: unknown): void {
     const socket = this.socket;
-    if (!socket) return;
+    if (!socket || this.userClosed || this.protocolError !== null) return;
     if (typeof data !== "string") {
       this.failProtocol("binary frame is not supported");
       return;
@@ -1315,6 +1342,7 @@ export class BrowserMcpBridgeClient {
         return;
       }
       this.connected = true;
+      if (this.assetHost) this.assets = createAssets(this.assetHost);
       const resolve = this.connectResolve;
       this.connectResolve = null;
       this.connectReject = null;
@@ -1350,7 +1378,21 @@ export class BrowserMcpBridgeClient {
     args: Record<string, unknown>,
   ): Promise<void> {
     let result: BridgeToolResult;
-    if (name === "animator_preview") {
+    if (name === "animator_assets") {
+      result = this.assets ? await this.assets.call(args) : {
+        isError: true,
+        content: [{ type: "text", text: JSON.stringify({ error: "Live assets unavailable" }) }],
+      };
+    } else if (name === "animator_screenshot") {
+      try {
+        const session = this.env.getSession();
+        result = session
+          ? toolScreenshot(session, args)
+          : successText(failure(0, "not_loaded", "no active animator session"));
+      } catch (error) {
+        result = successText(failureFromError(error, 0));
+      }
+    } else if (name === "animator_preview") {
       result = await executePreview(this.env, args);
       const message = JSON.stringify({ type: "tool_result", id, result });
       if (utf8ByteLength(message) > MAX_BRIDGE_MESSAGE_BYTES) {
@@ -1398,6 +1440,7 @@ export class BrowserMcpBridgeClient {
   }
 
   private failProtocol(message: string): void {
+    this.assets?.close();
     this.protocolError = message;
     const socket = this.socket;
     if (!socket) return;
@@ -1416,6 +1459,7 @@ export class BrowserMcpBridgeClient {
    */
   close(code = 1000, reason = "client closing"): Promise<void> {
     this.userClosed = true;
+    this.assets?.close();
     this.video?.dispose();
     if (this.closePromise) return this.closePromise;
     const socket = this.socket;

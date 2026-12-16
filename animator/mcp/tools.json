@@ -1305,6 +1305,787 @@
     }
   },
   {
+    "name": "animator_select",
+    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. Optional base_revision refuses the read when the store has moved past it.",
+    "inputSchema": {
+      "$defs": {
+        "animatorId": {
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$",
+          "type": "string"
+        },
+        "targetKind": {
+          "enum": [
+            "node",
+            "clip",
+            "slot",
+            "layer",
+            "event"
+          ],
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "clip": {
+          "$ref": "#/$defs/animatorId"
+        },
+        "ids": {
+          "items": {
+            "$ref": "#/$defs/animatorId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "kinds": {
+          "items": {
+            "$ref": "#/$defs/targetKind"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "limit": {
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_patch",
+    "description": "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
+    "inputSchema": {
+      "$defs": {
+        "animatorId": {
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$",
+          "type": "string"
+        },
+        "clipCreate": {
+          "additionalProperties": false,
+          "properties": {
+            "duration_s": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "clipFields": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "duration_s": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "eventCreate": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "payload": {
+              "$ref": "#/$defs/payload"
+            },
+            "time_s": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "time_s"
+          ],
+          "type": "object"
+        },
+        "eventFields": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/payload"
+            },
+            "time_s": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "layerCreate": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "locked": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "visible": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "layerFields": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "locked": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "visible": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "nodeCreate": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "length": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "local": {
+              "$ref": "#/$defs/transform"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rest": {
+              "$ref": "#/$defs/transform"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "nodeFields": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "length": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "local": {
+              "$ref": "#/$defs/transform"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rest": {
+              "$ref": "#/$defs/transform"
+            }
+          },
+          "type": "object"
+        },
+        "payload": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "type": "object"
+        },
+        "slotCreate": {
+          "additionalProperties": false,
+          "properties": {
+            "bone": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "default_attachment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "draw_order": {
+              "type": "integer"
+            },
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "layer": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "bone",
+            "layer"
+          ],
+          "type": "object"
+        },
+        "slotFields": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "bone": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "default_attachment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "draw_order": {
+              "type": "integer"
+            },
+            "layer": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "transform": {
+          "additionalProperties": false,
+          "properties": {
+            "rotation_rad": {
+              "type": "number"
+            },
+            "scale": {
+              "$ref": "#/$defs/vec2"
+            },
+            "translation": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "translation",
+            "rotation_rad",
+            "scale"
+          ],
+          "type": "object"
+        },
+        "vec2": {
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "operations": {
+          "items": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "node"
+                  },
+                  "op": {
+                    "const": "create"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/nodeCreate"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "create node",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "clip"
+                  },
+                  "op": {
+                    "const": "create"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/clipCreate"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "create clip",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "slot"
+                  },
+                  "op": {
+                    "const": "create"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/slotCreate"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "create slot",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "layer"
+                  },
+                  "op": {
+                    "const": "create"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/layerCreate"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "create layer",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "clip": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "event"
+                  },
+                  "op": {
+                    "const": "create"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/eventCreate"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind",
+                  "clip"
+                ],
+                "title": "create clip event",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "$ref": "#/$defs/nodeFields"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "node"
+                  },
+                  "op": {
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "update node",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "$ref": "#/$defs/clipFields"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "clip"
+                  },
+                  "op": {
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "update clip",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "$ref": "#/$defs/slotFields"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "slot"
+                  },
+                  "op": {
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "update slot",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "$ref": "#/$defs/layerFields"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "layer"
+                  },
+                  "op": {
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "update layer",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "clip": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "fields": {
+                    "$ref": "#/$defs/eventFields"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "event"
+                  },
+                  "op": {
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind",
+                  "clip"
+                ],
+                "title": "update clip event",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "node"
+                  },
+                  "op": {
+                    "const": "delete"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "delete node",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "clip"
+                  },
+                  "op": {
+                    "const": "delete"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "delete clip",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "slot"
+                  },
+                  "op": {
+                    "const": "delete"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "delete slot",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "layer"
+                  },
+                  "op": {
+                    "const": "delete"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "delete layer",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "clip": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "event"
+                  },
+                  "op": {
+                    "const": "delete"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind",
+                  "clip"
+                ],
+                "title": "delete event",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "kind": {
+                    "const": "clip"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "newId": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "op": {
+                    "const": "duplicate"
+                  }
+                },
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "title": "duplicate clip",
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "base_revision",
+        "operations"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "animator_preview",
     "description": "Bridge-only preview render. The connected browser renders the current document at the requested times and returns compact revision/times text plus a standard MCP PNG image content item. Available only in bridge mode.",
     "inputSchema": {
@@ -1500,6 +2281,475 @@
         }
       ],
       "type": "object"
+    }
+  },
+  {
+    "name": "animator_view",
+    "description": "Read or update live editor view state without touching the document: select clip or joint, playback, time, zoom, pan or fit. Bridge-only; the connected editor applies the change and answers with its current view state.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Read live editor state with {} or update view only. Select by stable IDs. Changing clip resets time and pauses; seeking pauses unless playing is true. Playback and seeking leave Setup for Animate. No document or history changes.",
+      "additionalProperties": false,
+      "properties": {
+        "clip": {
+          "type": "string",
+          "minLength": 1
+        },
+        "joint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Skeleton node ID"
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "time_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds within the selected clip, including its endpoint"
+        },
+        "zoom": {
+          "type": "number",
+          "minimum": 0.001,
+          "maximum": 1000,
+          "description": "Absolute stage scale; 1 = 100%"
+        },
+        "pan": {
+          "type": "object",
+          "description": "Absolute offset in CSS pixels from the current camera center, positive right/down",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y"
+          ],
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            },
+            "y": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            }
+          }
+        },
+        "fit": {
+          "const": true,
+          "type": "boolean",
+          "description": "Fit stage geometry instead of setting zoom or pan"
+        }
+      },
+      "not": {
+        "required": [
+          "fit"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "zoom"
+            ]
+          },
+          {
+            "required": [
+              "pan"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "animator_assets",
+    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Browser only. list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs.",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "export",
+            "import",
+            "bind",
+            "unbind",
+            "reference",
+            "clear_reference",
+            "read",
+            "write",
+            "finish",
+            "cancel"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "asset": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "mime": {
+          "enum": [
+            "application/zip",
+            "image/png",
+            "image/webp"
+          ]
+        },
+        "transfer": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108863
+        },
+        "data": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 1048576,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            }
+          },
+          "maxProperties": 1
+        },
+        {
+          "properties": {
+            "action": {
+              "enum": [
+                "export",
+                "clear_reference"
+              ]
+            }
+          },
+          "required": [
+            "revision",
+            "state"
+          ],
+          "maxProperties": 3
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "unbind"
+            }
+          },
+          "required": [
+            "revision",
+            "state",
+            "asset"
+          ],
+          "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "import"
+            },
+            "mime": {
+              "const": "application/zip"
+            }
+          },
+          "required": [
+            "revision",
+            "state",
+            "size",
+            "mime"
+          ],
+          "maxProperties": 5
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "bind"
+            },
+            "mime": {
+              "enum": [
+                "image/png",
+                "image/webp"
+              ]
+            },
+            "size": {
+              "maximum": 16777216
+            }
+          },
+          "required": [
+            "revision",
+            "state",
+            "size",
+            "mime",
+            "asset"
+          ],
+          "maxProperties": 6
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "reference"
+            },
+            "mime": {
+              "enum": [
+                "image/png",
+                "image/webp"
+              ]
+            },
+            "size": {
+              "maximum": 16777216
+            }
+          },
+          "required": [
+            "revision",
+            "state",
+            "size",
+            "mime"
+          ],
+          "maxProperties": 5
+        },
+        {
+          "properties": {
+            "action": {
+              "enum": [
+                "finish",
+                "cancel"
+              ]
+            }
+          },
+          "required": [
+            "transfer"
+          ],
+          "maxProperties": 2
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "read"
+            }
+          },
+          "required": [
+            "transfer",
+            "offset"
+          ],
+          "maxProperties": 3
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "write"
+            }
+          },
+          "required": [
+            "transfer",
+            "offset",
+            "data"
+          ],
+          "maxProperties": 4
+        }
+      ]
+    }
+  },
+  {
+    "name": "animator_library",
+    "description": "Bridge-only motion library for the connected editor: search browser-local saved and bundled motions, save the active clip as a snapshot, or retarget an entry into a new clip as one undoable edit. Never overwrites an existing entry.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Search browser-local saved and bundled motions, save a clip snapshot, or retarget to a new clip in one undoable edit. Never overwrites. For Orbit transfer use bake_fps:30 and target_stack:'suppress'.",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "save",
+            "transfer"
+          ]
+        },
+        "source": {
+          "enum": [
+            "saved",
+            "bundled"
+          ],
+          "description": "List defaults to both sources. For transfer use the entry's source and id."
+        },
+        "query": {
+          "type": "string",
+          "description": "Case-insensitive substring in label, clip ID, entry ID or category."
+        },
+        "category": {
+          "enum": [
+            "idle",
+            "walk",
+            "run",
+            "attack",
+            "hit",
+            "death",
+            "jump",
+            "other"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Existing clip ID to save. Defaults to the active editor clip."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pin the saved entry's timestamp from list or save."
+        },
+        "target_clip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New clip ID."
+        },
+        "node_map": {
+          "type": "object",
+          "description": "Source joint ID to target joint ID overrides for the editor's automatic suggestions. Distinct targets required.",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "bake_fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Required for active source modifiers. Applies to a scratch copy only."
+        },
+        "target_stack": {
+          "enum": [
+            "live",
+            "suppress"
+          ],
+          "description": "Required for active target modifiers. Keep live or suppress on the new clip only."
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "id": false,
+            "updated_at": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "required": [
+            "base_revision",
+            "label"
+          ],
+          "properties": {
+            "action": {
+              "const": "save"
+            },
+            "source": false,
+            "query": false,
+            "offset": false,
+            "limit": false,
+            "id": false,
+            "updated_at": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "required": [
+            "base_revision",
+            "source",
+            "id",
+            "target_clip"
+          ],
+          "properties": {
+            "action": {
+              "const": "transfer"
+            },
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "label": false,
+            "clip": false
+          },
+          "if": {
+            "properties": {
+              "source": {
+                "const": "bundled"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "updated_at": false
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "animator_screenshot",
+    "description": "Bridge-only stage screenshot: after a fresh approval prompt, returns compact revision and size text plus one standard MCP PNG image item of the current rendered stage, at most 1024 px per side. No document or history changes.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Request per-capture approval to share the current editor stage as a transparent PNG (longest side at most 1024 px). Includes the current Pixi artwork, camera and rendered overlays. Excludes reference backdrop, DOM grid, gizmos, panels, dialogs, browser and desktop. Connected editor only; no document or history changes.",
+      "properties": {},
+      "additionalProperties": false
     }
   }
 ]

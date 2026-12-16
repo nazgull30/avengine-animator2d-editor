@@ -44,7 +44,7 @@ import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./referenc
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler } from "./overlays";
 import { createAnimatorSession } from "./session";
-import { ProjectFiles, type Project } from "./ProjectFiles";
+import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
@@ -146,6 +146,7 @@ const useEditorConnection = pages ? () => null : useConnection;
 
 function Workspace({ initial }: { initial: Project }) {
   const connection = useEditorConnection();
+  const assetEpoch = useRef(0);
   const [{ project, generation }, setProject] = useState({
     project: initial,
     generation: 0,
@@ -157,6 +158,7 @@ function Workspace({ initial }: { initial: Project }) {
   return (
     <AnimatorEditor
       key={generation}
+      assetEpoch={assetEpoch}
       project={project}
       connection={connection}
       opened={(next) =>
@@ -168,27 +170,44 @@ function Workspace({ initial }: { initial: Project }) {
   );
 }
 function AnimatorEditor({
+  assetEpoch,
   project,
   opened,
   connection,
 }: {
+  assetEpoch: React.RefObject<number>;
   connection: ReturnType<typeof useEditorConnection>;
   project: Project;
   opened: (next: Project) => void;
 }) {
   const { session } = project;
-  const ghost = useReferenceMedia();
+  const portableGuard = useRef<PortableGuard>(null);
+  const media = useReferenceMedia();
+  function invalidateAssets() { assetEpoch.current++; }
+  const ghost = {
+    ...media,
+    select(file?: File) { invalidateAssets(); media.select(file); },
+    fail: React.useCallback((url: string) => {
+      assetEpoch.current++;
+      media.fail(url);
+    }, [assetEpoch, media.fail]),
+  };
   const [autoKey, setAutoKey] = useState(true);
   const [snapshot, refresh] = useState(() => session.snapshot());
   const { document: doc, revision } = snapshot;
   const content = React.useMemo(() => JSON.stringify(doc), [doc]);
   const [saved, markSaved] = useState(project.fresh ? null : content);
-  const [images] = useState(() => project.images ?? new ImageAssets());
+  const [images, setImages] = useState(() => project.images ?? new ImageAssets());
+  // Carry the retired registry's load counter across swaps and workspace remounts,
+  // even when an in-place document load resets the same session to revision zero.
+  React.useLayoutEffect(() => () => {
+    assetEpoch.current += images.loadStarts + 1;
+  }, [assetEpoch, images]);
   const imageGeneration = React.useSyncExternalStore(
     React.useCallback((fn) => images.subscribe(fn), [images]),
     () => images.generation,
   );
-  const [savedImages, markImagesSaved] = useState(imageGeneration);
+  const [savedImages, markImagesSaved] = useState<number | null>(imageGeneration);
   const dirty = saved !== content || savedImages !== imageGeneration;
   const [skinId, setSkin] = useState(doc.default_skin);
   // Undo can remove a duplicated skin. Never sample a missing ID.
@@ -343,6 +362,47 @@ function AnimatorEditor({
       clip: setup ? null : clip?.id ?? null,
       skin,
       dirty,
+      assets: {
+        current() {
+          if (!portableGuard.current || portableGuard.current.busy() || images.loading)
+            throw Error("Local project or image work pending");
+          return { session, images, epoch: assetEpoch.current + images.loadStarts };
+        },
+        confirmOpen: async () => portableGuard.current?.confirmOpen() ?? false,
+        open: opened,
+        replaceImages(next) {
+          flushSync(() => {
+            markImagesSaved(null);
+            setImages(next);
+          });
+        },
+        reference: (file) => flushSync(() => ghost.select(file)),
+      },
+      view: {
+        state: {
+          mode, clip: clip?.id ?? null, joint: selected || null, skin,
+          duration_s: clip?.duration_s ?? 0, time_s, playing, loop,
+          zoom: camera.zoom, pan: { x: camera.x, y: camera.y }, fit_pending: !!camera.fit,
+        },
+        duration: (id) => doc.clips.find((item) => item.id === id)?.duration_s,
+        hasJoint: (id) => rig.has(id),
+        select(patch) {
+          if (setup && (patch.clip || patch.playing || patch.time_s !== undefined)) setMode("Animate");
+          if (patch.clip) setClipId(patch.clip);
+          if (patch.joint) select(patch.joint);
+          if (patch.fit) setCamera({ ...camera, fit: "request" });
+          else if (patch.zoom !== undefined || patch.pan) {
+            const next = patch.zoom === undefined ? camera : zoomBy(camera, patch.zoom / camera.zoom);
+            setCamera({ ...next, ...patch.pan, fit: undefined });
+          }
+        },
+        seek(time) {
+          playback.reset();
+          setFrame(Math.round(time * fps));
+          setExact(time);
+        },
+        toggle,
+      },
       changed(event) {
         if (event.type === "open") {
           opened({ session, filename: `mcp.${event.format}` });
@@ -579,6 +639,8 @@ function AnimatorEditor({
           })}
         </nav>
         <ProjectFiles
+          portableGuard={portableGuard}
+          onFileWork={invalidateAssets}
           disconnectForRecovery={connection?.disconnect ?? (() => {})}
           project={project}
           dirty={dirty}

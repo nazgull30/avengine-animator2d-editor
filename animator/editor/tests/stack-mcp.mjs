@@ -165,7 +165,8 @@ try {
   const tools = listed.result.tools;
   assert.deepEqual(tools.map(entry => entry.name).sort(), [
     "animator_analyze", "animator_apply", "animator_export", "animator_generate",
-    "animator_inspect", "animator_open", "animator_redo", "animator_sample", "animator_undo",
+    "animator_inspect", "animator_open", "animator_patch", "animator_redo", "animator_sample",
+    "animator_select", "animator_undo",
   ]);
 
   // `tools/list` advertises both apply request shapes as references into one
@@ -493,7 +494,7 @@ try {
   const settled = await exit;
   assert.deepEqual(settled, { code: 0, signal: null }, "server exits cleanly on EOF");
 
-  console.log(`PASS: stdio MCP, 9 tools, v1 open, 7 modifier commands, stale revision, v2 influence, bake parity (mid-frame max deviation ${worstMidFrame.toExponential(2)})`);
+  console.log(`PASS: stdio MCP, 11 tools, v1 open, 7 modifier commands, stale revision, v2 influence, bake parity (mid-frame max deviation ${worstMidFrame.toExponential(2)})`);
 } catch (error) {
   child.kill();
   throw error;

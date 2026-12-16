@@ -36,9 +36,10 @@ unbounded, which is the parity default.
 | `protocol.mjs` | JSON-RPC session, error codes, canonical tool envelope and diagnostics |
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
+| `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the eleven `tools/list` definitions, bridge-only tools last |
+| `tools.json` | The single copy of the seventeen `tools/list` definitions, bridge-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -55,10 +56,37 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises the same definitions in both modes: the nine standalone
-tools, then the two bridge-only tools. Standalone mode accepts exactly the nine;
-bridge mode also accepts `animator_preview` and `animator_export_video`. The nine
-standalone tools keep their names, arguments, results and error codes.
+`tools/list` advertises all seventeen definitions in bridge mode: the nine
+standalone tools, the two additive target tools, then the six bridge-only tools.
+Standalone mode filters the six bridge-only names, so it advertises the eleven
+tools it can actually serve; bridge mode advertises all seventeen and also
+accepts `animator_preview`, `animator_export_video`, `animator_view`,
+`animator_assets`, `animator_library` and `animator_screenshot`. The nine
+standalone tools keep their names, arguments, results and error codes, and the
+additive names are the only addition — no protocol revision changes.
+
+`animator_select` and `animator_patch` are composed in `server.mjs` from the
+legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
+`selectTargets`/`patchTargets` call from `targets.mjs`, then at most one
+`animator_apply { command: { type: "replace_document" } }` at the caller's
+`base_revision`. A refused operation or a stale revision therefore writes
+nothing, and the bridge only ever sees the two legacy calls. The composed calls
+are serialized with every other tool call, so no request can land between the
+read and the write. See [tests/targets.md](tests/targets.md) for the shapes.
+
+`animator_view` is bridge-only and carries the editor's own live-view schema
+(`animator/editor/src/bridge/view.schema.json`) verbatim: `{}` reads the view,
+any allowed field updates it. `server.mjs` passes it through to the bridge
+unchanged; a standalone session rejects it like any other bridge-only tool.
+
+`animator_assets`, `animator_library` and `animator_screenshot` are bridge-only
+too, each carrying the editor's schema verbatim
+(`animator/editor/src/bridge/{assets,library,screenshot}.schema.json`). The
+connected editor owns their behaviour, arguments, transfers and approvals; the
+MCP layer only forwards the call and validates the result shape. See
+[the asset bridge](../editor/src/bridge/assets.md),
+[the library bridge](../editor/src/bridge/library.md) and
+[the stage screenshot](../editor/src/bridge/screenshot.md).
 
 All other tool results are canonical JSON envelopes serialized into a single text
 content item: `{ "ok": true, ... }` or

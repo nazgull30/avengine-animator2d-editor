@@ -22,7 +22,38 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * Payload budget of one request frame from the CLI.
+ *
+ * This is the raw argument budget, not the whole frame: the frame around it is
+ * bounded separately by {@link IPC_MAX_REQUEST_BYTES}.
+ */
 export const IPC_MAX_MESSAGE_BYTES = 1024 * 1024;
+
+/**
+ * Envelope allowance on top of the request payload budget.
+ *
+ * `animator_assets` `write` carries 768 KiB of raw bytes as exactly 1 MiB of
+ * base64 (`animator/editor/src/bridge/assets.md`), so the payload alone fills
+ * the 1 MiB budget and the `op`/`tool`/`arguments` framing around it would be
+ * dropped. A request frame is therefore the payload budget plus this allowance:
+ * a full chunk plus its envelope fits, one byte more is refused.
+ */
+export const IPC_REQUEST_OVERHEAD_BYTES = 64 * 1024;
+
+/** Complete request frame bound: one full payload chunk plus its envelope. */
+export const IPC_MAX_REQUEST_BYTES =
+  IPC_MAX_MESSAGE_BYTES + IPC_REQUEST_OVERHEAD_BYTES;
+
+/**
+ * One reply frame, which may carry an image-bearing MCP result.
+ *
+ * `animator_preview` and `animator_screenshot` answer with a base64 PNG next to
+ * their text envelope, bounded by the bridge at 8 MiB + 64 KiB per complete
+ * frame. The launcher passes that raw result through unchanged, so a reply needs
+ * the same bound.
+ */
+export const IPC_MAX_REPLY_BYTES = 8 * 1024 * 1024 + 64 * 1024;
 export const IPC_SOCKET_NAME = "l.sock";
 
 const DIR_PREFIX = "avanim-launcher";
@@ -412,7 +443,7 @@ export function launcherSocketPath(options = {}) {
 
 function writeJson(socket, value) {
   const text = JSON.stringify(value);
-  if (Buffer.byteLength(text) > IPC_MAX_MESSAGE_BYTES) {
+  if (Buffer.byteLength(text) > IPC_MAX_REPLY_BYTES) {
     socket.end();
     return;
   }
@@ -464,7 +495,7 @@ export async function listenIpc({ socketPath, handler, onError }) {
     let chain = Promise.resolve();
     socket.on("data", (chunk) => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer) > IPC_MAX_MESSAGE_BYTES) {
+      if (Buffer.byteLength(buffer) > IPC_MAX_REQUEST_BYTES) {
         socket.destroy();
         return;
       }
@@ -553,6 +584,21 @@ export async function probeIpc(socketPath, options = {}) {
  */
 export function requestIpc(socketPath, payload, options = {}) {
   const timeoutMs = options.timeoutMs ?? 60_000;
+  // Serialize once, so the bound below and the bytes on the wire are the same
+  // text. A request over the frame bound is refused here with an actionable
+  // code instead of being written and then dropped by the launcher.
+  const text = JSON.stringify(payload);
+  const frameBytes = Buffer.byteLength(text) + 1;
+  if (frameBytes > IPC_MAX_REQUEST_BYTES) {
+    return Promise.reject(
+      launcherError(
+        "request_too_large",
+        `the request is ${frameBytes} bytes; one IPC request frame is bounded at ` +
+          `${IPC_MAX_REQUEST_BYTES} bytes (${IPC_MAX_MESSAGE_BYTES} of payload plus a ` +
+          `${IPC_REQUEST_OVERHEAD_BYTES}-byte envelope)`,
+      ),
+    );
+  }
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ path: socketPath });
     let settled = false;
@@ -575,11 +621,11 @@ export function requestIpc(socketPath, payload, options = {}) {
     }, timeoutMs);
     socket.setEncoding("utf8");
     socket.on("connect", () => {
-      socket.write(`${JSON.stringify(payload)}\n`);
+      socket.write(`${text}\n`);
     });
     socket.on("data", (chunk) => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer) > IPC_MAX_MESSAGE_BYTES) {
+      if (Buffer.byteLength(buffer) > IPC_MAX_REPLY_BYTES) {
         finish(launcherError("ipc_too_large", "launcher IPC reply too large"));
         return;
       }

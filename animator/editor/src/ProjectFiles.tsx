@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { newRig } from "./RigSetup";
 import { Help } from "./help/Help";
 import { CharacterPicker } from "./CharacterPicker";
@@ -42,8 +42,15 @@ export type Project = {
   characterId?: string;
 };
 
+export type PortableGuard = {
+  busy(): boolean;
+  confirmOpen(): Promise<boolean>;
+};
+
 export function ProjectFiles({
   project,
+  portableGuard,
+  onFileWork,
   disconnectForRecovery,
   dirty,
   pauseForHelp,
@@ -54,6 +61,8 @@ export function ProjectFiles({
   report,
 }: {
   project: Project;
+  portableGuard?: React.Ref<PortableGuard>;
+  onFileWork?: () => void;
   disconnectForRecovery: () => void;
   dirty: boolean;
   pauseForHelp: () => void;
@@ -66,7 +75,13 @@ export function ProjectFiles({
   const { session, filename } = project;
   const recovery = useRecovery(project);
   const picker = useRef<HTMLInputElement>(null);
-  const [reading, setReading] = useState(false);
+  const [reading, showReading] = useState(false);
+  const working = useRef(false);
+  function setReading(value: boolean) {
+    working.current = value;
+    if (value) onFileWork?.();
+    showReading(value);
+  }
   const [folder, setFolder] = useState(project.folder);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -85,6 +100,7 @@ export function ProjectFiles({
       inputs.forEach((input) => input?.removeEventListener("cancel", cancel));
   }, []);
   function choose(input: HTMLInputElement | null) {
+    onFileWork?.();
     pending.current = stamp();
     input?.click();
   }
@@ -101,7 +117,7 @@ export function ProjectFiles({
     );
   }
   const unsaved = useRef(dirty);
-  useEffect(() => {
+  useLayoutEffect(() => {
     unsaved.current = dirty;
     if (!dirty) return;
     function warn(event: BeforeUnloadEvent) {
@@ -111,6 +127,24 @@ export function ProjectFiles({
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
+
+  function confirmDiscard(filename: string, warnBound: boolean) {
+    const bound = registry.ids().length > 0;
+    return !(unsaved.current || (warnBound && bound)) || window.confirm(
+      (bound ? "Local image bindings will be cleared. " : "") +
+        (unsaved.current ? "Discard unsaved changes and open " : "Open ") +
+        `${filename}?`,
+    );
+  }
+  const busy = () => working.current || pending.current !== null;
+  useImperativeHandle(portableGuard, () => ({
+    busy,
+    async confirmOpen() {
+      const base = stamp();
+      await recovery.flush();
+      return !!current(base) && !busy() && !registry.loading && confirmDiscard("animator.ron", false);
+    },
+  }));
 
   async function open(
     source?: File | string | RecoveryDraft | OpenPortable,
@@ -189,16 +223,7 @@ export function ProjectFiles({
         report("Project changed while opening. Choose the file again.");
         return;
       }
-      const bound = registry.ids().length > 0;
-      if (
-        (unsaved.current || ((!source || example || draft) && bound)) &&
-        !window.confirm(
-          (bound ? "Local image bindings will be cleared. " : "") +
-            (unsaved.current ? "Discard unsaved changes and open " : "Open ") +
-            `${filename}?`,
-        )
-      )
-        return;
+      if (!confirmDiscard(filename, !source || example || !!draft)) return;
       if (draft) disconnectForRecovery();
       opened({
         session: candidate,

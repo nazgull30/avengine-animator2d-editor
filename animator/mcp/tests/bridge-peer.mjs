@@ -254,3 +254,60 @@ export function previewResult(times, revision = 3) {
     isError: false,
   };
 }
+
+/** Valid PNG base64 of roughly `bytes` raw length, for bounded-size results. */
+export function pngBase64(bytes) {
+  const prefix = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const filler = Buffer.alloc(Math.max(0, bytes - prefix.length), 0x41);
+  return Buffer.concat([prefix, filler]).toString("base64");
+}
+
+/** One valid `animator_screenshot` success: compact text plus bounded PNG. */
+export function screenshotResult({ revision = 3, width = 1024, height = 768, bytes = 96 } = {}) {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({ ok: true, revision, mode: "stage", width, height }),
+      },
+      { type: "image", data: pngBase64(bytes), mimeType: "image/png" },
+    ],
+    isError: false,
+  };
+}
+
+/** One failing screenshot or preview text-only result, as the editor sends it. */
+export function failureResult(code, message, revision = 0) {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({ ok: false, revision, error: { code, message } }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+/** One single-JSON-text result for the browser-only asset tool. */
+export function textResult(value, isError = false) {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], isError };
+}
+
+/** The live editor state a successful `animator_view` returns. */
+export function viewState(overrides = {}) {
+  return {
+    mode: "Animate",
+    clip: "walk",
+    joint: null,
+    skin: "default",
+    duration_s: 1.5,
+    time_s: 0.25,
+    playing: false,
+    loop: true,
+    zoom: 1,
+    pan: { x: 0, y: 0 },
+    fit_pending: false,
+    ...overrides,
+  };
+}

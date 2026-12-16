@@ -145,6 +145,7 @@ test("collects only the allowlisted runtime set", async () => {
       "animator/launcher/export.mjs",
       "animator/mcp/server.mjs",
       "animator/mcp/standalone.mjs",
+      "animator/mcp/targets.mjs",
       "animator/mcp/tools.json",
       "animator/mcp/bridge.mjs",
       "animator/crates/wasm/pkg/avengine_animator_wasm.js",
@@ -371,9 +372,10 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
         { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
       ]);
       assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
-      // Standalone mode advertises the nine document tools; the two bridge-only
-      // tools belong to the live-browser transport.
-      assert.equal(answer[1].result.tools.length, 9);
+      // Standalone mode advertises the nine document tools plus the two
+      // additive target tools; the two bridge-only tools belong to the
+      // live-browser transport.
+      assert.equal(answer[1].result.tools.length, 11);
     } finally {
       await rm(plainParent, { recursive: true, force: true });
     }

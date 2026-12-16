@@ -4,6 +4,7 @@
 //   node animator/launcher/call.mjs animator_inspect '{}'
 //   echo '{ "mode": "snapshot" }' | node animator/launcher/call.mjs animator_inspect -
 //   node animator/launcher/call.mjs animator_export_video '<options>' --out clip.mp4
+//   node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 //
 // The CLI talks to the launcher over the private per-install IPC endpoint (a
 // Unix socket on macOS and Linux, a named pipe on Windows), so it can only reach
@@ -11,22 +12,29 @@
 // ancestor with `.git` or a trusted `PORTABLE-MANIFEST.json`), resolved from
 // this module's own directory first, so a portable folder with no Git works
 // without a flag. `--socket` and `AVENGINE_ANIMATOR_LAUNCHER_SOCKET` still win.
-// It prints the canonical MCP text envelope and carries no secret. Video exports
-// are the one bounded exception: with --out the bytes go straight to a file and
-// stdout carries only a compact receipt, never base64.
+// It prints the canonical MCP text envelope and carries no secret. Media
+// exports are the one bounded exception: with --out the bytes go straight to a
+// file and stdout carries only a compact receipt, never base64. Video streams
+// chunks from a browser encode; animator_preview and animator_screenshot answer
+// with one PNG item, which is written the same way.
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   EXPORT_TOOL,
+  PNG_TOOLS,
   exportVideoToFile,
   isExportTool,
+  isPngTool,
   parseVideoOptions,
+  pngOutPath,
+  writePngToFile,
 } from "./export.mjs";
 import {
   describeIdentityFailure,
   ipcSocketPath,
+  IPC_MAX_REQUEST_BYTES,
   launcherIdentity,
   requestIpc,
 } from "./ipc.mjs";
@@ -42,6 +50,9 @@ const EXPORT_FAILURE_CODES = new Set([
   "export_failed",
 ]);
 
+/** PNG capture failures that exit 1; output and usage problems exit 2. */
+const PNG_FAILURE_CODES = new Set(["protocol_error", "tool_failed"]);
+
 const USAGE = `usage: node animator/launcher/call.mjs <tool> [json-args | -] [options]
 
   <tool>          MCP tool name, for example animator_inspect
@@ -49,7 +60,9 @@ const USAGE = `usage: node animator/launcher/call.mjs <tool> [json-args | -] [op
   --socket <p>    explicit launcher IPC endpoint (Unix socket path or Windows
                   named-pipe name)
   --timeout <ms>  IPC timeout in milliseconds (default 60000)
-  --out <path>    write an ${EXPORT_TOOL} export to this file
+  --out <path>    write the file the tool produces to this path:
+                  ${EXPORT_TOOL} (any name) or
+                  ${PNG_TOOLS.join(" / ")} (.png only)
   --force         with --out, replace an existing file
   --help          print this help
 
@@ -62,6 +75,12 @@ override the lookup; anywhere unrelated is refused instead of guessed.
 ${EXPORT_TOOL} needs --out and takes the video options object, not an MCP
 action: {clip, skin, format, preset, background, repeats, maxBytes?}. It prints
 only a receipt {ok, path, bytes, sha256, mime, format, preset} on stdout.
+
+${PNG_TOOLS.join(" and ")} take their normal JSON arguments. With --out
+the PNG goes to that .png file and stdout carries only a compact receipt
+{ok, tool, path, bytes, sha256, mime, revision, width?, height?}; without
+--out the usual text envelope is printed and the image data never reaches the
+terminal.
 
 exit codes: 0 ok, 1 tool error or failed export, 2 usage or output error`;
 
@@ -173,9 +192,27 @@ function boundedMessage(text) {
   return flat.length > 400 ? `${flat.slice(0, 400)}...` : flat;
 }
 
-async function readStdin() {
+/**
+ * Read tool arguments from stdin under the request frame bound.
+ *
+ * The buffer is bounded before it grows, so an oversized document is refused
+ * with a usage error instead of being read whole and then dropped by the frame
+ * check. The bound is the complete request frame: `animator_assets` `write`
+ * sends 768 KiB of raw bytes as exactly 1 MiB of base64, which must survive the
+ * envelope around it.
+ */
+async function readStdin(maxBytes = IPC_MAX_REQUEST_BYTES) {
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw usageError(
+        `tool arguments read from stdin are longer than ${maxBytes} bytes, the bound of one launcher IPC request frame`,
+      );
+    }
+    chunks.push(chunk);
+  }
   return Buffer.concat(chunks).toString("utf8").trim();
 }
 
@@ -247,8 +284,15 @@ async function main(argv) {
     );
     return 0;
   }
-  if (parsed.out || parsed.force) {
-    throw usageError("--out and --force only apply to " + EXPORT_TOOL);
+  // A PNG capture with --out validates its target before anything is sent, so a
+  // usage error never reaches the transport (and never asks the browser for a
+  // capture that could not be stored).
+  const pngTarget =
+    parsed.out !== null && isPngTool(parsed.tool) ? pngOutPath(parsed.out) : null;
+  if ((parsed.out !== null || parsed.force) && pngTarget === null) {
+    throw usageError(
+      `--out and --force only apply to ${EXPORT_TOOL}, ${PNG_TOOLS.join(" and ")}`,
+    );
   }
 
   const reply = await requestIpc(
@@ -264,6 +308,22 @@ async function main(argv) {
     throw error;
   }
   const result = reply.result?.result;
+  if (pngTarget !== null) {
+    let receipt;
+    try {
+      receipt = await writePngToFile({
+        result,
+        tool: parsed.tool,
+        outPath: pngTarget,
+        force: parsed.force,
+      });
+    } catch (error) {
+      error.exitCode ??= PNG_FAILURE_CODES.has(error.code) ? 1 : 2;
+      throw error;
+    }
+    process.stdout.write(`${JSON.stringify({ ok: true, ...receipt })}\n`);
+    return 0;
+  }
   process.stdout.write(`${renderToolResult(result)}\n`);
   return toolResultFailed(result) ? 1 : 0;
 }

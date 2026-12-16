@@ -5,7 +5,8 @@ wire documented in [`../../../mcp/README.md`](../../../mcp/README.md).
 It connects one browser page to the stdio MCP server's loopback listener and
 executes incoming `tool_request` messages against the caller's existing
 [`AnimatorSession`](../session/README.md). The client owns no document store,
-does not validate documents in JavaScript and never creates a second session.
+delegates document validation to WASM and keeps the editor session authoritative.
+Library transfers can use a temporary session to sample the source.
 
 ## Launcher ownership
 
@@ -59,6 +60,38 @@ const bridge = await connectBrowserMcpBridge({
 });
 ```
 
+### Live editor view
+
+`animator_view` is local bridge-only, not available in Pages. The editor binds
+`onView` to the current workspace, not a document command. Send `{}` to read
+`{ok, revision, view}`. The view contains `mode`, `clip`, `joint`, `skin`,
+`duration_s`, `time_s`, `playing`, `loop`, `zoom`, `pan` and `fit_pending`.
+Clip and joint are stable IDs or null; Setup displays the rest pose even when a
+clip is selected. Neither reads nor controls add history or change revision.
+
+Send any subset of the [input fields](view.schema.json), for example
+`{"clip":"wave","joint":"chest","time_s":0.321,"zoom":2,"pan":{"x":20,"y":0}}`.
+Changing clips resets playback and time. Seeking pauses; `playing:true` starts
+or resumes with the normal frame transport. Selecting a clip, seeking or
+starting playback leaves Setup. Zoom uses the toolbar's center scaling; an
+explicit pan overrides the resulting offset. `{"fit":true}` requests the same
+fit as the toolbar. Read again after stage rendering if `fit_pending` is true.
+Invalid requests and writes during text input or an open dialog fail without
+blurring fields or committing drafts.
+
+With the browser test dependencies, run `node tests/view-live.mjs [dist-dir]`
+from `animator/editor` against a local build. The test intercepts asset requests
+and mocks only the WebSocket peer; no launcher or listener is needed.
+
+### Motion Library and stage sharing
+
+The connected local editor supports [animator_library](library.md) for listing,
+saving and transferring motions and [animator_screenshot](screenshot.md) for
+sharing the live stage after confirmation. Neither tool is available in Pages.
+From `animator/editor`, run `node tests/media-live.mjs` with Playwright 1.48+
+and Chromium to exercise the production UI against an intercepted authenticated
+WebSocket. It builds in a temporary directory and needs no running server.
+
 ### Preview callback interface
 
 `onPreview` is optional and used only by the bridge-only `animator_preview`
@@ -82,8 +115,8 @@ prefix). The client checks the base64 PNG signature, wraps it into the text
 plus standard MCP `image/png` content result, and rejects an invalid or
 oversized result with a compact `invalid_argument` tool failure. When
 `onPreview` is omitted, `animator_preview` returns the same failure envelope
-without changing the document or revision. No UI or capture implementation
-lives in this bridge module.
+without changing the document or revision. Preview rendering is separate from
+confirmed stage capture.
 
 `port` and `secret` are required constructor inputs. The secret is validated as
 at least 16 bytes without control characters, sent once in the first
@@ -95,9 +128,10 @@ Callbacks:
 
 - `getSession()` returns the active `AnimatorSession` (or `null`); it is called
   per tool request so a workspace may replace its session between calls.
-- `onChange(event)` fires after a successful MCP `animator_open`,
-  `animator_apply`, `animator_undo` or `animator_redo` so the editor can refresh
-  from the authoritative session.
+- `getSelectedClip()` supplies the live selection for library saves without an
+  explicit clip, including the retained selection in Setup.
+- `onChange(event)` fires after a successful open, apply, undo, redo, generation
+  or library transfer so the editor can refresh from the authoritative session.
 - `onConnectionStatus(status)` reports transport transitions and clean server
   close codes; it never receives the secret.
 - `guardOpen(request)` is awaited before `animator_open` replaces an already

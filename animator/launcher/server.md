@@ -187,7 +187,22 @@ Starting a launcher while another one answers on that endpoint fails with
 live owner is replaced. The banner prints the endpoint so an operator can name
 it explicitly when needed.
 
-Messages are newline-delimited JSON with a 1 MiB frame bound:
+Messages are newline-delimited JSON, with one bound per direction.
+
+A request frame is bounded at 1 MiB + 64 KiB (1,114,112 bytes): 1 MiB of
+tool-argument payload plus a 64 KiB allowance for the `op`/`tool`/`arguments`
+envelope around it. The allowance exists because `animator_assets` `write`
+carries 768 KiB of raw bytes as exactly 1 MiB of base64, so a full chunk fills
+the payload budget and still has to fit in one frame. One byte more is refused:
+the CLI rejects it locally with `request_too_large` and never writes the frame,
+and a frame that still arrives oversized is dropped by the launcher without a
+reply. The CLI also bounds stdin to the same figure, so an oversized argument
+document read with `-` fails as a usage error instead of being buffered whole.
+
+A reply frame is bounded at 8 MiB + 64 KiB, the same bound as one bridge frame,
+because `animator_preview` and `animator_screenshot` answer with a base64 PNG
+next to their text envelope and the launcher passes that raw result through
+unchanged:
 
 - `{"op":"ping"}` → `{"ok":true,"result":{"pid","url","bridge"}}`
 - `{"op":"call","tool":"animator_inspect","arguments":{}}` →
@@ -228,8 +243,56 @@ Exit codes: `0` success, `1` tool-level failure (`isError` / `"ok": false`),
 `2` usage or transport error, including a directory with no launcher identity.
 `--socket <path>` and `--timeout <ms>` are supported, and
 `AVENGINE_ANIMATOR_LAUNCHER_SOCKET` names a socket without a flag. The CLI is
-read-only towards the install: it never starts or stops a launcher and never
-writes files.
+read-only towards the install: it never starts or stops a launcher, and it
+writes a file only where `--out` names one.
+
+`animator_export_video`, `animator_preview` and `animator_screenshot` answer
+with bytes. Video requires `--out`; a capture takes it optionally. Either way
+the CLI keeps those bytes out of its own stdout, which is what an agent reads:
+
+```sh
+# video: the options object, not an MCP action
+node animator/launcher/call.mjs animator_export_video \
+  '{"clip":"orbit","skin":null,"format":"mp4","preset":"compact","background":"#101418","repeats":1}' \
+  --out clip.mp4
+# one PNG capture of the connected Pixi stage
+node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
+# one PNG contact sheet of several times
+node animator/launcher/call.mjs animator_preview \
+  '{"clip":"orbit","times_s":[0,0.5,1],"cell_width":128,"cell_height":128}' \
+  --out sheet.png
+```
+
+Video prints `{ok, path, bytes, sha256, mime, format, preset}` and a capture
+prints `{ok, tool, path, bytes, sha256, mime, revision, width?, height?}`;
+neither receipt repeats image or video data. `--out` for a capture must name a
+`.png` file of at most 1024 characters, the destination directory must exist,
+and an existing file is refused with `output_exists` unless `--force` is given.
+The PNG is standard base64 `image/png` inside the bridge bound of 6 MiB of
+base64 (at most 4,718,592 decoded bytes) and must start with the PNG file
+signature; anything else is a `protocol_error` and writes nothing. A denied
+capture, an unavailable stage or rejected capture arguments arrive as a
+text-only `isError` result and fail with exit `1` carrying that bounded message
+and no payload. Both media paths write a same-directory `wx` temp file, sync
+it, verify the bytes read back, and only then link (`--out` without `--force`)
+or rename (`--force`) into place, so a failed run cannot truncate an older
+output and never deletes a file it did not create. Without `--out` a capture
+invocation is unchanged: only the text envelope is printed and the image item
+is dropped on purpose.
+
+The asset and library tools send their bytes inside tool arguments instead, so
+they need no `--out`; they need stdin for a payload that large and their
+responses are compact envelopes (`{ok, revision, ...}`). One `write` chunk is
+768 KiB raw, exactly 1 MiB of base64, which is the case the request bound above
+covers:
+
+```sh
+node animator/launcher/call.mjs animator_assets - < chunk.json
+```
+
+`-` reads the argument object from stdin under the same 1,114,112-byte frame
+bound; a longer document, or a request over the bound however it was produced,
+fails with exit `2` and names the bound instead of reaching the launcher.
 
 ## Bridge child
 
@@ -410,7 +473,17 @@ environment overrides, the refusal outside an install, and that two installs
 never share a session. Windows coverage is the pure endpoint logic only —
 per-user and per-install pipe names, stability across tmpdir/uid, no directory
 work for a pipe — because no Windows host runs this suite here; a real pipe
-round trip and a real Windows browser launch are unverified on this machine. They do not start a
+round trip and a real Windows browser launch are unverified on this machine.
+The export suite drives the real CLI process against a real private IPC socket
+with a synthetic launcher, so video transfers, PNG capture writes, the reply
+frame bound, refusal without `--force`, denied-capture failures and temp-file
+cleanup are exercised without a browser or an encoder. It also carries a
+request-bound section: a full 768 KiB `animator_assets` chunk (1 MiB of base64)
+travels from stdin through the real socket, a request exactly at the 1 MiB +
+64 KiB frame bound is accepted while one byte more is refused as
+`request_too_large` without reaching the launcher, a raw oversized frame is
+still dropped by the launcher, and oversized stdin fails as a usage error.
+They do not start a
 browser peer, so tool execution through the bridge is covered by the bridge's
 own suite, not here.
 

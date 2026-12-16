@@ -35,6 +35,26 @@ export const MAX_VIDEO_TRANSFERS = 8;
 export const PREVIEW_TOOL_NAME = "animator_preview";
 /** Bridge-only video export tool name; standalone stdio never advertises it. */
 export const EXPORT_VIDEO_TOOL_NAME = "animator_export_video";
+/** Bridge-only stage screenshot tool name; standalone stdio never advertises it. */
+export const SCREENSHOT_TOOL_NAME = "animator_screenshot";
+/** Bridge-only browser asset transfer tool name; standalone stdio never advertises it. */
+export const ASSETS_TOOL_NAME = "animator_assets";
+/** Bridge-only motion library tool name; standalone stdio never advertises it. */
+export const LIBRARY_TOOL_NAME = "animator_library";
+/** Bridge-only live editor view tool name; standalone stdio never advertises it. */
+export const VIEW_TOOL_NAME = "animator_view";
+
+/** Maximum decoded-side length of one stage screenshot, in pixels. */
+export const MAX_SCREENSHOT_SIDE_PX = 1024;
+/**
+ * Maximum base64 characters accepted for one stage screenshot PNG.
+ *
+ * The editor refuses to send more than 6 MiB of base64 and the bridge frame
+ * bound is 8 MiB; this cap keeps the accepted result inside both.
+ */
+export const MAX_SCREENSHOT_BASE64_CHARS = 6 * 1024 * 1024;
+/** Maximum raw bytes in one `animator_assets` chunk (1 MiB of base64). */
+export const MAX_ASSETS_CHUNK_BASE64_CHARS = 1024 * 1024;
 
 const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 

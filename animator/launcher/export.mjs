@@ -1,4 +1,4 @@
-// Bounded video download for the agent CLI.
+// Bounded video download and PNG capture artifacts for the agent CLI.
 //
 // `animator_export_video` is one bridge-only MCP tool whose arguments are
 // discriminated by `action`. Encoding happens in the browser tab and the bytes
@@ -442,4 +442,288 @@ async function pathExists(target) {
  */
 export function isExportTool(tool) {
   return tool === EXPORT_TOOL;
+}
+
+// ---------------------------------------------------------------------------
+// PNG artifacts from the connected editor
+// ---------------------------------------------------------------------------
+
+/**
+ * Tools whose successful MCP result carries one `image/png` content item.
+ * Both are bridge-only: the bytes are produced by the browser tab, so the CLI
+ * is the only agent-side place that may look at them. Without `--out` the CLI
+ * keeps its old behaviour and prints only the text envelope, so a capture is
+ * never dumped into a terminal or a model context as base64.
+ */
+export const PNG_TOOLS = Object.freeze(["animator_preview", "animator_screenshot"]);
+
+/** Base64 bound for one PNG block, mirrored from the bridge contract. */
+export const PNG_MAX_BASE64_CHARS = 6 * 1024 * 1024;
+
+/** Hard ceiling for the decoded PNG, implied by the base64 bound. */
+export const PNG_MAX_BYTES = Math.floor((PNG_MAX_BASE64_CHARS / 4) * 3);
+
+const PNG_MIME = "image/png";
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+const MAX_OUT_PATH_CHARS = 1024;
+
+/**
+ * True when the tool answers with a PNG image item next to its text envelope.
+ *
+ * @param {string} tool
+ */
+export function isPngTool(tool) {
+  return PNG_TOOLS.includes(tool);
+}
+
+/** Bounded flattening of untrusted text for an error message. */
+function boundedText(text) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  return flat.length > 400 ? `${flat.slice(0, 400)}...` : flat;
+}
+
+/**
+ * Validate the `--out` target of a PNG capture before it is resolved.
+ *
+ * @param {unknown} outPath
+ * @returns {string} the resolved absolute target
+ */
+export function pngOutPath(outPath) {
+  if (
+    typeof outPath !== "string" ||
+    outPath.length === 0 ||
+    outPath.includes("\0")
+  ) {
+    throw exportError("usage", "--out needs a file path");
+  }
+  if (outPath.length > MAX_OUT_PATH_CHARS) {
+    throw exportError(
+      "usage",
+      `the --out path is longer than ${MAX_OUT_PATH_CHARS} characters`,
+    );
+  }
+  const target = path.resolve(outPath);
+  if (path.extname(target).toLowerCase() !== ".png") {
+    throw exportError(
+      "usage",
+      `${PNG_TOOLS.join(" and ")} write a PNG: --out needs a .png file name`,
+    );
+  }
+  return target;
+}
+
+/**
+ * Read the text envelope and the PNG bytes out of one MCP result.
+ *
+ * A failure result (a denied capture, an unavailable stage, bad arguments) is
+ * text only and becomes a tool-level error, so its message reaches the caller
+ * without any payload text. A success result must be exactly one text item and
+ * one canonical base64 `image/png` item, in either order, inside the bridge
+ * bound.
+ *
+ * @param {unknown} result the raw MCP `tools/call` result
+ * @param {string} tool
+ * @returns {{ bytes: Buffer, envelope: Record<string, unknown> }}
+ */
+export function pngFromToolResult(result, tool) {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw protocolError(`${tool} did not answer with an MCP result object`);
+  }
+  const content = result.content;
+  if (!Array.isArray(content) || content.length === 0) {
+    throw protocolError(`${tool} answered without content items`);
+  }
+  const textItem = content.find((item) => item?.type === "text");
+  const imageItem = content.find((item) => item?.type === "image");
+  const text =
+    typeof textItem?.text === "string" ? textItem.text : null;
+
+  if (result.isError === true) {
+    const message = text === null ? "" : boundedText(text);
+    throw exportError(
+      "tool_failed",
+      `${tool} failed: ${message || "the editor reported an error without a message"}`,
+    );
+  }
+  if (content.length !== 2) {
+    throw protocolError(
+      `${tool} answered with ${content.length} content items, expected one text and one image`,
+    );
+  }
+  if (text === null) {
+    throw protocolError(`${tool} answered without a text envelope`);
+  }
+
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch {
+    throw protocolError(`${tool} did not answer with a JSON envelope`);
+  }
+  if (envelope === null || typeof envelope !== "object" || Array.isArray(envelope)) {
+    throw protocolError(`${tool} answered with a non-object envelope`);
+  }
+  if (envelope.ok !== true) {
+    throw protocolError(`${tool} reported a success result with ok=${show(envelope.ok)}`);
+  }
+  if (!Number.isSafeInteger(envelope.revision) || envelope.revision < 0) {
+    throw protocolError(`${tool} answered without a document revision`);
+  }
+
+  const image = imageItem;
+  if (image?.type !== "image" || image.mimeType !== PNG_MIME) {
+    throw protocolError(`${tool} answered without an ${PNG_MIME} image item`);
+  }
+  const data = image.data;
+  if (typeof data !== "string") {
+    throw protocolError(`${tool} answered with image data that is not base64 text`);
+  }
+  if (data.length < 16 || data.length > PNG_MAX_BASE64_CHARS) {
+    throw protocolError(
+      `the ${tool} image is ${data.length} base64 characters, outside 16..${PNG_MAX_BASE64_CHARS}`,
+    );
+  }
+  if (data.length % 4 !== 0 || !BASE64_PATTERN.test(data)) {
+    throw protocolError(`the ${tool} image is not standard base64`);
+  }
+  const bytes = Buffer.from(data, "base64");
+  // Round-trip guard: Node's decoder ignores stray characters.
+  if (bytes.toString("base64") !== data) {
+    throw protocolError(`the ${tool} image is not canonical base64`);
+  }
+  if (
+    bytes.length < PNG_SIGNATURE.length ||
+    !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+  ) {
+    throw protocolError(`the ${tool} image is not a PNG file`);
+  }
+  return { bytes, envelope };
+}
+
+/**
+ * Write the PNG of one preview or screenshot result to `outPath`.
+ *
+ * The destination directory must exist, an existing file is refused without
+ * `force`, and the bytes appear under the target name only after a same-
+ * directory temp file was written, synced and verified. A pre-existing entry is
+ * never opened, truncated or deleted: cleanup only removes a temp file this
+ * call created, so a failed run leaves the older output intact.
+ *
+ * @param {{
+ *   result: unknown,
+ *   tool: string,
+ *   outPath: string,
+ *   force?: boolean,
+ *   tempPath?: string | null,
+ * }} input
+ * @returns {Promise<{ tool: string, path: string, bytes: number,
+ *   sha256: string, mime: string, revision: number, width?: number,
+ *   height?: number }>}
+ */
+export async function writePngToFile({
+  result,
+  tool,
+  outPath,
+  force = false,
+  tempPath = null,
+}) {
+  const target = pngOutPath(outPath);
+  const directory = path.dirname(target);
+  const stat = await fsp.stat(directory).catch(() => null);
+  if (!stat || !stat.isDirectory()) {
+    throw exportError(
+      "output_unavailable",
+      `output directory does not exist: ${directory}`,
+    );
+  }
+  const existing = await fsp.lstat(target).catch(() => null);
+  if (existing && existing.isDirectory()) {
+    throw exportError("output_unavailable", `${target} is a directory`);
+  }
+  if (existing && !force) {
+    throw exportError(
+      "output_exists",
+      `${target} already exists (use --force to replace it)`,
+    );
+  }
+
+  const { bytes, envelope } = pngFromToolResult(result, tool);
+  if (bytes.length > PNG_MAX_BYTES) {
+    throw protocolError(
+      `the ${tool} image is ${bytes.length} bytes, above ${PNG_MAX_BYTES}`,
+    );
+  }
+
+  const temp =
+    tempPath ??
+    path.join(
+      directory,
+      `.${path.basename(target)}.${process.pid}-${randomBytes(6).toString("hex")}.part`,
+    );
+
+  let handle = null;
+  let owned = false;
+  try {
+    handle = await fsp.open(temp, "wx", 0o600);
+    owned = true;
+    await handle.writeFile(bytes);
+    await handle.sync();
+    await handle.close();
+    handle = null;
+
+    const written = await fsp.stat(temp);
+    if (written.size !== bytes.length) {
+      throw protocolError(
+        `the written file is ${written.size} bytes, expected ${bytes.length}`,
+      );
+    }
+    const sha256 = await hashFile(temp);
+    const expected = createHash("sha256").update(bytes).digest("hex");
+    if (sha256 !== expected) {
+      throw protocolError(
+        `the written file sha256 ${sha256} does not match the image ${expected}`,
+      );
+    }
+
+    if (force) {
+      await fsp.rename(temp, target);
+    } else {
+      // `link` is atomic and refuses an existing destination, unlike `rename`.
+      try {
+        await fsp.link(temp, target);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw exportError(
+            "output_exists",
+            `${target} already exists (use --force to replace it)`,
+          );
+        }
+        throw error;
+      }
+      await fsp.rm(temp, { force: true });
+    }
+
+    const receipt = {
+      tool,
+      path: target,
+      bytes: bytes.length,
+      sha256,
+      mime: PNG_MIME,
+      revision: envelope.revision,
+    };
+    for (const side of ["width", "height"]) {
+      const value = envelope[side];
+      if (Number.isSafeInteger(value) && value > 0 && value <= 8192) {
+        receipt[side] = value;
+      }
+    }
+    return receipt;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+    // Only remove a temp file this run created; a failed `wx` must not touch
+    // whatever already lived at that path, and the caller keeps its old output.
+    if (owned) await fsp.rm(temp, { force: true }).catch(() => {});
+  }
 }

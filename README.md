@@ -11,7 +11,7 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 | Project files, GIF and video export | ✅ | ✅ |
 | MCP and AI assistant control | ❌ | ✅ |
 
-GitHub Pages serves static files without the local MCP bridge. To edit animations with an AI assistant, [run the editor locally](#quick-start) and [connect an MCP client](#ai-assisted-editing).
+GitHub Pages serves static files without the local MCP bridge, so every MCP tool — the live editor view, asset and motion-library transfers, stage captures and previews included — needs a [local run](#quick-start).
 
 [Quick start](#quick-start) · [AI-assisted editing](#ai-assisted-editing) · [Try Orbit](#try-orbit) · [Editor guide](animator/editor/README.md) · [Developer tools](#developer-tools)
 
@@ -54,9 +54,15 @@ unzip animator-portable.zip && cd avengine-animator-portable
 node start.mjs --no-open
 ```
 
+The same folder carries the agent CLI, which finds the launcher above its own directory and needs no Git checkout. In PowerShell or `cmd.exe`, quote the arguments yourself because those shells pass single quotes literally:
+
+```sh
+node "C:\path\avengine-animator-portable\animator\launcher\call.mjs" animator_inspect "{}"
+```
+
 ## AI-assisted editing
 
-Bring your own AI assistant with Model Context Protocol (MCP) support. The **standalone server** (`node animator/mcp/server.mjs`) edits and analyzes a document in its own session. The **Bridge** works with the project open in your browser and adds image previews and video export.
+Bring your own AI assistant with Model Context Protocol (MCP) support. The **standalone server** (`node animator/mcp/server.mjs`) edits and analyzes a document in its own session. The **Bridge** works with the project open in your browser and adds the live editor view, asset and motion-library transfers, stage captures, image previews and video export.
 
 With the launcher tab connected, run this in a second terminal at the repository root to see the active document’s revision and a summary of its contents.
 
@@ -66,7 +72,18 @@ npm run animator:call -- animator_inspect '{}'
 
 Try this with [Orbit](#try-orbit) and a connected assistant. Ask it to analyze **Reach** for acceleration peaks, show the wrist poses around the sharpest change and move one keyframe to soften the motion. Compare the same frames again with `animator_preview`. If you prefer the original timing, ask the assistant to undo the edit with `animator_undo`.
 
-The editor runs locally. Check what your AI client shares with its provider before connecting it to private artwork. See the [MCP guide](animator/mcp/README.md) for the stdio server, the bridge and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
+The editor, the launcher and the MCP server stay on this machine: the browser tab, the server and the CLI talk over loopback only. That does not make a session private — whatever the assistant reads, documents and captured images included, goes to its own provider, so check that before connecting private artwork. See the [MCP guide](animator/mcp/README.md) for the stdio server, the bridge and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
+
+Edits can also be addressed by target: `animator_select` reads named nodes, clips, slots, layers and events, and `animator_patch` applies one atomic batch at a `base_revision`, so a stale or refused patch writes nothing. See [targeted editing](animator/mcp/tests/targets.md). In a connected local editor the assistant can additionally steer the [live view](animator/editor/src/bridge/README.md), import a project package or upload [asset](animator/editor/src/bridge/assets.md) images, add [motions](animator/editor/src/bridge/library.md), and take a [stage capture](animator/editor/src/bridge/screenshot.md) after the browser asks you to confirm it.
+
+Previews and captures also reach disk as PNG files, and every large transfer is bounded by the [launcher contract](animator/launcher/server.md):
+
+```sh
+node animator/launcher/call.mjs animator_preview '{"clip":"orbit","times_s":[0,0.5,1]}' --out sheet.png
+node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
+```
+
+A capture prints a short receipt with the path, byte count and SHA-256 instead of image data, and `--out` refuses to replace an existing file unless you add `--force`.
 
 ## Try Orbit
 

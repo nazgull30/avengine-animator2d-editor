@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import net from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -21,10 +22,23 @@ import {
   EXPORT_CHUNK_BYTES,
   EXPORT_MAX_BYTES,
   EXPORT_TOOL,
+  PNG_MAX_BASE64_CHARS,
+  PNG_TOOLS,
   exportVideoToFile,
+  isPngTool,
   parseVideoOptions,
+  pngFromToolResult,
+  pngOutPath,
+  writePngToFile,
 } from "./export.mjs";
-import { listenIpc } from "./ipc.mjs";
+import {
+  IPC_MAX_MESSAGE_BYTES,
+  IPC_MAX_REPLY_BYTES,
+  IPC_MAX_REQUEST_BYTES,
+  IPC_REQUEST_OVERHEAD_BYTES,
+  listenIpc,
+  requestIpc,
+} from "./ipc.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CALL_CLI = path.join(HERE, "call.mjs");
@@ -170,6 +184,8 @@ function runCli(args, { socketPath, stdin = "" } = {}) {
       stderr += chunk;
     });
     child.on("exit", (code) => resolve({ code, stdout, stderr }));
+    // A large stdin write can race a child that already refused its input.
+    child.stdin.on("error", () => {});
     child.stdin.end(stdin);
   });
 }
@@ -721,4 +737,539 @@ test("video options are validated before the transfer", () => {
   );
   assert.throws(() => parseVideoOptions(options({ repeat: 2 })), /unknown video option/);
   assert.throws(() => parseVideoOptions([]), /JSON object/);
+});
+
+// ---------------------------------------------------------------------------
+// PNG captures: animator_preview and animator_screenshot
+// ---------------------------------------------------------------------------
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Synthetic PNG bytes: a real signature, filler behind it. */
+function pngBytes(size = 512) {
+  const bytes = crypto.randomBytes(Math.max(PNG_SIGNATURE.length, size));
+  PNG_SIGNATURE.copy(bytes, 0);
+  return bytes;
+}
+
+const SCREENSHOT_TEXT = {
+  ok: true,
+  revision: 3,
+  mode: "stage",
+  width: 512,
+  height: 256,
+};
+const PREVIEW_TEXT = { ok: true, revision: 3, times_s: [0, 0.5, 1] };
+
+/** One successful MCP result: text envelope plus one base64 PNG item. */
+function pngSuccess(tool, bytes, envelope) {
+  const text = envelope ?? (tool === "animator_screenshot" ? SCREENSHOT_TEXT : PREVIEW_TEXT);
+  return {
+    result: {
+      isError: false,
+      content: [
+        { type: "text", text: JSON.stringify(text) },
+        { type: "image", mimeType: "image/png", data: bytes.toString("base64") },
+      ],
+    },
+  };
+}
+
+/** One failed MCP result: a single bounded text item, no image. */
+function pngFailure(text) {
+  return { result: { isError: true, content: [{ type: "text", text }] } };
+}
+
+/**
+ * A fake launcher that answers any tool call through `replyFor`, over the real
+ * private IPC socket, so the transport and its reply bound are exercised.
+ */
+async function startFakePng(t, replyFor) {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "avengine-png-"));
+  const socketPath = path.join(root, "l.sock");
+  const calls = [];
+  const instance = await listenIpc({
+    socketPath,
+    handler: (message) => {
+      calls.push(message);
+      return replyFor(message);
+    },
+  });
+  t.after(async () => {
+    await instance.close();
+    await fsp.rm(root, { recursive: true, force: true });
+  });
+  return { root, socketPath, calls };
+}
+
+test("a screenshot with --out writes the PNG and prints only a compact receipt", async (t) => {
+  const bytes = pngBytes(4096);
+  const fake = await startFakePng(t, () => pngSuccess("animator_screenshot", bytes));
+  const out = path.join(fake.root, "stage.png");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  const receipt = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(receipt).sort(), [
+    "bytes",
+    "height",
+    "mime",
+    "ok",
+    "path",
+    "revision",
+    "sha256",
+    "tool",
+    "width",
+  ]);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.tool, "animator_screenshot");
+  assert.equal(receipt.path, out);
+  assert.equal(receipt.bytes, bytes.length);
+  assert.equal(receipt.sha256, sha256(bytes));
+  assert.equal(receipt.mime, "image/png");
+  assert.equal(receipt.revision, 3);
+  assert.equal(receipt.width, 512);
+  assert.equal(receipt.height, 256);
+
+  // The image bytes reach the file only: stdout never carries base64.
+  assert.equal(result.stdout.includes(bytes.toString("base64")), false);
+  assert.deepEqual(await fsp.readFile(out), bytes);
+  assert.deepEqual(await leftovers(fake.root), []);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0].tool, "animator_screenshot");
+  assert.equal(fake.calls[0].op, "call");
+  assert.deepEqual(fake.calls[0].arguments, {});
+});
+
+test("a preview with --out writes a sheet PNG and keeps its arguments", async (t) => {
+  const bytes = pngBytes(2048);
+  const fake = await startFakePng(t, () => pngSuccess("animator_preview", bytes));
+  const out = path.join(fake.root, "sheet.png");
+  const args = { clip: "orbit", times_s: [0, 0.5, 1], cell_width: 128, cell_height: 128 };
+  const result = await runCli(["animator_preview", JSON.stringify(args), "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(receipt).sort(), [
+    "bytes",
+    "mime",
+    "ok",
+    "path",
+    "revision",
+    "sha256",
+    "tool",
+  ]);
+  assert.equal(receipt.tool, "animator_preview");
+  assert.deepEqual(await fsp.readFile(out), bytes);
+  // The preview arguments are forwarded unchanged to the launcher.
+  assert.deepEqual(fake.calls[0].arguments, args);
+});
+
+test("without --out the text envelope is printed and the image is not", async (t) => {
+  const bytes = pngBytes(1024);
+  const fake = await startFakePng(t, () => pngSuccess("animator_screenshot", bytes));
+  const result = await runCli(["animator_screenshot", "{}"], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, `${JSON.stringify(SCREENSHOT_TEXT)}\n`);
+  assert.equal(result.stdout.includes(bytes.toString("base64")), false);
+  // Nothing was written anywhere: the invocation is unchanged from before.
+  assert.deepEqual(await fsp.readdir(fake.root), ["l.sock"]);
+});
+
+test("an existing output is refused without --force and kept intact", async (t) => {
+  const bytes = pngBytes(1024);
+  const fake = await startFakePng(t, () => pngSuccess("animator_screenshot", bytes));
+  const out = path.join(fake.root, "stage.png");
+  await fsp.writeFile(out, "an older capture\n");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /already exists/);
+  assert.equal(result.stdout, "");
+  assert.equal(await fsp.readFile(out, "utf8"), "an older capture\n");
+  assert.deepEqual(await leftovers(fake.root), []);
+});
+
+test("--force replaces an existing output", async (t) => {
+  const bytes = pngBytes(1024);
+  const fake = await startFakePng(t, () => pngSuccess("animator_screenshot", bytes));
+  const out = path.join(fake.root, "stage.png");
+  await fsp.writeFile(out, "an older capture\n");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out, "--force"], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(await fsp.readFile(out), bytes);
+  assert.deepEqual(await leftovers(fake.root), []);
+});
+
+test("a denied capture fails without writing a file", async (t) => {
+  const fake = await startFakePng(t, () =>
+    pngFailure(
+      JSON.stringify({
+        ok: false,
+        revision: 3,
+        error: { code: "denied", message: "the browser denied the capture" },
+      }),
+    ),
+  );
+  const out = path.join(fake.root, "stage.png");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /animator_screenshot failed/);
+  assert.match(result.stderr, /denied/);
+  assert.equal(result.stdout, "");
+  await assert.rejects(() => fsp.stat(out), /ENOENT/);
+  assert.deepEqual(await leftovers(fake.root), []);
+});
+
+test("a result without an image item is a protocol failure, not a text dump", async (t) => {
+  const fake = await startFakePng(t, () => ({
+    result: {
+      isError: false,
+      content: [{ type: "text", text: JSON.stringify(SCREENSHOT_TEXT) }],
+    },
+  }));
+  const out = path.join(fake.root, "stage.png");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /expected one text and one image/);
+  await assert.rejects(() => fsp.stat(out), /ENOENT/);
+});
+
+test("an image that is not a bounded PNG is refused before anything is written", async (t) => {
+  const good = pngBytes(512);
+  const notPng = Buffer.from("not a png at all, definitely");
+  const cases = [
+    {
+      name: "wrong mime",
+      result: {
+        result: {
+          isError: false,
+          content: [
+            { type: "text", text: JSON.stringify(SCREENSHOT_TEXT) },
+            { type: "image", mimeType: "image/jpeg", data: good.toString("base64") },
+          ],
+        },
+      },
+      pattern: /image\/png/,
+    },
+    {
+      name: "no png signature",
+      result: pngSuccess("animator_screenshot", notPng),
+      pattern: /not a PNG file/,
+    },
+    {
+      name: "non-canonical base64",
+      result: {
+        result: {
+          isError: false,
+          content: [
+            { type: "text", text: JSON.stringify(SCREENSHOT_TEXT) },
+            { type: "image", mimeType: "image/png", data: `${good.toString("base64")}AAAA` },
+          ],
+        },
+      },
+      pattern: /base64/,
+    },
+    {
+      name: "envelope without a revision",
+      result: pngSuccess("animator_screenshot", good, { ok: true, mode: "stage", width: 1, height: 1 }),
+      pattern: /revision/,
+    },
+    {
+      name: "envelope reporting failure",
+      result: pngSuccess("animator_screenshot", good, { ok: false, revision: 3 }),
+      pattern: /ok=/,
+    },
+  ];
+
+  for (const item of cases) {
+    const fake = await startFakePng(t, () => item.result);
+    const out = path.join(fake.root, "stage.png");
+    const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+      socketPath: fake.socketPath,
+    });
+    assert.equal(result.code, 1, `${item.name}: ${result.stderr}`);
+    assert.match(result.stderr, item.pattern, item.name);
+    assert.equal(result.stdout, "", item.name);
+    await assert.rejects(() => fsp.stat(out), /ENOENT/, item.name);
+    assert.deepEqual(await leftovers(fake.root), [], item.name);
+  }
+});
+
+test("a PNG above the request frame bound still reaches the file", async (t) => {
+  // 1.4 MiB of bytes is about 1.9 MiB of base64: larger than the 1 MiB request
+  // bound, so this only works because replies have their own bounded frame.
+  const bytes = pngBytes(1_400_000);
+  assert.ok(bytes.toString("base64").length > 1024 * 1024);
+  const fake = await startFakePng(t, () => pngSuccess("animator_screenshot", bytes));
+  const out = path.join(fake.root, "stage.png");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).bytes, bytes.length);
+  assert.deepEqual(await fsp.readFile(out), bytes);
+});
+
+test("the PNG target is validated before the transport is touched", async (t) => {
+  const fake = await startFakePng(t, () => {
+    throw new Error("the transport must not be reached");
+  });
+  for (const args of [
+    ["animator_screenshot", "{}", "--out", path.join(fake.root, "stage.mp4")],
+    ["animator_screenshot", "{}", "--out", ""],
+    ["animator_screenshot", "{}", "--force"],
+    ["animator_screenshot", "{}", "--out", path.join(fake.root, "stage.png"), "--force", "--out", `${"a".repeat(1100)}.png`],
+    ["animator_inspect", "{}", "--out", path.join(fake.root, "stage.png")],
+  ]) {
+    const result = await runCli(args, { socketPath: fake.socketPath });
+    assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`);
+    assert.equal(result.stdout, "");
+  }
+  assert.deepEqual(fake.calls, []);
+});
+
+test("a missing output directory fails without writing anything", async (t) => {
+  const bytes = pngBytes(512);
+  const fake = await startFakePng(t, () => pngSuccess("animator_screenshot", bytes));
+  const out = path.join(fake.root, "missing", "stage.png");
+  const result = await runCli(["animator_screenshot", "{}", "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /output directory does not exist/);
+  await assert.rejects(() => fsp.stat(out), /ENOENT/);
+});
+
+test("a pre-existing temp path is never written or removed for a PNG", async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "avengine-png-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const out = path.join(root, "stage.png");
+  const temp = path.join(root, "pinned.part");
+  await fsp.writeFile(temp, "someone else's bytes\n");
+  const bytes = pngBytes(256);
+
+  await assert.rejects(
+    () =>
+      writePngToFile({
+        result: pngSuccess("animator_screenshot", bytes).result,
+        tool: "animator_screenshot",
+        outPath: out,
+        tempPath: temp,
+      }),
+    (error) => error.code === "EEXIST",
+  );
+  assert.equal(await fsp.readFile(temp, "utf8"), "someone else's bytes\n");
+  await assert.rejects(() => fsp.stat(out), /ENOENT/);
+});
+
+test("PNG tool names and out paths are validated", () => {
+  assert.equal(isPngTool("animator_preview"), true);
+  assert.equal(isPngTool("animator_screenshot"), true);
+  assert.equal(isPngTool(EXPORT_TOOL), false);
+  assert.deepEqual([...PNG_TOOLS], ["animator_preview", "animator_screenshot"]);
+  assert.equal(PNG_MAX_BASE64_CHARS, 6 * 1024 * 1024);
+
+  assert.equal(pngOutPath("stage.png"), path.resolve("stage.png"));
+  assert.equal(pngOutPath("STAGE.PNG"), path.resolve("STAGE.PNG"));
+  assert.throws(() => pngOutPath("stage.mp4"), /\.png/);
+  assert.throws(() => pngOutPath(""), /needs a file path/);
+  assert.throws(() => pngOutPath(null), /needs a file path/);
+  assert.throws(() => pngOutPath(`a${"\0"}b.png`), /needs a file path/);
+  assert.throws(() => pngOutPath(`${"a".repeat(1100)}.png`), /longer than/);
+
+  const bytes = pngBytes(64);
+  const parsed = pngFromToolResult(pngSuccess("animator_preview", bytes).result, "animator_preview");
+  assert.deepEqual(parsed.bytes, bytes);
+  assert.deepEqual(parsed.envelope, PREVIEW_TEXT);
+  // The bridge accepts the text and the image in either order.
+  const reversed = pngSuccess("animator_preview", bytes).result;
+  reversed.content.reverse();
+  assert.deepEqual(pngFromToolResult(reversed, "animator_preview").bytes, bytes);
+  assert.throws(
+    () => pngFromToolResult({ isError: false, content: [] }, "animator_preview"),
+    /without content items/,
+  );
+  assert.throws(
+    () => pngFromToolResult({ isError: true, content: [{ type: "text", text: "nope" }] }, "animator_screenshot"),
+    (error) => error.code === "tool_failed" && /nope/.test(error.message),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Request frame bounds: one full assets chunk plus its envelope
+// ---------------------------------------------------------------------------
+
+/** 768 KiB of raw bytes, the `animator_assets` write chunk. */
+const ASSETS_CHUNK_RAW_BYTES = 768 * 1024;
+
+/** A payload whose complete request frame is exactly `frameBytes` long. */
+function payloadForFrame(tool, frameBytes) {
+  const skeleton = {
+    op: "call",
+    tool,
+    arguments: { action: "write", transfer: "0".repeat(32), offset: 0, data: "" },
+  };
+  const base = JSON.stringify(skeleton).length;
+  // frame = JSON text + the newline terminator.
+  const dataLength = frameBytes - 1 - base;
+  assert.ok(dataLength > 0, "the requested frame is too small for its skeleton");
+  skeleton.arguments.data = "A".repeat(dataLength);
+  const text = JSON.stringify(skeleton);
+  assert.equal(Buffer.byteLength(text) + 1, frameBytes);
+  return skeleton;
+}
+
+test("the request frame allows one full assets chunk plus its envelope", () => {
+  // 768 KiB of raw bytes is exactly 1 MiB of base64, the payload budget.
+  assert.equal(
+    Buffer.alloc(ASSETS_CHUNK_RAW_BYTES).toString("base64").length,
+    IPC_MAX_MESSAGE_BYTES,
+  );
+  assert.equal(IPC_REQUEST_OVERHEAD_BYTES, 64 * 1024);
+  assert.equal(IPC_MAX_REQUEST_BYTES, IPC_MAX_MESSAGE_BYTES + IPC_REQUEST_OVERHEAD_BYTES);
+  // The reply bound is unrelated and stays as the bridge frame bound.
+  assert.equal(IPC_MAX_REPLY_BYTES, 8 * 1024 * 1024 + 64 * 1024);
+  assert.ok(IPC_MAX_REQUEST_BYTES > IPC_MAX_MESSAGE_BYTES);
+});
+
+test("a full assets write chunk travels from stdin to a simulated launcher", async (t) => {
+  const raw = crypto.randomBytes(ASSETS_CHUNK_RAW_BYTES);
+  const data = raw.toString("base64");
+  assert.equal(data.length, IPC_MAX_MESSAGE_BYTES);
+  const args = {
+    action: "write",
+    transfer: "0123456789abcdef0123456789abcdef",
+    offset: 0,
+    data,
+  };
+  const fake = await startFakePng(t, () => ({
+    result: {
+      isError: false,
+      content: [
+        { type: "text", text: JSON.stringify({ ok: true, revision: 1, offset: data.length }) },
+      ],
+    },
+  }));
+
+  // The whole argument object comes through stdin, which is the case that used
+  // to be dropped: the payload fills the 1 MiB budget on its own.
+  const result = await runCli(["animator_assets", "-"], {
+    socketPath: fake.socketPath,
+    stdin: JSON.stringify(args),
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { ok: true, revision: 1, offset: data.length });
+  assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0].tool, "animator_assets");
+  assert.equal(fake.calls[0].arguments.data.length, IPC_MAX_MESSAGE_BYTES);
+  assert.equal(fake.calls[0].arguments.data, data);
+  // Proves this request needed the envelope allowance, not just the budget.
+  assert.ok(Buffer.byteLength(JSON.stringify(fake.calls[0])) + 1 > IPC_MAX_MESSAGE_BYTES);
+});
+
+test("a request exactly at the frame bound is accepted, one byte more is refused", async (t) => {
+  const seen = [];
+  const fake = await startFakePng(t, (message) => {
+    seen.push(message);
+    return {
+      result: {
+        isError: false,
+        content: [{ type: "text", text: JSON.stringify({ ok: true, revision: 1 }) }],
+      },
+    };
+  });
+
+  const atBound = payloadForFrame("animator_assets", IPC_MAX_REQUEST_BYTES);
+  const reply = await requestIpc(fake.socketPath, atBound, { timeoutMs: 10_000 });
+  assert.equal(reply.ok, true);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].arguments.data.length, atBound.arguments.data.length);
+
+  const overBound = payloadForFrame("animator_assets", IPC_MAX_REQUEST_BYTES + 1);
+  await assert.rejects(
+    () => requestIpc(fake.socketPath, overBound, { timeoutMs: 10_000 }),
+    (error) =>
+      error.code === "request_too_large" &&
+      /bounded at/.test(error.message) &&
+      error.message.includes(String(IPC_MAX_REQUEST_BYTES)),
+  );
+  // The refused request never reached the launcher.
+  assert.equal(seen.length, 1);
+});
+
+test("the launcher still drops an oversized request frame", async (t) => {
+  const seen = [];
+  const fake = await startFakePng(t, (message) => {
+    seen.push(message);
+    return {
+      result: {
+        isError: false,
+        content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
+      },
+    };
+  });
+
+  // Bypass the CLI's own check: write the oversized frame on a raw socket.
+  const frame = `${JSON.stringify(payloadForFrame("animator_assets", IPC_MAX_REQUEST_BYTES + 100))}\n`;
+  const outcome = await new Promise((resolve) => {
+    const socket = net.createConnection({ path: fake.socketPath });
+    let reply = "";
+    socket.setEncoding("utf8");
+    socket.on("connect", () => socket.write(frame));
+    socket.on("data", (chunk) => {
+      reply += chunk;
+    });
+    socket.on("close", () => resolve({ closed: true, reply }));
+    socket.on("error", () => resolve({ closed: true, reply }));
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve({ closed: false, reply });
+    }, 5_000);
+    socket.on("close", () => clearTimeout(timer));
+  });
+
+  assert.equal(outcome.closed, true);
+  assert.equal(outcome.reply, "");
+  assert.deepEqual(seen, []);
+});
+
+test("stdin above the frame bound is refused as a usage error", async (t) => {
+  const fake = await startFakePng(t, () => {
+    throw new Error("the transport must not be reached");
+  });
+  const oversized = JSON.stringify({ data: "A".repeat(IPC_MAX_REQUEST_BYTES) });
+  assert.ok(Buffer.byteLength(oversized) > IPC_MAX_REQUEST_BYTES);
+  const result = await runCli(["animator_assets", "-"], {
+    socketPath: fake.socketPath,
+    stdin: oversized,
+  });
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /stdin are longer than/);
+  assert.match(result.stderr, new RegExp(String(IPC_MAX_REQUEST_BYTES)));
+  assert.equal(result.stdout, "");
+  assert.deepEqual(fake.calls, []);
 });

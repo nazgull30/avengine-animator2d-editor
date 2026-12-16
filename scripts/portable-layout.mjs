@@ -73,6 +73,7 @@ export const MCP_FILES = [
   "protocol.mjs",
   "protocol-stdio.mjs",
   "standalone.mjs",
+  "targets.mjs",
   "bridge.mjs",
   "bridge-protocol.mjs",
   "bridge-validators.mjs",

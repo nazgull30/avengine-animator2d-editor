@@ -1,0 +1,649 @@
+// Composition checks for the two additive target tools.
+//
+// `animator_select` and `animator_patch` are not transport features: `server.mjs`
+// composes them from the legacy document tools (one `animator_inspect`
+// snapshot, then one `animator_apply` `replace_document`). These checks cover
+// four levels, without Cargo, a browser or any live service:
+//
+//   1. the wrapper against a recording stub owner: exact call sequence, one
+//      atomic replace at the caller's revision, refusals before any write;
+//   2. `tools.json` and `protocol.mjs` agreement, so the advertised surface
+//      carries the two additive names next to the nine legacy ones;
+//   3. the real `node server.mjs` process over stdin/stdout: `tools/list`,
+//      open, select, a valid patch, a refused patch, a stale patch and undo;
+//   4. the real loopback bridge with a simulated browser peer forwarding every
+//      generic tool call to a real standalone store, so the composed pair works
+//      through the bridge transport as two sequential legacy calls.
+//
+// Run with: node --test animator/mcp/tests/targets-tools.test.mjs
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { Peer, TEST_ORIGIN, TEST_SECRET } from './bridge-peer.mjs';
+import { createBridge } from '../bridge.mjs';
+import {
+  ADDITIVE_BRIDGE_TOOL_NAMES,
+  BRIDGE_ONLY_TOOL_NAMES,
+  LEGACY_TOOL_NAMES,
+  SERVER_NAME,
+  STANDALONE_TOOL_NAMES,
+  TARGET_TOOL_NAMES,
+} from '../protocol.mjs';
+import { composeTargets, tools as advertisedTools } from '../server.mjs';
+import { TARGET_TOOL_DEFINITIONS } from '../targets.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../..');
+const serverPath = join(repoRoot, 'animator/mcp/server.mjs');
+const orbitRon = await readFile(join(repoRoot, 'examples/orbit/animator.ron'), 'utf8');
+const orbit = JSON.parse(readFileSync(join(repoRoot, 'animator/editor/demo/orbit.json'), 'utf8'));
+
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const bodyOf = (result) => JSON.parse(result.content[0].text);
+
+// ---------------------------------------------------------------------------
+// 1. wrapper over a recording stub owner
+// ---------------------------------------------------------------------------
+
+/**
+ * A standalone-shaped stub: the same `{ call, close }` contract, a real
+ * document, and a call log so the composition sequence is visible.
+ */
+function stubOwner({ document = clone(orbit), revision = 0 } = {}) {
+  const calls = [];
+  const state = { document, revision };
+  return {
+    calls,
+    state,
+    async call(name, args) {
+      calls.push({ name, args });
+      if (name === 'animator_inspect') {
+        assert.equal(args.mode, 'snapshot');
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: true, revision: state.revision, document: state.document }),
+            },
+          ],
+          isError: false,
+        };
+      }
+      if (name === 'animator_apply') {
+        if (args.base_revision !== state.revision) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  ok: false,
+                  revision: state.revision,
+                  error: {
+                    code: 'revision_conflict',
+                    message: `expected revision ${state.revision}, got ${args.base_revision}`,
+                    expected: state.revision,
+                    actual: args.base_revision,
+                  },
+                }),
+              },
+            ],
+            isError: true,
+          };
+        }
+        assert.equal(args.command.type, 'replace_document');
+        state.document = args.command.document;
+        state.revision += 1;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: true, revision: state.revision, commands: 1 }),
+            },
+          ],
+          isError: false,
+        };
+      }
+      throw new Error(`stub owner received unexpected tool ${name}`);
+    },
+    async close() {},
+  };
+}
+
+test('legacy tools pass through the wrapper unchanged', async () => {
+  const owner = stubOwner();
+  let calls = 0;
+  const selected = composeTargets({
+    async call(name, args) {
+      calls += 1;
+      assert.equal(name, 'animator_sample');
+      assert.deepEqual(args, { clip: 'wave', skin: 'default', time_s: 0 });
+      return { content: [{ type: 'text', text: '{"ok":true}' }], isError: false };
+    },
+    async close() {},
+  });
+  const result = await selected.call('animator_sample', { clip: 'wave', skin: 'default', time_s: 0 });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, { content: [{ type: 'text', text: '{"ok":true}' }], isError: false });
+  assert.equal(typeof selected.close, 'function');
+  assert.equal(owner.calls.length, 0);
+});
+
+test('animator_select reads one snapshot and never writes', async () => {
+  const owner = stubOwner({ revision: 7 });
+  const composed = composeTargets(owner);
+  const body = bodyOf(await composed.call('animator_select', { kinds: ['node'], limit: 2 }));
+  assert.equal(body.ok, true);
+  assert.equal(body.revision, 7);
+  assert.equal(body.targets.length, 2);
+  assert.deepEqual(body.kinds, ['node']);
+  assert.deepEqual(
+    owner.calls.map((entry) => entry.name),
+    ['animator_inspect'],
+  );
+});
+
+test('animator_select reports a stale base_revision without reading targets', async () => {
+  const owner = stubOwner({ revision: 4 });
+  const composed = composeTargets(owner);
+  const result = await composed.call('animator_select', { base_revision: 3 });
+  assert.equal(result.isError, true);
+  const body = bodyOf(result);
+  assert.equal(body.ok, false);
+  assert.equal(body.revision, 4);
+  assert.equal(body.error.code, 'revision_conflict');
+  assert.deepEqual(
+    owner.calls.map((entry) => entry.name),
+    ['animator_inspect'],
+  );
+});
+
+test('animator_patch writes exactly one replace_document at the caller revision', async () => {
+  const owner = stubOwner({ revision: 2 });
+  const composed = composeTargets(owner);
+  const result = await composed.call('animator_patch', {
+    base_revision: 2,
+    operations: [
+      { op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } },
+      { op: 'create', kind: 'layer', value: { id: 'overlay', name: 'Overlay' } },
+    ],
+  });
+  assert.equal(result.isError, false);
+  const body = bodyOf(result);
+  assert.equal(body.ok, true);
+  assert.equal(body.revision, 3);
+  assert.equal(body.base_revision, 2);
+  assert.deepEqual(
+    body.applied.map((entry) => `${entry.op} ${entry.kind} ${entry.id}`),
+    ['update clip wave', 'create layer overlay'],
+  );
+  assert.deepEqual(
+    owner.calls.map((entry) => entry.name),
+    ['animator_inspect', 'animator_apply'],
+  );
+  assert.equal(owner.calls[1].args.base_revision, 2);
+  assert.equal(owner.calls[1].args.command.type, 'replace_document');
+  const layers = owner.state.document.layers.map((layer) => layer.id);
+  assert.ok(layers.includes('overlay'));
+});
+
+test('a helper refusal and a stale revision never reach the store', async () => {
+  const owner = stubOwner({ revision: 5 });
+  const composed = composeTargets(owner);
+
+  const refused = await composed.call('animator_patch', {
+    base_revision: 5,
+    operations: [{ op: 'delete', kind: 'node', id: 'pelvis' }],
+  });
+  assert.equal(refused.isError, true);
+  const body = bodyOf(refused);
+  assert.equal(body.ok, false);
+  assert.equal(body.revision, 5);
+  assert.equal(body.error.code, 'node_in_use');
+  assert.equal(body.error.details.path, 'operations[0]');
+
+  const stale = await composed.call('animator_patch', {
+    base_revision: 4,
+    operations: [{ op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } }],
+  });
+  const staleBody = bodyOf(stale);
+  assert.equal(staleBody.error.code, 'revision_conflict');
+  assert.deepEqual(
+    owner.calls.map((entry) => entry.name),
+    ['animator_inspect', 'animator_inspect'],
+  );
+  assert.equal(owner.state.revision, 5);
+});
+
+test('a store refusal is forwarded with its own code and revision', async () => {
+  const owner = stubOwner({ revision: 1 });
+  const composed = composeTargets({
+    async call(name, args) {
+      if (name === 'animator_inspect' && args.mode === 'snapshot') {
+        return {
+          content: [
+            { type: 'text', text: JSON.stringify({ ok: true, revision: 1, document: owner.state.document }) },
+          ],
+          isError: false,
+        };
+      }
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              ok: false,
+              revision: 1,
+              error: {
+                code: 'revision_conflict',
+                message: 'expected revision 1, got 0',
+                expected: 0,
+                actual: 1,
+              },
+            }),
+          },
+        ],
+        isError: true,
+      };
+    },
+    async close() {},
+  });
+  const result = await composed.call('animator_patch', {
+    base_revision: 1,
+    operations: [{ op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } }],
+  });
+  assert.equal(result.isError, true);
+  const body = bodyOf(result);
+  assert.equal(body.ok, false);
+  assert.equal(body.revision, 1);
+  assert.equal(body.error.code, 'revision_conflict');
+  assert.equal(body.error.expected, 0);
+  assert.equal(body.error.actual, 1);
+});
+
+test('unexpected arguments and an unloaded store are refused compactly', async () => {
+  const composed = composeTargets(stubOwner());
+
+  for (const [name, args, code] of [
+    ['animator_select', { bogus: 1 }, 'invalid_argument'],
+    ['animator_select', { limit: 0 }, 'invalid_value'],
+    ['animator_select', { ids: ['missing'] }, 'not_found'],
+    ['animator_patch', { operations: [] }, 'invalid_argument'],
+    ['animator_patch', { base_revision: -1, operations: [] }, 'invalid_argument'],
+    ['animator_patch', { base_revision: 0, operations: 'no' }, 'invalid_argument'],
+  ]) {
+    const body = bodyOf(await composed.call(name, args));
+    assert.equal(body.ok, false, `${name} ${JSON.stringify(args)}`);
+    assert.equal(body.error.code, code, `${name} ${JSON.stringify(args)}`);
+  }
+
+  const unloaded = composeTargets({
+    async call() {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ ok: false, revision: 0, error: { code: 'not_loaded', message: 'no document is loaded' } }),
+          },
+        ],
+        isError: true,
+      };
+    },
+    async close() {},
+  });
+  const result = await unloaded.call('animator_select', {});
+  assert.equal(result.isError, true);
+  assert.deepEqual(bodyOf(result), {
+    ok: false,
+    revision: 0,
+    error: { code: 'not_loaded', message: 'no document is loaded' },
+  });
+});
+
+test('composed sequences are serialized against every other call', async () => {
+  const order = [];
+  let document = clone(orbit);
+  let revision = 0;
+  const owner = {
+    async call(name, args) {
+      order.push(`${name}:start`);
+      // Yield so an overlapping call would interleave if the queue were absent.
+      await new Promise((resolveYield) => setTimeout(resolveYield, 5));
+      order.push(`${name}:end`);
+      if (name === 'animator_inspect') {
+        return {
+          content: [
+            { type: 'text', text: JSON.stringify({ ok: true, revision, document }) },
+          ],
+          isError: false,
+        };
+      }
+      if (name === 'animator_apply') {
+        document = args.command.document;
+        revision += 1;
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, revision }) }],
+          isError: false,
+        };
+      }
+      return { content: [{ type: 'text', text: '{"ok":true}' }], isError: false };
+    },
+    async close() {},
+  };
+  const composed = composeTargets(owner);
+  const select = composed.call('animator_select', { kinds: ['clip'] });
+  const legacy = composed.call('animator_ping_like', {});
+  const patch = composed.call('animator_patch', {
+    base_revision: 0,
+    operations: [{ op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } }],
+  });
+  const [selected, , patched] = await Promise.all([select, legacy, patch]);
+  assert.equal(bodyOf(selected).ok, true);
+  assert.equal(bodyOf(patched).ok, true);
+  assert.deepEqual(order, [
+    'animator_inspect:start',
+    'animator_inspect:end',
+    'animator_ping_like:start',
+    'animator_ping_like:end',
+    'animator_inspect:start',
+    'animator_inspect:end',
+    'animator_apply:start',
+    'animator_apply:end',
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// 2. advertised surface
+// ---------------------------------------------------------------------------
+
+test('tools.json carries the additive definitions after the legacy nine', () => {
+  const names = advertisedTools.map((tool) => tool.name);
+  assert.deepEqual(names, [
+    ...STANDALONE_TOOL_NAMES,
+    ...TARGET_TOOL_NAMES,
+    ...BRIDGE_ONLY_TOOL_NAMES,
+  ]);
+  assert.deepEqual(
+    [...LEGACY_TOOL_NAMES],
+    [
+      ...STANDALONE_TOOL_NAMES,
+      ...BRIDGE_ONLY_TOOL_NAMES.filter((name) => !ADDITIVE_BRIDGE_TOOL_NAMES.includes(name)),
+    ],
+  );
+  for (const name of ADDITIVE_BRIDGE_TOOL_NAMES) {
+    assert.equal(LEGACY_TOOL_NAMES.includes(name), false, `${name} must stay additive`);
+  }
+  for (const definition of TARGET_TOOL_DEFINITIONS) {
+    const shipped = advertisedTools.find((tool) => tool.name === definition.name);
+    assert.ok(shipped !== undefined, `tools.json is missing ${definition.name}`);
+    assert.equal(shipped.description, definition.description);
+    assert.deepEqual(shipped.inputSchema, definition.inputSchema);
+  }
+  const patch = advertisedTools.find((tool) => tool.name === 'animator_patch');
+  assert.deepEqual(patch.inputSchema.required, ['base_revision', 'operations']);
+  const select = advertisedTools.find((tool) => tool.name === 'animator_select');
+  assert.equal(Object.hasOwn(select.inputSchema, 'required'), false);
+  for (const name of TARGET_TOOL_NAMES) {
+    const tool = advertisedTools.find((entry) => entry.name === name);
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    assert.ok(Object.hasOwn(tool.inputSchema.properties, 'base_revision'));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. the real stdio process
+// ---------------------------------------------------------------------------
+
+/** Drive one real `node server.mjs` process with newline-delimited JSON-RPC. */
+function runProcess(requests) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [serverPath], {
+      cwd: repoRoot,
+      env: { ...process.env, AVENGINE_ANIMATOR_MCP_BRIDGE: '' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', rejectRun);
+    child.on('close', (code) => {
+      resolveRun({
+        code,
+        stderr,
+        lines: stdout
+          .split('\n')
+          .filter((line) => line.length > 0)
+          .map((line) => JSON.parse(line)),
+      });
+    });
+    child.stdin.end(requests.map((line) => JSON.stringify(line)).join('\n') + '\n');
+  });
+}
+
+test('the real stdio process advertises and runs the additive tools', async () => {
+  const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+  const opened = await runProcess([
+    request(1, 'initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'targets-tools', version: '1' },
+    }),
+    request(2, 'tools/list', {}),
+    request(3, 'tools/call', { name: 'animator_open', arguments: { content: orbitRon } }),
+    request(4, 'tools/call', {
+      name: 'animator_select',
+      arguments: { kinds: ['node', 'clip'], limit: 3 },
+    }),
+  ]);
+  assert.equal(opened.code, 0, opened.stderr);
+  assert.equal(opened.stderr, '');
+  assert.deepEqual(
+    opened.lines.map((line) => line.id),
+    [1, 2, 3, 4],
+  );
+  assert.equal(opened.lines[0].result.serverInfo.name, SERVER_NAME);
+  assert.deepEqual(
+    opened.lines[1].result.tools.map((tool) => tool.name),
+    [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES],
+  );
+
+  const openBody = JSON.parse(opened.lines[2].result.content[0].text);
+  assert.equal(openBody.ok, true);
+  assert.equal(opened.lines[2].result.isError, false);
+
+  const selected = opened.lines[3].result;
+  assert.equal(selected.isError, false);
+  const selectBody = JSON.parse(selected.content[0].text);
+  assert.equal(selectBody.ok, true);
+  assert.equal(selectBody.revision, openBody.revision);
+  assert.equal(selectBody.returned, 3);
+  assert.deepEqual(selectBody.kinds, ['node', 'clip']);
+  assert.ok(selectBody.targets.length > 0);
+});
+
+test('valid, refused, stale and undone patches through the real process', async () => {
+  const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+  const outcome = await runProcess([
+    request(1, 'initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'targets-tools', version: '1' },
+    }),
+    request(2, 'tools/call', { name: 'animator_open', arguments: { content: orbitRon } }),
+    request(3, 'tools/call', {
+      name: 'animator_patch',
+      arguments: {
+        base_revision: 0,
+        operations: [
+          { op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } },
+          { op: 'create', kind: 'layer', value: { id: 'overlay', name: 'Overlay' } },
+        ],
+      },
+    }),
+    // A patch the helper refuses: the store must keep the document it has.
+    request(4, 'tools/call', {
+      name: 'animator_patch',
+      arguments: { base_revision: 1, operations: [{ op: 'delete', kind: 'node', id: 'pelvis' }] },
+    }),
+    // A patch at a stale revision: refused before the store is written.
+    request(5, 'tools/call', {
+      name: 'animator_patch',
+      arguments: {
+        base_revision: 0,
+        operations: [{ op: 'update', kind: 'clip', id: 'wave', fields: { looping: true } }],
+      },
+    }),
+    request(6, 'tools/call', {
+      name: 'animator_select',
+      arguments: { kinds: ['layer'], ids: ['overlay'] },
+    }),
+    request(7, 'tools/call', { name: 'animator_undo', arguments: { base_revision: 1 } }),
+    request(8, 'tools/call', {
+      name: 'animator_select',
+      arguments: { kinds: ['layer'], ids: ['overlay'] },
+    }),
+    request(9, 'tools/call', { name: 'animator_select', arguments: { ids: ['overlay'] } }),
+  ]);
+  assert.equal(outcome.code, 0, outcome.stderr);
+  assert.equal(outcome.stderr, '');
+  const replies = new Map(outcome.lines.map((line) => [line.id, line]));
+
+  const applied = replies.get(3).result;
+  assert.equal(applied.isError, false);
+  const appliedBody = JSON.parse(applied.content[0].text);
+  assert.equal(appliedBody.ok, true);
+  assert.equal(appliedBody.base_revision, 0);
+  assert.equal(appliedBody.revision, 1);
+  assert.equal(appliedBody.applied.length, 2);
+
+  const refused = replies.get(4).result;
+  assert.equal(refused.isError, true);
+  const refusedBody = JSON.parse(refused.content[0].text);
+  assert.equal(refusedBody.error.code, 'node_in_use');
+  assert.equal(refusedBody.revision, 1);
+
+  const stale = replies.get(5).result;
+  assert.equal(stale.isError, true);
+  assert.equal(JSON.parse(stale.content[0].text).error.code, 'revision_conflict');
+
+  const present = JSON.parse(replies.get(6).result.content[0].text);
+  assert.equal(present.ok, true);
+  assert.deepEqual(
+    present.targets.map((target) => target.id),
+    ['overlay'],
+  );
+
+  const undone = replies.get(7).result;
+  assert.equal(undone.isError, false);
+  const undoneBody = JSON.parse(undone.content[0].text);
+  assert.equal(undoneBody.ok, true);
+  assert.equal(undoneBody.revision, 2);
+
+  const gone = JSON.parse(replies.get(8).result.content[0].text);
+  assert.equal(gone.ok, false);
+  assert.equal(gone.error.code, 'not_found');
+  assert.equal(replies.get(8).result.isError, true);
+
+  const ambiguous = JSON.parse(replies.get(9).result.content[0].text);
+  assert.equal(ambiguous.ok, false);
+  assert.equal(ambiguous.error.code, 'not_found');
+});
+
+// ---------------------------------------------------------------------------
+// 4. simulated bridge forwarding
+// ---------------------------------------------------------------------------
+
+test('the composed pair runs through the loopback bridge as legacy calls', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  const opened = await store.call('animator_open', { content: orbitRon });
+  assert.equal(JSON.parse(opened.content[0].text).ok, true);
+
+  const bridge = await createBridge({
+    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
+    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
+    stderr: () => {},
+  });
+  t.after(async () => {
+    await bridge.close();
+  });
+
+  const peer = await Peer.connect(bridge.port);
+  peer.upgrade();
+  assert.equal(await peer.readHttpStatus(), 101);
+  peer.authenticate();
+  assert.deepEqual(await peer.nextJson(), {
+    type: 'bridge_auth_ok',
+    protocol: 'avengine-animator-mcp-bridge-v1',
+  });
+
+  // The simulated browser answers every generic tool call from the real store,
+  // exactly as the editor does, and records what reached the wire.
+  const forwarded = [];
+  let pumping = true;
+  const pump = (async () => {
+    while (pumping) {
+      let message;
+      try {
+        message = await peer.nextJson();
+      } catch {
+        return;
+      }
+      assert.equal(message.type, 'tool_request');
+      forwarded.push({ id: message.id, name: message.name, arguments: message.arguments });
+      const result = await store.call(message.name, message.arguments);
+      peer.sendText({ type: 'tool_result', id: message.id, result });
+    }
+  })();
+  t.after(async () => {
+    pumping = false;
+    peer.destroy();
+    await pump;
+  });
+
+  const composed = composeTargets(bridge);
+  const selected = JSON.parse(
+    (await composed.call('animator_select', { kinds: ['clip'], limit: 1 })).content[0].text,
+  );
+  assert.equal(selected.ok, true);
+  const patched = await composed.call('animator_patch', {
+    base_revision: selected.revision,
+    operations: [{ op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } }],
+  });
+  assert.equal(patched.isError, false);
+  const patchedBody = JSON.parse(patched.content[0].text);
+  assert.equal(patchedBody.ok, true);
+  assert.equal(patchedBody.revision, selected.revision + 1);
+
+  // Only legacy names crossed the bridge, one request at a time, and the write
+  // used the revision the read reported — no tab or peer change in between.
+  assert.deepEqual(
+    forwarded.map((entry) => entry.name),
+    ['animator_inspect', 'animator_inspect', 'animator_apply'],
+  );
+  assert.deepEqual(
+    forwarded.map((entry) => entry.id),
+    ['1', '2', '3'],
+  );
+  assert.equal(forwarded[2].arguments.base_revision, selected.revision);
+  assert.equal(forwarded[2].arguments.command.type, 'replace_document');
+
+  const snapshot = JSON.parse(
+    (await store.call('animator_inspect', { mode: 'summary' })).content[0].text,
+  );
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.revision, patchedBody.revision);
+});

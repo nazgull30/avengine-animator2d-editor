@@ -5,6 +5,9 @@
 // exact and never lenient.
 
 import {
+  MAX_ASSETS_CHUNK_BASE64_CHARS,
+  MAX_SCREENSHOT_BASE64_CHARS,
+  MAX_SCREENSHOT_SIDE_PX,
   MAX_VIDEO_CHUNK_BYTES,
   MAX_VIDEO_EXPORT_BYTES,
 } from "./bridge-protocol.mjs";
@@ -397,6 +400,191 @@ export function standardBase64Length(data) {
 
 export function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * One `{content:[text], isError}` result, with the text item unwrapped.
+ * @returns {null|{text: string, isError: boolean}}
+ */
+function singleTextResult(result) {
+  if (!isObject(result)) return null;
+  if (Object.keys(result).length !== 2) return null;
+  if (!("content" in result) || !("isError" in result)) return null;
+  if (typeof result.isError !== "boolean") return null;
+  if (!Array.isArray(result.content) || result.content.length !== 1) return null;
+  const text = previewTextItem(result.content[0]);
+  return text === null ? null : { text, isError: result.isError };
+}
+
+/** Parse one result text as a JSON object, or return null. */
+function textObject(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return isObject(value) ? value : null;
+}
+
+/**
+ * `animator_assets` result: exactly one JSON text item. A failure is exactly
+ * `{error}`; a success never carries `error`, and a chunk payload stays inside
+ * the 1 MiB base64 / 768 KiB raw chunk bound.
+ *
+ * @param {unknown} result
+ */
+export function validAssetsToolResult(result) {
+  const single = singleTextResult(result);
+  if (single === null) return false;
+  const value = textObject(single.text);
+  if (value === null) return false;
+  const keys = Object.keys(value);
+  if (keys.length === 0) return false;
+  if (single.isError) {
+    return (
+      keys.length === 1 &&
+      typeof value.error === "string" &&
+      value.error !== "" &&
+      value.error.length <= 256
+    );
+  }
+  if ("error" in value) return false;
+  if ("data" in value) {
+    if (typeof value.data !== "string") return false;
+    if (value.data.length > MAX_ASSETS_CHUNK_BASE64_CHARS) return false;
+    if (standardBase64Length(value.data) === null) return false;
+  }
+  if ("offset" in value) {
+    if (typeof value.offset !== "number" || !Number.isInteger(value.offset)) return false;
+    if (value.offset < 0) return false;
+  }
+  if ("done" in value && typeof value.done !== "boolean") return false;
+  return true;
+}
+
+/**
+ * `animator_library` and `animator_view` result: exactly one bridge envelope
+ * text item. `ok` and `isError` must agree, `revision` is a u64, a failure is
+ * `{ok:false, revision, error:{code, message}}` and a success carries payload.
+ *
+ * @param {unknown} result
+ * @param {"library"|"view"} kind
+ */
+export function validEnvelopeToolResult(result, kind) {
+  const single = singleTextResult(result);
+  if (single === null) return false;
+  const value = textObject(single.text);
+  if (value === null) return false;
+  if (!("ok" in value) || !("revision" in value)) return false;
+  if (typeof value.ok !== "boolean") return false;
+  if (!isU64(value.revision)) return false;
+  const failed = value.ok === false;
+  if (single.isError !== failed) return false;
+  if (failed) {
+    if (Object.keys(value).length !== 3) return false;
+    const error = value.error;
+    if (!isObject(error) || Object.keys(error).length !== 2) return false;
+    if (typeof error.code !== "string" || error.code === "" || error.code.length > 64) {
+      return false;
+    }
+    return typeof error.message === "string" && error.message !== "";
+  }
+  if (Object.keys(value).length < 3) return false;
+  if ("error" in value) return false;
+  return kind === "view" ? validViewState(value.view) : true;
+}
+
+/** One `animator_view` state object, exactly as the editor reports it. */
+export function validViewState(view) {
+  if (!isObject(view)) return false;
+  const keys = [
+    "mode",
+    "clip",
+    "joint",
+    "skin",
+    "duration_s",
+    "time_s",
+    "playing",
+    "loop",
+    "zoom",
+    "pan",
+    "fit_pending",
+  ];
+  if (Object.keys(view).length !== keys.length) return false;
+  for (const key of keys) {
+    if (!(key in view)) return false;
+  }
+  if (typeof view.mode !== "string" || view.mode === "") return false;
+  if (view.clip !== null && typeof view.clip !== "string") return false;
+  if (view.joint !== null && typeof view.joint !== "string") return false;
+  if (typeof view.skin !== "string") return false;
+  if (!isFiniteNumber(view.duration_s) || view.duration_s < 0) return false;
+  if (!isFiniteNumber(view.time_s) || view.time_s < 0) return false;
+  if (view.time_s > view.duration_s) return false;
+  if (typeof view.playing !== "boolean") return false;
+  if (typeof view.loop !== "boolean") return false;
+  if (!isFiniteNumber(view.zoom) || view.zoom <= 0) return false;
+  if (!isObject(view.pan)) return false;
+  if (Object.keys(view.pan).length !== 2) return false;
+  if (!isFiniteNumber(view.pan.x) || !isFiniteNumber(view.pan.y)) return false;
+  return typeof view.fit_pending === "boolean";
+}
+
+/** Success text for one stage screenshot: mode, revision and bounded size. */
+export function validScreenshotSuccessText(text) {
+  const value = textObject(text);
+  if (value === null) return false;
+  if (Object.keys(value).length !== 5) return false;
+  for (const key of ["ok", "revision", "mode", "width", "height"]) {
+    if (!(key in value)) return false;
+  }
+  if (value.ok !== true) return false;
+  if (!isU64(value.revision)) return false;
+  if (value.mode !== "stage") return false;
+  for (const side of [value.width, value.height]) {
+    if (typeof side !== "number" || !Number.isInteger(side)) return false;
+    if (side < 1 || side > MAX_SCREENSHOT_SIDE_PX) return false;
+  }
+  return true;
+}
+
+/** A `{type:"image", data, mimeType:"image/png"}` stage capture within bounds. */
+export function validScreenshotImageItem(item) {
+  if (!isObject(item)) return false;
+  if (Object.keys(item).length !== 3) return false;
+  if (item.type !== "image") return false;
+  if (item.mimeType !== "image/png") return false;
+  if (typeof item.data !== "string") return false;
+  if (item.data.length > MAX_SCREENSHOT_BASE64_CHARS) return false;
+  return validPngBase64(item.data);
+}
+
+/**
+ * Full `animator_screenshot` result: text plus bounded PNG on success, one
+ * failure text otherwise. The editor never returns a bare image.
+ *
+ * @param {unknown} result
+ */
+export function validScreenshotToolResult(result) {
+  if (!isObject(result)) return false;
+  if (Object.keys(result).length !== 2) return false;
+  if (!("content" in result) || !("isError" in result)) return false;
+  if (!Array.isArray(result.content)) return false;
+  if (typeof result.isError !== "boolean") return false;
+  if (result.isError) {
+    if (result.content.length !== 1) return false;
+    const text = previewTextItem(result.content[0]);
+    return text !== null && validPreviewFailureText(text);
+  }
+  if (result.content.length !== 2) return false;
+  const text = previewTextItem(result.content[0]);
+  if (text === null || !validScreenshotSuccessText(text)) return false;
+  return validScreenshotImageItem(result.content[1]) === true;
+}
+
+function isFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 function isU64(value) {

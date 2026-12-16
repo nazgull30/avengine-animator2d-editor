@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "description": "Browser only. list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs.",
+  "additionalProperties": false,
+  "properties": {
+    "action": { "enum": ["list", "export", "import", "bind", "unbind", "reference", "clear_reference", "read", "write", "finish", "cancel"] },
+    "revision": { "type": "integer", "minimum": 0 },
+    "state": { "type": "string", "format": "uuid" },
+    "asset": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$" },
+    "size": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+    "mime": { "enum": ["application/zip", "image/png", "image/webp"] },
+    "transfer": { "type": "string", "format": "uuid" },
+    "offset": { "type": "integer", "minimum": 0, "maximum": 67108863 },
+    "data": { "type": "string", "minLength": 4, "maxLength": 1048576, "pattern": "^[A-Za-z0-9+/]+={0,2}$" }
+  },
+  "required": ["action"],
+  "oneOf": [
+    { "properties": { "action": { "const": "list" } }, "maxProperties": 1 },
+    { "properties": { "action": { "enum": ["export", "clear_reference"] } }, "required": ["revision", "state"], "maxProperties": 3 },
+    { "properties": { "action": { "const": "unbind" } }, "required": ["revision", "state", "asset"], "maxProperties": 4 },
+    { "properties": { "action": { "const": "import" }, "mime": { "const": "application/zip" } }, "required": ["revision", "state", "size", "mime"], "maxProperties": 5 },
+    { "properties": { "action": { "const": "bind" }, "mime": { "enum": ["image/png", "image/webp"] }, "size": { "maximum": 16777216 } }, "required": ["revision", "state", "size", "mime", "asset"], "maxProperties": 6 },
+    { "properties": { "action": { "const": "reference" }, "mime": { "enum": ["image/png", "image/webp"] }, "size": { "maximum": 16777216 } }, "required": ["revision", "state", "size", "mime"], "maxProperties": 5 },
+    { "properties": { "action": { "enum": ["finish", "cancel"] } }, "required": ["transfer"], "maxProperties": 2 },
+    { "properties": { "action": { "const": "read" } }, "required": ["transfer", "offset"], "maxProperties": 3 },
+    { "properties": { "action": { "const": "write" } }, "required": ["transfer", "offset", "data"], "maxProperties": 4 }
+  ]
+}

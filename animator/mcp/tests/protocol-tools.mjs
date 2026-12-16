@@ -1,11 +1,14 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the eleven `tools/list` definitions, with
-//! the two bridge-only tools last. These checks keep it structurally valid, keep
-//! the shared `$defs` reference block resolvable and bounded, and — when
-//! `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary — keep it byte-for-byte
-//! identical to what the previous server advertised. The binary comparison is
-//! parity evidence only: no runtime code imports or spawns it.
+//! `tools.json` is the single copy of the seventeen `tools/list` definitions:
+//! the nine legacy standalone tools, the two additive target tools, then the
+//! bridge-only entries last (the two previous transport tools and the additive
+//! live-view tool). These checks keep it structurally valid, keep the shared
+//! `$defs` reference block resolvable and bounded, and — when
+//! `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary — keep the legacy tool
+//! names byte-for-byte identical to what the previous server advertised. The
+//! binary comparison is parity evidence only: no runtime code imports or spawns
+//! it, and the additive names are filtered out before comparing.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,9 +17,19 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, BRIDGE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES } from '../protocol.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
+
+/** The editor's own live-view schema, the source `animator_view` advertises. */
+const viewSchema = JSON.parse(
+  readFileSync(new URL('../../editor/src/bridge/view.schema.json', import.meta.url), 'utf8'),
+);
+
+/** The tool list without the additive names, i.e. the previous surface. */
+const legacyTools = tools.filter(
+  (tool) => !TARGET_TOOL_NAMES.includes(tool.name) && !ADDITIVE_BRIDGE_TOOL_NAMES.includes(tool.name),
+);
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
 const FIXTURE = join(fileURLToPath(new URL('.', import.meta.url)), 'protocol-fixture.mjs');
 
@@ -70,11 +83,18 @@ function initializeRequest(id) {
   };
 }
 
-test('declares eleven tools with the two bridge-only entries last', () => {
+test('declares seventeen tools: nine legacy, two additive, six bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 11);
+  assert.equal(tools.length, 17);
   const names = tools.map((tool) => tool.name);
-  assert.deepEqual(names, [...STANDALONE_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(names, [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
+  assert.deepEqual(ADDITIVE_BRIDGE_TOOL_NAMES, [
+    'animator_view',
+    'animator_assets',
+    'animator_library',
+    'animator_screenshot',
+  ]);
   assert.equal(new Set(names).size, names.length, 'tool names must be unique');
   for (const name of names) {
     assert.match(name, /^[a-z][a-z0-9_]{0,63}$/);
@@ -178,19 +198,53 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.equal(new Set(kinds).size, kinds.length);
 });
 
+test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
+  const view = tools.find((tool) => tool.name === 'animator_view');
+  assert.ok(view !== undefined, 'tools.json is missing animator_view');
+  assert.deepEqual(view.inputSchema, viewSchema);
+  assert.equal(STANDALONE_TOOL_NAMES.includes('animator_view'), false);
+  assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes('animator_view'), true);
+  // A future bridge tool is a name addition: neither list is a fixed pair.
+  assert.ok(BRIDGE_ONLY_TOOL_NAMES.length >= 3);
+});
+
+/** One editor bridge input schema, the source its tool advertises verbatim. */
+function editorSchema(name) {
+  return JSON.parse(
+    readFileSync(new URL(`../../editor/src/bridge/${name}.schema.json`, import.meta.url), 'utf8'),
+  );
+}
+
+test('the asset, library and screenshot tools carry the editor schemas verbatim', () => {
+  for (const [toolName, schemaName] of [
+    ['animator_assets', 'assets'],
+    ['animator_library', 'library'],
+    ['animator_screenshot', 'screenshot'],
+  ]) {
+    const tool = tools.find((entry) => entry.name === toolName);
+    assert.ok(tool !== undefined, `tools.json is missing ${toolName}`);
+    assert.deepEqual(tool.inputSchema, editorSchema(schemaName));
+    assert.equal(STANDALONE_TOOL_NAMES.includes(toolName), false);
+    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(toolName), true);
+    assert.ok(tool.description.length > 20, `${toolName} description is too thin`);
+  }
+});
+
 test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
+  const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
   assert.ok(standalone.length < 17 * 1024, `standalone tools/list grew to ${standalone.length} B`);
-  assert.ok(bridge.length < 20 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+  assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
+  assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES]);
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES]);
   const bridge = createSession({ tools, call, bridge: true });
-  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
 
   for (const name of BRIDGE_ONLY_TOOL_NAMES) {
     const response = await standalone.handleLine(
@@ -244,7 +298,7 @@ test('tools/list matches the previous server binary exactly', (t) => {
     AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: bridgeSecret(),
   });
   assert.equal(bridge.length, 2);
-  assert.deepEqual(bridge[1].result.tools, tools);
+  assert.deepEqual(bridge[1].result.tools, legacyTools);
 });
 
 test('protocol responses match the previous server binary for the same script', (t) => {
@@ -267,11 +321,27 @@ test('protocol responses match the previous server binary for the same script', 
   const theirs = askBinary([...script, malformed], process.env);
 
   // The notification is silent, so the replies are the requests plus the
-  // malformed line, both servers in the same order.
+  // malformed line, both servers in the same order. The `tools/list` reply is
+  // compared through the legacy projection: the two additive names are this
+  // server's own addition and have no counterpart in the previous binary.
   let reply = 0;
   for (const message of script) {
     if (typeof message === 'object' && !Object.hasOwn(message, 'id')) continue;
-    assert.deepEqual(mine[reply], theirs[reply], `reply ${reply + 1} differs`);
+    const mineReply = mine[reply];
+    let comparable = mineReply;
+    if (message.method === 'tools/list') {
+      // The script runs standalone, so the legacy projection is the previous
+      // standalone surface: nine tools, no additive and no bridge-only names.
+      const projected = mineReply.result.tools.filter((tool) => !TARGET_TOOL_NAMES.includes(tool.name));
+      assert.deepEqual(
+        projected,
+        legacyTools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)),
+        'the legacy projection is not byte-equal',
+      );
+      assert.equal(projected.length + TARGET_TOOL_NAMES.length, mineReply.result.tools.length);
+      comparable = { ...mineReply, result: { ...mineReply.result, tools: projected } };
+    }
+    assert.deepEqual(comparable, theirs[reply], `reply ${reply + 1} differs`);
     reply += 1;
   }
   assert.equal(mine.length, reply + 1);

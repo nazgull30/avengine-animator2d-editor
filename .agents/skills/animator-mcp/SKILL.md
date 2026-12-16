@@ -12,13 +12,13 @@ This repository ships a local Animator 2D editor whose document store, sampler a
 Both sessions expose the same document tools; pick by whether a browser project is open.
 
 - **Private session** — the standalone stdio server owns an in-process document. It runs on Node with the prebuilt WebAssembly store, so no Rust build is needed: `node animator/mcp/server.mjs` or `npm run mcp`. Use it to inspect or edit a document you open yourself with `animator_open`. Nothing is shown in a browser tab and no user project is touched.
-- **Live session** — the Bridge connects one browser tab to the launcher's bridge child. Tools act on the project the user has open, including their current revision and undo history. This is the only session that also offers preview images and in-tab video export.
+- **Live session** — the Bridge connects one browser tab to the launcher's bridge child. Tools act on the project the user has open, including their current revision and undo history. This is the only session that also offers the live editor view, asset and motion-library transfers, stage captures, preview images and in-tab video export.
 
 Never assume a live session: an unconnected bridge answers tool calls with a `bridge unavailable:` error rather than falling back to a private store. Ask which project to work on when the request could mean either.
 
 ## Choose tools by discovery
 
-Call `tools/list` or read `--help` for the CLI once per session, and drive edits from the schemas the server actually advertises. Tool sets and request shapes differ between private and bridged sessions, so do not hardcode a tool count or a remembered argument list.
+Call `tools/list` or read `--help` for the CLI once per session, and drive edits from the schemas the server actually advertises. Tool sets and request shapes differ between private and bridged sessions, so do not hardcode a tool count or a remembered argument list. When a tool you expect is missing, check which session mode you started and which editor build is installed: the launcher serves the server and the editor from one install, and an older build simply lacks newer tools. Relaunch that install from a current checkout or the matching portable package instead of working around its tool list.
 
 The meaning of each tool, its arguments, its envelopes, its error codes and the bridge wire contract are in [the MCP guide](../../../animator/mcp/README.md). Documents, commands and revisions are specified in [the format contract](../../../animator/README.md) and the document store guide it links.
 
@@ -34,12 +34,32 @@ Because `animator_open` resets the revision and history, use it to load a docume
 
 A `stale_revision` error carries `expected` and `actual` and leaves the store untouched. Re-read the revision, re-check that your intended edit still applies to the changed document, and resend with the current value. Never retry the same `base_revision` in a loop, and never "fix" staleness with `replace_document` of a whole snapshot — that discards work the user or another client committed in between.
 
+## Edit by target
+
+`animator_select` reads addressed targets — nodes, clips, slots, layers and clip-scoped events — by stable id with a bounded page and document totals, and `animator_patch` applies one atomic list of `create`, `update`, `delete` and `duplicate` operations. Both modes offer them, both compose the document tools, and neither echoes the document back.
+
+A patch needs `base_revision`; a mismatch is `revision_conflict` with `expected` and `actual` and writes nothing. A refused operation returns error codes only and leaves the document and revision as they were, so a failed patch needs no compensation. Ids are stable: there is no rename, and `duplicate` is how a second clip appears. Operation keys, flat field sets, defaults, refusal rules and the full error list are in [the targeted editing guide](../../../animator/mcp/tests/targets.md). Use it instead of hand-writing a `replace_document` for ordinary structural edits.
+
 ## Do not undo other people's work
 
 - Touch only the clips, nodes, constraints or keys the request names. A whole-document replacement is a last resort for an empty or explicitly replaced project.
 - `animator_undo` and `animator_redo` move the user's shared history. Call them only when the user asks for that, or to revert your own immediately preceding edit after they reject the result.
 - In a live session, remember the browser tab shares revision and history with you: a large batch can invalidate a half-finished selection or inspector draft. Keep batches narrow.
 - Report what you changed, by clip and node id, so the user can judge it in the editor.
+
+## Steer the live view
+
+In a connected editor, `animator_view` reads the live workspace with `{}` and updates it with any subset of the editor's own view fields: clip, joint, playing, `time_s`, `zoom`, `pan` or `fit`. It changes what the browser shows, never the document — no revision, key or history entry moves — so use it to put the user's tab on the frame you are discussing, then inspect or sample the document for the measurements. Read the view again if `fit_pending` is still true. The argument list is [the view schema](../../../animator/editor/src/bridge/view.schema.json) and the behaviour is in [the bridge guide](../../../animator/editor/src/bridge/README.md).
+
+## Assets, motion library and stage capture
+
+These connected-editor tools act on the user's browser session rather than a document command. Read [assets](../../../animator/editor/src/bridge/assets.md), [library](../../../animator/editor/src/bridge/library.md) and [screenshot](../../../animator/editor/src/bridge/screenshot.md) before the first call.
+
+- `animator_assets` lists texture bindings, downloads the project as a ZIP and accepts a project ZIP upload, plus PNG/WebP uploads for texture bindings and reference images. Every byte travels inside base64 chunks and there is no separate image download. Every start or immediate change carries the `revision` and `state` from the list; there is one transfer per connection with a fixed lifetime, so list again after any stale result, and never retry a commit blindly. Nothing is fetched from a path or URL.
+- `animator_library` searches saved and bundled motions, saves the selected clip into this browser's library, and transfers one clip into the open project. A save is not a document edit and document undo does not remove it; a transfer is one edit with one undo.
+- `animator_screenshot` returns a PNG of the Pixi stage alone: transparent background, no panels, dialogs or DOM gizmos. Every call asks the user for a fresh confirmation in the browser, so a denied or timed-out capture is a normal result to report, not a retry candidate.
+
+None of this is available in the Pages build. The launcher, the editor tab, the MCP server and the CLI reach each other only over loopback on this machine: the CLI resolves the running launcher's own endpoint, and none of these steps resolves a remote host. That is a local-transport guarantee, not privacy — your MCP client still passes whatever it reads, documents and captured images included, to its own model provider.
 
 ## Diagnose, then preview
 
@@ -48,7 +68,7 @@ Work from measurements before editing timing.
 1. `animator_analyze` in default summary mode reports velocity and acceleration peaks, loop gaps, contact sliding and joint-limit findings for a clip. Add `thresholds` only for the checks you care about, and switch to `mode: "full"` for per-node detail.
 2. `animator_sample` at specific `time_s` values shows exact node transforms, which is how you confirm a peak or a contact without guessing.
 3. Make one narrow command batch, then sample and analyze again at the same times to compare before and after.
-4. In a live session `animator_preview` renders a bounded grid of times as a PNG in the tool result, so you can compare poses without describing them. Use it before and after an edit at the same times.
+4. In a live session `animator_preview` renders a bounded grid of times as a PNG in the tool result, so you can compare poses without describing them. Use it before and after an edit at the same times, and pass `--out` on the CLI when the frame should survive as a file.
 
 Diagnostics are read-only: they never change the revision or history, so measure as often as the question needs.
 
@@ -60,7 +80,7 @@ Diagnostics are read-only: they never change the revision or history, so measure
 
 ## CLI
 
-The CLI talks to a running launcher over a private per-checkout socket and prints the canonical MCP text envelope. Run it from the repository root with Node 22.12+.
+The CLI talks to a running launcher over a private per-checkout socket and prints the canonical MCP text envelope. Run it with Node 22.12+, from the repository root or from an extracted portable folder.
 
 ```sh
 npm run animator:call -- animator_inspect '{}'
@@ -69,16 +89,24 @@ echo '{"mode":"snapshot"}' | node animator/launcher/call.mjs animator_inspect -
 node animator/launcher/call.mjs animator_analyze '{"clip":"idle","skin":"default","sample_count":32}'
 jq -Rs '{content: .}' rig.ron | node animator/launcher/call.mjs animator_open -
 node animator/launcher/call.mjs animator_export_video '{"clip":"wave","skin":"default","format":"webm","preset":"compact","background":"#20242c","repeats":1}' --out clip.webm
+node animator/launcher/call.mjs animator_preview '{"clip":"idle","times_s":[0,0.5,1]}' --out sheet.png
+node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 ```
 
 Pipe a document into `animator_open -` as above. Do not pass a whole document as a command-line argument and do not write a temporary JSON file: stdin keeps large documents out of the argument list and leaves nothing behind.
 
 - Arguments are one JSON object; `-` reads them from stdin. A bare document path is rejected.
 - Exit codes: `0` success, `1` tool-level failure (`isError` or `"ok": false`), `2` usage or transport error.
-- Options: `--socket <path>`, `--timeout <ms>`, and for video export `--out <path>` plus `--force` to replace a file.
-- The CLI never starts or stops a launcher and never writes files except the requested video. It also needs a launcher with a connected browser peer; when it reports no session, start the launcher as documented with `npm run animator` if the task covers running it, otherwise ask the user to start or connect it.
+- Options: `--socket <path>`, `--timeout <ms>`, and `--out <path>` for video, preview and screenshot plus `--force` to replace a file. Video requires `--out`; a capture takes it optionally.
+- A capture with `--out` prints a receipt (`path`, `bytes`, `sha256`, `mime`) instead of image data, must name a `.png` file in an existing directory, and refuses an existing file with `output_exists` unless `--force` is given. Check the saved file rather than re-requesting a capture.
+- The CLI never starts or stops a launcher and never writes files except where `--out` names one. It also needs a launcher with a connected browser peer; when it reports no session, start the launcher as documented with `npm run animator` if the task covers running it, otherwise ask the user to start or connect it.
+- It resolves the install above its own directory before the working directory, so the same command works from an extracted portable folder that has no Git checkout. On Windows the endpoint is a named pipe and the shell passes quotes literally: `node "C:\path\animator\launcher\call.mjs" animator_inspect "{}"`.
 
-The socket, framing and exit-code contract is in [the launcher guide](../../../animator/launcher/server.md); the user-facing setup is in [the README](../../../README.md).
+The socket, framing, exit-code and bound contract is in [the launcher guide](../../../animator/launcher/server.md); the user-facing setup is in [the README](../../../README.md).
+
+## Limits
+
+Every result is bounded so one request cannot flood the channel: a bridge or CLI frame is capped at 8 MiB, an asset chunk at 768 KiB raw, a package transfer and a single image have their own byte and pixel ceilings, and a stage capture at 1024 px per side and 6 MiB of base64. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures and per-connection staging totals are in the [assets](../../../animator/editor/src/bridge/assets.md) and [launcher](../../../animator/launcher/server.md) guides.
 
 ## Keep the session private
 
