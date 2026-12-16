@@ -37,8 +37,8 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, Constraint, ConstraintId,
-    ConstraintKind, Interpolation, LayerId, Mask, NodeId, Pivot, PoseId, ScalarKey, SkinId, SlotId,
-    Transform2d, Vec2, Vec2Key,
+    ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
+    SlotId, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -196,6 +196,17 @@ impl Affine2 {
             self.m11 * point.x + self.m12 * point.y + self.tx,
             self.m21 * point.x + self.m22 * point.y + self.ty,
         )
+    }
+
+    /// Whether every matrix entry is finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.m11.is_finite()
+            && self.m12.is_finite()
+            && self.m21.is_finite()
+            && self.m22.is_finite()
+            && self.tx.is_finite()
+            && self.ty.is_finite()
     }
 
     /// Return `inverse(self)` when the matrix is finite and non-singular.
@@ -1412,6 +1423,56 @@ fn decompose_world(matrix: Affine2) -> WorldTrs {
     }
 }
 
+/// Compose one node's world matrix from its parent world and sampled local.
+///
+/// Both inheritance flags set (the default, and every legacy document) return
+/// the exact `parent_world * local` product, so authored matrices keep their
+/// existing bit-identical result and sheared parents stay exact. Otherwise the
+/// parent's linear part is decomposed into a rotation and a signed scale
+/// (`x` is the non-negative column norm, `y` the signed determinant ratio), the
+/// disabled component is replaced by identity, and the rebuilt parent is
+/// multiplied by the local. The node origin always follows the parent's world
+/// translation, so the flags only filter the orientation/scale contribution.
+///
+/// Reflection is part of the scale: dropping the parent scale also drops its
+/// mirroring, while keeping scale and dropping rotation keeps the reflected
+/// determinant on document axes. A zero-scale or singular parent decomposes
+/// finitely, and the result falls back to full inheritance only when the
+/// composed matrix itself would be non-finite.
+pub(crate) fn compose_world(
+    parent_world: Option<Affine2>,
+    node: &Node,
+    local: Transform2d,
+) -> Affine2 {
+    let local_matrix = Affine2::from_transform(local);
+    let Some(parent) = parent_world else {
+        return local_matrix;
+    };
+    if node.inherit_rotation && node.inherit_scale {
+        return parent.mul(local_matrix);
+    }
+    let trs = decompose_world(parent);
+    let rebuilt = Affine2::from_transform(Transform2d {
+        translation: Vec2::new(parent.tx, parent.ty),
+        rotation_rad: if node.inherit_rotation {
+            trs.rotation_rad
+        } else {
+            0.0
+        },
+        scale: if node.inherit_scale {
+            trs.scale
+        } else {
+            Vec2::ONE
+        },
+    });
+    let composed = rebuilt.mul(local_matrix);
+    if composed.is_finite() {
+        composed
+    } else {
+        parent.mul(local_matrix)
+    }
+}
+
 fn copy_ratio(target: f64, parent: f64) -> f64 {
     if parent == 0.0 {
         target
@@ -1564,20 +1625,14 @@ fn forward_kinematics(document: &AnimDocument, locals: &[Transform2d]) -> Vec<No
             }
         }
         while let Some(i) = chain.pop() {
-            let local = Affine2::from_transform(locals[i]);
-            let world = match &nodes[i].parent {
-                Some(parent) => {
-                    let parent_index = node_index
-                        .get(parent.as_str())
-                        .copied()
-                        .expect("validated document parent must exist");
-                    worlds[parent_index]
-                        .expect("parent resolved before child")
-                        .mul(local)
-                }
-                None => local,
-            };
-            worlds[i] = Some(world);
+            let parent_world = nodes[i].parent.as_ref().map(|parent| {
+                let parent_index = node_index
+                    .get(parent.as_str())
+                    .copied()
+                    .expect("validated document parent must exist");
+                worlds[parent_index].expect("parent resolved before child")
+            });
+            worlds[i] = Some(compose_world(parent_world, &nodes[i], locals[i]));
         }
     }
 

@@ -390,6 +390,8 @@ fn invalid_maps_and_unmatched_data_are_structured_rejections() {
             parent: Some(NodeId::from("root")),
             rest: root_rest,
             local: root_rest,
+            inherit_rotation: true,
+            inherit_scale: true,
             length: None,
         });
     }
@@ -827,6 +829,8 @@ fn included_nodes_transfer_selected_tracks_only_and_allow_unrelated_limbs() {
         parent: Some(NodeId::from("root")),
         rest: root_rest,
         local: root_rest,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     });
     clip_mut(&mut source, "idle").transform_tracks.push(

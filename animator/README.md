@@ -304,11 +304,27 @@ the optional `textures` map described next.
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
 to the parent), `local: Transform2d` (default local pose when no pose or clip
-overrides it) and `length: Option<f64>` (optional positive visual/IK bone length
-in rig units). The hierarchy is defined only by `parent` references; node array
-order is not hierarchy order. v1 requires exactly one root, known parents and no
-cycles. A named pose (`Pose { id, name, nodes: Vec<PoseEntry> }`) holds explicit
-local `Transform2d` replacements for a subset of nodes.
+overrides it), optional `inherit_rotation` and `inherit_scale` flags (both
+default `true`) and `length: Option<f64>` (optional positive visual/IK bone
+length in rig units). The hierarchy is defined only by `parent` references; node
+array order is not hierarchy order. v1 requires exactly one root, known parents
+and no cycles. A named pose (`Pose { id, name, nodes: Vec<PoseEntry> }`) holds
+explicit local `Transform2d` replacements for a subset of nodes.
+
+Parent inheritance is independent per node. `inherit_rotation` selects whether
+the parent's world rotation contributes to the node's world orientation, and
+`inherit_scale` selects whether the parent's world scale contributes. Both
+`true` is the exact legacy `world = parent_world * local` product; the fields
+are omitted from RON/JSON while `true`, so existing documents parse, serialize
+and sample unchanged. When either flag is `false`, the parent's linear part is
+decomposed into rotation and signed scale (the `+X` column norm and the signed
+determinant ratio), the disabled component is replaced by identity, and the
+rebuild is composed with the local: `T(parent.t) * R(rotation?) * S(scale?) *
+local`. Translation is always inherited: a node origin stays attached to its
+parent's world origin. Reflection belongs to the scale, so `inherit_scale:
+false` also removes parent mirroring while `inherit_rotation: false` keeps it on
+document axes. A zero or singular parent scale decomposes to a finite matrix
+rather than NaN.
 
 ### Slots, skins, attachments and pivots
 
@@ -775,9 +791,14 @@ pose_id?, time_s)` and must not mutate the document.
    - a clip `mask` (`None` = all) restricts which nodes' transform tracks and
      which slots' attachment/draw-order tracks apply; `invert` flips membership.
 4. **Forward kinematics.** `world(root) = local(root)`; for a child,
-   `world(child) = world(parent) * local(child)` with `T * R * S` convention.
-   Matrix multiplication order and row/column layout must be fixed and
-   documented by the runtime and identical across Rust and WASM/JS.
+   `world(child) = world(parent) * local(child)` with `T * R * S` convention
+   when the node inherits both parent rotation and scale (the default). With
+   `inherit_rotation: false` or `inherit_scale: false` the parent's linear part
+   is decomposed into rotation and signed scale, the disabled component is
+   replaced by identity, and `world(child) = T(parent.translation) *
+   R(inherited rotation) * S(inherited scale) * local(child)`. Matrix
+   multiplication order and row/column layout must be fixed and documented by
+   the runtime and identical across Rust and WASM/JS.
 5. **Constraints.** After clip/pose locals, evaluate constraints in document
    array order using current world transforms. Skip disabled constraints and
    `blend == 0`. `ik` solves the root-to-tip chain toward the world position of

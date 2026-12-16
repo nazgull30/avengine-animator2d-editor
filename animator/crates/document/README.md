@@ -491,6 +491,11 @@ have one row per selected bone and one column per mesh vertex.
 rest hierarchies and non-finite rest points are rejected before any output is
 returned. `Ok` output satisfies the schema's weight range and sum tolerance
 when stored on the mesh.
+- Automatic weighting always accumulates `Node::rest` with the full legacy
+`parent_world * local` product; it ignores the per-node `inherit_rotation` and
+`inherit_scale` flags that the runtime sampler and bind chain honor. Weight
+assignment on a rig that disables parent rotation or scale therefore differs
+from the runtime rest pose and is a known limitation.
 
 ### Deterministic mesh weight smoothing
 

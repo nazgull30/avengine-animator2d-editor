@@ -20,7 +20,9 @@ Implemented in this slice:
   (monotone bisection to `1e-12` on `s`);
 - rotation interpolation in raw radians with no shortest-arc wrapping;
 - forward kinematics in arbitrary node array order using `T * R * S` locals and
-  `world(child) = world(parent) * local(child)`;
+  `world(child) = world(parent) * local(child)` by default, with independent
+  parent rotation and scale inheritance per node (see
+  [parent transform inheritance](#parent-transform-inheritance));
 - constraints evaluated in document order after clip/pose locals, each
   weighted by its **effective influence** — `enabled ? influence(t) ?? blend :
   0` for the sampled clip, the layer-resolved composite influence under layered
@@ -510,6 +512,41 @@ let report = diagnose_motion(&document, &request)?;
   signed world Y floor: Y is up, so a floor below the origin is negative, and a
   finite negative value keeps the same `value` below `threshold` comparison.
   `ground_y_units` is required whenever `ground_nodes` requests a floor test.
+
+## Parent transform inheritance
+
+Each `Node` carries two independent booleans. Both default to `true`, are
+omitted from RON/JSON while true, and reproduce the legacy behavior exactly:
+
+- `inherit_rotation`: include the parent's world rotation in this node's world
+  orientation.
+- `inherit_scale`: include the parent's world scale, including reflection, in
+  this node's world transform.
+
+With both flags true, `world = parent_world * local` is used verbatim, so
+sheared or otherwise unusual parent matrices keep their exact legacy result.
+When either flag is false the parent's linear part is decomposed the same way
+as `copy_transform` world rotation/scale (`decompose_world`: `+X` column norm,
+`atan2(m21, m11)` and the signed determinant ratio), the disabled component is
+replaced by identity, and the node is composed as
+`T(parent.translation) * R(inherited rotation) * S(inherited scale) * local`.
+The node origin therefore always rides on the parent's world translation;
+the flags only filter the orientation/scale contribution. A parent with a zero,
+singular or reflected scale decomposes to finite values, and a composed result
+that is still non-finite falls back to the full `parent_world * local` product
+rather than emitting NaN. Detection of `inherit_rotation: false` and
+`inherit_scale: false` combinations is covered by
+`runtime/tests/inheritance.rs` for nested nodes, non-uniform and reflected
+scale, and zero-scale parents.
+
+Known limitations: the constraint solvers in the next section (IK,
+`look_at`, `copy_transform`, spring replay and the rest) still treat the parent
+world as the unfiltered `parent_world * local` matrix, so a node that disables
+rotation or scale inheritance should not also be driven by parent-space
+constraint math. Automatic mesh weighting in the `document` crate keeps its own
+full-inheritance rest chain, and mesh rest/quaternion bind math uses the
+runtime rest chain, which does honor the flags. Layered mixing and retargeting
+reuse the same forward kinematics and are unaffected.
 
 ## Constraint conventions
 
