@@ -2,11 +2,11 @@
 # WASM package builds from the same bytes, on any host.
 Cargo.lock text eol=crlf
 Cargo.toml text eol=crlf
-
 # Binary artifacts are never line-ending converted or diffed as text.
-*.gif binary
-*.mp4 binary
-*.png binary
-*.wasm binary
-*.webp binary
-*.zip binary
+*.gif filter=lfs diff=lfs merge=lfs -text
+*.mp4 filter=lfs diff=lfs merge=lfs -text
+*.png filter=lfs diff=lfs merge=lfs -text
+*.wasm filter=lfs diff=lfs merge=lfs -text
+*.webp filter=lfs diff=lfs merge=lfs -text
+*.zip filter=lfs diff=lfs merge=lfs -text
+*.webm filter=lfs diff=lfs merge=lfs -text
