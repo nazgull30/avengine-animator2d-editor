@@ -65,9 +65,11 @@ pub enum MeshWeightNormalizationError {
         /// Vertex index carrying the invalid weight.
         vertex: usize,
     },
-    /// Locked values alone make this vertex impossible to normalize: they sum
-    /// outside `1 +/- MESH_BONE_INFLUENCE_SUM_TOLERANCE`, or all weights are
-    /// locked and their sum is outside that tolerance.
+    /// Explicit locks make this vertex impossible to normalize: locked weights
+    /// sum above `1 + MESH_BONE_INFLUENCE_SUM_TOLERANCE`, or every weight is
+    /// locked and the total is outside `1 +/- MESH_BONE_INFLUENCE_SUM_TOLERANCE`.
+    /// A locked sum below `1` is allowed whenever at least one unlocked
+    /// influence exists, because unlocked weights fill the remaining mass.
     ImpossibleLocks {
         /// Vertex whose locks cannot be satisfied.
         vertex: usize,
@@ -139,10 +141,12 @@ impl std::error::Error for MeshWeightNormalizationError {}
 ///    This also covers the all-locked case: an all-locked vertex is accepted
 ///    when its sum is within tolerance and rejected with
 ///    [`MeshWeightNormalizationError::ImpossibleLocks`] otherwise.
-/// 3. If locked weights sum above `1 + tolerance`, or no unlocked bone can
-///    receive the remaining mass, the vertex is impossible. Otherwise unlocked
-///    weights are scaled by the single factor that makes the total `1`, keeping
-///    locked values bit-for-bit unchanged.
+/// 3. If locked weights sum above `1 + tolerance`, or every influence is locked
+///    and the total is outside tolerance, the vertex is impossible. A locked
+///    sum below `1` is valid while unlocked influences exist: they receive the
+///    remaining mass. Otherwise unlocked weights are scaled by the single
+///    factor that makes the total `1`, keeping locked values bit-for-bit
+///    unchanged.
 /// 4. Zero-sum policy: when the target mass for unlocked bones is positive but
 ///    all unlocked weights are zero, that target is split equally across the
 ///    unlocked bones (`target / unlocked_count`) in influence array order. If

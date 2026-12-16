@@ -179,8 +179,10 @@ must match those dimensions, and every weight must be finite and within
 left unchanged. This includes all-locked vertices, which are accepted within
 tolerance and rejected with `ImpossibleLocks` otherwise.
 - For a vertex outside tolerance, locked weights stay bit-for-bit unchanged and
-unlocked weights are scaled to make the total `1`. Locks summing above
-`1 + tolerance` (or all-locked outside tolerance) are `ImpossibleLocks`.
+unlocked weights are scaled to make the total `1`. A locked sum below `1` is
+allowed whenever unlocked influences exist, because they fill the remaining
+mass; only locks summing above `1 + tolerance` or all-locked vertices outside
+tolerance are `ImpossibleLocks`.
 - Zero-sum policy: when the positive mass remaining after locks meets unlocked
 weights that are all zero, that mass is split equally across the unlocked bones
 in influence array order. If locked weights already sum to `1`, unlocked weights
@@ -188,6 +190,41 @@ become `0`.
 - Errors are atomic: the slice is untouched unless every vertex succeeds.
 `Ok(())` guarantees schema range and sum tolerance; bone existence in a
 skeleton still comes from whole-document validation.
+
+### Automatic mesh weights
+
+`assign_automatic_mesh_weights(&document, &slot_id, &attachment_id, &chain,
+&locks) -> Result<Vec<MeshBoneInfluence>, AutomaticWeightError>` computes
+normalized influences for one mesh attachment from selected bones without
+mutating the document. It is deterministic, pure and separate from the command
+store; it adds no schema fields and is not a command.
+
+- `chain` is the selected bone order and becomes the returned influence order.
+Each entry must be a distinct existing skeleton node; an empty chain is
+rejected.
+- Mesh vertices are attachment-local rest points mapped into rest document space
+by `W_rest(slot.bone) * Pivot(offset, rotation)`, using `Node::rest` (never
+`Node::local`). Transformed rigs and pivots therefore share the runtime bind
+math. The slot and attachment must exist and the attachment must be a mesh.
+- Each selected bone is a rest-space segment from its world origin to its local
+`+X` point at `Node::length` (an absent or scaled-to-zero length is a point
+segment). Unlocked weights are inverse-square distance ratios to those
+segments, computed against the closest unlocked bone. A bone passing exactly
+through the vertex receives all mass; exact zero-distance ties split equally,
+and equal positive distances produce equal weights. Reordering the chain only
+reorders output rows.
+- `locks` is explicit and parallel to the chain and vertices
+(`locks[bone][vertex]`). `Some(weight)` pins that exact weight and locks it;
+`None` lets geometry assign it. Pass all-`None` rows for the unlocked case.
+Raw geometry weights are then run through `normalize_mesh_weights`, so locked
+values stay bit-for-bit unchanged, a locked sum below `1` is filled by unlocked
+influences, the zero-sum policy is shared, and impossible locks or invalid
+values surface as `AutomaticWeightError::Normalization`. The lock matrix must
+have one row per selected bone and one column per mesh vertex.
+- Empty meshes, non-finite vertices or pivots, invalid bone lengths, malformed
+rest hierarchies and non-finite rest points are rejected before any output is
+returned. `Ok` output satisfies the schema's weight range and sum tolerance
+when stored on the mesh.
 
 ### Deterministic mesh weight smoothing
 

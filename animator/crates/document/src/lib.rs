@@ -9,9 +9,11 @@
 //! construct upgrades `schema_version` to v2 inside the same revision; nothing
 //! downgrades a document, and undo restores the previous version byte for byte.
 
+pub mod auto_weights;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 
+pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use mesh_weight_smoothing::{MeshWeightSmoothingError, smooth_mesh_weights};
 pub use mesh_weights::{MeshWeightNormalizationError, normalize_mesh_weights};
 
