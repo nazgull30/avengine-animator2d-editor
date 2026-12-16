@@ -181,6 +181,7 @@ application. A mesh with no active corrective keeps the previous
 allocation-free path. Composed samples still resolve correctives from their own
 pose rather than from `Sample::clip`, so a crossfade or mix applies them exactly
 once too.
+
 ### Bend volume measurements
 
 `tests/mesh_volume_preservation.rs` pins the volume behavior of peak

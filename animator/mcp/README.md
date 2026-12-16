@@ -113,9 +113,12 @@ Stable error codes match the document store: `stale_revision`,
   [Modifier stack commands](#modifier-stack-commands),
   `convert_image_attachment_to_mesh`, the six mesh weight commands in
   [Mesh weight commands](#mesh-weight-commands), the three mesh vertex
-  commands in [Mesh vertex commands](#mesh-vertex-commands) and the three mesh
+  commands in [Mesh vertex commands](#mesh-vertex-commands), the three mesh
   deformation key commands in
-  [Mesh deformation key commands](#mesh-deformation-key-commands), `batch`) or the `commands`
+  [Mesh deformation key commands](#mesh-deformation-key-commands), the mesh
+  diagonal flip and the two pose corrective shape commands in
+  [Pose corrective shape commands](#pose-corrective-shape-commands), `batch`)
+  or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
   `alpha` (`width`, `height`, row-major `coverage`, optional `threshold` and
@@ -326,9 +329,10 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-six `type`-tagged variants, the nested `batch` `commands`, and
+lists all twenty-eight `type`-tagged variants, the nested `batch` `commands`, and
 the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
-`interp`, `coef`, `alpha`, `offset` and the five bounded mesh shapes (`vertices`,
+`interp`, `coef`, `alpha`, `offset`, the closed `corrective_shape` payload and the five
+bounded mesh shapes (`vertices`,
 `locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are shared
 definitions too, together with the `unit` range and `ch` channel set reused
 across commands. Field names, required and
@@ -345,11 +349,16 @@ paid for the three vertex commands, and the three sparse deformation commands
 need 832 bytes more (measured 18240 bytes against 17408). The `flip_mesh_diagonal`
 variant then adds a closed `edge` pair, an exact two-element `u16` array that no
 other shape can be shared into, and the mesh triangle diagnostic target adds a
-further 185 bytes. Together they take the standalone surface to a measured 18733
-bytes, 301 bytes over the 18 KiB ceiling. The standalone regression ceiling is
-therefore 19 KiB (19456 bytes), while the additive tools keep their 10 KiB
-budget (measured 8752 bytes) and the bridge projection keeps its 40 KiB budget
-(measured 38279 bytes).
+further 185 bytes, taking the standalone surface to a measured 18733 bytes, 301
+bytes over the 18 KiB ceiling, so its regression ceiling became 19 KiB (19456
+bytes). The two corrective shape commands then add one closed `corrective_shape`
+definition with five authored fields and the shared bounded offset list; measured
+together they cost 928 bytes, which puts the standalone surface at 19661 bytes,
+205 bytes over 19 KiB. Deleting the schema documentation to win those bytes
+would make the command undiscoverable, so the ceiling moves to the next whole
+KiB, 20 KiB (20480 bytes), leaving 819 bytes of headroom. The additive tools
+keep their 10 KiB budget (measured 8752 bytes) and the bridge projection keeps
+its 40 KiB budget (measured 39207 bytes, 1753 bytes of headroom).
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -546,6 +555,45 @@ quad against the committed WebAssembly package, checks the preserved uvs,
 weights, locks and sparse offsets, proves a rejected intersecting flip spends
 no revision and pushes no undo state, and covers stale revisions, malformed
 edges and undo/redo.
+
+## Pose corrective shape commands
+
+Two more `Command` variants author pose-driven corrective shapes on one mesh
+attachment through the same `animator_apply` route. The blend arc, the sparse
+offset encoding, the additive composition with keyed deformation and every
+error are specified in
+[`../crates/schema/src/document.rs`](../crates/schema/src/document.rs) and
+[`../crates/document/README.md#pose-corrective-shapes`](../crates/document/README.md#pose-corrective-shapes).
+
+| `type` | fields |
+| --- | --- |
+| `set_mesh_corrective_shape` | `attachment`, `shape` (`#/$defs/corrective_shape`) |
+| `remove_mesh_corrective_shape` | `attachment`, `shape` (corrective shape id) |
+
+A corrective is addressed by attachment and by its own id, so these commands
+never name a slot or a clip: a driver reads the sampled local rotation of its
+skeleton node, not a key, and the same mesh is corrected for every slot that
+draws it. The advertised schema closes both variants and the nested
+`corrective_shape` payload, bounds `from_deg` and `to_deg` to `-180..=180`
+degrees and reuses the shared `#/$defs/offset` entry with `maxItems: 65536` for
+the sparse list. The identifier grammar, a driver node missing from the
+skeleton, a zero-span arc, out-of-range, duplicated, unsorted or non-finite
+offsets, and non-mesh attachments stay with Rust. A present `shape.id` replaces
+exactly that shape in place and keeps its blend position, so a blend order set
+by earlier writes survives a later edit and every other shape stays untouched.
+
+```json
+{"base_revision": 4, "command": {"type": "set_mesh_corrective_shape", "attachment": "orbit.thigh.L", "shape": {"id": "knee.fold", "name": "Knee Fold", "driver": "thigh.L", "from_deg": -90, "to_deg": 0, "offsets": [{"vertex": 4, "offset": {"x": 0, "y": 0.5}}]}}}
+```
+
+`tests/standalone-mesh-correctives.mjs` creates and updates a shape against the
+committed WebAssembly package, proves the shipped sampling path displaces only
+the corrected vertex and does so linearly in the authored offset while a shape
+at the start of its arc is bit-identical to no shape, removes one shape while a
+missing one is `unknown_id`, rejects every invalid shape, arc and attachment
+without spending a revision, and covers a stale revision, undo/redo, the
+interpolated corrective offset a vertex insert appends, the index remap a vertex
+removal applies and the rejection of removing a corrected vertex.
 
 ## Optional browser bridge transport
 
@@ -921,6 +969,7 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
+node --test animator/mcp/tests/standalone-mesh-correctives.mjs  # corrective shapes
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
 
@@ -957,8 +1006,10 @@ checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
 iteration range), keeps the mesh diagonal variant's exact `edge` pair closed
-and bounded, and keeps the three size budgets — 19 KiB standalone, 10 KiB
-additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
+and bounded, keeps the corrective shape variant and its closed `corrective_shape`
+payload bounded to the authored degree range and the `u16` offset ceiling, and
+keeps the three size budgets — 20 KiB standalone, 10 KiB additive, 40 KiB
+bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).

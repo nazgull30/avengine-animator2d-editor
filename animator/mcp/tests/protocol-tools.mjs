@@ -160,6 +160,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'ch',
     'coef',
     'command',
+    'corrective_shape',
     'interp',
     'kinds',
     'locks',
@@ -206,6 +207,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'insert_mesh_vertex',
     'remove_mesh_vertex',
     'flip_mesh_diagonal',
+    'set_mesh_corrective_shape',
+    'remove_mesh_corrective_shape',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -443,6 +446,59 @@ test('the mesh diagonal command variant stays closed, bounded and complete', () 
   });
 });
 
+test('the corrective shape command variants stay closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+
+  // Both commands address one named shape on one mesh attachment: a corrective
+  // is keyed by attachment, never by slot or clip, and its id is a plain string
+  // because the document crate owns the identifier grammar.
+  const set = variants.get('set_mesh_corrective_shape');
+  assert.ok(set !== undefined, 'tools.json is missing the set_mesh_corrective_shape command variant');
+  assert.deepEqual(set.required, ['type', 'attachment', 'shape']);
+  assert.equal(set.additionalProperties, false, 'set_mesh_corrective_shape must stay closed');
+  assert.deepEqual(Object.keys(set.properties).sort(), ['attachment', 'shape', 'type']);
+  assert.deepEqual(set.properties.shape, { $ref: '#/$defs/corrective_shape' });
+
+  const remove = variants.get('remove_mesh_corrective_shape');
+  assert.ok(remove !== undefined, 'tools.json is missing the remove_mesh_corrective_shape command variant');
+  assert.deepEqual(remove.required, ['type', 'attachment', 'shape']);
+  assert.equal(remove.additionalProperties, false, 'remove_mesh_corrective_shape must stay closed');
+  assert.deepEqual(Object.keys(remove.properties).sort(), ['attachment', 'shape', 'type']);
+  assert.deepEqual(remove.properties.shape, { type: 'string' });
+
+  // The shape definition is closed, bounds both arc endpoints to the degree
+  // range the document validates and reuses the shared bounded offset list.
+  const shape = defs.corrective_shape;
+  assert.equal(shape.additionalProperties, false);
+  assert.deepEqual(shape.required, ['id', 'driver', 'from_deg', 'to_deg']);
+  assert.deepEqual(Object.keys(shape.properties).sort(), [
+    'driver',
+    'from_deg',
+    'id',
+    'name',
+    'offsets',
+    'to_deg',
+  ]);
+  assert.deepEqual(shape.properties.id, { type: 'string' });
+  assert.deepEqual(shape.properties.driver, { type: 'string' });
+  assert.deepEqual(shape.properties.name, { default: '', type: 'string' });
+  for (const field of ['from_deg', 'to_deg']) {
+    assert.deepEqual(
+      shape.properties[field],
+      { maximum: 180, minimum: -180, type: 'number' },
+      `${field} must stay inside the authored degree range`,
+    );
+  }
+  assert.deepEqual(shape.properties.offsets, {
+    items: { $ref: '#/$defs/offset' },
+    maxItems: 65536,
+    type: 'array',
+  });
+  assert.match(shape.description, /corrective shape/i);
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -487,11 +543,15 @@ test('the advertised list stays inside its size budget', () => {
   // their 10 KiB and 40 KiB budgets. The mesh diagonal flip adds one closed
   // variant whose `edge` is an exact two-element `u16` pair, and the mesh
   // triangle diagnostic target adds one more closed mode; together they cost
-  // 301 B more than the 18 KiB ceiling allows, so the standalone ceiling is
-  // 19 KiB (19456 B) and the measured surface stays at 18733 B. Every
-  // command variant stays closed and bounded, and the measured surface is
-  // reported in the MCP guide.
-  assert.ok(standalone.length < 19 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // 301 B more than the 18 KiB ceiling allows, so the standalone ceiling became
+  // 19 KiB (19456 B) at a measured 18733 B. The two corrective shape commands
+  // then add a closed `corrective_shape` definition with its five authored
+  // fields and a sparse bounded offset list, which is 928 B more and puts the
+  // measured surface at 19661 B, 205 B above 19 KiB. Rather than delete the
+  // field documentation, the ceiling moves to the next whole KiB, 20 KiB
+  // (20480 B), leaving 819 B of headroom. Every command variant stays closed
+  // and bounded, and the measured surface is reported in the MCP guide.
+  assert.ok(standalone.length < 20 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
