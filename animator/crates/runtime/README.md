@@ -57,7 +57,10 @@ Implemented in this slice:
   from a real `Sample` while keeping full animated rendering for later (see
   below).
 - sparse clip deformation (`sample_mesh_deform_offsets`) interpolated in
-  attachment-local space before the mesh binding pass (see below).
+  attachment-local space before the mesh binding pass (see below);
+- read-only triangle defect diagnostics (`diagnose_mesh_triangles`) reporting
+  collapsed and inverted triangles in the evaluated mesh draws of one clip with
+  bounded findings (see below).
 
 Not implemented in this slice (separate follow-ups):
 
@@ -144,6 +147,101 @@ variants, while `mesh_json` and `mesh_angle_json` keep the single-clip path.
 use the `_with_mesh_deform` variants. Offsets are keyed by slot because masks
 are slot-scoped; a mesh attachment shared by several slots resolves its offsets
 per slot.
+
+## Triangle defect diagnostics
+
+`diagnose_mesh_triangles(&AnimDocument, &MeshTriangleDiagnosticsRequest) ->
+Result<MeshTriangleDiagnosticsReport, MeshTriangleDiagnosticsError>` samples one
+clip on a uniform time grid and reports collapsed and inverted triangles in the
+evaluated mesh draws. Each grid sample calls the shared `sample` function once
+and then `mesh_drawables`, so clip sparse deformation, weighted rest-pose
+skinning and rigid attachment transforms are exactly the ones a renderer sees.
+The document is never mutated and no mesh data is cached between calls.
+
+**Grid.** `sample_count` is `1..=512`. A non-looping clip evaluates
+`sample_count` evenly spaced times including both ends, so
+`sample_dt_s = duration_s / (sample_count - 1)`. A looping clip evaluates
+`sample_count` phases over `[0, duration_s)` with
+`sample_dt_s = duration_s / sample_count`; the wrapped end is excluded so no
+pose is evaluated twice. A single sample evaluates time `0` only and reports
+`sample_dt_s = 0.0`.
+
+**Triangle measures.** Per evaluated triangle, in document-space rig units:
+
+- `signed_area_units2` is half the 2D cross product of the three evaluated
+  points. `rest_signed_area_units2` is the same measure under the bind pose
+  `A_rest = W_rest(slot.bone) * T(pivot.offset) * R(pivot.rotation_rad)`, so an
+authored counter-clockwise triangle is positive there.
+- `predicted_area_units2` is `|rest_signed_area_units2|` scaled by the mean
+  magnitude determinant of the sampled skin map at the triangle's vertices. For
+a weighted mesh that map is `sum_b w_b * (W_pose(b) * W_rest(b)^-1) * A_rest`
+  evaluated with exactly the influence rules the skinning pass uses (skipped
+non-finite weights, singular binds and missing bones are skipped here too); for
+  an unweighted mesh it is `attachment_world`. The prediction carries any
+  uniform or anisotropic scale of the rig, so ordinary scaling is never a
+  defect.
+- `area_ratio` is `|signed_area_units2| / predicted_area_units2`, `None` when
+  the prediction degenerates.
+
+**Findings.** A triangle is
+
+- **collapsed** when `area_ratio < min_area_ratio` (default `1e-3`) or when its
+  absolute area is at most an explicitly configured `min_area_units2`. If the
+  prediction degenerates (a singular skin map, e.g. a scale of zero), only an
+  exactly zero area or the explicit absolute floor counts, because the rig
+  itself claims no area there;
+- **inverted** when it is not collapsed and the sign of `signed_area_units2`
+  contradicts the slot's expected winding.
+
+The expected winding comes from the transforms, never from the evaluated
+areas: it is `sign(sum_v det L_v)` over the slot's vertices at that sample, so
+the authored counter-clockwise list stays expected when the skin map keeps
+orientation (`+1`), a slot mirrored as a whole reports `-1`, and a singular or
+non-finite sum yields `0` (undefined) where only collapse is reported and
+`orientation_undefined_samples` counts it. Consequently
+
+- an intentional global mirror — a negative scale on the slot bone or any of its
+  ancestors — reports `mirrored = true` on the slot and produces **no** inverted
+  findings, even though every evaluated triangle winds clockwise;
+- a single triangle folded over by sparse deformation in an otherwise intact
+  mesh is reported as inverted;
+- a bone whose own skin matrix has a local negative determinant flips only its
+  own vertices, so those triangles are reported as inverted while the rest of
+  the slot stays clean;
+- a triangle folded exactly onto a line counts as collapsed, not inverted,
+  because collapse takes precedence.
+
+**Bounding and determinism.** Findings are appended in
+`(sample time, draw order, triangle index)` order and stop at
+[`MAX_MESH_DIAGNOSTIC_ISSUES`]; `truncated` marks a shortened list while the
+report's `collapsed_evaluations`, `inverted_evaluations`, `triangle_evaluations`
+and `skipped_triangles` counts stay complete. One request may evaluate at most
+[`MAX_MESH_DIAGNOSTIC_TRIANGLE_EVALUATIONS`] triangles and fails with
+`triangle_budget_exceeded` beyond that, which keeps a large mesh over many
+samples from running unbounded. A triangle whose indices are out of range or
+whose points or areas are not finite is skipped and counted, never reported.
+
+**Reusable evaluation.** `evaluate_mesh_triangles(&AnimDocument, &Sample,
+Option<&[MeshDeformOverride]>) -> Result<Vec<MeshTriangleGeometry>,
+MeshBindingError>` is the unbounded building block: one
+[`MeshTriangleGeometry`] per triangle with `slot`, `attachment`, triangle index,
+vertex indices, evaluated `positions`, both signed areas, the prediction and the
+slot's `orientation_sign`. It applies no thresholds, so later stretch, shear or
+area checks and the MCP analysis adapter can reuse the same numbers. The
+`deform` argument follows `skin_mesh_slot_with_deform`: `None` resolves the
+sample's own clip, `Some(list)` uses already blended composed offsets.
+
+**Limitations.** This slice reports per-triangle area loss and winding only. It
+does not detect self-intersections, per-edge stretch, UV-space area distortion
+or tunnels inside an otherwise positive triangle, and
+`diagnose_mesh_triangles` always resolves deformation from the request clip
+(a composed mix or crossfade caller must evaluate `evaluate_mesh_triangles`
+with its own override list instead).
+
+**Errors.** `MeshTriangleDiagnosticsError` is serde-tagged by `kind`:
+`unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
+`invalid_sample_count`, `invalid_threshold`, `triangle_budget_exceeded`,
+`binding` and `sampling`.
 
 ## Playback events
 
@@ -1207,4 +1305,4 @@ mutation, malformed preset validation on the neutral path, the absent/zero
 `fade_fraction` identity and serialized legacy shape, exact neutral fade
 endpoints and clamped/wrapped fade times, smoothstep ramp monotonicity and
 symmetry, unchanged interior offsets and untouched non-preset nodes, malformed
-fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds; alpha contour triangulation: empty sets, rectangles, concave contours, diagonal islands, holes, islands nested in holes, concave holes, positive winding on every triangle, exact area conservation, determinism, displayable errors, and rejection of self-touching pinched holes, self-intersections, overlapping contours, non-axis edges, degenerate rings, unparented holes and invalid same-winding nesting.
+fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds; alpha contour triangulation: empty sets, rectangles, concave contours, diagonal islands, holes, islands nested in holes, concave holes, positive winding on every triangle, exact area conservation, determinism, displayable errors, and rejection of self-touching pinched holes, self-intersections, overlapping contours, non-axis edges, degenerate rings, unparented holes and invalid same-winding nesting; triangle defect diagnostics: healthy clips, a flattening scale collapsing both triangles at the flat sample with an undefined orientation, a sparse deform foldover inverting exactly one triangle, global mirroring reported as `mirrored` with no inversion and clockwise evaluated winding, weighted two-bone skinning staying clean, sparse deformation leaving unkeyed vertices at rest, bounded truncation with complete counts, and invalid clip/skin/pose/sample-count/threshold rejection.
