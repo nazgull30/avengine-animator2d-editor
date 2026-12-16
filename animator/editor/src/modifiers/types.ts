@@ -8,7 +8,7 @@ export type Coefficients = {
 export type ModifierKind =
   | { kind: "look_at"; node: string; target: Point; offset_rad: number; max_angle_rad: number | null }
   | { kind: "rotation_limit"; node: string; min_rad: number; max_rad: number }
-  | { kind: "spring_bone"; node: string; stiffness: number; damping: number; gravity: Point;
+  | { kind: "spring_bone"; node: string; stiffness: number; damping: number; mass?: number; gravity: Point;
       max_offset: number; history: { capacity: number; samples: { time_s: number; offset: Point; velocity: Point }[] } }
   | { kind: "foot_lock"; node: string; anchor: Point; windows: LockWindow[] }
   | ({ kind: "two_bone_ik"; target: string; pole: Point | null } & Chain)

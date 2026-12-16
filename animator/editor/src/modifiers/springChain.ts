@@ -2,9 +2,9 @@ import type { Constraint } from "../session/types";
 import type { RigNode } from "./types";
 
 export const presets = {
-  Hair: { stiffness: "36", damping: "0.35", gravityX: "0", gravityY: "-9.8", offset: "0.35", falloff: "60" },
-  Cape: { stiffness: "22", damping: "0.55", gravityX: "0", gravityY: "-15", offset: "0.8", falloff: "45" },
-  Tail: { stiffness: "48", damping: "0.25", gravityX: "0", gravityY: "-4", offset: "0.6", falloff: "70" },
+  Hair: { mass: "1", stiffness: "36", damping: "0.35", gravityX: "0", gravityY: "-9.8", offset: "0.35", falloff: "60" },
+  Cape: { mass: "1", stiffness: "22", damping: "0.55", gravityX: "0", gravityY: "-15", offset: "0.8", falloff: "45" },
+  Tail: { mass: "1", stiffness: "48", damping: "0.25", gravityX: "0", gravityY: "-4", offset: "0.6", falloff: "70" },
 };
 export type Preset = keyof typeof presets;
 
@@ -30,7 +30,7 @@ export function springLinks(path: RigNode[], preset: Preset, fields: typeof pres
     return {
       id: `spring_bone_${next++}`, name: `${preset} ${i + 1} · ${node.name || node.id}`, enabled: true, blend: 1,
       kind: { kind: "spring_bone", node: node.id, stiffness: Number(fields.stiffness) * scale,
-        damping: Number(fields.damping), gravity: { x: Number(fields.gravityX), y: Number(fields.gravityY) },
+        mass: Number(fields.mass), damping: Number(fields.damping), gravity: { x: Number(fields.gravityX), y: Number(fields.gravityY) },
         max_offset: Number(fields.offset), history: { capacity: 32, samples: [] } },
     };
   });

@@ -307,6 +307,13 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'copy_transform',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
+
+  // Spring mass is an optional positive number: authored values are bounded and
+  // documents that omit it keep the unit-mass default.
+  const springBone = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'spring_bone');
+  assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
+  assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
+  assert.equal(springBone.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
