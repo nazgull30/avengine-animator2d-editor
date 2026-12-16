@@ -350,6 +350,12 @@ test('animator_apply advertises the document command and constraint shapes', () 
     assert.equal(segment.additionalProperties, false);
     assert.ok(segment.required.includes('to'));
   }
+  // Spring mass is an optional positive number: authored values are bounded and
+  // documents that omit it keep the unit-mass default.
+  const springBone = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'spring_bone');
+  assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
+  assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
+  assert.equal(springBone.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -591,7 +597,7 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
   // triangle diagnostic families together with the bone path constraint and
-  // its nested authored path. That measures 21228 B, 748 B over the 20 KiB
+  // its nested authored path. That measures 21274 B, 1078 B over the 20 KiB
   // ceiling, because the closed path schema (start, line and cubic segments,
   // bounded chain, spacing) needs its own `$defs` shapes. The ceiling moves to
   // the next whole KiB, 21 KiB (21504 B), rather than dropping the nested path

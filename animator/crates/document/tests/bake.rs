@@ -11,7 +11,7 @@ use avengine_animator_runtime::{Affine2, sample};
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKey, AttachmentTrack, ClipId, ConstraintId,
     ConstraintKind, DrawOrderKey, DrawOrderTrack, EventId, EventKey, Interpolation, Mask, MaskId,
-    NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V2, Transform2d, Vec2,
+    NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SpringHistory, Transform2d, Vec2,
 };
 use serde_json::{Value, json};
 
@@ -339,6 +339,39 @@ fn bake_uses_the_runtime_keyed_influence_and_rejects_modifiers_that_do_nothing()
     assert_eq!(clip.influence_tracks[0].constraint.as_str(), "look");
     assert_eq!(clip.influence_tracks[0].keys[0].value, 0.0);
     assert_sample_point_parity(&before, &after, &[0.0, 0.25, 1.0, 3.0 / 24.0, 2.0]);
+}
+
+#[test]
+fn bake_spring_bone_with_non_unit_mass_matches_the_live_sample() {
+    let mut store = DocumentStore::new(orbit_document()).expect("valid store");
+    store
+        .apply(
+            0,
+            add_constraint(
+                "spring",
+                ConstraintKind::SpringBone {
+                    node: NodeId::from("head"),
+                    stiffness: 24.0,
+                    damping: 0.35,
+                    mass: 2.0,
+                    gravity: Vec2::new(0.0, -4.0),
+                    max_offset: 0.3,
+                    history: SpringHistory {
+                        capacity: 32,
+                        samples: Vec::new(),
+                    },
+                },
+            ),
+        )
+        .unwrap();
+    let before = store.document().clone();
+    assert_eq!(before.schema_version, SCHEMA_VERSION_V2);
+
+    store.apply(1, bake("wave", 30)).unwrap();
+    let after = store.document().clone();
+    // Every probe is a baked frame time, so the stored keys reproduce the
+    // live spring replay exactly rather than interpolating between frames.
+    assert_sample_point_parity(&before, &after, &[0.0, 0.5, 1.0, 1.5, 2.0]);
 }
 
 #[test]

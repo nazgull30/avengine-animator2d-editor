@@ -1252,6 +1252,7 @@ fn validate_constraint<'a>(
             node,
             stiffness,
             damping,
+            mass,
             gravity,
             max_offset,
             history,
@@ -1275,6 +1276,16 @@ fn validate_constraint<'a>(
                 return Err(ValidationError::InvalidValue {
                     path: format!("{path}.kind.damping"),
                     message: "must be within 0..=1".to_owned(),
+                });
+            }
+            // Point mass in kilograms: finite and strictly positive. There is
+            // no upper bound; the solver's fixed-step bound and velocity clamp
+            // keep any positive mass finite.
+            check_finite(&format!("{path}.kind.mass"), *mass)?;
+            if !(*mass > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.mass"),
+                    message: "must be greater than zero".to_owned(),
                 });
             }
             check_vec2(&format!("{path}.kind.gravity"), *gravity)?;
