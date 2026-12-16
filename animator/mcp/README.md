@@ -336,8 +336,9 @@ together with the shared `u16` index range reused across commands. Field
 names, required and optional fields, defaults (`name: ""`, `blend: 1`, linear
 `interpolation`, unit `coefficients`) and the limits the document crate
 enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
-`value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, positive
-`tolerance`/`max_offset`) are visible there; the document crate remains the
+`value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, optional
+positive spring `mass` (default `1`), positive `tolerance`/`max_offset`) are
+visible there; the document crate remains the
 authority on validation. The nine legacy tools keep one compact `$defs` block
 with every variant closed and bounded, but the combined mesh weight, linked
 mesh, mesh vertex, sparse mesh deformation, mesh diagonal and mesh triangle

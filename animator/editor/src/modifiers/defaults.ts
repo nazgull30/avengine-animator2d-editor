@@ -28,7 +28,7 @@ export function defaultModifier(type: ModifierType, nodes: readonly RigNode[], d
     case "rotation_limit":
       return { kind: type, node, min_rad: -Math.PI / 2, max_rad: Math.PI / 2 };
     case "spring_bone":
-      return { kind: type, node, stiffness: 12, damping: 0.4, gravity: { x: 0, y: -9.8 },
+      return { kind: type, node, stiffness: 12, damping: 0.4, mass: 1, gravity: { x: 0, y: -9.8 },
         max_offset: 0.5, history: { capacity: 32, samples: [] } };
     case "foot_lock":
       return duration > 0 && Number.isFinite(duration) ? { kind: type, node, anchor: { x: 0, y: 0 },

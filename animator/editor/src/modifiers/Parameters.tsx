@@ -107,6 +107,8 @@ export function Parameters({ value: v, nodes, duration, onChange, disabled }: Pa
         <div className="mp-pair">
           <Numeric label="Stiffness" hint="Zero or greater" value={v.stiffness} valid={n => n >= 0}
             change={stiffness => onChange({ ...v, stiffness })} />
+          <Numeric label="Mass (kg)" hint="Greater than zero" value={v.mass ?? 1} valid={n => n > 0}
+            change={mass => onChange({ ...v, mass })} />
           <Numeric label="Damping" hint="0 to 1" value={v.damping} valid={unit} change={damping => onChange({ ...v, damping })} />
         </div>
         <Vector label="Gravity" value={v.gravity} change={gravity => onChange({ ...v, gravity })} />

@@ -3,7 +3,7 @@
 use avengine_animator_schema::{
     AnimDocument, Constraint, ConstraintId, ConstraintKind, ContractError, CopyCoefficients,
     FootLockWindow, InfluenceTrack, Interpolation, SCHEMA_VERSION_V3, ScalarKey, SpringHistory,
-    SpringSample, Vec2, ValidationError,
+    SpringSample, ValidationError, Vec2,
 };
 
 const FIXTURE_V1_RON: &str = include_str!("fixtures/rig_v1.ron");
@@ -51,6 +51,7 @@ fn v2_kind_samples() -> Vec<(&'static str, ConstraintKind)> {
                 node: "forearm".into(),
                 stiffness: 10.0,
                 damping: 0.5,
+                mass: 1.0,
                 gravity: Vec2::new(0.0, -9.8),
                 max_offset: 0.5,
                 history: SpringHistory {
@@ -253,7 +254,9 @@ fn v1_rejects_influence_tracks() {
         constraint: ConstraintId::new("upper_ik"),
         keys: vec![scalar(0.0, 1.0)],
     });
-    let error = doc.validate().expect_err("v1 cannot carry influence tracks");
+    let error = doc
+        .validate()
+        .expect_err("v1 cannot carry influence tracks");
     assert!(
         matches!(
             error,
@@ -362,6 +365,7 @@ fn rejects_spring_history_over_capacity() {
         node: "forearm".into(),
         stiffness: 10.0,
         damping: 0.5,
+        mass: 1.0,
         gravity: Vec2::new(0.0, -9.8),
         max_offset: 0.5,
         history: SpringHistory {
@@ -413,6 +417,64 @@ fn rejects_unsorted_spring_samples() {
         doc.validate(),
         Err(ValidationError::InvalidKeys { path, .. }) if path.ends_with(".samples[1]")
     ));
+}
+
+#[test]
+fn rejects_non_positive_or_non_finite_spring_mass() {
+    for mass in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut doc = fixture_v2();
+        if let ConstraintKind::SpringBone { mass: value, .. } = &mut doc.constraints[4].kind {
+            *value = mass;
+        }
+        assert!(
+            matches!(
+                doc.validate(),
+                Err(ValidationError::InvalidValue { ref path, .. })
+                    | Err(ValidationError::InvalidNumber { ref path })
+                    if path.ends_with(".mass")
+            ),
+            "mass {mass} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn legacy_spring_documents_default_to_unit_mass_and_round_trip() {
+    // The committed v2 fixture predates the `mass` field, so every consumer
+    // that parses it already exercises the legacy shape.
+    let doc = fixture_v2();
+    let Some(ConstraintKind::SpringBone { mass, .. }) = doc
+        .constraints
+        .iter()
+        .map(|constraint| &constraint.kind)
+        .find(|kind| matches!(kind, ConstraintKind::SpringBone { .. }))
+    else {
+        panic!("v2 fixture keeps its spring_bone constraint");
+    };
+    assert_eq!(*mass, 1.0);
+
+    // A unit mass is omitted on the wire, so the canonical fixture emission is
+    // unchanged and a reparse still yields the same document.
+    let json = doc.to_json().expect("serialize");
+    assert!(!json.contains("\"mass\""));
+    assert_eq!(AnimDocument::from_json(&json).expect("reparse"), doc);
+    let ron = doc.to_ron().expect("serialize");
+    assert_eq!(AnimDocument::from_ron(&ron).expect("reparse"), doc);
+}
+
+#[test]
+fn non_unit_spring_mass_is_emitted_and_round_trips() {
+    let mut doc = fixture_v2();
+    if let ConstraintKind::SpringBone { mass, .. } = &mut doc.constraints[4].kind {
+        *mass = 2.5;
+    }
+    doc.validate().expect("positive mass validates");
+
+    let json = doc.to_json().expect("serialize");
+    assert!(json.contains("\"mass\""));
+    assert_eq!(AnimDocument::from_json(&json).expect("reparse"), doc);
+    let ron = doc.to_ron().expect("serialize");
+    assert_eq!(AnimDocument::from_ron(&ron).expect("reparse"), doc);
 }
 
 #[test]
@@ -677,5 +739,6 @@ fn v2_allows_zero_coefficients_and_optional_look_at_clamp() {
             scale_y: 0.0,
         },
     };
-    doc.validate().expect("zero coefficients and absent clamp are valid");
+    doc.validate()
+        .expect("zero coefficients and absent clamp are valid");
 }

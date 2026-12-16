@@ -756,7 +756,11 @@ impl<'a> SpringDrive<'a> {
 /// *unconstrained* animated world origin, so both the node's own animation and
 /// every inherited parent transform drive it. `stiffness` is `omega^2` and
 /// `damping` is the damping ratio `0..=1`, which maps to a coefficient
-/// `2 * damping * omega`; `gravity` is a document-space acceleration.
+/// `2 * damping * omega`; `gravity` is a document-space acceleration. `mass` is
+/// the point mass in kilograms and divides the spring and damping terms, so the
+/// default `1.0` reproduces the original unit-mass integration exactly while a
+/// heavier entry accelerates less for the same force and settles farther under
+/// the same `gravity`.
 ///
 /// The replay is bounded and fixed-step: exactly `history.capacity` steps of
 /// [`SPRING_STEP_S`] ending at `time_s`, seeded by the authored
@@ -787,6 +791,7 @@ pub(crate) fn solve_spring_bone(
     node: &NodeId,
     stiffness: f64,
     damping: f64,
+    mass: f64,
     gravity: Vec2,
     max_offset: f64,
     history: &SpringHistory,
@@ -801,12 +806,14 @@ pub(crate) fn solve_spring_bone(
     // that skips it keeps the incoming local instead of producing NaN.
     if !stiffness.is_finite()
         || !damping.is_finite()
+        || !mass.is_finite()
         || !gravity.x.is_finite()
         || !gravity.y.is_finite()
         || !max_offset.is_finite()
         || !time_s.is_finite()
         || stiffness < 0.0
         || !(0.0..=1.0).contains(&damping)
+        || !(mass > 0.0)
         || !(max_offset > 0.0)
     {
         return Ok(unchanged);
@@ -858,6 +865,12 @@ pub(crate) fn solve_spring_bone(
     let omega = stiffness.sqrt().min(SPRING_MAX_OMEGA);
     let spring_constant = omega * omega;
     let damping_coefficient = 2.0 * damping * omega;
+    // Forces are the spring pull plus the weight `mass * gravity` minus the
+    // damping force, divided by the mass. A unit mass reproduces the original
+    // arithmetic order exactly (`x + 1.0 * g - c`, then `/ 1.0`), so prior
+    // projects sample bit-identically; `gravity` stays an acceleration.
+    // A heavier mass accelerates less for the same spring force and settles
+    // farther under the same `gravity`.
     let max_speed = SPRING_RATE_FACTOR * omega.max(SPRING_MIN_OMEGA) * limit;
 
     let mut target = origin_target;
@@ -873,10 +886,12 @@ pub(crate) fn solve_spring_bone(
         // velocity. Stable for the bounded `omega * dt` above and monotone for
         // any `damping` in `0..=1`.
         let acceleration = Vec2::new(
-            spring_constant * (target.x - position.x) + gravity.x
-                - damping_coefficient * velocity.x,
-            spring_constant * (target.y - position.y) + gravity.y
-                - damping_coefficient * velocity.y,
+            (spring_constant * (target.x - position.x) + gravity.x * mass
+                - damping_coefficient * velocity.x)
+                / mass,
+            (spring_constant * (target.y - position.y) + gravity.y * mass
+                - damping_coefficient * velocity.y)
+                / mass,
         );
         velocity = Vec2::new(
             velocity.x + acceleration.x * dt,

@@ -6,6 +6,7 @@ import { presets, springLinks, springPath, type Preset } from "./springChain";
 
 const controls = [
   ["stiffness", "Stiffness", 0.001, 1e6], ["damping", "Damping", 0, 1],
+  ["mass", "Mass (kg)", Number.MIN_VALUE, Number.MAX_VALUE],
   ["gravityX", "Gravity X", -1e6, 1e6], ["gravityY", "Gravity Y", -1e6, 1e6],
   ["offset", "Max offset", 0.001, 1e6], ["falloff", "Falloff %", 0, 100],
 ] as const;
@@ -55,7 +56,8 @@ export function SecondaryMotion({ nodes, constraints, selected, add }: {
       <input type="number" step="any" min={min} max={max} required value={fields[key]}
         onChange={e => edit({ ...fields, [key]: e.target.value })} />
     </label>)}</div>
-    {invalid ? <small role="alert">{invalid[1]} must be between {invalid[2]} and {invalid[3]}.</small> :
+    {invalid ? <small role="alert">{invalid[0] === "mass" ? "Mass must be greater than zero." :
+      `${invalid[1]} must be between ${invalid[2]} and ${invalid[3]}.`}</small> :
       <small>Stiffness · {fields.stiffness} → {Number((Number(fields.stiffness) * (1 - Number(fields.falloff) / 100)).toPrecision(4))} at tip</small>}
     {conflict && <small role="alert">{conflict.name || conflict.id} already has a spring. Choose another path or remove it first.</small>}
     <button type="button" disabled={!path.length || !!conflict || !!invalid} onClick={() => {
