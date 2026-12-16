@@ -17,7 +17,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 
 ## Workflow
 
-Always give each worker a separate Orca Git worktree, including read-only audits and reviews. Keep the primary checkout on main for coordination and integration. Never share a worktree between active workers. Release each worker after its report. After verification, merge the feature into local main and remove its clean worktree and merged branch. Prefer Pi with opencode-go/deepseek-v4.1-flash for code and reserve openrouter-sail/deepseek/deepseek-v4.1-flash-1017 for fallback.
+Use one dedicated Orca Git worktree per task. Multiple agents may work in parallel in the same task's worktree, including reviewers and testers. Assign disjoint write scopes and coordinate builds and index updates. Keep unrelated tasks in separate worktrees and the primary checkout on main for coordination and integration. Release each worker after its report. Once all workers on a task have finished and verification passes, merge into local main and remove the clean worktree and merged branch. Prefer Pi with opencode-go/deepseek-v4.1-flash for code and reserve openrouter-sail/deepseek/deepseek-v4.1-flash-1017 for fallback.
 
 Write all project documentation and Todo Kanso card content in English, including titles, acceptance criteria, notes and verification reports.
 
