@@ -2,8 +2,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, Constraint, ConstraintId, ConstraintKind, ContractError, CopyCoefficients,
-    FootLockWindow, InfluenceTrack, Interpolation, ScalarKey, SpringHistory, SpringSample, Vec2,
-    ValidationError,
+    FootLockWindow, InfluenceTrack, Interpolation, PathSegment, PathSpec, ScalarKey, SpringHistory,
+    SpringSample, Vec2, ValidationError,
 };
 
 const FIXTURE_V1_RON: &str = include_str!("fixtures/rig_v1.ron");
@@ -86,6 +86,21 @@ fn v2_kind_samples() -> Vec<(&'static str, ConstraintKind)> {
                 source: "body".into(),
                 target: "ik_target".into(),
                 coefficients: CopyCoefficients::default(),
+            },
+        ),
+        (
+            "bone_path constraint",
+            ConstraintKind::BonePath {
+                chain: vec!["body".into(), "arm".into(), "forearm".into()],
+                path: PathSpec::new(
+                    Vec2::ZERO,
+                    vec![PathSegment::Line {
+                        to: Vec2::new(3.0, 0.0),
+                    }],
+                    false,
+                ),
+                spacing: 0.5,
+                start: 0.0,
             },
         ),
     ]

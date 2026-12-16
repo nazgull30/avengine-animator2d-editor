@@ -26,7 +26,8 @@
 //! bounded, deterministic collapsed and inverted triangles while distinguishing
 //! intentional global mirroring from local foldovers. Arc-length path sampling
 //! ([`PathGeometry`]) resolves open and closed line/Bezier paths into positions
-//! and unit tangents by distance, for future bone path constraints.
+//! and unit tangents by distance, and the `bone_path` constraint places a
+//! contiguous bone chain along such a path.
 //!
 //! See `README.md` in this crate for the matrix layout, interpolation rules,
 //! constraint conventions, slot resolution and playback event contract.
@@ -850,6 +851,26 @@ fn apply_constraints(
                     coefficients,
                 )?;
                 locals[index] = blend_transform(pre[index], candidate, weight);
+            }
+            ConstraintKind::BonePath {
+                chain,
+                path,
+                spacing,
+                start,
+            } => {
+                let solved = modifier::solve_bone_path(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    &worlds,
+                    chain,
+                    path,
+                    *spacing,
+                    *start,
+                )?;
+                for (index, candidate) in solved {
+                    locals[index] = blend_transform(pre[index], candidate, weight);
+                }
             }
             ConstraintKind::TwoBoneIk {
                 root,

@@ -350,7 +350,7 @@ and are never downgraded:
 
 - `add_constraint` or `update_constraint` with a v2 `kind` (`look_at`,
   `rotation_limit`, `spring_bone`, `foot_lock`, `two_bone_ik`,
-  `copy_transform`), `set_influence_key`, `bake_modifiers`,
+  `copy_transform`, `bone_path`), `set_influence_key`, `bake_modifiers`,
   `convert_image_attachment_to_mesh` and every `*_mesh_deform_key` command
   upgrade a v1 document to `schema_version: 2` inside the same revision.
 - Deleting the last v2 constraint or influence track leaves the document at v2.

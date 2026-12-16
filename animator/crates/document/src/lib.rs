@@ -1222,6 +1222,7 @@ fn constraint_kind_requires_v2(kind: &ConstraintKind) -> bool {
             | ConstraintKind::FootLock { .. }
             | ConstraintKind::TwoBoneIk { .. }
             | ConstraintKind::CopyTransform { .. }
+            | ConstraintKind::BonePath { .. }
     )
 }
 

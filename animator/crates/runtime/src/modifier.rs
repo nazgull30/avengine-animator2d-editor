@@ -34,13 +34,13 @@
 use std::collections::HashMap;
 
 use avengine_animator_schema::{
-    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId,
+    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId, PathSpec,
     SpringHistory, Transform2d, Vec2,
 };
 
 use super::{
-    Affine2, SampleError, affine_inverse, apply_transform_tracks, copy_ratio, decompose_world,
-    forward_worlds, normalize_time, world_origin, wrap_angle,
+    Affine2, PathGeometry, SampleError, affine_inverse, apply_transform_tracks, copy_ratio,
+    decompose_world, forward_worlds, normalize_time, world_origin, wrap_angle,
 };
 
 /// Resolved document context shared by the modifier solvers of one constraint
@@ -366,6 +366,113 @@ pub(crate) fn solve_two_bone_ik(
             },
         ),
     ])
+}
+
+/// Place a contiguous root-to-tip `chain` along an authored open or closed path.
+///
+/// Joint `i` is pinned to the path at arc length `start + i * spacing` in rig
+/// units: its world origin becomes the sampled position and its world rotation
+/// becomes the sampled unit tangent's angle, so the chain follows both the
+/// shape and the direction of travel. An open path clamps every distance into
+/// `[0, length]`, so joints past the end stack on the last point; a closed path
+/// wraps with `rem_euclid`, so the chain keeps walking around the loop.
+///
+/// Each joint is solved against the world its parent has after the earlier
+/// joints of the same chain were placed, so a transformed parent above the
+/// chain root is fully accounted for and a long chain stays consistent inside
+/// one pass. Only translation and rotation are written; every local scale and
+/// the bone `length` are preserved, so nothing is stretched. Solved rotations
+/// are placed on the nearest `2*pi`-equivalent branch to the incoming local,
+/// and the caller blends both channels by the entry's influence.
+///
+/// A path that cannot be resolved, a non-positive or non-finite `spacing`, a
+/// non-finite `start`, a singular parent world or a non-contiguous chain is
+/// rejected as an invalid constraint, matching the other multi-node solvers.
+/// Sampling is a pure function of the resolved path and the incoming pose, so
+/// repeated evaluation of one document at one time is bit-identical.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_bone_path(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    chain: &[NodeId],
+    spec: &PathSpec,
+    spacing: f64,
+    start: f64,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    if chain.is_empty() {
+        return Err(SampleError::InvalidConstraint {
+            constraint: constraint.clone(),
+            reason: "bone_path chain must not be empty".to_owned(),
+        });
+    }
+    let mut indices = Vec::with_capacity(chain.len());
+    for node in chain {
+        indices.push(context.index(constraint, "bone_path", node)?);
+    }
+    for (position, pair) in indices.windows(2).enumerate() {
+        let actual = context.document.skeleton.nodes[pair[1]].parent.as_ref();
+        if actual != Some(&chain[position]) {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!(
+                    "bone_path chain must be contiguous parent-to-child root-to-tip; {:?} is not a child of {:?}",
+                    chain[position + 1], chain[position]
+                ),
+            });
+        }
+    }
+    if !spacing.is_finite() || spacing <= 0.0 || !start.is_finite() {
+        return Err(SampleError::InvalidConstraint {
+            constraint: constraint.clone(),
+            reason: "bone_path spacing must be positive and start must be finite".to_owned(),
+        });
+    }
+    let path = PathGeometry::resolve(spec).map_err(|error| SampleError::InvalidConstraint {
+        constraint: constraint.clone(),
+        reason: format!("bone_path path is invalid: {error}"),
+    })?;
+
+    let mut solved = Vec::with_capacity(indices.len());
+    let mut parent_world = context.parent_world(worlds, indices[0]);
+    for (position, &index) in indices.iter().enumerate() {
+        let pre = locals[index];
+        let distance = start + position as f64 * spacing;
+        let Ok(sample) = path.sample_at_length(distance) else {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("bone_path distance {distance} cannot be sampled"),
+            });
+        };
+        let Some(inverse_parent) = affine_inverse(parent_world) else {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: "bone_path parent world is singular".to_owned(),
+            });
+        };
+        let translation = inverse_parent.transform_point(sample.position);
+        let parent_rotation = decompose_world(parent_world).rotation_rad;
+        let rotation_rad = nearest_equivalent(
+            sample.tangent.y.atan2(sample.tangent.x) - parent_rotation,
+            pre.rotation_rad,
+        );
+        if !translation.x.is_finite() || !translation.y.is_finite() || !rotation_rad.is_finite()
+        {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: "bone_path produced a non-finite transform".to_owned(),
+            });
+        }
+        let candidate = Transform2d {
+            translation,
+            rotation_rad,
+            scale: pre.scale,
+        };
+        parent_world = parent_world.mul(Affine2::from_transform(candidate));
+        solved.push((index, candidate));
+    }
+    Ok(solved)
 }
 
 /// Pin the `node` world origin to a document-space `anchor` during the

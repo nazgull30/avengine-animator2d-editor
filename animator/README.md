@@ -704,7 +704,8 @@ pose_id?, time_s)` and must not mutate the document.
    When the sampled clip carries an influence track for a constraint, its
    interpolated value replaces `blend` for that constraint at that time.
    A v2 modifier kind (`look_at`, `rotation_limit`, `spring_bone`, `foot_lock`,
-   `two_bone_ik`, `copy_transform`) that is enabled with non-zero influence but
+   `two_bone_ik`, `copy_transform`, `bone_path`) that is enabled with non-zero
+   influence but
    has no solver in the running implementation is a hard sampling error
    (`SampleError::UnsupportedConstraint`), never a silently skipped or
    half-applied modifier.
