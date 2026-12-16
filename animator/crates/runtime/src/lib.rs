@@ -52,7 +52,9 @@ pub use alpha_contours::{
     trace_alpha_contours,
 };
 pub use alpha_triangulation::{
-    AlphaTriangulation, AlphaTriangulationError, triangulate_alpha_contours,
+    AlphaTriangulation, AlphaTriangulationError, MAX_ALPHA_TRIANGULATION_INPUT_VERTICES,
+    MAX_ALPHA_TRIANGULATION_TRIANGLES, MAX_ALPHA_TRIANGULATION_VERTICES,
+    triangulate_alpha_contours,
 };
 pub use angle::{
     ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,

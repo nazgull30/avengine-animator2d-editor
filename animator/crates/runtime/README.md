@@ -970,11 +970,14 @@ validates rectilinear topology and winding first, rejects self-touching rings
 (such as a pinched hole), self-intersections, overlapping contours, T-junctions,
 unparented holes and same-winding nesting with `AlphaTriangulationError`, and
 never returns a partial mesh or silently fills a rejected ring. Valid sets are
-filled by even-odd vertical slab decomposition, so concavity, separate islands,
-holes and islands nested inside holes all conserve
+filled by even-odd vertical slab decomposition with conforming band strips, so
+adjacent slabs share split edges without T-junctions and concavity, separate
+islands, holes and islands nested inside holes all conserve
 `AlphaContourSet::total_signed_area()` as `AlphaTriangulation::area()`. Every
 triangle is positive (`Winding::Clockwise` with `+y` down); `vertices()` are
-unique in deterministic order and `triangles()` index into them. See
+unique in deterministic order, capped at 65 536 with checked indices, and
+`triangles()` index into them. Inputs above 4 096 contour vertices are rejected
+with `TooComplex` to bound quadratic validation. See
 [ALPHA_TRIANGULATION.md](ALPHA_TRIANGULATION.md) for the full contract, error
 variants and limitations.
 

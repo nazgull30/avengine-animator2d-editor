@@ -3,9 +3,11 @@
 //! The triangulator consumes an [`AlphaContourSet`] produced by
 //! [`trace_alpha_contours`](crate::trace_alpha_contours). It validates the
 //! rectilinear topology first, then decomposes the even-odd filled region into
-//! axis-aligned vertical slabs and splits every filled band into two
-//! clockwise (positive area) triangles. Concavity, separate islands,
-//! holes and islands nested inside holes therefore all follow from one
+//! axis-aligned vertical slabs. Each filled band is triangulated as a
+//! conforming strip whose vertical sides are split at every neighboring band
+//! endpoint on the shared slab boundary, so adjacent slabs always share the
+//! same subdivided edges and never leave a T-junction. Concavity, separate
+//! islands, holes and islands nested inside holes therefore all follow from one
 //! deterministic rule, with no hashing-dependent ordering and no new
 //! dependency.
 //!
@@ -19,6 +21,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::alpha_contours::{AlphaContour, AlphaContourSet, ContourVertex};
+
+/// Largest accepted number of unique vertices in a triangulation.
+///
+/// The cap keeps mesh indices inside `u32` and bounds mesh allocation before a
+/// pathological mask can exhaust memory.
+pub const MAX_ALPHA_TRIANGULATION_VERTICES: usize = 65_536;
+
+/// Largest accepted number of triangles in a triangulation.
+///
+/// A planar triangulation on at most [`MAX_ALPHA_TRIANGULATION_VERTICES`]
+/// vertices needs fewer than twice that many triangles.
+pub const MAX_ALPHA_TRIANGULATION_TRIANGLES: usize = 2 * MAX_ALPHA_TRIANGULATION_VERTICES;
+
+/// Largest accepted total number of input contour vertices.
+///
+/// Topology validation compares contour edges and containment quadratically in
+/// the input vertex count. Bounding the input keeps that work practical; a
+/// contour set above the bound is rejected before validation starts.
+pub const MAX_ALPHA_TRIANGULATION_INPUT_VERTICES: usize = 4_096;
 
 /// A validated, deterministic triangle mesh covering the solid area of an
 /// [`AlphaContourSet`].
@@ -135,6 +156,12 @@ pub enum AlphaTriangulationError {
     /// Two horizontal boundary edges coincide along the top or bottom of a
     /// slab after clustering, which would make a zero-area or duplicate band.
     CoincidentBoundary { x: u32, y: u32 },
+    /// The contour set has more input vertices than topology validation accepts.
+    TooComplex { vertices: usize, limit: usize },
+    /// The mesh would need more unique vertices than allowed.
+    TooManyVertices { limit: usize },
+    /// The mesh would need more triangles than allowed.
+    TooManyTriangles { limit: usize },
 }
 
 impl fmt::Display for AlphaTriangulationError {
@@ -183,6 +210,16 @@ impl fmt::Display for AlphaTriangulationError {
                 f,
                 "coincident horizontal boundaries at x={x}, y={y} form a degenerate band"
             ),
+            Self::TooComplex { vertices, limit } => write!(
+                f,
+                "contour set has {vertices} input vertices, limit is {limit}"
+            ),
+            Self::TooManyVertices { limit } => {
+                write!(f, "triangulation exceeds the vertex limit of {limit}")
+            }
+            Self::TooManyTriangles { limit } => {
+                write!(f, "triangulation exceeds the triangle limit of {limit}")
+            }
         }
     }
 }
@@ -210,6 +247,17 @@ pub fn triangulate_alpha_contours(
     let slices = contours.contours();
     if slices.is_empty() {
         return Ok(AlphaTriangulation::default());
+    }
+
+    let mut input_vertices = 0usize;
+    for contour in slices {
+        input_vertices = input_vertices.saturating_add(contour.vertex_count());
+    }
+    if input_vertices > MAX_ALPHA_TRIANGULATION_INPUT_VERTICES {
+        return Err(AlphaTriangulationError::TooComplex {
+            vertices: input_vertices,
+            limit: MAX_ALPHA_TRIANGULATION_INPUT_VERTICES,
+        });
     }
 
     let mut areas = Vec::with_capacity(slices.len());
@@ -253,44 +301,82 @@ pub fn triangulate_alpha_contours(
     horizontal_edges.sort_unstable_by_key(|edge| (edge.x0, edge.x1, edge.y));
 
     let xs: Vec<u32> = xs.into_iter().collect();
+    if xs.len() < 2 {
+        return Ok(AlphaTriangulation::default());
+    }
+
     let mut active: Vec<HorizontalEdge> = Vec::new();
     let mut next_edge = 0usize;
     let mut builder = MeshBuilder::default();
+    let slab_count = xs.len() - 1;
+    let mut previous_bands: Vec<(u32, u32)> = Vec::new();
+    let mut current_bands =
+        slab_bands(xs[0], xs[1], &mut active, &mut next_edge, &horizontal_edges)?;
 
-    for slab in xs.windows(2) {
-        let x0 = slab[0];
-        let x1 = slab[1];
-        active.retain(|edge| edge.x1 > x0);
-        while next_edge < horizontal_edges.len() && horizontal_edges[next_edge].x0 <= x0 {
-            let edge = horizontal_edges[next_edge];
-            if edge.x1 > x0 {
-                active.push(edge);
-            }
-            next_edge += 1;
-        }
-        if active.is_empty() {
-            continue;
-        }
-
-        let mut ys: Vec<u32> = active.iter().map(|edge| edge.y).collect();
-        ys.sort_unstable();
-        if ys.len() % 2 != 0 {
-            return Err(AlphaTriangulationError::UnbalancedBoundary {
-                x: x0,
-                crossings: ys.len(),
-            });
-        }
-        for pair in ys.chunks_exact(2) {
-            let y0 = pair[0];
-            let y1 = pair[1];
-            if y0 == y1 {
-                return Err(AlphaTriangulationError::CoincidentBoundary { x: x0, y: y0 });
-            }
-            builder.add_band(x0, x1, y0, y1);
-        }
+    for slab in 0..slab_count {
+        let next_bands = if slab + 1 < slab_count {
+            slab_bands(
+                xs[slab + 1],
+                xs[slab + 2],
+                &mut active,
+                &mut next_edge,
+                &horizontal_edges,
+            )?
+        } else {
+            Vec::new()
+        };
+        builder.add_slab(
+            xs[slab],
+            xs[slab + 1],
+            &previous_bands,
+            &current_bands,
+            &next_bands,
+        )?;
+        previous_bands = current_bands;
+        current_bands = next_bands;
     }
 
     Ok(builder.finish())
+}
+
+fn slab_bands(
+    x0: u32,
+    x1: u32,
+    active: &mut Vec<HorizontalEdge>,
+    next_edge: &mut usize,
+    horizontal_edges: &[HorizontalEdge],
+) -> Result<Vec<(u32, u32)>, AlphaTriangulationError> {
+    active.retain(|edge| edge.x1 > x0);
+    while *next_edge < horizontal_edges.len() && horizontal_edges[*next_edge].x0 <= x0 {
+        let edge = horizontal_edges[*next_edge];
+        if edge.x1 > x0 {
+            active.push(edge);
+        }
+        *next_edge += 1;
+    }
+    if active.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut ys: Vec<u32> = active.iter().map(|edge| edge.y).collect();
+    ys.sort_unstable();
+    if ys.len() % 2 != 0 {
+        return Err(AlphaTriangulationError::UnbalancedBoundary {
+            x: x0,
+            crossings: ys.len(),
+        });
+    }
+    let mut bands = Vec::with_capacity(ys.len() / 2);
+    for pair in ys.chunks_exact(2) {
+        let y0 = pair[0];
+        let y1 = pair[1];
+        if y0 == y1 {
+            return Err(AlphaTriangulationError::CoincidentBoundary { x: x0, y: y0 });
+        }
+        assert!(x0 < x1);
+        bands.push((y0, y1));
+    }
+    Ok(bands)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -308,30 +394,134 @@ struct MeshBuilder {
 }
 
 impl MeshBuilder {
-    fn intern(&mut self, vertex: ContourVertex) -> u32 {
+    fn intern(&mut self, vertex: ContourVertex) -> Result<u32, AlphaTriangulationError> {
         if let Some(index) = self.vertex_indices.get(&vertex) {
-            return *index;
+            return Ok(*index);
         }
-        let index = self.vertices.len() as u32;
+        if self.vertices.len() >= MAX_ALPHA_TRIANGULATION_VERTICES {
+            return Err(AlphaTriangulationError::TooManyVertices {
+                limit: MAX_ALPHA_TRIANGULATION_VERTICES,
+            });
+        }
+        let index = u32::try_from(self.vertices.len()).map_err(|_| {
+            AlphaTriangulationError::TooManyVertices {
+                limit: MAX_ALPHA_TRIANGULATION_VERTICES,
+            }
+        })?;
         self.vertices.push(vertex);
         self.vertex_indices.insert(vertex, index);
-        index
+        Ok(index)
     }
 
-    /// Split one positively oriented band into two positively oriented
-    /// triangles along its top-left to bottom-right diagonal.
-    fn add_band(&mut self, x0: u32, x1: u32, y0: u32, y1: u32) {
-        debug_assert!(x0 < x1 && y0 < y1);
-        let top_left = ContourVertex::new(x0, y0);
-        let top_right = ContourVertex::new(x1, y0);
-        let bottom_right = ContourVertex::new(x1, y1);
-        let bottom_left = ContourVertex::new(x0, y1);
-        let a = self.intern(top_left);
-        let b = self.intern(top_right);
-        let c = self.intern(bottom_right);
-        let d = self.intern(bottom_left);
-        self.triangles.push([a, b, c]);
-        self.triangles.push([a, c, d]);
+    fn push_triangle(&mut self, triangle: [u32; 3]) -> Result<(), AlphaTriangulationError> {
+        if self.triangles.len() >= MAX_ALPHA_TRIANGULATION_TRIANGLES {
+            return Err(AlphaTriangulationError::TooManyTriangles {
+                limit: MAX_ALPHA_TRIANGULATION_TRIANGLES,
+            });
+        }
+        self.triangles.push(triangle);
+        Ok(())
+    }
+
+    /// Add one slab, giving every band the split points that neighboring slabs
+    /// place on the shared vertical boundary so both sides emit matching edges.
+    fn add_slab(
+        &mut self,
+        x0: u32,
+        x1: u32,
+        left_bands: &[(u32, u32)],
+        bands: &[(u32, u32)],
+        right_bands: &[(u32, u32)],
+    ) -> Result<(), AlphaTriangulationError> {
+        let mut left_endpoints = Vec::with_capacity(left_bands.len() * 2);
+        for &(y0, y1) in left_bands {
+            left_endpoints.push(y0);
+            left_endpoints.push(y1);
+        }
+        let mut right_endpoints = Vec::with_capacity(right_bands.len() * 2);
+        for &(y0, y1) in right_bands {
+            right_endpoints.push(y0);
+            right_endpoints.push(y1);
+        }
+
+        let mut left_cursor = 0usize;
+        let mut right_cursor = 0usize;
+        for &(y0, y1) in bands {
+            debug_assert!(x0 < x1 && y0 < y1);
+            let mut left_ys = Vec::new();
+            let mut right_ys = Vec::new();
+            left_ys.push(y0);
+            right_ys.push(y0);
+
+            while left_cursor < left_endpoints.len() && left_endpoints[left_cursor] <= y0 {
+                left_cursor += 1;
+            }
+            while left_cursor < left_endpoints.len() && left_endpoints[left_cursor] < y1 {
+                let y = left_endpoints[left_cursor];
+                if left_ys.last().copied() != Some(y) {
+                    left_ys.push(y);
+                }
+                left_cursor += 1;
+            }
+            if left_ys.last().copied() != Some(y1) {
+                left_ys.push(y1);
+            }
+
+            while right_cursor < right_endpoints.len() && right_endpoints[right_cursor] <= y0 {
+                right_cursor += 1;
+            }
+            while right_cursor < right_endpoints.len() && right_endpoints[right_cursor] < y1 {
+                let y = right_endpoints[right_cursor];
+                if right_ys.last().copied() != Some(y) {
+                    right_ys.push(y);
+                }
+                right_cursor += 1;
+            }
+            if right_ys.last().copied() != Some(y1) {
+                right_ys.push(y1);
+            }
+
+            self.add_strip(x0, x1, &left_ys, &right_ys)?;
+        }
+        Ok(())
+    }
+
+    /// Triangulate the rectangle between two vertical chains sharing their
+    /// bottom and top y coordinates. Advancing the lower next chain vertex emits
+    /// one positively wound triangle per step and uses every chain segment, so
+    /// the left and right edges match neighboring slabs exactly.
+    fn add_strip(
+        &mut self,
+        x0: u32,
+        x1: u32,
+        left_ys: &[u32],
+        right_ys: &[u32],
+    ) -> Result<(), AlphaTriangulationError> {
+        debug_assert!(x0 < x1);
+        debug_assert_eq!(left_ys.first(), right_ys.first());
+        debug_assert_eq!(left_ys.last(), right_ys.last());
+        let mut left_index = 0usize;
+        let mut right_index = 0usize;
+        let mut left_current = self.intern(ContourVertex::new(x0, left_ys[0]))?;
+        let mut right_current = self.intern(ContourVertex::new(x1, right_ys[0]))?;
+
+        while left_index + 1 < left_ys.len() || right_index + 1 < right_ys.len() {
+            let advance_left = right_index + 1 >= right_ys.len()
+                || (left_index + 1 < left_ys.len()
+                    && left_ys[left_index + 1] <= right_ys[right_index + 1]);
+            if advance_left {
+                left_index += 1;
+                let next = self.intern(ContourVertex::new(x0, left_ys[left_index]))?;
+                self.push_triangle([left_current, right_current, next])?;
+                left_current = next;
+            } else {
+                right_index += 1;
+                let next = self.intern(ContourVertex::new(x1, right_ys[right_index]))?;
+                self.push_triangle([left_current, right_current, next])?;
+                right_current = next;
+            }
+        }
+        Ok(())
     }
 
     fn finish(self) -> AlphaTriangulation {
@@ -564,7 +754,11 @@ fn segments_conflict(
 }
 
 const fn ordered(a: u32, b: u32) -> (u32, u32) {
-    if a <= b { (a, b) } else { (b, a) }
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 /// Twice the exact signed shoelace sum on the integer lattice.
@@ -595,10 +789,10 @@ fn triangle_signed_area(a: ContourVertex, b: ContourVertex, c: ContourVertex) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AlphaMask;
     use crate::alpha_contours::{
-        AlphaContour, AlphaContourSet, ContourOptions, trace_alpha_contours,
+        trace_alpha_contours, AlphaContour, AlphaContourSet, ContourOptions,
     };
+    use crate::AlphaMask;
 
     fn contour(points: &[(u32, u32)]) -> AlphaContour {
         AlphaContour::from_vertices(
