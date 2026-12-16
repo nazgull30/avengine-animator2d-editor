@@ -127,6 +127,21 @@ export function Parameters({ value: v, nodes, duration, onChange, disabled }: Pa
       </>;
       case "two_bone_ik": {
         const options = chains(nodes);
+        const limit = (key: "stretch_limit" | "squash_limit", label: string, hint: string) => {
+          const value = v[key];
+          return <>
+            <Toggle label={`Limit ${label.toLowerCase()}`} hint={hint} value={value != null}
+              change={enabled => {
+                const next = { ...v };
+                if (enabled) next[key] = 0;
+                else delete next[key];
+                onChange(next);
+              }} />
+            {value != null && <Numeric label={`${label} limit`} hint={hint} value={value}
+              valid={key === "stretch_limit" ? n => n >= 0 : unit}
+              change={n => onChange({ ...v, [key]: n })} />}
+          </>;
+        };
         const chainField = (key: keyof Chain, label: string, matches: (c: Chain) => boolean) => {
           const choices = options.filter(matches);
           const ids = new Set(choices.map(c => c[key]));
@@ -146,6 +161,8 @@ export function Parameters({ value: v, nodes, duration, onChange, disabled }: Pa
           <Toggle label="Pole point" hint="Guide the bend with a document-space point" value={v.pole != null}
             change={enabled => onChange({ ...v, pole: enabled ? { x: 0, y: 1 } : null })} />
           {v.pole && <Vector label="Pole" value={v.pole} change={pole => onChange({ ...v, pole })} />}
+          {limit("stretch_limit", "Stretch", "Extra reach fraction ≥ 0 (0.25 allows 25% longer). Off keeps fixed reach.")}
+          {limit("squash_limit", "Squash", "Shortening fraction from 0 to 1 (0.25 allows 25% shorter). Off keeps fixed length.")}
         </>;
       }
       case "copy_transform": {

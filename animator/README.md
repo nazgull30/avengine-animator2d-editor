@@ -577,10 +577,11 @@ v2 kinds, each requiring `schema_version: 2`:
   `squash_limit` is a fraction within `0..1` that lets a too-close target scale
   it down to `1 - squash_limit`. The scale is applied to both axes of `root`'s
   local scale, so links stretch or squash uniformly: the chain gains or loses
-  volume instead of preserving area. A singular or non-uniform parent world of
-  `root` leaves the chain unchanged, because the solver only scales a uniform
-  root local scale. Reachable targets and
-  documents that omit the fields sample exactly as before.
+  volume instead of preserving area. A singular parent world or non-uniform
+  local scale on `root` or `mid` leaves the chain unchanged. An invertible
+  non-uniform parent is supported: the solver measures reach in parent space,
+  so the resulting world-space lengths can depend on direction. Reachable
+  targets and documents that omit the fields sample exactly as before.
 - `copy_transform { source, target, coefficients }` — copies transform channels
   from `source` onto `target`, each scaled by a coefficient in `0..=1`.
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
