@@ -16,6 +16,9 @@
 //! Procedural authoring ([`generate_breathing_clip`],
 //! [`generate_walk_cycle_clip`]) produces editable looping schema clips from
 //! explicit joint bindings and finite parameters without mutating documents.
+//! Alpha contour extraction ([`trace_alpha_contours`]) turns a raw coverage
+//! mask into deterministic closed polygons with clockwise outer and
+//! counter-clockwise hole winding, independent of the document format.
 //!
 //! See `README.md` in this crate for the matrix layout, interpolation rules,
 //! constraint conventions, slot resolution and playback event contract.
@@ -30,6 +33,7 @@ use avengine_animator_schema::{
 };
 use serde::{Deserialize, Serialize};
 
+mod alpha_contours;
 mod angle;
 mod mix;
 mod modifier;
@@ -38,6 +42,11 @@ mod playback;
 mod procedural;
 mod retarget;
 
+pub use alpha_contours::{
+    AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
+    DEFAULT_ALPHA_CONTOUR_THRESHOLD, MAX_ALPHA_MASK_DIMENSION, MAX_ALPHA_MASK_PIXELS, Winding,
+    trace_alpha_contours,
+};
 pub use angle::{
     ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,

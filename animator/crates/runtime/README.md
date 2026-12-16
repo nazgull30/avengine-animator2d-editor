@@ -940,6 +940,28 @@ so both endpoints are bit-identical to [`sample`].
   `inverted_limits`, `limits_not_enclosing_zero`); `SampleAngleError` also
   carries unchanged runtime `SampleError` failures.
 
+## Alpha contour extraction
+
+`alpha_contours` converts a raw `width * height` coverage grid into deterministic
+closed polygons, independent of attachments, textures, pivots and the document
+format. `AlphaMask::new` validates the shape, a finite `0.0..=1.0` coverage
+range, `MAX_ALPHA_MASK_DIMENSION` (8192) and `MAX_ALPHA_MASK_PIXELS`
+(16 777 216). `trace_alpha_contours(&mask, ContourOptions { threshold })` marks
+a pixel solid when `coverage >= threshold`, then traces every boundary on the
+pixel-corner lattice with the solid region on the right. Outer contours have
+positive signed area (`Winding::Clockwise`, positive on screen with `+y` down)
+and holes have negative signed area (`Winding::CounterClockwise`); collinear
+unit-edge vertices are collapsed, the first vertex stays implicit, and equal
+inputs always produce equal vertices in the same order.
+
+Solid regions are 4-connected, so corner contact yields separate islands; empty
+regions are 8-connected, so a pinched hole is one self-touching contour that
+visits its pinch vertex twice. All coverage below the threshold returns an empty
+set, and the mask alone decides the bounded memory: one derived `bool` per pixel
+and two bytes per pixel corner. See
+[ALPHA_CONTOURS.md](ALPHA_CONTOURS.md) for the full contract, error variants,
+exact geometry and limitations.
+
 ## API
 
 ```rust
@@ -1073,4 +1095,4 @@ mutation, malformed preset validation on the neutral path, the absent/zero
 `fade_fraction` identity and serialized legacy shape, exact neutral fade
 endpoints and clamped/wrapped fade times, smoothstep ramp monotonicity and
 symmetry, unchanged interior offsets and untouched non-preset nodes, malformed
-fade rejection, and standalone preset JSON parsing.
+fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds.
