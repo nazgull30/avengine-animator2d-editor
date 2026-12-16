@@ -256,6 +256,55 @@ triangles or options leave the input untouched. All-locked vertices within
 schema tolerance are unchanged and all-locked sums outside tolerance fail with
 `Normalization(ImpossibleLocks)`.
 
+### Mesh weight editing
+
+Five typed commands edit the existing `MeshBoneInfluence` data of one mesh
+attachment. They share the store contract: one staged clone, whole-document
+validation, one revision and one notification per command, one bounded undo
+state, and a failed command leaves document, revision and history untouched. A
+`batch` of them commits as one revision. Every command addresses the mesh by
+`slot` and `attachment`, and an unknown slot or attachment is `unknown_id`.
+
+- `set_mesh_vertex_weights { slot, attachment, vertices, bone_influences }` —
+  replace the complete distribution of the selected vertices. `bone_influences`
+  rows are parallel to `vertices` (not to the whole mesh); every weight must be
+  finite and within `0..=1`, and each selected vertex must sum to `1` within
+  `MESH_BONE_INFLUENCE_SUM_TOLERANCE`. Supplied bones may already influence the
+  mesh or be new to it. Existing bones missing from the rows lose their weight
+  on the selected vertices only.
+- `assign_automatic_mesh_weights { slot, attachment, chain, vertices, locks }` —
+  run `assign_automatic_mesh_weights` for the whole mesh and copy the result for
+  the selected vertices only. `locks` is parallel to `chain` and `vertices`;
+  `Some(weight)` pins that exact weight, `None` lets geometry assign it. Other
+  influences become `0` on the selected vertices, and a chain bone the mesh did
+  not use yet is appended as a new influence row with `0` elsewhere.
+- `normalize_mesh_weights { slot, attachment, vertices, locks }` — normalize the
+  selected vertices around `locks`, parallel to the current influence rows and
+  `vertices`. A mesh without influences is `invalid_argument`.
+- `smooth_mesh_weights { slot, attachment, vertices, locks, iterations,
+  strength, prune_threshold }` — run `smooth_mesh_weights` over the mesh
+  triangles and copy the selected vertices only. `iterations` counts passes;
+  `strength` and `prune_threshold` must be finite and within `0..=1`.
+- `prune_mesh_weights { slot, attachment, vertices, locks, threshold }` — zero
+  unlocked weights strictly below `threshold` on the selected vertices and
+  normalize, without smoothing. It reuses the smoothing helper with one pass and
+  `strength = 0`, so unlocked values are unchanged before pruning.
+
+Selection and locks:
+
+- `vertices` is a non-empty list of mesh vertex indices; repeated or out-of-range
+  indices and an empty lock row or column set are `invalid_argument`.
+- Locks are explicit command fields for that call only. They are not stored in
+  the document: there is no persistent lock matrix in the schema, and adding one
+  is separate schema work. Hosts that need stable locks must resend them.
+- Every region outside the selection keeps its exact stored values, bit for bit;
+  only the selected vertices are written back. Normalization and smoothing are
+  computed on the whole mesh, then copied at the selection, so neighbor
+  information stays correct without disturbing unselected vertices.
+- Helper rejections (bad weights, impossible locks, malformed triangles,
+  invalid strength or threshold) surface as `invalid_argument` with the helper's
+  message; schema failures after the edit surface as `invalid_document`.
+
 ## Checks
 
 Run from the project root:

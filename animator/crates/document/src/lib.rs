@@ -10,6 +10,7 @@
 //! downgrades a document, and undo restores the previous version byte for byte.
 
 pub mod auto_weights;
+pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 
@@ -23,9 +24,9 @@ use std::rc::Rc;
 
 use avengine_animator_runtime::{SampleError, SampleRequest};
 use avengine_animator_schema::{
-    AnimDocument, Clip, ClipId, Constraint, ConstraintId, ConstraintKind, DEFAULT_BLEND,
-    InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, SCHEMA_VERSION_V2, ScalarKey,
-    Transform2d, ValidationError, Vec2, Vec2Key,
+    AnimDocument, AttachmentId, Clip, ClipId, Constraint, ConstraintId, ConstraintKind,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, SCHEMA_VERSION_V2,
+    ScalarKey, SlotId, Transform2d, ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -167,6 +168,71 @@ pub enum Command {
     /// this clip so the solved pose is never re-modified. This introduces
     /// per-clip influence tracks, so it upgrades a v1 document to schema v2.
     BakeModifiers { clip: ClipId, fps: u32 },
+    /// Replace the complete weight distribution of the selected mesh vertices.
+    ///
+    /// `vertices` are mesh vertex indices and must be non-empty, distinct and
+    /// in range. `bone_influences` is the complete distribution for those
+    /// vertices: each row's `weights` is parallel to `vertices` (not to the
+    /// whole mesh), values must be finite and within `0..=1`, and each selected
+    /// vertex must sum to `1` within `MESH_BONE_INFLUENCE_SUM_TOLERANCE`.
+    /// Supplied bones may already influence the mesh or be new to it. Existing
+    /// bones missing from the rows lose their weight on the selected vertices
+    /// only; every unselected vertex keeps its values exactly.
+    SetMeshVertexWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        bone_influences: Vec<avengine_animator_schema::MeshBoneInfluence>,
+    },
+    /// Assign automatic weights from a bone chain to the selected mesh vertices.
+    ///
+    /// `chain` is the selected bone order and becomes the influence order that
+    /// receives mass; `locks` is parallel to `chain` and `vertices`, where
+    /// `Some(weight)` pins that exact weight and `None` lets geometry assign it.
+    /// Only the selected vertices are replaced: their other influences become
+    /// `0`, while unselected vertices keep their values exactly.
+    AssignAutomaticMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        chain: Vec<NodeId>,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<Option<f64>>>,
+    },
+    /// Normalize the selected mesh vertices around explicit locks.
+    ///
+    /// `locks` is parallel to the mesh's existing influence rows and
+    /// `vertices`; `true` pins that weight bit-for-bit. Unselected vertices are
+    /// untouched.
+    NormalizeMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<bool>>,
+    },
+    /// Smooth and normalize the selected mesh vertices over triangle adjacency.
+    ///
+    /// `locks` is parallel to the influence rows and `vertices`. `iterations`
+    /// counts smoothing passes, `strength` and `prune_threshold` are finite and
+    /// within `0..=1`. Unselected vertices keep their values exactly.
+    SmoothMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<bool>>,
+        iterations: u32,
+        strength: f64,
+        prune_threshold: f64,
+    },
+    /// Prune small unlocked weights on the selected mesh vertices and
+    /// normalize, without smoothing. `threshold` is finite and within `0..=1`.
+    /// Unselected vertices keep their values exactly.
+    PruneMeshWeights {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertices: Vec<u32>,
+        locks: Vec<Vec<bool>>,
+        threshold: f64,
+    },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
 }
@@ -759,6 +825,76 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             }
             Ok(())
         }
+        Command::SetMeshVertexWeights {
+            slot,
+            attachment,
+            vertices,
+            bone_influences,
+        } => crate::mesh_weight_edit::set_vertex_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &bone_influences,
+        ),
+        Command::AssignAutomaticMeshWeights {
+            slot,
+            attachment,
+            chain,
+            vertices,
+            locks,
+        } => crate::mesh_weight_edit::assign_automatic_weights(
+            document,
+            &slot,
+            &attachment,
+            &chain,
+            &vertices,
+            &locks,
+        ),
+        Command::NormalizeMeshWeights {
+            slot,
+            attachment,
+            vertices,
+            locks,
+        } => crate::mesh_weight_edit::normalize_selected_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &locks,
+        ),
+        Command::SmoothMeshWeights {
+            slot,
+            attachment,
+            vertices,
+            locks,
+            iterations,
+            strength,
+            prune_threshold,
+        } => crate::mesh_weight_edit::smooth_selected_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &locks,
+            iterations,
+            strength,
+            prune_threshold,
+        ),
+        Command::PruneMeshWeights {
+            slot,
+            attachment,
+            vertices,
+            locks,
+            threshold,
+        } => crate::mesh_weight_edit::prune_selected_weights(
+            document,
+            &slot,
+            &attachment,
+            &vertices,
+            &locks,
+            threshold,
+        ),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command)?;

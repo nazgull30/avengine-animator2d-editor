@@ -385,7 +385,12 @@ transform, measures rest-space distances to the selected bone chain's segments
 (including zero-length point segments), resolves exact and positive-distance
 ties deterministically, honors explicit `Some(weight)` locks and returns
 normalized influences in chain order; see
-[document](crates/document/README.md#automatic-mesh-weights). The runtime
+[document](crates/document/README.md#automatic-mesh-weights). The document crate
+also exposes revisioned mesh weight editing commands for manual assignment,
+automatic weights, normalization, smoothing and pruning over a selected vertex
+subset, honoring explicit per-call locks and preserving unselected vertices
+exactly; see [document](crates/document/README.md#mesh-weight-editing).
+The runtime
 `skin_mesh_slot(document, sample, slot_id)` helper evaluates per-vertex binding
 against a real `runtime::sample` result without painting weights or adding full
 animated rendering. Bind math:
