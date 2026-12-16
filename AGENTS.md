@@ -17,6 +17,8 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 
 ## Workflow
 
+Always give each worker a separate Orca Git worktree, including read-only audits and reviews. Keep the primary checkout on main for coordination and integration. Never share a worktree between active workers. Release each worker after its report. After verification, merge the feature into local main and remove its clean worktree and merged branch. Prefer Pi with opencode-go/deepseek-v4.1-flash for code and reserve openrouter-sail/deepseek/deepseek-v4.1-flash-1017 for fallback.
+
 Write all project documentation and Todo Kanso card content in English, including titles, acceptance criteria, notes and verification reports.
 
 For Orca orchestration, the coordinator manages Todo Kanso cards in `.kanso/todos` in the primary worktree. Delegate all source inspection, implementation, review and testing to workers. The coordinator reads concise reports only. Split phases into short tasks with explicit file ownership and acceptance checks. Include the CodeGraph instructions below in every technical dispatch.
