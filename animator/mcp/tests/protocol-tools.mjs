@@ -485,14 +485,34 @@ test('the advertised list stays inside its size budget', () => {
   // commands need 832 B more than that ceiling allows, so the standalone
   // regression ceiling is 18 KiB while the additive and bridge projections keep
   // their 10 KiB and 40 KiB budgets. The mesh diagonal flip adds one closed
-  // variant whose `edge` is an exact two-element `u16` pair; that pair costs
-  // 116 B more than the remaining 18 KiB headroom allows, so the standalone
-  // ceiling is 19 KiB (19456 B) and the measured surface stays at 18548 B. Every
+  // variant whose `edge` is an exact two-element `u16` pair, and the mesh
+  // triangle diagnostic target adds one more closed mode; together they cost
+  // 301 B more than the 18 KiB ceiling allows, so the standalone ceiling is
+  // 19 KiB (19456 B) and the measured surface stays at 18733 B. Every
   // command variant stays closed and bounded, and the measured surface is
   // reported in the MCP guide.
   assert.ok(standalone.length < 19 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+});
+
+test('animator_analyze advertises motion and mesh triangle targets', () => {
+  const analyze = tools.find((tool) => tool.name === 'animator_analyze');
+  assert.ok(analyze !== undefined, 'tools.json is missing animator_analyze');
+  assert.deepEqual(analyze.inputSchema.required, ['clip', 'skin', 'sample_count']);
+  assert.deepEqual(analyze.inputSchema.properties.target, {
+    default: 'motion',
+    enum: ['motion', 'mesh'],
+    type: 'string',
+  });
+  const thresholds = analyze.inputSchema.properties.thresholds;
+  assert.equal(thresholds.additionalProperties, false);
+  assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
+  assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
+  // The mesh target reuses the same read-only sample budget and mode switch.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full']);
+  assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
+  assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);
 });
 
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {

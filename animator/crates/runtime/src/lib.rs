@@ -21,7 +21,10 @@
 //! counter-clockwise hole winding, independent of the document format.
 //! Contour triangulation ([`triangulate_alpha_contours`]) validates their
 //! rectilinear topology and produces a deterministic positively wound mesh
-//! covering the same solid area.
+//! covering the same solid area. Triangle defect diagnostics
+//! ([`diagnose_mesh_triangles`]) sample a clip's evaluated mesh draws and report
+//! bounded, deterministic collapsed and inverted triangles while distinguishing
+//! intentional global mirroring from local foldovers.
 //!
 //! See `README.md` in this crate for the matrix layout, interpolation rules,
 //! constraint conventions, slot resolution and playback event contract.
@@ -40,6 +43,7 @@ mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod mesh;
+mod mesh_diagnostics;
 mod mix;
 mod modifier;
 mod motion;
@@ -67,6 +71,13 @@ pub use mesh::{
     MeshBindingError, MeshDeformOverride, MeshDeformSample, MeshDraw, clip_mesh_deform_offsets,
     mesh_drawables, mesh_drawables_with_deform, sample_mesh_deform_offsets, skin_mesh_slot,
     skin_mesh_slot_with_deform,
+};
+pub use mesh_diagnostics::{
+    DEFAULT_MESH_MIN_AREA_RATIO, MAX_MESH_DIAGNOSTIC_ISSUES, MAX_MESH_DIAGNOSTIC_SAMPLES,
+    MAX_MESH_DIAGNOSTIC_TRIANGLE_EVALUATIONS, MIN_MESH_DIAGNOSTIC_SAMPLES,
+    MeshSlotTriangleDiagnostic, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
+    MeshTriangleDiagnosticsRequest, MeshTriangleGeometry, MeshTriangleIssue, MeshTriangleIssueKind,
+    MeshTriangleThresholds, diagnose_mesh_triangles, evaluate_mesh_triangles, triangle_signed_area,
 };
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,

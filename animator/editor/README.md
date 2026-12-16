@@ -233,6 +233,8 @@ A clip that already animates the mesh with a [deform track](../README.md#sparse-
 
 After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks vertex edits, diagonal flips, undo/redo and concave rejection on synthetic meshes, plus vertex editing on a temporary copy of Orbit.
 
+`node tests/mesh-bridge.mjs` exercises mesh deformation through the real loopback MCP bridge instead of a simulated peer. It serves the editor with Vite, starts the MCP server on an isolated loopback port, opens `tests/bridge.browser.ts` in Chromium and applies, moves and removes a sparse mesh deform key. Set `NODE_PATH` to a Playwright installation and `CHROMIUM_PATH` to a Chromium or headless-shell executable. Recent Chromium blocks WebSocket connections to loopback under Local Network Access, so the test grants the browser permission for this run's Vite origin and marks only the two test ports public with `--ip-address-space-overrides`; browser security stays enabled and production permissions are unchanged. The check is not part of the default suite because Playwright and Chromium are external.
+
 ## Bone influence
 
 In a skin with weighted meshes, toggle **Bone influence** beside **Show skeleton**. Choose a mesh in the legend and select a joint in the tree. Each dot follows a sampled vertex: blue means 0%, cyan 25%, yellow 50%, orange 75% and red 100%. A white square marks a locked weight for that bone, not a locked layer. Hidden or inactive meshes show no dots. If the mesh has no weight row for the selected bone, the legend reads **No influence for this bone** and no dots appear. The inspection controls do not edit the project or appear in Preview, exported previews or video.
@@ -242,6 +244,8 @@ Pause playback and turn on **Paint weights** to edit the selected mesh and joint
 Locked weights never change. The brush divides the remaining weight among the other unlocked rows in proportion to their previous weights, or equally if they all started at zero. Vertices without an unlocked partner stay unchanged. If the mesh has only one influence, select another bone and use **Add** to give it a share first. Release to commit one undoable edit. Escape, pointer cancellation or a revision change discards the stroke. The brush and its feedback are editor-only.
 
 Run `node --experimental-strip-types --test tests/weight-stroke.mjs` for stroke and normalization checks. After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled colors, painting under pan and zoom, locks, cancellation, history and export coverage.
+
+Run `node tests/mesh-keys.mjs ../../runs/weighted --weighted` to check deformation previews, interpolation, key history and saved weights on a posed two-bone mesh. Omit `--weighted` for the rigid fixture.
 
 ## Sampled stage
 

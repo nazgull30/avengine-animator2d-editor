@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Diamond, Trash2 } from "lucide-react";
+import type { MeshKeyCommand } from "./session/commands";
 import type { AnimDocument, Clip, SlotSample } from "./session/types";
 
 // A null key removes the entry; a key with a null attachment explicitly hides it.
@@ -33,6 +34,8 @@ type Props = {
   pause: () => void;
   seek: (time: number) => void;
   commit: (clip: Clip) => void;
+  previewMesh: (command?: MeshKeyCommand) => void;
+  editMesh: (command: MeshKeyCommand) => void;
 };
 
 export function SlotKeys({
@@ -45,6 +48,8 @@ export function SlotKeys({
   time,
   pause,
   seek,
+  previewMesh,
+  editMesh,
   commit,
 }: Props) {
   const [selected, select] = useState("");
@@ -69,6 +74,7 @@ export function SlotKeys({
   const attachments =
     doc.skins.find((s) => s.id === skin)?.slots.find((s) => s.slot === id)
       ?.attachments ?? [];
+  const mesh = attachments.find((a) => a.id === sample.attachment_id);
   const art = clip.attachment_tracks.find((t) => t.slot === id)?.keys ?? [];
   const order = clip.draw_order_tracks.find((t) => t.slot === id)?.keys ?? [];
   const rows = [
@@ -208,6 +214,91 @@ export function SlotKeys({
           </button>
         </div>
       ))}
+      {mesh?.kind.kind === "mesh" && (
+        <MeshKeys key={mesh.id} attachment={mesh.id} count={mesh.kind.vertices.length}
+          {...{ clip, time, revision, seek, previewMesh, editMesh }} disabled={!!blocked} />
+      )}
     </section>
+  );
+}
+
+function MeshKeys({ attachment, count, clip, time, revision, seek, previewMesh, editMesh, disabled }:
+  Pick<Props, "clip" | "time" | "revision" | "seek" | "previewMesh" | "editMesh"> &
+  { attachment: string; count: number; disabled: boolean }) {
+  const [vertex, select] = useState(0);
+  const [error, report] = useState("");
+  const keys = clip.mesh_deform_tracks?.find(t => t.attachment === attachment)?.keys ?? [];
+  const current = keys.find(k => k.time_s === time);
+  const offset = current?.offsets.find(o => o.vertex === vertex)?.offset;
+  const target = { clip: clip.id, attachment };
+  // Drafts belong to one vertex at one playhead position, never to history.
+  useLayoutEffect(() => {
+    report("");
+    return () => previewMesh();
+  }, [revision, time, vertex]);
+  function candidate(form: HTMLFormElement): MeshKeyCommand {
+    const data = new FormData(form);
+    const offset = { x: Number(data.get("x")), y: Number(data.get("y")) };
+    return { type: "set_mesh_deform_key", ...target, time_s: time, offsets: [{ vertex, offset }] };
+  }
+  return (
+    <div role="group" aria-label="Mesh deformation">
+      <h3>Mesh deformation <small>{keys.length}</small></h3>
+      <label>Vertex
+        <select value={vertex} disabled={disabled} onChange={e => select(Number(e.target.value))}>
+          {Array.from({ length: count }, (_, i) => <option key={i}>{i}</option>)}
+        </select>
+      </label>
+      <small>Local offsets from rest · {time.toFixed(3)}s</small>
+      <form key={`${revision}:${time}:${vertex}`} onChange={e => {
+        const form = e.currentTarget;
+        try {
+          previewMesh(form.checkValidity() ? candidate(form) : undefined);
+          report("");
+        } catch (err) {
+          previewMesh();
+          report(String(err));
+        }
+      }} onSubmit={e => {
+        e.preventDefault();
+        editMesh(candidate(e.currentTarget));
+      }} onReset={() => { previewMesh(); report(""); }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {(["x", "y"] as const).map(axis => (
+            <label key={axis}>Offset {axis.toUpperCase()}
+              <input name={axis} type="number" step="any" required disabled={disabled}
+                defaultValue={offset?.[axis] ?? 0} />
+            </label>
+          ))}
+        </div>
+        <div>
+          <button disabled={disabled || !!error}>{current ? "Update" : "Set key"}</button>
+          <button type="reset" disabled={disabled}>Cancel</button>
+        </div>
+      </form>
+      {error && <small role="alert">{error}</small>}
+      {current && <form key={`move:${time}`} onSubmit={e => {
+        e.preventDefault();
+        const to_time_s = Number(new FormData(e.currentTarget).get("destination"));
+        if (to_time_s !== time) editMesh({ type: "move_mesh_deform_key", ...target, from_time_s: time, to_time_s });
+      }}>
+        <label>Move to (s)
+          <input type="number" name="destination" step="any" min={0} max={clip.duration_s}
+            defaultValue={time} required disabled={disabled} />
+        </label>
+        <button disabled={disabled}>Move</button>
+      </form>}
+      {keys.map(k => (
+        <div className="slotKeyRow" key={k.time_s}>
+          <button aria-current={k.time_s === time} onClick={() => seek(k.time_s)}>
+            <span>{k.time_s}s</span><span>{k.offsets.length} offsets</span>
+          </button>
+          <button disabled={disabled} aria-label={`Delete mesh key at ${k.time_s}s`}
+            onClick={() => editMesh({ type: "remove_mesh_deform_key", ...target, time_s: k.time_s })}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
   );
 }

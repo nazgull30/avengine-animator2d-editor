@@ -85,7 +85,7 @@ export function handles(p: Posing, sample: StageSample, selected: string, scale:
 
 // The runtime is initialized by the live session. Sample each candidate from
 // the same baseline, never by applying and undoing on the editor's store.
-export function previewGesture(p: Posing) {
+export function previewGesture(p: Pick<Posing, "snapshot" | "clip" | "skin" | "time_s">) {
   const baseline = JSON.stringify(p.snapshot.document);
   const scratch = new AnimatorSession(createBackendAnimator());
   return {

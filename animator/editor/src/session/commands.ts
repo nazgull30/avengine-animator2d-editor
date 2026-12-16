@@ -13,6 +13,8 @@ import type {
   JointAngleLimit,
   MaskId,
   MeshBoneInfluence,
+  MeshTriangleDiagnosticsReport,
+  MeshVertexOffset,
   MotionDiagnosticsReport,
   NodeId,
   PoseId,
@@ -89,6 +91,12 @@ export type StackCommand =
       value: number; interpolation?: Interpolation }
   | { type: "remove_influence_key"; clip: ClipId; constraint: ConstraintId; time_s: number };
 
+export type MeshKeyCommand = { clip: ClipId; attachment: AttachmentId } & (
+  | { type: "set_mesh_deform_key"; time_s: number; offsets: MeshVertexOffset[]; interpolation?: Interpolation }
+  | { type: "move_mesh_deform_key"; from_time_s: number; to_time_s: number }
+  | { type: "remove_mesh_deform_key"; time_s: number }
+);
+
 export type MeshVertexCommand = { slot: SlotId; attachment: AttachmentId } & (
   | { type: "insert_mesh_vertex"; triangle: number; position: Vec2 }
   | { type: "move_mesh_vertex"; vertex: number; position: Vec2 }
@@ -105,6 +113,7 @@ export type SetMeshVertexWeights = {
 };
 
 export type Command =
+  | MeshKeyCommand
   | MeshVertexCommand
   | SetMeshVertexWeights
   | StackCommand
@@ -239,6 +248,29 @@ export type MotionDiagnosticsResult = {
 
 export type MotionDiagnosticsEnvelope =
   | { ok: true; revision: number; report: MotionDiagnosticsReport }
+  | FailureEnvelope;
+
+export type MeshTriangleThresholds = {
+  min_area_ratio?: number;
+  min_area_units2?: number | null;
+};
+
+export type MeshTriangleDiagnosticsRequest = {
+  clip: ClipId;
+  pose: PoseId | null;
+  skin: SkinId;
+  sample_count: number;
+  thresholds?: MeshTriangleThresholds;
+  base_revision?: number;
+};
+
+export type MeshTriangleDiagnosticsResult = {
+  revision: number;
+  report: MeshTriangleDiagnosticsReport;
+};
+
+export type MeshTriangleDiagnosticsEnvelope =
+  | { ok: true; revision: number; report: MeshTriangleDiagnosticsReport }
   | FailureEnvelope;
 
 export type ApplyRequest = {
