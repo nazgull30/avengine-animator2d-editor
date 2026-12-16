@@ -205,6 +205,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'move_mesh_vertex',
     'insert_mesh_vertex',
     'remove_mesh_vertex',
+    'flip_mesh_diagonal',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -423,6 +424,25 @@ test('the mesh vertex command variants stay closed, bounded and complete', () =>
   }
 });
 
+test('the mesh diagonal command variant stays closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const flip = variants.get('flip_mesh_diagonal');
+  assert.ok(flip !== undefined, 'tools.json is missing the flip_mesh_diagonal command variant');
+  // A flip addresses one existing interior edge, so the pair is exact and both
+  // endpoints stay inside the u16 mesh index space.
+  assert.deepEqual(flip.required, ['type', 'slot', 'attachment', 'edge']);
+  assert.equal(flip.additionalProperties, false, 'flip_mesh_diagonal must stay closed');
+  assert.deepEqual(Object.keys(flip.properties).sort(), ['attachment', 'edge', 'slot', 'type']);
+  assert.deepEqual(flip.properties.edge, {
+    items: { maximum: 65535, minimum: 0, type: 'integer' },
+    maxItems: 2,
+    minItems: 2,
+    type: 'array',
+  });
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -464,9 +484,14 @@ test('the advertised list stays inside its size budget', () => {
   // original 17 KiB standalone projection. The three sparse mesh deformation
   // commands need 832 B more than that ceiling allows, so the standalone
   // regression ceiling is 18 KiB while the additive and bridge projections keep
-  // their 10 KiB and 40 KiB budgets. Every command variant stays closed and
-  // bounded, and the measured surface is reported in the MCP guide.
-  assert.ok(standalone.length < 18 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // their 10 KiB and 40 KiB budgets. The mesh diagonal flip adds one closed
+  // variant whose `edge` is an exact two-element `u16` pair, and the mesh
+  // triangle diagnostic target adds one more closed mode; together they cost
+  // 301 B more than the 18 KiB ceiling allows, so the standalone ceiling is
+  // 19 KiB (19456 B) and the measured surface stays at 18733 B. Every
+  // command variant stays closed and bounded, and the measured surface is
+  // reported in the MCP guide.
+  assert.ok(standalone.length < 19 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });

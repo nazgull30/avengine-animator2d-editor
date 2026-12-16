@@ -181,6 +181,65 @@ application. A mesh with no active corrective keeps the previous
 allocation-free path. Composed samples still resolve correctives from their own
 pose rather than from `Sample::clip`, so a crossfade or mix applies them exactly
 once too.
+### Bend volume measurements
+
+`tests/mesh_volume_preservation.rs` pins the volume behavior of peak
+skinning on a synthetic reference bend. The fixture is a straight bar, one unit
+long and 0.25 thick, cut into eleven cross-sections at `x = 0.0 ... 1.0` with a
+top and a bottom vertex each and two counter-clockwise triangles per bay. A
+`root` bone stays at the origin and an `upper` bone bends about the joint
+`(0.5, 0)`; the upper weight follows
+`w(x) = smoothstep((x - 0.2) / 0.6)`, so `w = 0` at or left of `x = 0.2`,
+`w = 0.5` at the joint and `w = 1` at or right of `x = 0.8`. Both translations are
+`(0.5, 0)` at rest and in the pose, so the sampled skin map of each vertex is
+`p = j + M(w) * (v - j)` with `M(w) = (1 - w) I + w R(theta)`.
+
+The uncorrected case samples the weighted mesh with no deformation track. The
+corrected case adds one authored sparse deformation key whose attachment-local
+offset is the exact pre-skin solution of a *reference silhouette* that rotates
+each cross-section about the joint by its own weighted angle,
+`r = j + R(w * theta) * (v - j)`, i.e. what a rotation-blended skin map would
+produce. Both cases run through the public `sample`,
+`skin_mesh_slot` and `evaluate_mesh_triangles` paths; the expected positions and
+areas are hand-derived from `M(w)` and checked against the sampled values to
+`1e-12`, while the measured ratios below are asserted to `1e-9`.
+
+Measured at the joint column and over all twenty triangles, with
+"area" as the per-triangle ratio against bind and "total" as the summed
+absolute triangle area against the bind bar:
+
+| bend | uncorrected joint thickness | uncorrected area min | uncorrected total | uncorrected contour deviation | corrected joint thickness | corrected area min | corrected total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 30 deg | 0.96593 | 0.78255 | 0.98836 | 0.004259 | 1.00000 | 0.83492 | 0.99866 |
+| 60 deg | 0.86603 | 0.48939 | 0.95655 | 0.016747 | 1.00000 | 0.65659 | 0.99466 |
+| 90 deg | 0.70711 | 0.19907 | 0.91310 | 0.036612 | 1.00000 | 0.46784 | 0.98806 |
+| 120 deg | 0.50000 | -0.01061 | 0.87071 | 0.062500 | 1.00000 | 0.27167 | 0.97893 |
+
+"Contour deviation" is the largest distance from the bind contour landmarks
+(all 22 vertices, shared by the sampled mesh and the reference) and is `0` for
+the corrected case within `1e-9`. The joint cross-section thins exactly by
+`sqrt(det M(0.5))`, and the rigid halves keep thickness 1. The uncorrected mesh
+loses its winding on one seam triangle first at a bend of `117.9166` degrees,
+found by bisection over real samples between 117 and 118.5 degrees and pinned to
+`1e-3`.
+
+**Limitations.** The reference restores bind cross-section thickness, not local
+area: bending a thick bar must redistribute area, and the rotation field
+compresses the centerline chord, which is why the corrected per-triangle range
+still spans `0.835..1.157` at 30 degrees and `0.272..1.604` at 120. At 180
+degrees `det M(0.5) = (1 - 2w)^2` is zero, so the joint cross-section collapses
+and the exact inverse offset does not exist; the fixture pins that singularity
+instead of pretending a correction. `diagnose_mesh_triangles` normalises the
+sampled skin determinant into `predicted_area_units2`, so at 90 degrees it
+reports a minimum ratio of `0.344851` with no collapsed or inverted findings
+even though the bind comparison is `0.19907`; a volume regression must compare
+against bind, not against the diagnostic ratio, and that ratio is a measured
+constant rather than a contract because the prediction averages determinants
+over an index range rather than exactly over the three corners. These tests
+exercise one symmetric fixture at four angles and do not cover self-intersection,
+shear, UV-space distortion, skin-weight authoring changes or any pose-driven
+correction, which is implemented separately; do not derive that algorithm from
+these numbers.
 
 ## Triangle defect diagnostics
 
@@ -1341,4 +1400,4 @@ mutation, malformed preset validation on the neutral path, the absent/zero
 `fade_fraction` identity and serialized legacy shape, exact neutral fade
 endpoints and clamped/wrapped fade times, smoothstep ramp monotonicity and
 symmetry, unchanged interior offsets and untouched non-preset nodes, malformed
-fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds; alpha contour triangulation: empty sets, rectangles, concave contours, diagonal islands, holes, islands nested in holes, concave holes, positive winding on every triangle, exact area conservation, determinism, displayable errors, and rejection of self-touching pinched holes, self-intersections, overlapping contours, non-axis edges, degenerate rings, unparented holes and invalid same-winding nesting; triangle defect diagnostics: healthy clips, a flattening scale collapsing both triangles at the flat sample with an undefined orientation, a sparse deform foldover inverting exactly one triangle, global mirroring reported as `mirrored` with no inversion and clockwise evaluated winding, weighted two-bone skinning staying clean, sparse deformation leaving unkeyed vertices at rest, bounded truncation with complete counts, and invalid clip/skin/pose/sample-count/threshold rejection.
+fade rejection, standalone preset JSON parsing, and alpha contour extraction: empty and fully solid masks, threshold inclusivity and equality, single pixels and stripes, merged neighbours, clockwise outer and counter-clockwise hole winding with exact areas, diagonal solid contact as separate islands, a diagonal empty pinch visiting one hole vertex twice, bounded implicit closure, determinism, and rejected dimensions, lengths, coverage values and thresholds; alpha contour triangulation: empty sets, rectangles, concave contours, diagonal islands, holes, islands nested in holes, concave holes, positive winding on every triangle, exact area conservation, determinism, displayable errors, and rejection of self-touching pinched holes, self-intersections, overlapping contours, non-axis edges, degenerate rings, unparented holes and invalid same-winding nesting; triangle defect diagnostics: healthy clips, a flattening scale collapsing both triangles at the flat sample with an undefined orientation, a sparse deform foldover inverting exactly one triangle, global mirroring reported as `mirrored` with no inversion and clockwise evaluated winding, weighted two-bone skinning staying clean, sparse deformation leaving unkeyed vertices at rest, bounded truncation with complete counts, and invalid clip/skin/pose/sample-count/threshold rejection; and bend volume measurements: a weighted reference bar whose bind pose is the authored mesh, a hand-derived blend match at 30/60/90/120 degrees, joint thinning against the exact blend determinant, minimum and whole-bar area loss, the first folded seam triangle near 117.9 degrees, an authored one-key sparse correction that restores bind thickness and the reference contour within `1e-9` while keeping every triangle's winding, the singular 180-degree cross-section, and a diagnostic report that normalises the 90-degree area loss away.

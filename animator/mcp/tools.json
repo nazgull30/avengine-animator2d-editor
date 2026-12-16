@@ -804,6 +804,37 @@
             {
               "additionalProperties": false,
               "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "edge": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "flip_mesh_diagonal"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "edge"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "commands": {
                   "items": {
                     "$ref": "#/$defs/command"

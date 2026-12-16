@@ -292,9 +292,9 @@ A mesh attachment requires schema v2, so the command upgrades a v1 document in
 the same revision; undo restores the previous v1 document with the image
 attachment byte for byte.
 
-### Mesh vertex editing
+### Mesh vertex and diagonal editing
 
-Three commands edit the geometry of an existing `mesh` attachment. `slot` and
+Four commands edit the geometry of an existing `mesh` attachment. `slot` and
 `attachment` resolve the mesh exactly like the image conversion: an unknown
 slot or attachment is `unknown_id`, a non-mesh attachment or any rejected edit
 is `invalid_argument`. A mesh already requires schema v2, so these commands
@@ -335,10 +335,22 @@ whose incident triangles form one open chain. The ring polygon must be simple
 and ear-clippable in counter-clockwise order. Removal is rejected with
 `invalid_argument` for an unreferenced vertex, two or more fans or duplicate
 ring edges, a ring edge shared by more than one retained triangle, a
-self-intersecting or non-ear-clippable ring, a one-ring above `MAX_VERTEX_RING`
-(1024), or a removal that would leave fewer than three vertices or no triangle.
+self-intersecting or non-ear-clippable ring, a one-ring above
+`MAX_VERTEX_RING` (1024), or a removal that would leave fewer than three
+vertices or no triangle.
+- `flip_mesh_diagonal { slot, attachment, edge }` — flip one interior
+  diagonal to the quad's other diagonal. `edge` holds the two endpoints of an
+  existing edge shared by exactly two triangles that traverse it in opposite
+  directions. Those two triangles are replaced in place by the two triangles
+  across the opposite diagonal, so triangle order, `vertices`, `uvs`, every
+  bone weight and every `bone_weight_locks` row stay byte-for-byte unchanged and
+  stable vertex identity does not move. The flip is rejected with
+  `invalid_argument` when the edge borders the mesh, is used by three or more
+  triangles or by two that agree on its direction, when the quad is
+  self-intersecting, degenerate or non-convex, when the new diagonal crosses
+  another mesh edge, or when that diagonal already exists elsewhere.
 
-All three commands keep every `mesh_deform_tracks` entry bound to the edited
+All four commands keep every `mesh_deform_tracks` entry bound to the edited
 attachment valid and lossless, because a track records an exact copy of the
 rest geometry and any drift makes the whole document fail validation.
 
@@ -355,6 +367,9 @@ rest geometry and any drift makes the whole document fail validation.
   `invalid_argument` instead of silently discarding authored animation. Every
   surviving offset follows the same index remap as the vertices and triangles,
   so the track keeps animating the same vertices.
+- A flip rewrites the recorded triangles of the binding and touches no key or
+  offset: a flip introduces no vertex, so the sparse offset encoding keeps
+  addressing exactly the same stable indices.
 - Corrective shapes follow the same rules without a geometry binding: an insert
   appends the new vertex and interpolates each shape's corner offsets exactly
   like a key, and a removal rejects a vertex any corrective names and remaps
@@ -379,6 +394,9 @@ Wire examples:
 
 { "base_revision": 5, "command": { "type": "remove_mesh_vertex",
   "slot": "body", "attachment": "body_mesh", "vertex": 4 } }
+
+{ "base_revision": 6, "command": { "type": "flip_mesh_diagonal",
+  "slot": "body", "attachment": "body_mesh", "edge": [1, 4] } }
 ```
 
 Each command is document-only here: the editor, WebAssembly and MCP surfaces

@@ -223,13 +223,15 @@ After `npm run build`, run `node tests/connect.mjs <capture-dir>` with the brows
 
 ## Mesh vertices in Setup
 
+In **Setup → Edit mesh**, click an interior edge to highlight it, then choose **Flip diagonal** to connect the opposite corners. The edge must join two triangles forming a convex quadrilateral. If the replacement would cross another edge or create an invalid triangle, the mesh stays unchanged. Choose another edge or move a vertex first. **Undo** and **Redo** restore the previous and new triangulations.
+
 Choose **Setup → Edit mesh**, then select a visible slot / attachment. The button is disabled if the current skin has no visible mesh. Drag a handle to move it, choose **Add vertex** and click strictly inside a triangle to split it, or select a handle and choose **Remove vertex**. **Done** leaves mesh mode. Wheel zoom and Alt-drag pan work while editing. Each accepted gesture is one revision and one Undo step. The handles and wireframe are editor-only, not part of Preview or exports.
 
 Unlock locked layers first. A weight lock protects its vertex from removal, not movement. A weighted mesh must be undeformed in Setup; return bones to rest before editing. The document store rejects flipped triangles, invalid boundaries and unsupported removals without changing the document. For example, removal is rejected when every triangle touches that vertex. See [mesh vertex commands](../crates/document/README.md#mesh-vertex-editing).
 
 A clip that already animates the mesh with a [deform track](../README.md#sparse-mesh-deformation-tracks-v2) stays consistent through the same edits. Moving a vertex updates that track's recorded rest geometry and keeps its keys, adding a vertex interpolates the neighbouring offsets into every key, and removing a vertex is refused while any key still animates it. Removing an unkeyed vertex remaps the surviving offsets exactly like the vertex indices, so locks and tracks survive undo and redo together.
 
-After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks a transformed asymmetric mesh and a temporary mesh on a copy of Orbit.
+After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks vertex edits, diagonal flips, undo/redo and concave rejection on synthetic meshes, plus vertex editing on a temporary copy of Orbit.
 
 `node tests/mesh-bridge.mjs` exercises mesh deformation through the real loopback MCP bridge instead of a simulated peer. It serves the editor with Vite, starts the MCP server on an isolated loopback port, opens `tests/bridge.browser.ts` in Chromium and applies, moves and removes a sparse mesh deform key. Set `NODE_PATH` to a Playwright installation and `CHROMIUM_PATH` to a Chromium or headless-shell executable. Recent Chromium blocks WebSocket connections to loopback under Local Network Access, so the test grants the browser permission for this run's Vite origin and marks only the two test ports public with `--ip-address-space-overrides`; browser security stays enabled and production permissions are unchanged. The check is not part of the default suite because Playwright and Chromium are external.
 
