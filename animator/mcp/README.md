@@ -294,14 +294,16 @@ binary instead of the bundled Node entry point.
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
 lists all eighteen `type`-tagged variants, the nested `batch` `commands`, and the
 eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d`,
-`interpolation` and the four mesh weight shapes (`mesh_vertices`,
-`mesh_locks`, `mesh_vertex_locks`, `mesh_bone_influences`) are shared
-definitions too. Field names, required and optional
-fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
+`interpolation`, `coefficient` and the five mesh weight shapes (`mesh_vertices`,
+`mesh_locks`, `mesh_optional_locks`, `mesh_vertex_locks`,
+`mesh_bone_influences`) are shared definitions too. Field names, required and
+optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
 `coefficients`) and the limits the document crate enforces (`iterations
-1..=1024`, `fps 1..=120`, influence `value 0..=1`, spring `capacity 1..=256`,
-positive `tolerance`/`max_offset`, `damping 0..=1`) are visible there; the
-document crate remains the authority on validation.
+1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
+1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
+the document crate remains the authority on validation. The nine legacy tools
+fit their original 17 KiB standalone projection and the bridge projection keeps
+its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -343,17 +345,19 @@ of them is still one revision.
 | `set_mesh_vertex_weights` | `slot`, `attachment`, `vertices`, `bone_influences` |
 | `assign_automatic_mesh_weights` | `slot`, `attachment`, `chain`, `vertices`, `locks` |
 | `normalize_mesh_weights` | `slot`, `attachment`, `vertices`, `locks` |
-| `smooth_mesh_weights` | `slot`, `attachment`, `vertices`, `locks`, `iterations` (`0..=1024`), `strength` (`0..=1`), `prune_threshold` (`0..=1`) |
+| `smooth_mesh_weights` | `slot`, `attachment`, `vertices`, `locks`, `iterations` (`0..=4294967295`, the Rust `u32`), `strength` (`0..=1`), `prune_threshold` (`0..=1`) |
 | `prune_mesh_weights` | `slot`, `attachment`, `vertices`, `locks`, `threshold` (`0..=1`) |
 | `set_mesh_weight_locks` | `slot`, `attachment`, `locks?` (defaults to `[]`, which unlocks the mesh) |
 
-Shapes beyond a bounded list stay the document crate's job: the advertised
-schema closes every variant, bounds `vertices`, `chain`, `bone_influences` and
-both `locks` lists at `maxItems: 65536` (`MAX_MESH_VERTICES`, the `u16` mesh
-index space), and leaves weight ranges, per-vertex sums, parallel-row lengths,
-lock conflicts and vertex ordering to Rust. One request therefore cannot ask
-the server to scan an unbounded target list, and the mesh weight payload is
-never walked by the Node layer.
+Shapes beyond a bounded list stay the document crate's job, while the schema
+states what is already known: `vertices` is non-empty, distinct and inside the
+`u16` index space `0..=65535`; `bone_influences` holds at least one row and each
+row's `weights` is non-empty; every list is bounded at `maxItems: 65536`
+(`MAX_MESH_VERTICES`). The advertised schema closes every variant and leaves
+weight ranges, per-vertex sums, parallel-row lengths, lock conflicts and vertex
+ordering to Rust. One request therefore cannot ask the server to scan an
+unbounded target list, and the mesh weight payload is never walked by the Node
+layer.
 
 - `vertices` selects mesh vertex indices; every other vertex keeps its stored
   values bit for bit.
@@ -361,10 +365,11 @@ never walked by the Node layer.
   row per supplied bone with its weights for that selection.
 - `locks` is parallel to the mesh's current influence rows and to `vertices`.
   `true` pins that weight for `normalize_mesh_weights`,
-  `smooth_mesh_weights` and `prune_mesh_weights`; for
-  `assign_automatic_mesh_weights` the locks are parallel to `chain` and
-  `vertices`, where a number pins that exact weight and `null` lets geometry
-  assign it.
+  `smooth_mesh_weights` and `prune_mesh_weights`, so `mesh_locks` is a matrix of
+  booleans; for `assign_automatic_mesh_weights` the locks (`mesh_optional_locks`)
+  are parallel to `chain` and `vertices`, where a number in `0..=1` pins that
+  exact weight and `null` lets geometry assign it, matching the Rust
+  `Vec<Vec<Option<f64>>>` field.
 - `set_mesh_weight_locks` replaces the complete persistent set stored as
   `bone_weight_locks` on the attachment: `[{ "bone": <node id>, "vertices":
   [<index>...] }]`, keyed by bone identity. Every mesh weight command combines
@@ -788,9 +793,13 @@ tool result text and `isError` flag must match byte for byte. Without
 `ANIMATOR_MCP_ORACLE` the check is skipped, so a checkout without a Rust build
 still passes. `tests/protocol-tools.mjs` additionally keeps `tools.json`
 structurally valid, keeps the shared `$defs` block resolvable and bounded,
-checks that every mesh weight command variant is closed and carries a bounded
-target list, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
-keeps the advertised definitions byte-for-byte identical to the previous server. The end-to-end editor
+checks that every mesh weight command variant is closed, bounded and matches
+the Rust field types (boolean locks, optional numeric automatic locks, non-empty
+selections and influences, the `u16` vertex ceiling and the `u32` smoothing
+iteration range), and keeps the three size budgets — 17 KiB standalone, 10 KiB
+additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
+binary, it keeps the advertised definitions byte-for-byte identical to the
+previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
 
 ## Rebuilding the Rust reference

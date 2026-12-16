@@ -1,12 +1,12 @@
 [
   {
     "name": "animator_open",
-    "description": "Parse and validate animator schema v1 document text (RON or JSON, detected by content), replacing this session's store on success. Returns a compact summary envelope; failures leave the current store untouched.",
+    "description": "Parse and validate one animator document (RON or JSON by content), replacing the store on success; failures change nothing.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "content": {
-          "description": "Complete RON or JSON animator document text.",
+          "description": "Complete RON or JSON document text.",
           "type": "string"
         }
       },
@@ -18,7 +18,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect the loaded document. mode=summary returns compact counts and ids; mode=snapshot returns the complete revisioned document.",
+    "description": "Inspect the document: mode=summary returns counts and ids, mode=snapshot the document.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -36,17 +36,17 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or an atomic batch of commands through DocumentStore. Returns {ok:true,revision} or the canonical {ok:false,revision,error} envelope; a failed batch rolls back completely.",
+    "description": "Apply one revisioned command or an atomic batch. Returns {ok:true,revision} or the canonical failure envelope; a failed batch rolls back.",
     "inputSchema": {
       "$defs": {
         "command": {
-          "description": "Canonical command object tagged by type.",
+          "description": "Command tagged by type.",
           "oneOf": [
             {
               "additionalProperties": false,
               "properties": {
                 "document": {
-                  "description": "Complete validated document object; see the document README for its schema.",
+                  "description": "Complete validated document object.",
                   "type": "object"
                 },
                 "type": {
@@ -404,7 +404,7 @@
                   "type": "array"
                 },
                 "locks": {
-                  "$ref": "#/$defs/mesh_locks"
+                  "$ref": "#/$defs/mesh_optional_locks"
                 },
                 "type": {
                   "const": "assign_automatic_mesh_weights"
@@ -461,7 +461,7 @@
                   "$ref": "#/$defs/mesh_vertices"
                 },
                 "iterations": {
-                  "maximum": 1024,
+                  "maximum": 4294967295,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -572,6 +572,12 @@
               "type": "object"
             }
           ]
+        },
+        "coefficient": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
         },
         "constraint_kind": {
           "oneOf": [
@@ -857,40 +863,25 @@
             },
             {
               "additionalProperties": false,
-              "description": "Copy source channels onto target, each scaled by a 0..=1 coefficient.",
+              "description": "Copy source channels onto target, scaled by 0..=1.",
               "properties": {
                 "coefficients": {
                   "additionalProperties": false,
                   "properties": {
                     "rotation": {
-                      "default": 1,
-                      "maximum": 1,
-                      "minimum": 0,
-                      "type": "number"
+                      "$ref": "#/$defs/coefficient"
                     },
                     "scale_x": {
-                      "default": 1,
-                      "maximum": 1,
-                      "minimum": 0,
-                      "type": "number"
+                      "$ref": "#/$defs/coefficient"
                     },
                     "scale_y": {
-                      "default": 1,
-                      "maximum": 1,
-                      "minimum": 0,
-                      "type": "number"
+                      "$ref": "#/$defs/coefficient"
                     },
                     "translation_x": {
-                      "default": 1,
-                      "maximum": 1,
-                      "minimum": 0,
-                      "type": "number"
+                      "$ref": "#/$defs/coefficient"
                     },
                     "translation_y": {
-                      "default": 1,
-                      "maximum": 1,
-                      "minimum": 0,
-                      "type": "number"
+                      "$ref": "#/$defs/coefficient"
                     }
                   },
                   "type": "object"
@@ -915,7 +906,7 @@
           ]
         },
         "interpolation": {
-          "description": "Key segment interpolation; the object defaults to linear when omitted.",
+          "description": "Key interpolation; linear by default.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -964,7 +955,7 @@
           ]
         },
         "mesh_bone_influences": {
-          "description": "Complete distribution for the selected vertices: one row per bone, its weights parallel to vertices and within 0..=1.",
+          "description": "Rows per bone with weights parallel to the selected vertices and within 0..=1.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -978,6 +969,7 @@
                   "type": "number"
                 },
                 "maxItems": 65536,
+                "minItems": 1,
                 "type": "array"
               }
             },
@@ -988,14 +980,28 @@
             "type": "object"
           },
           "maxItems": 65536,
+          "minItems": 1,
           "type": "array"
         },
         "mesh_locks": {
-          "description": "Per-call lock matrix parallel to the mesh influence rows and to vertices: true or a number pins that weight, false or null lets the command assign it. Persistent bone_weight_locks are combined by bone identity.",
+          "description": "Locks parallel to influence rows and vertices: true pins that weight. Persistent bone_weight_locks combine too.",
           "items": {
             "items": {
+              "type": "boolean"
+            },
+            "maxItems": 65536,
+            "type": "array"
+          },
+          "maxItems": 65536,
+          "type": "array"
+        },
+        "mesh_optional_locks": {
+          "description": "Locks parallel to chain and vertices: a number in 0..=1 pins that weight, null assigns it from geometry.",
+          "items": {
+            "items": {
+              "maximum": 1,
+              "minimum": 0,
               "type": [
-                "boolean",
                 "number",
                 "null"
               ]
@@ -1007,7 +1013,7 @@
           "type": "array"
         },
         "mesh_vertex_locks": {
-          "description": "Complete persistent lock set keyed by bone id: each row pins the weight the document already holds at those vertices. An empty list unlocks the mesh.",
+          "description": "Persistent lock set keyed by bone id, each row naming its vertices; empty unlocks the mesh.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -1028,12 +1034,14 @@
           "type": "array"
         },
         "mesh_vertices": {
-          "description": "Mesh vertex indices: non-empty, distinct and in range for the mesh; the bound keeps one command target scan finite.",
+          "description": "Mesh vertex indices: non-empty, distinct and 0..=65535.",
           "items": {
+            "maximum": 65535,
             "minimum": 0,
             "type": "integer"
           },
           "maxItems": 65536,
+          "minItems": 1,
           "type": "array"
         },
         "transform2d": {
@@ -1095,7 +1103,7 @@
           "$ref": "#/$defs/command"
         },
         "commands": {
-          "description": "Shorthand for a single atomic batch command.",
+          "description": "One atomic batch shorthand.",
           "items": {
             "$ref": "#/$defs/command"
           },
@@ -1110,7 +1118,7 @@
   },
   {
     "name": "animator_undo",
-    "description": "Undo the last accepted mutation when base_revision matches the current revision.",
+    "description": "Undo the last accepted mutation when base_revision matches.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1127,7 +1135,7 @@
   },
   {
     "name": "animator_redo",
-    "description": "Redo the last undone mutation when base_revision matches the current revision.",
+    "description": "Redo the last undone mutation when base_revision matches.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1144,7 +1152,7 @@
   },
   {
     "name": "animator_sample",
-    "description": "Sample the loaded document at time_s. Optional nodes filters the returned per-node samples while keeping document order.",
+    "description": "Sample the document at time_s; optional nodes filters samples in document order.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1186,7 +1194,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Run read-only runtime motion diagnostics for a clip. Returns a compact {ok,revision,summary} envelope by default; mode=\"full\" returns the complete runtime report, including the bounded issues list and its truncated flag. The summary carries issue_count, issue_error_count, issue_warning_count and issues_truncated instead of the findings themselves. Every issue limit is opt-in through optional thresholds; without them the report is measurement-only and lists a finding only for an explicit contact tolerance that is exceeded. Optional base_revision guards the store revision; document, revision and history are never changed.",
+    "description": "Run read-only runtime motion diagnostics for one clip; mode=\"full\" adds the bounded issues list. Issue thresholds are opt-in.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1198,14 +1206,14 @@
           "type": "string"
         },
         "contact_windows": {
-          "description": "Explicit world-space contact windows.",
+          "description": "World-space contact windows.",
           "items": {
             "type": "object"
           },
           "type": "array"
         },
         "joint_limits": {
-          "description": "Optional local joint angle limits.",
+          "description": "Local joint limits.",
           "items": {
             "type": "object"
           },
@@ -1235,17 +1243,17 @@
         },
         "thresholds": {
           "additionalProperties": false,
-          "description": "Optional runtime motion issue thresholds; every limit is opt-in and unknown members are rejected. Every limit except ground_y_units must be non-negative; ground_y_units is a signed world Y floor. Omit the object to keep the measurement-only report.",
+          "description": "Opt-in motion issue thresholds; unknown members are rejected. All but ground_y_units are non-negative.",
           "properties": {
             "ground_nodes": {
-              "description": "Node ids tested against ground_y_units; requires ground_y_units.",
+              "description": "Node ids tested against ground_y_units.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "ground_y_units": {
-              "description": "Any finite signed world Y floor in rig units. Y is up, so a floor below the origin is negative; a finite non-negative value keeps the original meaning.",
+              "description": "Signed world Y floor in rig units; negative places it below the origin.",
               "type": [
                 "number",
                 "null"
@@ -1295,7 +1303,7 @@
   },
   {
     "name": "animator_export",
-    "description": "Export the loaded document as RON or pretty-printed JSON content text inside a revisioned envelope; no file is written.",
+    "description": "Export the document as RON or pretty JSON with its revision.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1313,7 +1321,7 @@
   },
   {
     "name": "animator_generate",
-    "description": "Generate an editable looping breathing or walk-cycle clip from an explicit runtime procedural request and insert it as one undoable replace_document revision. Returns a compact {ok,revision,clip,kind,name,duration_s,looping,node_ids,track_count,key_count} envelope; the document body is never returned. A stale base_revision or any invalid, colliding or unsupported request leaves the document, revision and history untouched.",
+    "description": "Generate a looping breathing or walk-cycle clip as one undoable replace_document revision; a rejected request changes nothing.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1332,7 +1340,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "Runtime BreathingRequest.",
+              "description": "BreathingRequest.",
               "properties": {
                 "clip": {
                   "type": "string"
@@ -1341,47 +1349,7 @@
                   "type": "number"
                 },
                 "easing": {
-                  "additionalProperties": false,
-                  "description": "Runtime CubicEasing: normalized cubic Bezier control points applied to every authored segment. x must be in 0..=1; y must be finite.",
-                  "properties": {
-                    "control1": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "x": {
-                          "type": "number"
-                        },
-                        "y": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "x",
-                        "y"
-                      ],
-                      "type": "object"
-                    },
-                    "control2": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "x": {
-                          "type": "number"
-                        },
-                        "y": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "x",
-                        "y"
-                      ],
-                      "type": "object"
-                    }
-                  },
-                  "required": [
-                    "control1",
-                    "control2"
-                  ],
-                  "type": "object"
+                  "$ref": "#/$defs/easing"
                 },
                 "name": {
                   "default": "",
@@ -1394,20 +1362,7 @@
                   "type": "number"
                 },
                 "torso_translation_units": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "x": {
-                      "type": "number"
-                    },
-                    "y": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "x",
-                    "y"
-                  ],
-                  "type": "object"
+                  "$ref": "#/$defs/vec2"
                 }
               },
               "required": [
@@ -1422,7 +1377,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Runtime WalkCycleRequest.",
+              "description": "WalkCycleRequest.",
               "properties": {
                 "arm_swing_rad": {
                   "type": "number"
@@ -1464,47 +1419,7 @@
                   "type": "number"
                 },
                 "easing": {
-                  "additionalProperties": false,
-                  "description": "Runtime CubicEasing: normalized cubic Bezier control points applied to every authored segment. x must be in 0..=1; y must be finite.",
-                  "properties": {
-                    "control1": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "x": {
-                          "type": "number"
-                        },
-                        "y": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "x",
-                        "y"
-                      ],
-                      "type": "object"
-                    },
-                    "control2": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "x": {
-                          "type": "number"
-                        },
-                        "y": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "x",
-                        "y"
-                      ],
-                      "type": "object"
-                    }
-                  },
-                  "required": [
-                    "control1",
-                    "control2"
-                  ],
-                  "type": "object"
+                  "$ref": "#/$defs/easing"
                 },
                 "leg_swing_rad": {
                   "type": "number"
@@ -1534,20 +1449,7 @@
                   "type": "object"
                 },
                 "torso_bob_units": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "x": {
-                      "type": "number"
-                    },
-                    "y": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "x",
-                    "y"
-                  ],
-                  "type": "object"
+                  "$ref": "#/$defs/vec2"
                 }
               },
               "required": [
@@ -1570,394 +1472,48 @@
         "kind",
         "request"
       ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "animator_select",
-    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. Optional base_revision refuses the read when the store has moved past it.",
-    "inputSchema": {
+      "type": "object",
       "$defs": {
-        "animatorId": {
-          "maxLength": 128,
-          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$",
-          "type": "string"
-        },
-        "targetKind": {
-          "enum": [
-            "node",
-            "clip",
-            "slot",
-            "layer",
-            "event"
-          ],
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "base_revision": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "clip": {
-          "$ref": "#/$defs/animatorId"
-        },
-        "ids": {
-          "items": {
-            "$ref": "#/$defs/animatorId"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "kinds": {
-          "items": {
-            "$ref": "#/$defs/targetKind"
-          },
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "limit": {
-          "maximum": 512,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    }
-  },
-  {
-    "name": "animator_patch",
-    "description": "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
-    "inputSchema": {
-      "$defs": {
-        "animatorId": {
-          "maxLength": 128,
-          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$",
-          "type": "string"
-        },
-        "clipCreate": {
+        "easing": {
           "additionalProperties": false,
+          "description": "Cubic Bezier control points; x in 0..=1 and y finite.",
           "properties": {
-            "duration_s": {
-              "exclusiveMinimum": 0,
-              "type": "number"
-            },
-            "id": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "looping": {
-              "type": "boolean"
-            },
-            "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "name": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "id"
-          ],
-          "type": "object"
-        },
-        "clipFields": {
-          "additionalProperties": false,
-          "minProperties": 1,
-          "properties": {
-            "duration_s": {
-              "exclusiveMinimum": 0,
-              "type": "number"
-            },
-            "looping": {
-              "type": "boolean"
-            },
-            "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "name": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "eventCreate": {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload"
-            },
-            "time_s": {
-              "minimum": 0,
-              "type": "number"
-            }
-          },
-          "required": [
-            "id",
-            "time_s"
-          ],
-          "type": "object"
-        },
-        "eventFields": {
-          "additionalProperties": false,
-          "minProperties": 1,
-          "properties": {
-            "payload": {
-              "$ref": "#/$defs/payload"
-            },
-            "time_s": {
-              "minimum": 0,
-              "type": "number"
-            }
-          },
-          "type": "object"
-        },
-        "layerCreate": {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "locked": {
-              "type": "boolean"
-            },
-            "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "name": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "visible": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "id",
-            "name"
-          ],
-          "type": "object"
-        },
-        "layerFields": {
-          "additionalProperties": false,
-          "minProperties": 1,
-          "properties": {
-            "locked": {
-              "type": "boolean"
-            },
-            "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "name": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "visible": {
-              "type": "boolean"
-            }
-          },
-          "type": "object"
-        },
-        "nodeCreate": {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "length": {
-              "anyOf": [
-                {
+            "control1": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
                   "type": "number"
                 },
-                {
-                  "type": "null"
+                "y": {
+                  "type": "number"
                 }
-              ]
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
             },
-            "local": {
-              "$ref": "#/$defs/transform"
-            },
-            "name": {
-              "type": "string"
-            },
-            "parent": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "rest": {
-              "$ref": "#/$defs/transform"
-            }
-          },
-          "required": [
-            "id"
-          ],
-          "type": "object"
-        },
-        "nodeFields": {
-          "additionalProperties": false,
-          "minProperties": 1,
-          "properties": {
-            "length": {
-              "anyOf": [
-                {
+            "control2": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
                   "type": "number"
                 },
-                {
-                  "type": "null"
+                "y": {
+                  "type": "number"
                 }
-              ]
-            },
-            "local": {
-              "$ref": "#/$defs/transform"
-            },
-            "name": {
-              "type": "string"
-            },
-            "parent": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "rest": {
-              "$ref": "#/$defs/transform"
-            }
-          },
-          "type": "object"
-        },
-        "payload": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "propertyNames": {
-            "minLength": 1
-          },
-          "type": "object"
-        },
-        "slotCreate": {
-          "additionalProperties": false,
-          "properties": {
-            "bone": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "default_attachment": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "draw_order": {
-              "type": "integer"
-            },
-            "id": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "layer": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "name": {
-              "type": "string"
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
             }
           },
           "required": [
-            "id",
-            "bone",
-            "layer"
-          ],
-          "type": "object"
-        },
-        "slotFields": {
-          "additionalProperties": false,
-          "minProperties": 1,
-          "properties": {
-            "bone": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "default_attachment": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "draw_order": {
-              "type": "integer"
-            },
-            "layer": {
-              "$ref": "#/$defs/animatorId"
-            },
-            "name": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "transform": {
-          "additionalProperties": false,
-          "properties": {
-            "rotation_rad": {
-              "type": "number"
-            },
-            "scale": {
-              "$ref": "#/$defs/vec2"
-            },
-            "translation": {
-              "$ref": "#/$defs/vec2"
-            }
-          },
-          "required": [
-            "translation",
-            "rotation_rad",
-            "scale"
+            "control1",
+            "control2"
           ],
           "type": "object"
         },
@@ -1977,7 +1533,87 @@
           ],
           "type": "object"
         }
+      }
+    }
+  },
+  {
+    "name": "animator_select",
+    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell. Optional base_revision refuses the read when the store has moved past it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "attachment": {
+          "$ref": "#/$defs/animatorId"
+        },
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "clip": {
+          "$ref": "#/$defs/animatorId"
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/animatorId"
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/targetKind"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "slot": {
+          "$ref": "#/$defs/animatorId"
+        },
+        "vertices": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
+      "type": "object",
+      "$defs": {
+        "animatorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+        },
+        "targetKind": {
+          "type": "string",
+          "enum": [
+            "node",
+            "clip",
+            "slot",
+            "layer",
+            "event"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "animator_patch",
+    "description": "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
+    "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "base_revision": {
@@ -1985,373 +1621,720 @@
           "type": "integer"
         },
         "operations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
           "items": {
             "oneOf": [
               {
+                "type": "object",
+                "title": "create node",
                 "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
                 "properties": {
-                  "kind": {
-                    "const": "node"
-                  },
                   "op": {
                     "const": "create"
+                  },
+                  "kind": {
+                    "const": "node"
                   },
                   "value": {
                     "$ref": "#/$defs/nodeCreate"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "create clip",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "create node",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "kind": {
-                    "const": "clip"
-                  },
                   "op": {
                     "const": "create"
+                  },
+                  "kind": {
+                    "const": "clip"
                   },
                   "value": {
                     "$ref": "#/$defs/clipCreate"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "create slot",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "create clip",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "kind": {
-                    "const": "slot"
-                  },
                   "op": {
                     "const": "create"
+                  },
+                  "kind": {
+                    "const": "slot"
                   },
                   "value": {
                     "$ref": "#/$defs/slotCreate"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "create layer",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "create slot",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "kind": {
-                    "const": "layer"
-                  },
                   "op": {
                     "const": "create"
+                  },
+                  "kind": {
+                    "const": "layer"
                   },
                   "value": {
                     "$ref": "#/$defs/layerCreate"
                   }
-                },
-                "required": [
-                  "op",
-                  "kind"
-                ],
-                "title": "create layer",
-                "type": "object"
+                }
               },
               {
+                "type": "object",
+                "title": "create clip event",
                 "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind",
+                  "clip"
+                ],
                 "properties": {
-                  "clip": {
-                    "$ref": "#/$defs/animatorId"
+                  "op": {
+                    "const": "create"
                   },
                   "kind": {
                     "const": "event"
                   },
-                  "op": {
-                    "const": "create"
+                  "clip": {
+                    "$ref": "#/$defs/animatorId"
                   },
                   "value": {
                     "$ref": "#/$defs/eventCreate"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "update node",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "update"
+                  },
+                  "kind": {
+                    "const": "node"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "fields": {
+                    "$ref": "#/$defs/nodeFields"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "update clip",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "update"
+                  },
+                  "kind": {
+                    "const": "clip"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "fields": {
+                    "$ref": "#/$defs/clipFields"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "update slot",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "update"
+                  },
+                  "kind": {
+                    "const": "slot"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "fields": {
+                    "$ref": "#/$defs/slotFields"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "update layer",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "update"
+                  },
+                  "kind": {
+                    "const": "layer"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "fields": {
+                    "$ref": "#/$defs/layerFields"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "update clip event",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind",
                   "clip"
                 ],
-                "title": "create clip event",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "fields": {
-                    "$ref": "#/$defs/nodeFields"
-                  },
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
-                  },
-                  "kind": {
-                    "const": "node"
-                  },
                   "op": {
                     "const": "update"
-                  }
-                },
-                "required": [
-                  "op",
-                  "kind"
-                ],
-                "title": "update node",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "fields": {
-                    "$ref": "#/$defs/clipFields"
-                  },
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
                   },
                   "kind": {
-                    "const": "clip"
+                    "const": "event"
                   },
-                  "op": {
-                    "const": "update"
-                  }
-                },
-                "required": [
-                  "op",
-                  "kind"
-                ],
-                "title": "update clip",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "fields": {
-                    "$ref": "#/$defs/slotFields"
-                  },
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
-                  },
-                  "kind": {
-                    "const": "slot"
-                  },
-                  "op": {
-                    "const": "update"
-                  }
-                },
-                "required": [
-                  "op",
-                  "kind"
-                ],
-                "title": "update slot",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "fields": {
-                    "$ref": "#/$defs/layerFields"
-                  },
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
-                  },
-                  "kind": {
-                    "const": "layer"
-                  },
-                  "op": {
-                    "const": "update"
-                  }
-                },
-                "required": [
-                  "op",
-                  "kind"
-                ],
-                "title": "update layer",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
                   "clip": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "id": {
                     "$ref": "#/$defs/animatorId"
                   },
                   "fields": {
                     "$ref": "#/$defs/eventFields"
-                  },
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
-                  },
-                  "kind": {
-                    "const": "event"
-                  },
-                  "op": {
-                    "const": "update"
                   }
-                },
-                "required": [
-                  "op",
-                  "kind",
-                  "clip"
-                ],
-                "title": "update clip event",
-                "type": "object"
+                }
               },
               {
+                "type": "object",
+                "title": "delete node",
                 "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
                 "properties": {
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
+                  "op": {
+                    "const": "delete"
                   },
                   "kind": {
                     "const": "node"
                   },
-                  "op": {
-                    "const": "delete"
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "delete clip",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "delete node",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
+                  "op": {
+                    "const": "delete"
                   },
                   "kind": {
                     "const": "clip"
                   },
-                  "op": {
-                    "const": "delete"
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "delete slot",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "delete clip",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
+                  "op": {
+                    "const": "delete"
                   },
                   "kind": {
                     "const": "slot"
                   },
-                  "op": {
-                    "const": "delete"
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "delete layer",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "delete slot",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
-                  "id": {
-                    "$ref": "#/$defs/animatorId"
+                  "op": {
+                    "const": "delete"
                   },
                   "kind": {
                     "const": "layer"
                   },
-                  "op": {
-                    "const": "delete"
-                  }
-                },
-                "required": [
-                  "op",
-                  "kind"
-                ],
-                "title": "delete layer",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "clip": {
-                    "$ref": "#/$defs/animatorId"
-                  },
                   "id": {
                     "$ref": "#/$defs/animatorId"
-                  },
-                  "kind": {
-                    "const": "event"
-                  },
-                  "op": {
-                    "const": "delete"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "delete event",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind",
                   "clip"
                 ],
-                "title": "delete event",
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
                 "properties": {
+                  "op": {
+                    "const": "delete"
+                  },
+                  "kind": {
+                    "const": "event"
+                  },
                   "id": {
                     "$ref": "#/$defs/animatorId"
                   },
-                  "kind": {
-                    "const": "clip"
-                  },
-                  "name": {
-                    "type": "string"
-                  },
-                  "newId": {
+                  "clip": {
                     "$ref": "#/$defs/animatorId"
-                  },
-                  "op": {
-                    "const": "duplicate"
                   }
-                },
+                }
+              },
+              {
+                "type": "object",
+                "title": "duplicate clip",
+                "additionalProperties": false,
                 "required": [
                   "op",
                   "kind"
                 ],
-                "title": "duplicate clip",
-                "type": "object"
+                "properties": {
+                  "op": {
+                    "const": "duplicate"
+                  },
+                  "kind": {
+                    "const": "clip"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "newId": {
+                    "$ref": "#/$defs/animatorId"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
               }
             ]
-          },
-          "maxItems": 256,
-          "minItems": 1,
-          "type": "array"
+          }
         }
       },
       "required": [
         "base_revision",
         "operations"
       ],
-      "type": "object"
+      "type": "object",
+      "$defs": {
+        "animatorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+        },
+        "clipCreate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "duration_s": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "clipFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "duration_s": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "eventCreate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "time_s"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "time_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "payload": {
+              "$ref": "#/$defs/payload"
+            }
+          }
+        },
+        "eventFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "time_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "payload": {
+              "$ref": "#/$defs/payload"
+            }
+          }
+        },
+        "layerCreate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "locked": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "layerFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "locked": {
+              "type": "boolean"
+            },
+            "mask": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "nodeCreate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rest": {
+              "$ref": "#/$defs/transform"
+            },
+            "local": {
+              "$ref": "#/$defs/transform"
+            },
+            "length": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "nodeFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rest": {
+              "$ref": "#/$defs/transform"
+            },
+            "local": {
+              "$ref": "#/$defs/transform"
+            },
+            "length": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "payload": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "slotCreate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "bone",
+            "layer"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "bone": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "layer": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "default_attachment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "draw_order": {
+              "type": "integer"
+            }
+          }
+        },
+        "slotFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "bone": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "layer": {
+              "$ref": "#/$defs/animatorId"
+            },
+            "default_attachment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/animatorId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "draw_order": {
+              "type": "integer"
+            }
+          }
+        },
+        "transform": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "translation",
+            "rotation_rad",
+            "scale"
+          ],
+          "properties": {
+            "translation": {
+              "$ref": "#/$defs/vec2"
+            },
+            "rotation_rad": {
+              "type": "number"
+            },
+            "scale": {
+              "$ref": "#/$defs/vec2"
+            }
+          }
+        },
+        "vec2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          }
+        }
+      }
     }
   },
   {
