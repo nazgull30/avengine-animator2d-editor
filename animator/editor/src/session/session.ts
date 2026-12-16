@@ -368,11 +368,42 @@ export class AnimatorSession {
    * region-relative 0..=1 and `region` selects the source texture frame.
    */
   mesh(request: SampleRequest): MeshDraw[] {
-    const backend = this.alive();
-    const response = parseEnvelope<MeshEnvelope>(
-      backend.mesh_json(JSON.stringify(request)),
-      this.revisionOrZero(),
+    return this.meshEnvelope(this.alive().mesh_json(JSON.stringify(request)));
+  }
+
+  /**
+   * Mesh geometry for an angle-modifier pose; never mutates the store.
+   *
+   * The same `{ sample, preset, angle_deg }` object is an exact
+   * `sampleAngle` request, so geometry follows that evaluated pose. See `mesh`
+   * for the coordinate spaces.
+   */
+  meshAngle(sample: SampleRequest, preset: AnglePreset, angle_deg: number): MeshDraw[] {
+    return this.meshEnvelope(
+      this.alive().mesh_angle_json(JSON.stringify({ sample, preset, angle_deg })),
     );
+  }
+
+  /**
+   * Mesh geometry for a composed mix pose; never mutates the store.
+   *
+   * The request is an exact `mix` request, so geometry follows the mix result.
+   */
+  meshMix(request: MixRequest): MeshDraw[] {
+    return this.meshEnvelope(this.alive().mesh_mix_json(JSON.stringify(request)));
+  }
+
+  /**
+   * Mesh geometry for a crossfaded pose; never mutates the store.
+   *
+   * The request is an exact `crossfade` request, so geometry follows the blend.
+   */
+  meshCrossfade(request: CrossfadeRequest): MeshDraw[] {
+    return this.meshEnvelope(this.alive().mesh_crossfade_json(JSON.stringify(request)));
+  }
+
+  private meshEnvelope(envelope: string): MeshDraw[] {
+    const response = parseEnvelope<MeshEnvelope>(envelope, this.revisionOrZero());
     if (!response.ok) throw fromFailure(response);
     return response.meshes;
   }
