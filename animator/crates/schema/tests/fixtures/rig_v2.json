@@ -1,0 +1,538 @@
+{
+  "schema_version": 2,
+  "name": "modifier_stack_v2",
+  "units": {
+    "pixels_per_unit": 1.0
+  },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": null
+      },
+      {
+        "id": "body",
+        "name": "Body",
+        "parent": "root",
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 1.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 1.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 1.5
+      },
+      {
+        "id": "arm",
+        "name": "Arm",
+        "parent": "body",
+        "rest": {
+          "translation": {
+            "x": 0.75,
+            "y": 0.25
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.75,
+            "y": 0.25
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 1.2
+      },
+      {
+        "id": "forearm",
+        "name": "Forearm",
+        "parent": "arm",
+        "rest": {
+          "translation": {
+            "x": 1.2,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 1.2,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 0.9
+      },
+      {
+        "id": "ik_target",
+        "name": "IK Target",
+        "parent": "root",
+        "rest": {
+          "translation": {
+            "x": 1.5,
+            "y": 0.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 1.5,
+            "y": 0.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": null
+      }
+    ]
+  },
+  "slots": [
+    {
+      "id": "body_slot",
+      "name": "Body Slot",
+      "bone": "body",
+      "layer": "base",
+      "default_attachment": "body_rect",
+      "draw_order": 0
+    },
+    {
+      "id": "arm_slot",
+      "name": "Arm Slot",
+      "bone": "arm",
+      "layer": "base",
+      "default_attachment": "arm_rect",
+      "draw_order": 1
+    }
+  ],
+  "skins": [
+    {
+      "id": "default",
+      "name": "Default",
+      "slots": [
+        {
+          "slot": "body_slot",
+          "attachments": [
+            {
+              "id": "body_rect",
+              "name": "Body Rect",
+              "pivot": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 1.2,
+                  "y": 1.5
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "arm_slot",
+          "attachments": [
+            {
+              "id": "arm_rect",
+              "name": "Arm Rect",
+              "pivot": {
+                "offset": {
+                  "x": 0.2,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 1.4,
+                  "y": 0.35
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_skin": "default",
+  "constraints": [
+    {
+      "id": "upper_ik",
+      "name": "Legacy Arm IK",
+      "enabled": true,
+      "blend": 0.75,
+      "kind": {
+        "kind": "ik",
+        "chain": [
+          "body",
+          "arm"
+        ],
+        "target": "ik_target",
+        "iterations": 8,
+        "tolerance": 0.001,
+        "pole": {
+          "x": 0.5,
+          "y": 2.0
+        }
+      }
+    },
+    {
+      "id": "target_follow",
+      "name": "Legacy Target Offset",
+      "enabled": false,
+      "blend": 1.0,
+      "kind": {
+        "kind": "transform",
+        "node": "ik_target",
+        "target": "root",
+        "translation": true,
+        "rotation": false,
+        "scale": false,
+        "offset": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        }
+      }
+    },
+    {
+      "id": "aim",
+      "name": "Aim At Cursor",
+      "enabled": true,
+      "blend": 1.0,
+      "kind": {
+        "kind": "look_at",
+        "node": "arm",
+        "target": {
+          "x": 1.5,
+          "y": 0.5
+        },
+        "offset_rad": 0.1,
+        "max_angle_rad": 0.75
+      }
+    },
+    {
+      "id": "arm_limit",
+      "name": "Arm Limit",
+      "enabled": true,
+      "blend": 1.0,
+      "kind": {
+        "kind": "rotation_limit",
+        "node": "arm",
+        "min_rad": -1.5,
+        "max_rad": 1.5
+      }
+    },
+    {
+      "id": "arm_spring",
+      "name": "Arm Spring",
+      "enabled": true,
+      "blend": 0.5,
+      "kind": {
+        "kind": "spring_bone",
+        "node": "forearm",
+        "stiffness": 12.0,
+        "damping": 0.4,
+        "gravity": {
+          "x": 0.0,
+          "y": -9.8
+        },
+        "max_offset": 0.5,
+        "history": {
+          "capacity": 4,
+          "samples": [
+            {
+              "time_s": 0.0,
+              "offset": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "velocity": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            },
+            {
+              "time_s": 0.5,
+              "offset": {
+                "x": 0.1,
+                "y": 0.05
+              },
+              "velocity": {
+                "x": 0.2,
+                "y": -0.1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "foot_pin",
+      "name": "Foot Pin",
+      "enabled": true,
+      "blend": 1.0,
+      "kind": {
+        "kind": "foot_lock",
+        "node": "forearm",
+        "anchor": {
+          "x": 1.2,
+          "y": 0.0
+        },
+        "windows": [
+          {
+            "start_s": 0.0,
+            "end_s": 0.3
+          },
+          {
+            "start_s": 0.6,
+            "end_s": 0.9
+          }
+        ]
+      }
+    },
+    {
+      "id": "arm_two_bone",
+      "name": "Two Bone IK",
+      "enabled": false,
+      "blend": 1.0,
+      "kind": {
+        "kind": "two_bone_ik",
+        "root": "body",
+        "mid": "arm",
+        "tip": "forearm",
+        "target": "ik_target",
+        "pole": {
+          "x": 0.5,
+          "y": 2.0
+        }
+      }
+    },
+    {
+      "id": "body_copy",
+      "name": "Body Copy",
+      "enabled": false,
+      "blend": 1.0,
+      "kind": {
+        "kind": "copy_transform",
+        "source": "body",
+        "target": "ik_target",
+        "coefficients": {
+          "translation_x": 1.0,
+          "translation_y": 0.5,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0
+        }
+      }
+    }
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "name": "Base",
+      "visible": true,
+      "locked": false,
+      "mask": null
+    }
+  ],
+  "masks": [
+    {
+      "id": "upper",
+      "name": "Upper Body",
+      "nodes": [
+        "body",
+        "arm",
+        "forearm"
+      ],
+      "slots": [
+        "arm_slot"
+      ],
+      "invert": false
+    }
+  ],
+  "clips": [
+    {
+      "id": "aim_cycle",
+      "name": "Aim Cycle",
+      "duration_s": 1.0,
+      "looping": true,
+      "mask": "upper",
+      "transform_tracks": [
+        {
+          "node": "arm",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0.0,
+              "value": 0.0,
+              "interpolation": {
+                "mode": "linear"
+              }
+            },
+            {
+              "time_s": 1.0,
+              "value": 0.5,
+              "interpolation": {
+                "mode": "linear"
+              }
+            }
+          ],
+          "scale": []
+        }
+      ],
+      "attachment_tracks": [],
+      "draw_order_tracks": [],
+      "influence_tracks": [
+        {
+          "constraint": "arm_limit",
+          "keys": [
+            {
+              "time_s": 0.0,
+              "value": 0.0,
+              "interpolation": {
+                "mode": "linear"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 1.0,
+              "interpolation": {
+                "mode": "linear"
+              }
+            },
+            {
+              "time_s": 1.0,
+              "value": 0.25,
+              "interpolation": {
+                "mode": "linear"
+              }
+            }
+          ]
+        },
+        {
+          "constraint": "foot_pin",
+          "keys": [
+            {
+              "time_s": 0.0,
+              "value": 1.0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 0.0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "time_s": 0.25,
+          "id": "footstep",
+          "payload": {
+            "surface": "grass"
+          }
+        }
+      ]
+    }
+  ],
+  "poses": [
+    {
+      "id": "rest",
+      "name": "Rest",
+      "nodes": [
+        {
+          "node": "arm",
+          "transform": {
+            "translation": {
+              "x": 0.75,
+              "y": 0.25
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

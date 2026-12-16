@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir, readFile } from "node:fs/promises";
+import { preview } from "vite";
+const { chromium } = createRequire(import.meta.url)("playwright");
+const dir = process.argv[2];
+assert(dir, "Usage: node tests/rigsetup.mjs <capture-dir>");
+await mkdir(dir, { recursive: true });
+const server = await preview({
+  preview: { host: "127.0.0.1", port: 0, open: false },
+});
+let browser, page;
+try {
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  });
+  console.log(browser.version());
+  page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const click = (name) => button(name).click();
+  const input = (name) => page.locator(`.rigSetup [name="${name}"]`);
+  const capture = (label) =>
+    page.screenshot({ path: `${dir}/1280x720-${label}.png` });
+  const save = async (label) => {
+    const pending = page.waitForEvent("download");
+    await click("Save JSON");
+    const path = `${dir}/${label}.json`;
+    await (await pending).saveAs(path);
+    assert.match(await page.locator("footer").innerText(), /In memory/);
+    return JSON.parse(await readFile(path, "utf8"));
+  };
+  await page.goto(server.resolvedUrls.local[0]);
+  await page.locator(".stage canvas").waitFor();
+  const orbit = await save("orbit");
+  await click("Setup");
+  await click("Head");
+  assert(await button("Delete joint").isDisabled());
+  assert.match(await page.locator(".rigSetup").innerText(), /slot/);
+  await input("name").fill("Crown");
+  await click("Apply joint");
+  const renamed = await save("orbit-renamed");
+  orbit.skeleton.nodes.find((n) => n.id === "head").name = "Crown";
+  assert.deepEqual(renamed, orbit);
+  await click("New project");
+  await page.getByText("Untitled", { exact: true }).waitFor();
+  await button("Add child").waitFor();
+  assert.match(await page.locator("footer").innerText(), /Unsaved changes/);
+  assert(await button("Delete joint").isDisabled());
+  assert(await input("parent").isDisabled());
+  await click("Add child");
+  page.once("dialog", (d) => d.dismiss());
+  await click("New project");
+  await button("Joint 1").waitFor();
+  page.once("dialog", (d) => d.accept());
+  await click("New project");
+  await button("Joint 1").waitFor({ state: "hidden" });
+  assert.match(await page.locator("footer").innerText(), /Unsaved changes/);
+  const blank = await save("blank");
+  assert.deepEqual(blank.clips, []);
+  assert.equal(blank.skeleton.nodes.length, 1);
+  await click("Add child");
+  await click("Undo");
+  assert.equal(await input("name").inputValue(), "Root");
+  await click("Redo");
+  assert.equal(await input("name").inputValue(), "Joint 1");
+  await input("name").fill("   ");
+  await click("Apply joint");
+  assert.equal(await input("name").evaluate((e) => e.validity.valid), false);
+  for (const [field, value] of Object.entries({
+    name: "Arm",
+    x: "60",
+    y: "45",
+    angle: "30",
+    length: "105",
+    sx: "1.2",
+    sy: "0.8",
+  }))
+    await input(field).fill(value);
+  await input("rest").check();
+  await click("Apply joint");
+  await click("Add child");
+  await input("name").fill("Hand");
+  await click("Apply joint");
+  await click("Arm");
+  assert(await button("Delete joint").isDisabled());
+  assert((await input("parent").locator("option:disabled").count()) === 2);
+  await input("length").fill("-1");
+  await click("Apply joint");
+  assert.equal(await input("length").evaluate((e) => e.validity.valid), false);
+  await input("length").fill("105");
+  await input("y").fill("40");
+  await click("Apply joint");
+  await capture("hierarchy");
+  await click("Hand");
+  await input("parent").selectOption("root");
+  await click("Apply joint");
+  await click("Delete joint");
+  assert.equal(await input("name").inputValue(), "Root");
+  await click("Undo");
+  await click("Hand");
+  assert.equal(await input("parent").inputValue(), "root");
+  await click("Undo");
+  assert.equal(await input("parent").inputValue(), "joint_1");
+  await click("Redo");
+  assert.equal(await input("parent").inputValue(), "root");
+  await click("Arm");
+  await input("parent").selectOption("joint_2");
+  await click("Apply joint");
+  assert.equal(
+    (await save("later-parent")).skeleton.nodes[1].parent,
+    "joint_2",
+  );
+  await click("Undo");
+  const rig = await save("rig");
+  const arm = rig.skeleton.nodes[1];
+  assert.equal(arm.id, "joint_1");
+  assert.equal(arm.rest.translation.y, 45);
+  assert.equal(arm.local.translation.y, 40);
+  assert.equal(arm.length, 105);
+  assert(Math.abs(arm.local.rotation_rad - Math.PI / 6) < 1e-6);
+  assert(Math.abs(arm.local.scale.y - 0.8) < 1e-6);
+  await page.getByLabel("Project file").setInputFiles(`${dir}/rig.json`);
+  await page.locator(".rigSetup").waitFor({ state: "hidden" });
+  assert.deepEqual(await save("reopened"), rig);
+  await click("Arm");
+  await click("New clip");
+  await click("Create clip");
+  const rotation = page.getByRole("spinbutton", { name: "Rotation" });
+  await rotation.fill("90");
+  await rotation.press("Enter");
+  const keyed = await save("keyed");
+  assert.equal(keyed.clips[0].transform_tracks[0].node, arm.id);
+  await click("Setup");
+  assert(await button("Delete joint").isDisabled());
+  assert.match(await page.locator(".rigSetup").innerText(), /clip track/);
+  assert(Math.abs(Number(await input("angle").inputValue()) - 30) < 0.001);
+  await input("name").fill("Upper arm");
+  await click("Apply joint");
+  await page.locator(".stage").hover();
+  await page.mouse.wheel(0, 500);
+  await page.waitForFunction(
+    () => parseFloat(document.querySelector(".toolbar code").textContent) < 400,
+  );
+  await capture("protected");
+  const updated = await save("renamed");
+  assert.deepEqual(updated.clips, keyed.clips);
+  assert.equal(updated.skeleton.nodes[1].id, arm.id);
+  await click("Animate");
+  assert.equal(await rotation.inputValue(), "90");
+  assert.deepEqual(errors, []);
+  console.log("rig setup OK");
+} catch (e) {
+  if (page) {
+    console.error(await page.locator("footer").innerText());
+    await page.screenshot({ path: `${dir}/failure.png` });
+  }
+  throw e;
+} finally {
+  await browser?.close();
+  await new Promise((resolve) => server.httpServer.close(resolve));
+}

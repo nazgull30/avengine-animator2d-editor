@@ -1,0 +1,156 @@
+.transfer .motionShelf {
+  display: grid;
+  gap: 9px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: #20232a;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+}
+.motionShelf:has(.motionMonitor) {
+  grid-template-columns: minmax(0, 1fr) clamp(104px, 16vw, 174px);
+  grid-template-rows: auto auto minmax(48px, auto);
+}
+.motionShelf > * {
+  grid-column: 1;
+}
+.motionShelf .motionMonitor {
+  grid-column: 2;
+  grid-row: 1 / 4;
+  display: grid;
+  place-items: center;
+  background: #141920;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  position: relative;
+  text-align: center;
+  font-size: 12px;
+  padding: 8px;
+}
+.motionMonitor > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.motionShelf .shelfHeading,
+.motionShelf .motionCategories,
+.motionShelf .motionChoices,
+.motionShelf .personalMotion,
+.motionShelf button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.motionShelf .shelfHeading {
+  color: var(--mint);
+  flex-wrap: wrap;
+}
+.motionShelf .shelfHeading b {
+  margin-right: auto;
+}
+.motionShelf .shelfHeading input[hidden] {
+  display: none;
+}
+.motionShelf .motionPacks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.motionShelf .motionPacks select {
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+}
+.motionShelf:has(.motionPacks + .motionCategories) .motionMonitor {
+  grid-row: 1 / 5;
+}
+.transfer .motionShelf ~ form .transferGrid {
+  height: clamp(288px, 94vh - 418px, 500px);
+}
+.motionShelf button {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 5px 9px;
+  font-size: 12px;
+  line-height: 16px;
+  justify-content: center;
+}
+.motionShelf .motionCategories,
+.motionShelf .motionChoices {
+  flex-wrap: wrap;
+}
+.motionShelf .motionCategories {
+  gap: 3px;
+}
+.motionShelf .motionCategories button {
+  flex: 1;
+  background: transparent;
+  color: var(--muted);
+}
+.motionShelf .motionCategories button[aria-pressed="true"],
+.motionShelf button[type="submit"] {
+  color: #172922;
+  background: var(--mint);
+  font-weight: 600;
+}
+.motionShelf .motionChoices {
+  max-height: 100px;
+  overflow: auto;
+}
+.motionShelf .motionChoices button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.motionShelf .personalMotion {
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+}
+.motionShelf .personalMotion button:first-child {
+  color: var(--mint);
+}
+.motionShelf .personalMotion button:last-child {
+  padding: 6px;
+}
+.motionShelf .motionChoices button:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.motionShelf button:hover,
+.motionShelf .motionChoices button[aria-pressed="true"] {
+  border-color: var(--mint);
+  color: var(--mint);
+  background: #243939;
+}
+.motionShelf .personalMotion button:last-child:hover {
+  color: #ff998b;
+  border-color: currentColor;
+}
+.clipLibrary .motionShelf form {
+  gap: 8px;
+}
+.motionShelf .motionFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(90px, 0.6fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.clipLibrary
+  .motionShelf
+  .motionFields
+  :is(input:not([type="checkbox"]), select) {
+  margin-top: 3px;
+  height: 30px;
+  color: #eef2f6;
+}
+.motionShelf [role="status"] {
+  color: var(--mint);
+}
+@media (max-width: 640px) {
+  .motionShelf .motionFields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

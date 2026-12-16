@@ -1,0 +1,363 @@
+// Typed mirror of the document-store command and response envelopes.
+
+import type {
+  AnimDocument,
+  AttachmentId,
+  Clip,
+  ClipId,
+  Constraint,
+  ConstraintId,
+  ContactWindow,
+  EventBatch,
+  Interpolation,
+  JointAngleLimit,
+  MaskId,
+  MotionDiagnosticsReport,
+  NodeId,
+  PoseId,
+  Sample,
+  SkinId,
+  SlotId,
+  Vec2,
+} from "./types";
+
+export type TransformChannel = "translation" | "rotation" | "scale";
+
+export type KeyframeEdit =
+  | {
+      clip: ClipId;
+      node: NodeId;
+      channel: "rotation";
+      time_s: number;
+      value: number;
+      interpolation?: Interpolation;
+    }
+  | {
+      clip: ClipId;
+      node: NodeId;
+      channel: "translation" | "scale";
+      time_s: number;
+      value: Vec2;
+      interpolation?: Interpolation;
+    };
+
+export type SetKeyframeCommand =
+  | (Omit<Extract<KeyframeEdit, { channel: "rotation" }>, "channel"> & {
+      type: "set_keyframe";
+      channel: "rotation";
+    })
+  | (Omit<Extract<KeyframeEdit, { channel: "translation" | "scale" }>, "channel"> & {
+      type: "set_keyframe";
+      channel: "translation" | "scale";
+    });
+
+export type MoveKeyframeCommand = {
+  type: "move_keyframe";
+  clip: ClipId;
+  node: NodeId;
+  channel: TransformChannel;
+  from_time_s: number;
+  to_time_s: number;
+};
+
+export type RemoveKeyframeCommand = {
+  type: "remove_keyframe";
+  clip: ClipId;
+  node: NodeId;
+  channel: TransformChannel;
+  time_s: number;
+};
+
+export type ReplaceDocumentCommand = {
+  type: "replace_document";
+  document: AnimDocument;
+};
+
+export type BatchCommand = {
+  type: "batch";
+  commands: Command[];
+};
+
+export type StackCommand =
+  | { type: "bake_modifiers"; clip: ClipId; fps: number }
+  | ({ type: "add_constraint" } & Constraint)
+  | ({ type: "update_constraint"; id: ConstraintId } & Partial<Omit<Constraint, "id">>)
+  | { type: "move_constraint"; id: ConstraintId; direction: -1 | 1 }
+  | { type: "delete_constraint"; id: ConstraintId }
+  | { type: "set_influence_key"; clip: ClipId; constraint: ConstraintId; time_s: number;
+      value: number; interpolation?: Interpolation }
+  | { type: "remove_influence_key"; clip: ClipId; constraint: ConstraintId; time_s: number };
+
+export type Command =
+  | StackCommand
+  | ReplaceDocumentCommand
+  | SetKeyframeCommand
+  | MoveKeyframeCommand
+  | RemoveKeyframeCommand
+  | BatchCommand;
+
+export type KeyframeTarget = {
+  clip: ClipId;
+  node: NodeId;
+  channel: TransformChannel;
+  time_s: number;
+};
+
+export type MoveKeyframeTarget = {
+  clip: ClipId;
+  node: NodeId;
+  channel: TransformChannel;
+  from_time_s: number;
+  to_time_s: number;
+};
+
+export type ErrorCode =
+  | "stale_revision"
+  | "invalid_argument"
+  | "unknown_id"
+  | "invalid_document"
+  | "parse_error"
+  | "unsupported_schema_version"
+  | "not_loaded"
+  | "sample_error"
+  | "playback_error"
+  | "motion_error"
+  | "mix_error"
+  | "retarget_error"
+  | "procedural_error";
+
+export type WireError = {
+  code: ErrorCode | string;
+  message: string;
+  expected?: number;
+  actual?: number;
+  variant?: string;
+  kind?: string;
+  /** Structured field name for validation rejections; never reworded. */
+  field?: string;
+  [key: string]: unknown;
+};
+
+export type FailureEnvelope = {
+  ok: false;
+  revision: number;
+  error: WireError;
+};
+
+export type LoadEnvelope =
+  | { ok: true; revision: number }
+  | FailureEnvelope;
+
+export type MutationEnvelope =
+  | { ok: true; revision: number }
+  | FailureEnvelope;
+
+export type ExportEnvelope =
+  | {
+      ok: true;
+      revision: number;
+      format: "json" | "ron";
+      document: string;
+    }
+  | FailureEnvelope;
+
+export type SnapshotEnvelope =
+  | { ok: true; revision: number; document: AnimDocument }
+  | FailureEnvelope;
+
+export type SampleEnvelope =
+  | { ok: true; revision: number; sample: import("./types").Sample }
+  | FailureEnvelope;
+
+export type StartEventsRequest = {
+  clip: ClipId;
+  base_revision?: number;
+};
+
+export type AdvanceEventsRequest = {
+  clip: ClipId;
+  from_s: number;
+  to_s: number;
+  base_revision?: number;
+};
+
+export type PlaybackResult = {
+  revision: number;
+  batch: EventBatch;
+};
+
+export type PlaybackEnvelope =
+  | { ok: true; revision: number; batch: EventBatch }
+  | FailureEnvelope;
+
+export type MotionDiagnosticsRequest = {
+  clip: ClipId;
+  pose: PoseId | null;
+  skin: SkinId;
+  sample_count: number;
+  contact_windows?: ContactWindow[];
+  joint_limits?: JointAngleLimit[];
+  thresholds?: {
+    joint_break_units?: number;
+    loop_gap_units?: number;
+    loop_velocity_units_per_s?: number;
+    speed_units_per_s?: number;
+    rotation_rad_per_s?: number;
+    ground_y_units?: number;
+    ground_nodes?: NodeId[];
+  };
+  base_revision?: number;
+};
+
+export type MotionDiagnosticsResult = {
+  revision: number;
+  report: MotionDiagnosticsReport;
+};
+
+export type MotionDiagnosticsEnvelope =
+  | { ok: true; revision: number; report: MotionDiagnosticsReport }
+  | FailureEnvelope;
+
+export type ApplyRequest = {
+  base_revision: number;
+  command: Command;
+};
+
+export type MixLayerMode = "override" | "additive";
+
+export type DiscreteTrackPolicy =
+  | "topmost_active_layer"
+  | "bottommost_active_layer";
+
+export type MixLayer = {
+  clip: ClipId;
+  time_s: number;
+  weight: number;
+  mode: MixLayerMode;
+  mask?: MaskId | null;
+};
+
+export type MixRequest = {
+  pose: PoseId | null;
+  skin: SkinId;
+  layers: MixLayer[];
+  discrete_policy: DiscreteTrackPolicy;
+  base_revision?: number;
+};
+
+export type CrossfadeRequest = {
+  from_clip: ClipId;
+  from_time_s: number;
+  to_clip: ClipId;
+  to_time_s: number;
+  blend: number;
+  mask?: MaskId | null;
+  pose: PoseId | null;
+  skin: SkinId;
+  discrete_policy: DiscreteTrackPolicy;
+  base_revision?: number;
+};
+
+export type MixResult = {
+  revision: number;
+  sample: Sample;
+};
+
+export type MixEnvelope =
+  | { ok: true; revision: number; sample: Sample }
+  | FailureEnvelope;
+
+export type RetargetSourceFormat = "json" | "ron";
+
+export type RetargetRequest = {
+  source: string;
+  source_format: RetargetSourceFormat;
+  source_clip: ClipId;
+  target_clip: ClipId;
+  node_map: Record<NodeId, NodeId>;
+  translation_scale: Vec2;
+  speed?: number;
+  amplitude?: number;
+  mirror?: boolean;
+  /** Source IDs. An explicit selection transfers only these transform tracks. */
+  included_nodes?: NodeId[];
+  /**
+   * How an enabled target modifier stack is treated. Omitted keeps the strict
+   * rejection of any enabled target constraint; `"live"` lets the target stack
+   * modify the clip at sampling time; `"suppress"` returns one zero influence
+   * key per target constraint so the stack is inert for this clip only.
+   */
+  target_stack?: "live" | "suppress";
+  slot_map?: Record<SlotId, SlotId>;
+  attachment_map?: Record<AttachmentId, AttachmentId>;
+  mask_map?: Record<MaskId, MaskId>;
+  base_revision?: number;
+};
+
+export type RetargetResult = {
+  revision: number;
+  clip: Clip;
+  /**
+   * Minimum document `schema_version` the target must declare after inserting
+   * `clip`: the target's own version, raised to 2 when the clip carries
+   * influence tracks (`target_stack: "suppress"`). A scratch document staged
+   * for preview must declare at least this version.
+   */
+  schema_version: number;
+};
+
+export type RetargetEnvelope =
+  | { ok: true; revision: number; clip: Clip; schema_version: number }
+  | FailureEnvelope;
+
+export type CubicEasing = {
+  control1: Vec2;
+  control2: Vec2;
+};
+
+export type BreathingRequest = {
+  clip: ClipId;
+  name?: string;
+  torso: NodeId;
+  duration_s: number;
+  torso_translation_units: Vec2;
+  torso_rotation_rad: number;
+  easing: CubicEasing;
+  base_revision?: number;
+};
+
+export type WalkCycleBindings = {
+  left_leg: NodeId;
+  right_leg: NodeId;
+  left_arm: NodeId;
+  right_arm: NodeId;
+  torso?: NodeId | null;
+};
+
+export type WalkCyclePhases = {
+  leg_phase_offset_cycles: number;
+  arm_phase_offset_cycles: number;
+  torso_phase_offset_cycles: number;
+};
+
+export type WalkCycleRequest = {
+  clip: ClipId;
+  name?: string;
+  bindings: WalkCycleBindings;
+  duration_s: number;
+  leg_swing_rad: number;
+  arm_swing_rad: number;
+  torso_bob_units: Vec2;
+  phases: WalkCyclePhases;
+  easing: CubicEasing;
+  base_revision?: number;
+};
+
+export type GeneratedClipResult = {
+  revision: number;
+  clip: Clip;
+};
+
+export type ProceduralEnvelope =
+  | { ok: true; revision: number; clip: Clip }
+  | FailureEnvelope;

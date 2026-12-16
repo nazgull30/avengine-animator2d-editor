@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
+import { preview } from "vite";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const dir = process.argv[2];
+assert(dir, "Usage: node tests/tooltips.mjs <capture-dir>");
+await mkdir(dir, { recursive: true });
+const server = await preview({
+  preview: { host: "127.0.0.1", port: 0, open: false },
+});
+let browser;
+try {
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+  });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const tip = page.getByRole("tooltip");
+  const hidden = () => tip.waitFor({ state: "hidden" });
+  const capture = (name) =>
+    page.screenshot({ path: `${dir}/1280x720-${name}.png` });
+  async function check(name, pattern) {
+    assert.equal(await tip.locator("strong").innerText(), name);
+    assert.match(await tip.innerText(), pattern);
+    assert.match(
+      await button(name).getAttribute("aria-describedby"),
+      /animator-button-hint/,
+    );
+    const box = await tip.boundingBox();
+    assert(
+      box &&
+        box.x >= 0 &&
+        box.y >= 0 &&
+        box.x + box.width <= 1280 &&
+        box.y + box.height <= 720,
+    );
+    assert(
+      await tip.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(
+          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+        );
+      }),
+    );
+  }
+  await page.goto(server.resolvedUrls.local[0]);
+  await button("Animate").click();
+  const rotation = page.getByRole("spinbutton", { name: "Rotation" });
+  await rotation.fill("35");
+  await rotation.press("Enter");
+  const footer = page.locator("footer");
+  const dirty = await footer.innerText();
+  assert.match(dirty, /Unsaved changes/);
+  const help = button("Help");
+  const start = await help.boundingBox();
+  await help.hover();
+  assert.equal(await tip.count(), 0);
+  await check("Help", /F1/);
+  assert(!(await help.getAttribute("title")));
+  assert.deepEqual(await help.boundingBox(), start);
+  await capture("hover-en");
+  await page.keyboard.press("Escape");
+  await hidden();
+  await page.mouse.move(600, 300);
+  assert.match(await help.getAttribute("title"), /F1/);
+  await button("Undo").focus();
+  await page.keyboard.press("Tab");
+  await check("Redo", /Shift \+ Z/);
+  assert(await button("Redo").evaluate((el) => el === document.activeElement));
+  await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+  await hidden();
+  await button("Play").hover();
+  await check("Play", /Space/);
+  await button("Play").click();
+  await hidden();
+  await page.mouse.move(600, 300);
+  await button("Pause").hover();
+  await check("Pause", /Space/);
+  await button("Pause").click();
+  await button("New clip").hover();
+  await check("New clip", /blank clip/);
+  await capture("library-en");
+  await help.click();
+  await button("Русский").click();
+  assert.equal(
+    await page.locator("html").getAttribute("data-help-language"),
+    "ru",
+  );
+  await button("Close Help").click();
+  await button("New clip").hover();
+  await check("New clip", /Создать/);
+  await capture("library-ru");
+  await button("New clip").click();
+  await button("Cancel").hover();
+  await check("Cancel", /Отменить/);
+  assert(await tip.evaluate((el) => !!el.closest("dialog:modal")));
+  await capture("dialog-ru");
+  await page.keyboard.press("Escape");
+  await hidden();
+  assert(await button("Cancel").isVisible());
+  await page.keyboard.press("Escape");
+  await button("Cancel").waitFor({ state: "hidden" });
+  await button("Setup").click();
+  await button("Add child").hover();
+  await check("Add child", /дочерний/);
+  await page.mouse.move(600, 300);
+  await hidden();
+  await button("Animate").click();
+  await help.click();
+  await button("English").click();
+  await button("Close Help").click();
+  await button("New clip").hover();
+  await check("New clip", /blank clip/);
+  assert.equal(await footer.innerText(), dirty);
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS hover, focus, bounds, dismiss, playback, language, modal, setup, dirty state",
+  );
+} finally {
+  await browser?.close();
+  await server.close();
+}

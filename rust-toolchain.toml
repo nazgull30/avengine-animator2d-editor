@@ -1,0 +1,13 @@
+# The Rust toolchain for the whole tree is pinned here so a build cannot drift
+# onto a compiler or a target set that the MCP binary and the WASM package were
+# never verified with. rustup resolves this file from the working directory
+# upwards, which is why it sits at the project root: `npm run animator` runs
+# Cargo from here.
+#
+# `wasm32-unknown-unknown` is a required target, not an optional extra: the
+# editor's WASM package (`animator/crates/wasm/build.sh`) cannot build without
+# it, and a machine whose default channel lacks it would fail late instead of
+# being provisioned by this pin.
+[toolchain]
+channel = "1.99.1"
+targets = ["wasm32-unknown-unknown"]

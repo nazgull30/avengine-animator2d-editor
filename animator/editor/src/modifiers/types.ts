@@ -1,0 +1,25 @@
+export type RigNode = { id: string; name: string; parent: string | null };
+export type Point = { x: number; y: number };
+export type LockWindow = { start_s: number; end_s: number };
+export type Chain = { root: string; mid: string; tip: string };
+export type Coefficients = {
+  translation_x: number; translation_y: number; rotation: number; scale_x: number; scale_y: number;
+};
+export type ModifierKind =
+  | { kind: "look_at"; node: string; target: Point; offset_rad: number; max_angle_rad: number | null }
+  | { kind: "rotation_limit"; node: string; min_rad: number; max_rad: number }
+  | { kind: "spring_bone"; node: string; stiffness: number; damping: number; gravity: Point;
+      max_offset: number; history: { capacity: number; samples: { time_s: number; offset: Point; velocity: Point }[] } }
+  | { kind: "foot_lock"; node: string; anchor: Point; windows: LockWindow[] }
+  | ({ kind: "two_bone_ik"; target: string; pole: Point | null } & Chain)
+  | { kind: "copy_transform"; source: string; target: string; coefficients: Coefficients };
+
+export type ModifierType = ModifierKind["kind"];
+export interface ParametersProps {
+  value: ModifierKind;
+  nodes: readonly RigNode[];
+  /** Longest clip in the document, in seconds. */
+  duration: number;
+  onChange: (next: ModifierKind) => void;
+  disabled?: boolean;
+}

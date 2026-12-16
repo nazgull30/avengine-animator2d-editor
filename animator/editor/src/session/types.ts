@@ -1,0 +1,407 @@
+// Typed mirror of the animator schema v1/v2 wire documents and runtime samples.
+// These types describe JSON produced by avengine-animator-wasm; they do not
+// duplicate validation, storage, forward kinematics or sampling.
+
+import type { ImageRegion } from "../imageAssets";
+import type { ModifierKind } from "../modifiers/types";
+import type { StageSample } from "../sampleStage";
+
+export type NodeId = string;
+export type SlotId = string;
+export type SkinId = string;
+export type AttachmentId = string;
+export type LayerId = string;
+export type MaskId = string;
+export type ConstraintId = string;
+export type ClipId = string;
+export type PoseId = string;
+export type EventId = string;
+export type AssetId = string;
+
+export type Vec2 = { x: number; y: number };
+
+export type Transform2d = {
+  translation: Vec2;
+  rotation_rad: number;
+  scale: Vec2;
+};
+
+export type Pivot = {
+  offset: Vec2;
+  rotation_rad: number;
+};
+
+export type Units = {
+  pixels_per_unit: number;
+};
+
+export type Affine2 = {
+  m11: number;
+  m12: number;
+  m21: number;
+  m22: number;
+  tx: number;
+  ty: number;
+};
+
+export type AnimDocument = {
+  schema_version: 1 | 2;
+  name: string;
+  units: Units;
+  skeleton: Skeleton;
+  slots: Slot[];
+  skins: Skin[];
+  default_skin: SkinId;
+  constraints: Constraint[];
+  layers: Layer[];
+  masks: Mask[];
+  clips: Clip[];
+  poses: Pose[];
+  /**
+   * Optional image asset id to canonical forward-slash, document-relative
+   * PNG/WebP path (for example `parts/body.png`) map, as validated and stored
+   * by the Rust schema. Omitted when empty. The editor never loads it from a
+   * URL or an absolute path; the schema stores references only.
+   */
+  textures?: Record<AssetId, string>;
+};
+
+export type Skeleton = {
+  nodes: Node[];
+};
+
+export type Node = {
+  id: NodeId;
+  name: string;
+  parent: NodeId | null;
+  rest: Transform2d;
+  local: Transform2d;
+  length: number | null;
+};
+
+export type Slot = {
+  id: SlotId;
+  name: string;
+  bone: NodeId;
+  layer: LayerId;
+  default_attachment: AttachmentId | null;
+  draw_order: number;
+};
+
+export type Skin = {
+  id: SkinId;
+  name: string;
+  slots: SlotSkin[];
+};
+
+export type SlotSkin = {
+  slot: SlotId;
+  attachments: Attachment[];
+};
+
+export type Attachment = {
+  id: AttachmentId;
+  name: string;
+  pivot: Pivot;
+  kind: AttachmentKind;
+};
+
+export type AttachmentKind =
+  | { kind: "rect"; size: Vec2 }
+  | { kind: "circle"; radius: number }
+  | { kind: "polygon"; points: Vec2[] }
+  | {
+      kind: "image";
+      asset: AssetId;
+      region: ImageRegion | null;
+      size: Vec2;
+    };
+
+export type Layer = {
+  id: LayerId;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  mask: MaskId | null;
+};
+
+export type Mask = {
+  id: MaskId;
+  name: string;
+  nodes: NodeId[];
+  slots: SlotId[];
+  invert: boolean;
+};
+
+export type Constraint = {
+  id: ConstraintId;
+  name: string;
+  enabled: boolean;
+  blend: number;
+  kind: ConstraintKind;
+};
+
+export type ConstraintKind =
+  | ModifierKind
+  | {
+      kind: "ik";
+      chain: NodeId[];
+      target: NodeId;
+      iterations: number;
+      tolerance: number;
+      pole: Vec2 | null;
+    }
+  | {
+      kind: "transform";
+      node: NodeId;
+      target: NodeId;
+      translation: boolean;
+      rotation: boolean;
+      scale: boolean;
+      offset: Transform2d;
+    };
+
+export type Interpolation =
+  | { mode: "stepped" }
+  | { mode: "linear" }
+  | { mode: "cubic_bezier"; control1: Vec2; control2: Vec2 };
+
+export type ScalarKey = {
+  time_s: number;
+  value: number;
+  interpolation: Interpolation;
+};
+
+export type Vec2Key = {
+  time_s: number;
+  value: Vec2;
+  interpolation: Interpolation;
+};
+
+export type NodeTransformTrack = {
+  node: NodeId;
+  translation: Vec2Key[];
+  rotation: ScalarKey[];
+  scale: Vec2Key[];
+};
+
+export type AttachmentKey = {
+  time_s: number;
+  attachment: AttachmentId | null;
+};
+
+export type AttachmentTrack = {
+  slot: SlotId;
+  keys: AttachmentKey[];
+};
+
+export type DrawOrderKey = {
+  time_s: number;
+  draw_order: number;
+};
+
+export type DrawOrderTrack = {
+  slot: SlotId;
+  keys: DrawOrderKey[];
+};
+
+export type EventKey = {
+  time_s: number;
+  id: EventId;
+  payload: Record<string, string>;
+};
+
+export type InfluenceTrack = { constraint: ConstraintId; keys: ScalarKey[] };
+
+export type Clip = {
+  influence_tracks?: InfluenceTrack[];
+  id: ClipId;
+  name: string;
+  duration_s: number;
+  looping: boolean;
+  mask: MaskId | null;
+  transform_tracks: NodeTransformTrack[];
+  attachment_tracks: AttachmentTrack[];
+  draw_order_tracks: DrawOrderTrack[];
+  events: EventKey[];
+};
+
+export type PoseEntry = {
+  node: NodeId;
+  transform: Transform2d;
+};
+
+export type Pose = {
+  id: PoseId;
+  name: string;
+  nodes: PoseEntry[];
+};
+
+export type SampleRequest = {
+  clip: ClipId | null;
+  pose: PoseId | null;
+  skin: SkinId;
+  time_s: number;
+};
+
+export type NodeSample = {
+  id: NodeId;
+  parent: NodeId | null;
+  local: Transform2d;
+  world: Affine2;
+};
+
+export type SlotSample = {
+  id: SlotId;
+  bone: NodeId;
+  layer: LayerId;
+  draw_order: number;
+  attachment_id: AttachmentId | null;
+  pivot: Pivot | null;
+  kind: AttachmentKind | null;
+  attachment_world: Affine2 | null;
+  visible: boolean;
+};
+
+export type Drawable = {
+  slot: SlotId;
+  attachment_id: AttachmentId;
+  layer: LayerId;
+  draw_order: number;
+  pivot: Pivot;
+  kind: AttachmentKind;
+  attachment_world: Affine2;
+};
+
+export type Sample = {
+  time_s: number;
+  clip: ClipId | null;
+  pose: PoseId | null;
+  skin: SkinId;
+  nodes: NodeSample[];
+  slots: SlotSample[];
+  drawables: Drawable[];
+};
+
+export type PlaybackEvent = {
+  id: EventId;
+  payload: Record<string, string>;
+  occurrence_s: number;
+  clip_time_s: number;
+  event_index: number;
+};
+
+export type EventBatch = {
+  clip: ClipId;
+  looping: boolean;
+  from_s: number;
+  to_s: number;
+  events: PlaybackEvent[];
+};
+
+export type Vec2Bounds = {
+  min_x: number;
+  max_x: number;
+  min_y: number;
+  max_y: number;
+};
+
+export type LoopPoseGap = {
+  local_translation_units: number;
+  local_rotation_rad: number;
+  local_scale: number;
+  world_translation_units: number;
+  world_rotation_rad: number;
+  world_scale: number;
+};
+
+export type NodeMotionDiagnostic = {
+  node: NodeId;
+  velocity_peak_units_per_s: number;
+  velocity_peak_time_s: number;
+  velocity_bounds_units_per_s: Vec2Bounds;
+  acceleration_peak_units_per_s2: number;
+  acceleration_peak_time_s: number;
+  acceleration_bounds_units_per_s2: Vec2Bounds;
+  loop_gap: LoopPoseGap | null;
+};
+
+export type ContactWindow = {
+  node: NodeId;
+  start_s: number;
+  end_s: number;
+  max_slide_units: number | null;
+};
+
+export type JointAngleLimit = {
+  node: NodeId;
+  min_rad: number;
+  max_rad: number;
+};
+
+export type ContactSlidingDiagnostic = {
+  node: NodeId;
+  window_index: number;
+  start_s: number;
+  end_s: number;
+  anchor_units: Vec2;
+  max_slide_units: number;
+  max_slide_time_s: number;
+  tolerance_units: number | null;
+  exceeds_tolerance: boolean | null;
+};
+
+export type JointLimitDiagnostic = {
+  node: NodeId;
+  limit_min_rad: number;
+  limit_max_rad: number;
+  max_deviation_rad: number;
+  worst_time_s: number;
+  worst_angle_rad: number;
+  violated: boolean;
+};
+
+export type DiagnosticIssue = {
+  kind: "foot_slide" | "joint_break" | "loop_gap" | "loop_velocity"
+    | "speed_spike" | "rotation_spike" | "ground_penetration";
+  severity: "warning" | "error";
+  node: NodeId;
+  time_s: number;
+  value: number;
+  threshold: number;
+};
+
+export type MotionDiagnosticsReport = {
+  clip: ClipId;
+  looping: boolean;
+  duration_s: number;
+  sample_count: number;
+  sample_dt_s: number;
+  samples_evaluated: number;
+  nodes: NodeMotionDiagnostic[];
+  contacts: ContactSlidingDiagnostic[];
+  joint_limits: JointLimitDiagnostic[];
+  issues: DiagnosticIssue[];
+  truncated: boolean;
+};
+
+export type Snapshot = {
+  revision: number;
+  document: AnimDocument;
+};
+
+export type ExportFormat = "json" | "ron";
+
+export type ExportResult = {
+  revision: number;
+  format: ExportFormat;
+  document: string;
+};
+
+/**
+ * Identity helper that makes the StageSample compatibility of runtime samples
+ * a compile-time checked fact for the editor shell.
+ */
+export function toStageSample(sample: Sample): StageSample {
+  return sample;
+}

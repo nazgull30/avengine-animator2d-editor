@@ -1,0 +1,114 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { BUNDLED_PACK_CHARACTERS } from "./examples/bundledCharacters";
+import "./characterPicker.css";
+
+const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
+  id,
+  label: id
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase()),
+}));
+
+type Props = {
+  disabled: boolean;
+  onOpen: (id: string) => void;
+};
+
+export function CharacterPicker({ disabled, onOpen }: Props) {
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!expanded) return;
+    function outside(event: PointerEvent) {
+      if (!root.current?.contains(event.target as Node)) setExpanded(false);
+    }
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, [expanded]);
+
+  function close() {
+    setExpanded(false);
+    trigger.current?.focus();
+  }
+
+  if (!characters.length) return null;
+
+  return (
+    <div
+      className="characterPicker"
+      ref={root}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
+      }}
+    >
+      <button
+        ref={trigger}
+        disabled={disabled}
+        title="Open an example rig with its animations"
+        aria-haspopup="menu"
+        aria-expanded={expanded}
+        aria-controls={expanded ? id : undefined}
+        onClick={() => setExpanded(!expanded)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setExpanded(true);
+          }
+        }}
+      >
+        Characters <ChevronDown size={14} />
+      </button>
+      {expanded && (
+        <div
+          id={id}
+          role="menu"
+          aria-label="Characters"
+          onKeyDown={(event) => {
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const index = items.indexOf(event.target as HTMLButtonElement);
+            switch (event.key) {
+              case "Escape":
+                close();
+                break;
+              case "Home":
+                items[0].focus();
+                break;
+              case "End":
+                items.at(-1)?.focus();
+                break;
+              case "ArrowUp":
+                items.at(index - 1)?.focus();
+                break;
+              case "ArrowDown":
+                items[(index + 1) % items.length].focus();
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          {characters.map(({ id, label }, index) => (
+            <button
+              key={id}
+              role="menuitem"
+              tabIndex={-1}
+              autoFocus={index === 0}
+              onClick={() => {
+                close();
+                onOpen(id);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

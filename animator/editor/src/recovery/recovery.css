@@ -1,0 +1,16 @@
+.draftTrigger { position: relative; flex: none; padding: 5px; }
+.draftTrigger::after { content: ''; position: absolute; right: 2px; bottom: 3px; width: 6px; height: 6px; border-radius: 50%; }
+.draftTrigger[data-state=saved]::after { background: #71dcb5; }
+.draftTrigger[data-state=pending]::after { background: #edbe67; }
+.draftTrigger[data-state=error]::after { background: #ff887c; }
+.draftDialog { width: min(460px, 90vw); max-height: 78vh; padding: 18px; border-radius: 10px; background: #1d222c; color: #b6c2d2; border: 1px solid #404957; box-shadow: 0 16px 70px #0008; font: 13px/1.5 system-ui, sans-serif; }
+.draftDialog::backdrop { background: #070a108c; }
+.draftDialog strong { color: #eef4fa; }
+.draftHead, .draftRow { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.draftHead { font-size: 16px; }
+.draftDialog [role=status] { color: #f2bf75; }
+.draftDialog [role=alert] { color: #ff9988; }
+.draftRow { border-top: 1px solid #373f4b; padding: 10px 0; font-size: 12px; }
+.draftRow > div { flex: 1; overflow-wrap: anywhere; }
+.draftDialog button { padding: 6px 9px; display: inline-flex; align-items: center; color: #e4ebf6; background: #303946; border: 1px solid #465364; border-radius: 5px; cursor: pointer; }
+.draftDialog button:hover { background: #435066; }

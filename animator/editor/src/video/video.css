@@ -1,0 +1,259 @@
+.videoLaunch {
+  flex: none;
+  margin-left: 8px;
+  padding: 7px 10px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mint);
+  border: 1px solid #477069;
+  background: #29423f;
+}
+.videoLaunch:hover {
+  background: #345650;
+}
+@media (max-width: 1479px) {
+  header:has(.videoLaunch) {
+    padding-inline: 10px;
+  }
+  header:has(.videoLaunch) nav button {
+    padding: 8px;
+    gap: 5px;
+  }
+  header:has(.videoLaunch) .project button {
+    padding-inline: 6px;
+  }
+  header:has(.videoLaunch) .brand > span {
+    display: none;
+  }
+}
+@media (max-width: 1279px) {
+  header:has(.videoLaunch) :is(nav, .project) button svg {
+    display: none;
+  }
+  header:has(.videoLaunch) nav {
+    gap: 0;
+  }
+  header:has(.videoLaunch) nav button {
+    padding-inline: 6px;
+  }
+  .videoLaunch {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 1030px) {
+  header:has(.videoLaunch) .brand > svg,
+  .videoLaunch svg {
+    display: none;
+  }
+  header:has(.videoLaunch) .project {
+    gap: 3px;
+  }
+  header:has(.videoLaunch) .project button {
+    padding-inline: 4px;
+  }
+}
+/* The stage has a 960px minimum; keep the header reachable independently. */
+@media (max-width: 959px) {
+  header:has(.videoLaunch) {
+    width: 100vw;
+    height: auto;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding-block: 6px;
+  }
+  header:has(.videoLaunch) .projectWithHelp {
+    flex-wrap: wrap;
+    row-gap: 5px;
+  }
+  header:has(.videoLaunch) .project {
+    flex-wrap: wrap;
+  }
+}
+.videoDialog {
+  width: min(700px, 95vw);
+  max-width: none;
+  max-height: 94dvh;
+  overflow: auto;
+  padding: 0;
+  border: 1px solid #474e5c;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 22px 84px #0009;
+  color: #e6e9ef;
+  user-select: text;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.videoDialog::backdrop {
+  background: #080a10b8;
+}
+.videoDialog :focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+.videoHeading,
+.videoActions,
+.videoActions a,
+.videoBackground,
+.videoBackground label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.videoHeading,
+.videoActions {
+  padding: 12px 20px;
+  background: #1d2027;
+}
+.videoHeading {
+  font-size: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.videoHeading > svg,
+.videoOutput b {
+  color: var(--mint);
+}
+.videoHeading button {
+  margin-left: auto;
+  padding: 6px;
+}
+.videoBody {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  padding: 20px;
+}
+.videoDialog fieldset,
+.videoDialog fieldset > label,
+.videoPair label,
+.videoOutput {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+.videoDialog fieldset {
+  gap: 13px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.videoDialog fieldset > small {
+  margin-top: -8px;
+}
+.videoPair {
+  display: grid;
+  grid-template-columns: 1fr 108px;
+  gap: 12px;
+}
+.videoDialog :is(select, input[type="number"]) {
+  width: 100%;
+  max-width: none;
+  height: 33px;
+  border: 1px solid #454a58;
+  border-radius: 5px;
+  background: #191c23;
+  padding: 5px 8px;
+  color: inherit;
+}
+.videoDialog :disabled,
+.videoDialog label:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+.videoDialog input {
+  accent-color: var(--mint);
+  margin: 0;
+}
+.videoDialog input[type="color"] {
+  padding: 1px;
+  width: 44px;
+  height: 31px;
+  cursor: pointer;
+}
+.videoBackground {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.videoFormats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+.videoFormats label {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  background: #2b2f39;
+  border: 1px solid #404551;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.videoFormats label:has(:checked) {
+  color: var(--mint);
+  background: #29423f;
+  border-color: #518579;
+}
+.videoOutput {
+  gap: 10px;
+  text-align: center;
+}
+.videoOutput progress {
+  accent-color: var(--mint);
+  width: 70%;
+}
+.videoPreview {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid #474e5c;
+  border-radius: 8px;
+  background: repeating-conic-gradient(#292d37 0 25%, #343946 0 50%) 0 0 / 24px
+    24px;
+}
+.videoPreview span {
+  border-radius: 5px;
+  padding: 6px 10px;
+  background: #101218d9;
+}
+.videoPreview :is(img, video) {
+  width: 100%;
+  min-width: 0;
+  display: block;
+  aspect-ratio: 1;
+}
+.videoDialog [role="alert"] {
+  margin: 0 20px 16px;
+  color: #ffad9f;
+  overflow-wrap: anywhere;
+}
+.videoActions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+}
+.videoActions :is(button, a) {
+  border-radius: 6px;
+  padding: 8px 14px;
+  text-decoration: none;
+}
+.videoActions :is(button[type="submit"], a) {
+  background: var(--mint);
+  color: #142622;
+  font-weight: 600;
+}
+.videoActions :is(button[type="submit"], a):hover {
+  background: #99f5db;
+}
+@media (max-width: 650px) {
+  .videoBody {
+    grid-template-columns: 1fr;
+  }
+  .videoPreview {
+    width: min(100%, 240px);
+    justify-self: center;
+  }
+}

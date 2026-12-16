@@ -1,0 +1,511 @@
+//! Serializable animator document types (schema v1).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::geometry::{Pivot, Transform2d, Units, Vec2};
+use crate::id::{
+    AssetId, AttachmentId, ClipId, ConstraintId, EventId, LayerId, MaskId, NodeId, PoseId, SkinId,
+    SlotId,
+};
+
+/// Current schema version accepted by this crate for existing documents.
+///
+/// Documents declaring this version may only use the v1 construct set: the
+/// `ik` and `transform` constraint kinds and no per-clip influence tracks.
+/// Anything a v2 document may carry is rejected here with
+/// [`crate::ValidationError::VersionRestricted`].
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Opt-in extension schema version.
+///
+/// v2 is strictly additive over v1: every v1 document keeps parsing,
+/// validating and serializing byte-compatibly, and a v2 document may use the
+/// extended constraint kinds and per-clip influence tracks documented in
+/// `animator/README.md`.
+pub const SCHEMA_VERSION_V2: u32 = 2;
+
+/// Every schema version this crate parses and validates, oldest first.
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 2] = [SCHEMA_VERSION, SCHEMA_VERSION_V2];
+
+/// Smallest accepted `SpringHistory::capacity`.
+pub const MIN_SPRING_HISTORY_CAPACITY: u32 = 1;
+
+/// Largest accepted `SpringHistory::capacity`. History is a bounded buffer, so
+/// an unbounded persisted sample list is rejected rather than truncated.
+pub const MAX_SPRING_HISTORY_CAPACITY: u32 = 256;
+
+/// Default `Constraint::blend` used when a document omits the field.
+pub const DEFAULT_BLEND: f64 = 1.0;
+
+const fn default_blend() -> f64 {
+    DEFAULT_BLEND
+}
+
+/// Complete animator document, schema v1.
+///
+/// Field names are snake_case in both RON and JSON. The document is validated
+/// as a whole after deserialization; see [`crate::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimDocument {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub name: String,
+    pub units: Units,
+    pub skeleton: Skeleton,
+    pub slots: Vec<Slot>,
+    pub skins: Vec<Skin>,
+    pub default_skin: SkinId,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
+    #[serde(default)]
+    pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub masks: Vec<Mask>,
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub poses: Vec<Pose>,
+    /// Optional map from an image `AssetId` to a canonical, forward-slash,
+    /// document-relative PNG/WebP path such as `parts/body.png`, resolved
+    /// against the directory of the document that declares it.
+    ///
+    /// The map is purely declarative: the schema never loads, probes or caches
+    /// image bytes, and it adds nothing to [`SCHEMA_VERSION`] or
+    /// [`SCHEMA_VERSION_V2`]. Keys follow the identifier grammar; values are
+    /// validated by [`crate::validate`] (relative, forward slashes, no dot, empty,
+    /// encoded or colon segments, no query/fragment or control characters) and
+    /// must end in `.png` or `.webp`. Omitted when empty, so documents without
+    /// texture references serialize exactly as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub textures: BTreeMap<AssetId, String>,
+}
+
+/// Skeleton node list. Serialization order is not the hierarchy order; the
+/// hierarchy is defined only by each node's `parent` reference.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skeleton {
+    pub nodes: Vec<Node>,
+}
+
+/// Skeleton node (bone).
+///
+/// `rest` is the bind/rest local transform relative to the parent. `local` is
+/// the default local pose used when no pose or clip overrides the node. The
+/// transform of a root node is in document space.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: NodeId,
+    #[serde(default)]
+    pub name: String,
+    pub parent: Option<NodeId>,
+    pub rest: Transform2d,
+    pub local: Transform2d,
+    pub length: Option<f64>,
+}
+
+/// Draw slot: binds an attachment set to a skeleton node and a layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slot {
+    pub id: SlotId,
+    #[serde(default)]
+    pub name: String,
+    pub bone: NodeId,
+    pub layer: LayerId,
+    pub default_attachment: Option<AttachmentId>,
+    pub draw_order: i32,
+}
+
+/// Skin: a named collection of attachments grouped by owning slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skin {
+    pub id: SkinId,
+    #[serde(default)]
+    pub name: String,
+    pub slots: Vec<SlotSkin>,
+}
+
+/// Attachments contributed by one skin to one slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotSkin {
+    pub slot: SlotId,
+    pub attachments: Vec<Attachment>,
+}
+
+/// Drawable attachment. Attachment ids are unique document-wide.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub id: AttachmentId,
+    #[serde(default)]
+    pub name: String,
+    pub pivot: Pivot,
+    pub kind: AttachmentKind,
+}
+
+/// Geometric or external-asset attachment payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AttachmentKind {
+    /// Axis-aligned rectangle centered on the pivot, in rig units.
+    Rect { size: Vec2 },
+    /// Circle centered on the pivot, radius in rig units.
+    Circle { radius: f64 },
+    /// Closed polygon in attachment-local rig units.
+    Polygon { points: Vec<Vec2> },
+    /// External image attachment. `region` is `[x, y, width, height]` in
+    /// source pixels when a sub-region is used; `size` is the displayed size in
+    /// rig units.
+    Image {
+        asset: AssetId,
+        region: Option<[u16; 4]>,
+        size: Vec2,
+    },
+}
+
+/// A layer groups slots and may reference a mask. Array order in
+/// `AnimDocument::layers` is back-to-front (index 0 draws first).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    pub id: LayerId,
+    #[serde(default)]
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub mask: Option<MaskId>,
+}
+
+/// Selection mask over nodes and slots.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mask {
+    pub id: MaskId,
+    #[serde(default)]
+    pub name: String,
+    pub nodes: Vec<NodeId>,
+    pub slots: Vec<SlotId>,
+    pub invert: bool,
+}
+
+/// Constraint applied in document order during sampling.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Constraint {
+    pub id: ConstraintId,
+    #[serde(default)]
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default = "default_blend")]
+    pub blend: f64,
+    pub kind: ConstraintKind,
+}
+
+/// Constraint payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConstraintKind {
+    /// Inverse kinematics over `chain` ordered root-to-tip, solving toward
+    /// `target`. `pole` is an optional document-space pole vector hint.
+    Ik {
+        chain: Vec<NodeId>,
+        target: NodeId,
+        iterations: u32,
+        tolerance: f64,
+        pole: Option<Vec2>,
+    },
+    /// Copy selected transform components from `target` to `node`, then apply
+    /// `offset` in the node's local space.
+    Transform {
+        node: NodeId,
+        target: NodeId,
+        translation: bool,
+        rotation: bool,
+        scale: bool,
+        offset: Transform2d,
+    },
+    /// Aim `node` at a document-space point. `offset_rad` is added to the
+    /// solved local rotation; `max_angle_rad`, when present, clamps the
+    /// magnitude of that rotation. Requires schema v2.
+    LookAt {
+        node: NodeId,
+        target: Vec2,
+        #[serde(default)]
+        offset_rad: f64,
+        max_angle_rad: Option<f64>,
+    },
+    /// Clamp the local rotation of `node` into `min_rad..=max_rad`. Requires
+    /// schema v2.
+    RotationLimit {
+        node: NodeId,
+        min_rad: f64,
+        max_rad: f64,
+    },
+    /// Secondary spring motion for `node`. `history` is a bounded, ordered
+    /// sample buffer used for random-access replay. Requires schema v2.
+    SpringBone {
+        node: NodeId,
+        stiffness: f64,
+        damping: f64,
+        gravity: Vec2,
+        max_offset: f64,
+        history: SpringHistory,
+    },
+    /// Pin `node` to a document-space `anchor` during clip-local `windows`.
+    /// Requires schema v2.
+    FootLock {
+        node: NodeId,
+        anchor: Vec2,
+        windows: Vec<FootLockWindow>,
+    },
+    /// Two-bone inverse kinematics over the contiguous chain
+    /// `root -> mid -> tip`, solving toward `target`. `pole` is an optional
+    /// document-space pole vector hint. Requires schema v2.
+    TwoBoneIk {
+        root: NodeId,
+        mid: NodeId,
+        tip: NodeId,
+        target: NodeId,
+        pole: Option<Vec2>,
+    },
+    /// Copy `source` transform channels onto `target`, each scaled by a
+    /// coefficient in `0..=1`. Requires schema v2.
+    CopyTransform {
+        source: NodeId,
+        target: NodeId,
+        #[serde(default)]
+        coefficients: CopyCoefficients,
+    },
+}
+
+/// Bounded spring history with index-based random access.
+///
+/// `capacity` is the retention bound; `samples` holds at most `capacity`
+/// entries in strictly increasing time order. Consumers may read any entry by
+/// index; nothing is implied about playback or caching.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpringHistory {
+    pub capacity: u32,
+    #[serde(default)]
+    pub samples: Vec<SpringSample>,
+}
+
+impl SpringHistory {
+    /// Returns the retained sample at `index`, if any.
+    #[must_use]
+    pub fn sample(&self, index: usize) -> Option<&SpringSample> {
+        self.samples.get(index)
+    }
+}
+
+/// One retained spring state sample.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpringSample {
+    pub time_s: f64,
+    pub offset: Vec2,
+    #[serde(default)]
+    pub velocity: Vec2,
+}
+
+/// Clip-local half-open time window `start_s..end_s` for a foot lock.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FootLockWindow {
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+/// Per-channel copy coefficients for [`ConstraintKind::CopyTransform`].
+///
+/// Every coefficient is within `0..=1`; a coefficient of `0` leaves that
+/// channel untouched and `1` copies it fully.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyCoefficients {
+    #[serde(default = "unit_coefficient")]
+    pub translation_x: f64,
+    #[serde(default = "unit_coefficient")]
+    pub translation_y: f64,
+    #[serde(default = "unit_coefficient")]
+    pub rotation: f64,
+    #[serde(default = "unit_coefficient")]
+    pub scale_x: f64,
+    #[serde(default = "unit_coefficient")]
+    pub scale_y: f64,
+}
+
+impl Default for CopyCoefficients {
+    fn default() -> Self {
+        Self {
+            translation_x: 1.0,
+            translation_y: 1.0,
+            rotation: 1.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+}
+
+const fn unit_coefficient() -> f64 {
+    1.0
+}
+
+/// Segment interpolation for the interval from a key to the next key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Interpolation {
+    /// Hold the key value until the next key time.
+    Stepped,
+    /// Linear interpolation over the segment.
+    #[default]
+    Linear,
+    /// Normalized cubic Bezier easing over the segment. Control points are in
+    /// normalized `(x, y)` segment space; both control x coordinates must be
+    /// within `0..=1`.
+    CubicBezier { control1: Vec2, control2: Vec2 },
+}
+
+/// Scalar keyframe (rotation in radians).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScalarKey {
+    pub time_s: f64,
+    pub value: f64,
+    #[serde(default)]
+    pub interpolation: Interpolation,
+}
+
+/// 2D vector keyframe (translation in rig units or dimensionless scale).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vec2Key {
+    pub time_s: f64,
+    pub value: Vec2,
+    #[serde(default)]
+    pub interpolation: Interpolation,
+}
+
+/// Keyed transform channels for one node. Empty channel vectors leave that
+/// channel at its base pose value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTransformTrack {
+    pub node: NodeId,
+    #[serde(default)]
+    pub translation: Vec<Vec2Key>,
+    #[serde(default)]
+    pub rotation: Vec<ScalarKey>,
+    #[serde(default)]
+    pub scale: Vec<Vec2Key>,
+}
+
+/// Attachment visibility/selection change for one slot. Discrete (stepped)
+/// by time; `attachment: None` hides the slot for that interval.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentKey {
+    pub time_s: f64,
+    pub attachment: Option<AttachmentId>,
+}
+
+/// Attachment change track for one slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentTrack {
+    pub slot: SlotId,
+    #[serde(default)]
+    pub keys: Vec<AttachmentKey>,
+}
+
+/// Draw-order override key. Discrete (stepped) by time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawOrderKey {
+    pub time_s: f64,
+    pub draw_order: i32,
+}
+
+/// Draw-order track for one slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawOrderTrack {
+    pub slot: SlotId,
+    #[serde(default)]
+    pub keys: Vec<DrawOrderKey>,
+}
+
+/// Keyed event emission. Payload values are strings for stable
+/// cross-language serialization.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventKey {
+    pub time_s: f64,
+    pub id: EventId,
+    #[serde(default)]
+    pub payload: BTreeMap<String, String>,
+}
+
+/// Animation clip over continuous time in seconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub id: ClipId,
+    #[serde(default)]
+    pub name: String,
+    pub duration_s: f64,
+    pub looping: bool,
+    pub mask: Option<MaskId>,
+    #[serde(default)]
+    pub transform_tracks: Vec<NodeTransformTrack>,
+    #[serde(default)]
+    pub attachment_tracks: Vec<AttachmentTrack>,
+    #[serde(default)]
+    pub draw_order_tracks: Vec<DrawOrderTrack>,
+    /// Per-constraint influence curves, at most one track per constraint.
+    /// A keyed value overrides `Constraint::blend` for that constraint and
+    /// must stay within `0..=1`. Omitted by default so v1 clips serialize
+    /// unchanged. Requires schema v2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub influence_tracks: Vec<InfluenceTrack>,
+    #[serde(default)]
+    pub events: Vec<EventKey>,
+}
+
+/// Keyed influence curve overriding one constraint's constant `blend`.
+///
+/// Keys are scalar weights in `0..=1` with strictly increasing `time_s` within
+/// the owning clip's `0..=duration_s` range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InfluenceTrack {
+    pub constraint: ConstraintId,
+    #[serde(default)]
+    pub keys: Vec<ScalarKey>,
+}
+
+/// One node transform entry in a named pose.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoseEntry {
+    pub node: NodeId,
+    pub transform: Transform2d,
+}
+
+/// Named pose: explicit local transforms for a subset of nodes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pose {
+    pub id: PoseId,
+    #[serde(default)]
+    pub name: String,
+    pub nodes: Vec<PoseEntry>,
+}

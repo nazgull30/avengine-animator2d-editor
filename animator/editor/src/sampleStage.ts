@@ -1,0 +1,164 @@
+import { Container, Graphics, Matrix, Sprite } from "pixi.js";
+import type { AssetId, ImageAssets, ImageRegion } from "./imageAssets";
+
+type Point = { x: number; y: number };
+type Affine = {
+  m11: number;
+  m12: number;
+  m21: number;
+  m22: number;
+  tx: number;
+  ty: number;
+};
+type Shape =
+  | { kind: "rect"; size: Point }
+  | { kind: "circle"; radius: number }
+  | { kind: "polygon"; points: Point[] }
+  | { kind: "image"; asset: AssetId; region?: ImageRegion | null; size: Point };
+
+// Structural subset of runtime::Sample; the renderer never needs local poses.
+export type StageSample = {
+  nodes: readonly { id: string; world: Affine }[];
+  slots: readonly { id: string; bone: string; visible: boolean }[];
+  drawables: readonly {
+    slot: string;
+    attachment_id: string;
+    attachment_world: Affine;
+    pivot: { offset: Point };
+    kind: Shape;
+  }[];
+};
+
+// Indices belong only to the old Orbit artwork and shell, not the sample.
+export const orbitIds = [
+  "root",
+  "pelvis",
+  "chest",
+  "head",
+  "upper_arm.L",
+  "forearm.L",
+  "upper_arm.R",
+  "forearm.R",
+  "thigh.L",
+  "shin.L",
+  "thigh.R",
+  "shin.R",
+];
+const artwork = new Map(orbitIds.map((id, i) => [`orbit.${id}`, i]));
+
+function place(view: Container, m: Affine, offset?: Point, size?: Point) {
+  // F M F: both the artwork and the presentation surface are Y-down.
+  const matrix = new Matrix(m.m11, -m.m21, -m.m12, m.m22, m.tx, -m.ty);
+  // Orbit artwork starts at the joint, not the envelope center.
+  if (offset) matrix.append(new Matrix().translate(-offset.x, offset.y));
+  if (view instanceof Sprite && size) {
+    matrix.append(
+      new Matrix(
+        size.x / view.texture.width,
+        0,
+        0,
+        size.y / view.texture.height,
+      ),
+    );
+  }
+  view.setFromMatrix(matrix);
+}
+
+function geometry(g: Graphics, shape: Shape) {
+  g.clear();
+  switch (shape.kind) {
+    case "circle":
+      g.circle(0, 0, shape.radius);
+      break;
+    case "polygon":
+      g.poly(shape.points.flatMap(({ x, y }) => [x, -y]));
+      break;
+    case "rect":
+    case "image": {
+      const { x, y } = shape.size;
+      g.rect(-x / 2, -y / 2, x, y);
+      break;
+    }
+  }
+  g.fill(0x89b6ff);
+}
+
+export function sampleLayers(art: (index: number) => Graphics) {
+  const body = new Container(),
+    overlay = new Container();
+  const parts = new Map<string, { view: Graphics | Sprite; index?: number }>(),
+    marks = new Map<string, Graphics>();
+  function update(
+    sample: StageSample,
+    bind: (view: Container, id: string) => void,
+    mark: (view: Graphics, id: string) => void,
+    images?: ImageAssets,
+  ) {
+    const diagnostics: string[] = [];
+    const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
+    const active = new Set<string>();
+    for (const d of sample.drawables) {
+      const slot = slots.get(d.slot);
+      if (!slot?.visible) continue;
+      const id = d.attachment_id;
+      const image = d.kind.kind === "image" ? d.kind : undefined;
+      const index = image ? undefined : artwork.get(id);
+      active.add(id);
+      const result =
+        image &&
+        (images?.resolve(image.asset, image.region) ??
+          `${image.asset}: missing image`);
+      if (typeof result === "string") diagnostics.push(`${id}: ${result}`);
+      const texture = typeof result === "string" ? undefined : result;
+      const previous = parts.get(id);
+      let part = previous?.view;
+      if (texture) {
+        if (!(part instanceof Sprite)) {
+          part?.destroy();
+          part = new Sprite(texture);
+          part.anchor.set(0.5);
+        } else part.texture = texture;
+      } else {
+        if (!(part instanceof Graphics) || previous?.index !== index) {
+          part?.destroy();
+          part = index ? art(index) : new Graphics();
+        }
+        if (!index) geometry(part, d.kind);
+      }
+      part.label = id;
+      parts.set(id, { view: part, index });
+      place(
+        part,
+        d.attachment_world,
+        index ? d.pivot.offset : undefined,
+        image?.size,
+      );
+      bind(part, slot.bone);
+      body.addChild(part); // Re-adding an existing child moves it to the front.
+    }
+    for (const [id, part] of parts) {
+      if (active.has(id)) continue;
+      part.view.destroy();
+      parts.delete(id);
+    }
+    const nodes = new Set(sample.nodes.map((node) => node.id));
+    for (const [id, view] of marks) {
+      if (nodes.has(id)) continue;
+      view.destroy();
+      marks.delete(id);
+    }
+    for (const { id, world } of sample.nodes) {
+      let view = marks.get(id);
+      if (!view) {
+        view = overlay.addChild(new Graphics());
+        view.label = id;
+        marks.set(id, view);
+      }
+      place(view, world);
+      bind(view, id);
+      mark(view, id);
+    }
+    return diagnostics;
+  }
+  return { body, overlay, update };
+}

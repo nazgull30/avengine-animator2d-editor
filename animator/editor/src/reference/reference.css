@@ -1,0 +1,76 @@
+/* Isolate the negative layer above the stage background, below the Pixi canvas. */
+.stage:has(> .ghostMedia) { isolation: isolate; }
+.ghostMedia {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: -1;
+  pointer-events: none;
+  user-select: none;
+}
+.ghostMedia > div, .ghostMedia :is(video, img) {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+}
+.ghostControls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.previewTools > .ghostControls {
+  max-height: 45%;
+  overflow: auto;
+  flex: none;
+}
+.ghostRow, .ghostControls button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ghostRow strong { flex: 1; }
+.ghostControls button {
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+}
+.ghostControls button:hover, .ghostControls button[aria-pressed="true"] {
+  background: #73e5c41a;
+  color: #73e5c4;
+}
+.ghostControls button svg { width: 15px; height: 15px; flex: none; }
+.ghostPick span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ghostFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.ghostFields label { display: grid; gap: 4px; color: var(--muted); }
+.ghostFields input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0 6px;
+  background: #191c23;
+  color: #e7ecf4;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.ghostRow input { accent-color: #73e5c4; }
+.ghostRow input[type="range"] { min-width: 0; flex: 1; }
+.ghostRow span { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.ghostControls small { color: var(--muted); font-size: 11px; }
+.ghostControls [role="alert"] { color: #ffaba1; }

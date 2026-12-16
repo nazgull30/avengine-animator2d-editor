@@ -1,0 +1,72 @@
+.previewTools {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 248px;
+  min-width: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+.previewTools aside {
+  flex: 1;
+  width: 100%;
+  border: none;
+}
+.previewChoice, .angleLine, .angleScale {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.previewChoice {
+  background: #191c23;
+  margin: 12px 14px 0;
+  padding: 3px;
+  border-radius: 7px;
+}
+.previewChoice button, .angleLine button {
+  flex: 1;
+  min-width: 28px;
+  height: 28px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.angleLine button {
+  border: 1px solid var(--line);
+  color: inherit;
+}
+.previewTools button[aria-pressed="true"] {
+  background: #73e5c41a;
+  color: var(--mint);
+}
+.previewTools button:disabled { opacity: .45; cursor: default; }
+.anglePanel h2 small, .angleLine strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.angleControls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.angleControls small, .angleControls [role="alert"] { line-height: 1.45; overflow-wrap: anywhere; }
+.angleControls [role="alert"] { color: #ff9a94; }
+.angleLine :is(strong, select) { flex: 1; min-width: 0; max-width: none; }
+.angleLine :is(strong, select) ~ button { flex: none; }
+.anglePanel input[type="number"] {
+  background: #15181f;
+  border-radius: 4px;
+  padding: 6px 4px;
+  width: 100%;
+}
+.angleLine input[type="number"] { width: 72px; color: var(--mint); }
+.anglePanel input[type="range"] { accent-color: var(--mint); margin: 0; width: 100%; cursor: pointer; }
+.angleScale { margin-top: -6px; justify-content: space-between; }
+.angleScale, .angleLimits { font-size: 11px; color: var(--muted); }
+.angleCard { padding: 6px 8px 9px; background: #1c1f26; border-radius: 6px; }
+.angleCard button { border: none; color: var(--muted); }
+.angleLimits { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin-top: 5px; }
+.angleLimits input { margin-top: 4px; color: #d9dce4; }

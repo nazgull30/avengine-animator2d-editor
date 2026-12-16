@@ -1,0 +1,147 @@
+[
+  {
+    "id": "keyboard-shortcuts",
+    "title": "Keyboard shortcuts",
+    "summary": "The shortcuts the editor listens to, where they are ignored, and the overlay keys the timeline and graph add.",
+    "sections": [
+      {
+        "title": "Editing history",
+        "paragraphs": [
+          "Control with Z, or Command with Z on macOS, undoes the last accepted edit. Adding Shift redoes. Both are ignored while a text field has focus, so typing inside a numeric field is never hijacked.",
+          "Undo and redo are also available as toolbar buttons and they always operate on the shared history, including edits that arrived through a connected server."
+        ]
+      },
+      {
+        "title": "Playback and time",
+        "paragraphs": [
+          "Space plays or pauses the active clip. It is ignored while focus is inside the project buttons, the connection panel, the joint search, the clip library, the pose library, the layer manager, the slot keys, the events lane, the recent events list, the analysis panel or the Help guide.",
+          "The right arrow key steps one frame forward and the left arrow key steps one frame back. In **Setup**, with no clip loaded, frame stepping is not available.",
+          "Scrubbing the timeline and stepping a frame both stop playback, so pause first when you want to keep the run you were watching."
+        ]
+      },
+      {
+        "title": "Help and dialogs",
+        "paragraphs": [
+          "F1 opens the Help guide from anywhere in the editor and pauses playback at the current playhead. The **Help** button in the toolbar opens the same guide.",
+          "Escape closes the guide and returns focus to the editor. It also closes the layer manager, the pose library, the analysis panel and the event, pose and clip dialogs, discarding their drafts rather than saving them.",
+          "While the guide has focus it keeps the playback and step keys, so the clip cannot move behind the panel."
+        ]
+      },
+      {
+        "title": "Keys, curves and fields",
+        "paragraphs": [
+          "Tab moves focus to a channel diamond and Enter selects that key's exact time. With a diamond focused, Shift plus the left or right arrow key moves the key to the adjacent frame, and Delete or Backspace removes it.",
+          "A focused numeric field commits on Enter or when focus leaves, and Escape cancels the pending value. The same commit and cancel pair applies to the easing control fields in **Graph**."
+        ]
+      },
+      {
+        "title": "Canvas navigation",
+        "paragraphs": [
+          "Scroll the wheel to zoom around the pointer. Hold Alt and drag to pan, or switch to the hand tool and drag. **Fit** reframes the rig from the toolbar.",
+          "Dragging a panel divider resizes a panel and never changes the document."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "limits-and-recovery",
+    "title": "Limits and recovery",
+    "summary": "Numeric bounds, revision conflicts, history scope and what a rejected edit leaves behind.",
+    "sections": [
+      {
+        "title": "Numeric ranges",
+        "paragraphs": [
+          "IK blend runs from zero to one, iterations from one to one thousand twenty four, and tolerance must be positive. Clip duration must be greater than zero, and generated clips accept durations between five hundredths of a second and one hour.",
+          "Motion analysis accepts between three and four thousand ninety six samples, and each explicit contact window adds two more evaluations to that budget.",
+          "Rotation amplitudes for generated clips are limited to half a turn, and translation amplitudes have an explicit upper bound. Requests outside a range are rejected before a clip is built."
+        ]
+      },
+      {
+        "title": "Revisions and stale requests",
+        "paragraphs": [
+          "Every accepted change increments the revision by one, and a change is accepted only when it was prepared against the current revision. A stale request is refused, and the refusal reports both the revision you used and the revision that exists now.",
+          "A refused edit never applies partially. The document, the revision and the undo history stay exactly as they were, so the safe recovery is always to read the new state and try again."
+        ]
+      },
+      {
+        "title": "History scope",
+        "paragraphs": [
+          "Undo history is bounded and belongs to one loaded project. Opening a file starts fresh history at revision zero, and image bindings, selection, camera, panel sizes and mixer settings are never part of history.",
+          "Every action the editor describes as one undo step is exactly that, including constraint toggles, attachment default switches, pose stamps and generated clip insertion."
+        ]
+      },
+      {
+        "title": "Sampled rather than exact",
+        "paragraphs": [
+          "Motion analysis, onion skin, motion trails and the mixer are measurements and previews. Analysis is sampled on a uniform grid and reports the worst sampled value, not a mathematical maximum of a continuous curve. The mixer and the overlays write nothing.",
+          "Event playback allows at most one million events in a single advance and refuses a larger range rather than truncating it."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "troubleshooting",
+    "title": "Troubleshooting",
+    "summary": "Common symptoms with their verified causes, and the check that tells you whether the problem is authoring, artwork or the build.",
+    "sections": [
+      {
+        "title": "The page will not load a project",
+        "paragraphs": [
+          "The editor imports its engine package from a local build directory and has no external fallback. If that package was never built, or was built for a different toolchain version, the editor cannot validate or sample a project and reports the failure instead of showing an empty stage.",
+          "Rebuild the engine package with the documented build script for this workspace, then reload the page. Use a desktop browser with WebGL, because the stage requires it.",
+          "A project that fails validation is a different case. The error names the offending field or identifier, the current project stays loaded and its history is untouched."
+        ]
+      },
+      {
+        "title": "Nothing plays and no keys appear",
+        "steps": [
+          "Check the mode. **Setup** has no clip and therefore no playback or key editing.",
+          "Check the clip selector. A project with no clips shows the unanimated rig only.",
+          "Check that a clip is selected rather than an empty option."
+        ],
+        "paragraphs": [
+          "If a clip is selected and the timeline is still flat, look for a clip mask that excludes the joints you selected. Masked joints keep their base pose and cannot be keyed from that clip."
+        ]
+      },
+      {
+        "title": "A key will not move or disappear",
+        "paragraphs": [
+          "Moving a key onto a time already occupied on the same channel is reported as a collision, which is deliberate. Move the key to a free frame, or delete the key that is already there.",
+          "A locked layer or a locked slot is read only, and a slot excluded by a layer mask or the clip mask behaves the same way. Unlock or widen the mask first.",
+          "The last key in a channel has no outgoing segment, so **Outgoing** shows nothing to edit even though the key exists."
+        ]
+      },
+      {
+        "title": "Artwork is missing",
+        "paragraphs": [
+          "Projects store image asset identifiers, not image bytes. A missing binding draws a flat placeholder rectangle and reports a diagnostic instead of failing silently.",
+          "Bind the file again in **Setup**. A shared asset identifier needs one binding, and a failed decode leaves any previous good binding in place, so a wrong drop is safe to retry."
+        ]
+      },
+      {
+        "title": "An edit or a transfer is refused",
+        "paragraphs": [
+          "Reparenting is refused when it would break an IK chain or place a chain's target inside its own chain. Rebuild the constraint after the move.",
+          "A clip transfer is refused when either project has an enabled constraint, when a mapping does not preserve hierarchy, when a source track node is unmapped, or when a mask has no equivalent. The message names the document and the item involved.",
+          "Deleting a slot, layer or mask is refused while something still references it. Remove the reference, then delete."
+        ]
+      },
+      {
+        "title": "The local server will not connect",
+        "steps": [
+          "Confirm the server was started in bridge mode with the editor's exact origin and a loopback port.",
+          "Enter the same port and secret in the **MCP** panel and press **Connect**.",
+          "Read the status text. A failed handshake reports that the port, origin and secret should be checked.",
+          "Recreate the secret if you are unsure of it. The editor never stores or reveals it."
+        ]
+      },
+      {
+        "title": "A save looks wrong",
+        "paragraphs": [
+          "The browser cannot confirm that a download finished, so check the file yourself before closing the tab. The download never overwrites the file you opened.",
+          "If the reopened project looks different, look for missing image bindings first and for unsaved edits that were never in the download second. Reloading the page always returns to the default project."
+        ]
+      }
+    ]
+  }
+]

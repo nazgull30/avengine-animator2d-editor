@@ -1,0 +1,679 @@
+# Avengine Animator
+
+Standalone Cargo workspace and desktop editor for the **v1 animatable rig
+document**, with an opt-in **v2 modifier-stack extension**. It defines one
+canonical data model with RON and JSON encodings.
+The Rust crates own parsing, validation, revisioning and sampling. WASM, MCP,
+the CLI and the editor consume that one implementation and must not add a second
+validation, command or sampling path. The editor is a separate npm project and
+not a workspace member.
+
+This page is the landing page for the workspace and the schema v1/v2 contract.
+Per-crate usage lives in the crate READMEs linked below.
+
+## Prerequisites
+
+The commands below assume this setup.
+
+- Rust `1.99.1`, pinned by the [`rust-toolchain.toml`](../rust-toolchain.toml) at
+  the project root, with the `wasm32-unknown-unknown` target it declares. That
+  target is what the WASM build needs.
+- `wasm-bindgen` CLI matching the pinned `0.2.130` crate.
+- Node 22.12+ with npm, and a desktop browser with WebGL.
+
+Builds may write outside the checkout instead of a checkout-local `target/` by
+setting `CARGO_TARGET_DIR`; the launcher defaults it to `runs/animator/target`
+and its slot directory to `runs/build-slots`, both gitignored.
+
+## Quick start
+
+From the project root, one command builds what is missing and serves the
+editor:
+
+```sh
+npm run animator                   # build if stale, serve, open the browser
+```
+
+To build the pieces by hand instead:
+
+```sh
+# Writes animator/crates/wasm/pkg (gitignored).
+CARGO_TARGET_DIR="$PWD/runs/animator/target" \
+AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+  animator/crates/wasm/build.sh animator/crates/wasm/pkg
+
+cd animator/editor
+npm ci
+npm run dev
+```
+
+The editor imports `animator/crates/wasm/pkg` directly and has no external
+package fallback, so the WASM build comes first. `npm run build` type-checks and
+bundles the editor, and `npm run preview` serves that build. Editor workflow,
+controls and browser-test prerequisites are in the
+[editor README](editor/README.md).
+
+## One-command launcher
+
+From the project root, one command builds what is missing and starts the
+editor on a loopback origin:
+
+```sh
+npm run animator                     # build if stale, serve, open the browser
+npm run animator -- --no-open        # print the URL only
+npm run animator -- --port 4310      # fixed loopback port
+```
+
+The launcher prints the URL (`http://127.0.0.1:<port>/`, ephemeral port by
+default), the matching agent command and stops on Ctrl+C or a fatal error,
+closing the HTTP server and the MCP bridge child process. It serves the built
+`animator/editor/dist` tree only and injects
+`<meta name="avengine-animator-launcher" content="1">` into `index.html` in
+memory, so a statically hosted or hand-served build keeps working unchanged and
+simply looks like a manual session.
+
+Options: `--port <n>` (`0`, the default, picks an ephemeral loopback port),
+`--dist <dir>`, `--mcp-bin <path>`, `--no-open`, `--no-build`, `-h`/`--help`.
+Environment: `CARGO_TARGET_DIR`, `AVENGINE_BUILD_SLOTS`,
+`AVENGINE_ANIMATOR_DIST_DIR`, `AVENGINE_ANIMATOR_MCP_BIN`,
+`AVENGINE_ANIMATOR_BROWSER`, `AVENGINE_ANIMATOR_NO_OPEN=1` and
+`RUSTUP_TOOLCHAIN`.
+
+Build behaviour. The launcher plans three artifacts sequentially — the locked
+MCP binary, the WASM package and the editor bundle — and skips any artifact
+newer than its sources, so a second start rebuilds nothing. `npm ci` runs only
+when `animator/editor/node_modules` is missing or older than the lockfile.
+Cargo steps reuse the existing guarded entry points
+([`crates/wasm/build.sh`](crates/wasm/build.sh) and
+`scripts/with-build-slot.sh`), a shared build slot and a finite watchdog; a
+failed step stops the launch instead of serving a stale or partial tree.
+
+Defaults are project-relative and never a checkout-local Cargo target: with
+no environment set the target is `runs/animator/target` and the slot directory
+`runs/build-slots` (both gitignored). Set `CARGO_TARGET_DIR` and
+`AVENGINE_BUILD_SLOTS` to relocate them. The launcher refuses `target/` and
+`animator/target/` outright.
+
+Agent access. With the launcher running, a shell in the same checkout calls the
+animator MCP tools over a private local socket scoped to that checkout:
+
+```sh
+npm run animator:call -- animator_inspect '{}'
+npm run animator:call -- animator_inspect '{"mode":"snapshot"}'
+# animator_open takes {"content": "<complete RON or JSON document>"}
+jq -Rs '{content: .}' < rig.ron >open.json
+npm run animator:call -- animator_open "$(cat open.json)"
+npm run animator:call -- animator_open - <open.json
+```
+
+Tool arguments are always a JSON object, so a raw document file is not a valid
+argument; wrap it as `content` (or pass the JSON arguments on stdin with `-`).
+Exit codes are `0` for success, `1` for a tool-level failure and `2` for a usage
+or transport error, including `no animator bridge session is running` before a
+launcher tab has connected.
+
+Video export. `animator_export_video` produces an encoded clip and is the only
+tool that cannot answer with text, so the CLI downloads it to a file instead:
+
+```sh
+# the Idle loop from orbit-motions.json, twice, as a small GIF
+npm run animator:call -- animator_export_video '{
+  "clip": "idle", "skin": "orbit", "format": "gif", "preset": "compact",
+  "background": "#101418", "repeats": 2, "maxBytes": 300000
+}' --out out/idle.gif
+```
+
+Every option is explicit (`clip` and `skin` accept `null` for all clips and the
+default skin; `format` is `mp4`, `webm` or `gif`; `preset` is `compact`,
+`standard` or `high`; `background` is `#RRGGBB`, or `transparent` for `webm` and
+`gif`; `repeats` is an integer 1..10; `maxBytes` is an optional cap up to 64
+MiB). `--out` is required and an existing file is refused unless you add
+`--force`. The bytes never reach stdout: the command polls the browser-side job,
+checks every reply's export id, offset, chunk length and mime, writes the chunks
+to one temporary file, then reads that file back and verifies its stat size and
+sha256 against the advertised values. It prints one receipt
+`{ok, path, bytes, sha256, mime, format, preset}`, appears by an atomic
+same-directory link (or a rename under `--force`), and leaves an older output
+untouched when the transfer or the checksum fails; the temp file is removed only
+when this run created it. Chunks stay at 384 KiB raw, well under the unchanged
+1 MiB IPC frame and the 8 MiB bridge frame. Exit code `1` means the export
+itself failed (encoder, protocol, checksum or timeout); `2` means usage, a
+missing or existing destination, or a transport problem. The
+`animator/launcher/export.test.mjs` suite covers the protocol against a fake
+launcher and needs no browser or Cargo binary.
+
+MP4 export is H.264 only, and the file is written so common players accept it:
+the writer rebuilds the `avcC` sample description from the stream's own SPS/PPS
+and length-prefixes every sample, so an encoder that returns Annex-B start codes
+or no decoder description at all still produces an `avc1` track that AVFoundation,
+QuickTime and Android decode; a stream with no SPS/PPS fails the export instead of
+writing an unplayable file. MP4 therefore needs a browser with a WebCodecs H.264
+encoder — Chrome, Edge, Safari and Firefox ship one, while a stripped build such
+as `chrome-headless-shell` has none and answers `codec_unavailable` (`CHROMIUM_FULL`
+in `tests/video-mp4.mjs` selects a full Chromium for the native check). Use
+`webm` (VP9, plus a VP8 alpha layer when `transparent`) in that case and whenever
+transparency is needed; AV1-in-MP4 is deliberately not offered because most
+desktop players cannot decode it.
+
+The browser tab owns automatic MCP connection through an exclusive
+`navigator.locks` `"avengine-animator-mcp"` request, so one tab owns
+auto-connect and a second tab stays manual. Session creation is a same-origin
+`POST /__animator/session` with credentials omitted and an
+`X-Animator-Session: 1` header, returning `{port, secret}` for a fresh stdio
+bridge process; the server enforces the exact `Host` and `Origin` plus that
+header, sends no CORS headers and no caching, and the secret never appears in a
+URL, storage or a log. A retry replaces the previous bridge and pending calls
+fail without replay; **Disconnect** in the editor stops retries until you
+connect again.
+
+Limits: loopback only (`127.0.0.1`), no remote or container access, no HTTPS,
+no multi-user session, and the launcher serves the production build rather than
+a dev server with hot reload. Use `npm run dev` in `animator/editor` for HMR.
+`npm run animator:test` runs the launcher's lightweight mocked tests (start,
+argument, planning and build ordering) and `npm run test:animator-launcher`
+runs the server suite, which needs a built MCP binary: it uses
+`AVENGINE_ANIMATOR_MCP_BIN` when set and otherwise the launcher's own default
+(`$CARGO_TARGET_DIR/debug/avengine-animator-mcp`), so a configured checkout
+runs every test instead of skipping the four bridge-session ones. Neither suite
+builds Cargo, opens a browser or starts a real session; `node tests/managed.mjs`
+in `animator/editor` is the Chromium proof of the launcher path.
+
+## First run
+
+1. Click **Open** and choose
+   [`editor/demo/orbit-motions.json`](editor/demo/orbit-motions.json). The
+   document keeps the original Wave clip and adds Idle, Jump and Celebrate. The
+   default project is [`editor/demo/orbit.json`](editor/demo/orbit.json) and
+   [`editor/demo/motions.md`](editor/demo/motions.md) describes the clips.
+2. Select `Jump` in the clip selector and scrub the ruler, or press Space to
+   play. Wind-up is at 0.45 s, lift-off 0.57 s, float 0.87 s, touchdown 1.17 s
+   and the landing settles at 1.31 s.
+3. Use **Save RON** (or **Save JSON**) to download the current document, then
+   **Open** that file. The WASM session parses, validates and samples it before
+   replacing the workspace, starting at revision 0 with fresh history.
+4. JSON and RON store image asset IDs and never image bytes. A document may
+   also declare the optional `textures` map (see
+   [Texture references](#texture-references)) that names a document-relative
+   PNG/WebP path per asset; the schema validates those paths but never loads
+   them. After reopening, bind the local PNG/WebP files again under **Images**
+   in Setup. Bindings are local and outside undo history, and downloads never
+   overwrite the original file.
+
+## Layout
+
+- [`crates/schema/`](crates/schema/src/lib.rs) — `avengine-animator-schema`
+  library. It holds the document types in
+  [`document.rs`](crates/schema/src/document.rs), geometry, the identifier
+  grammar, whole-document validation, RON/JSON parse and serialize, and the
+  [`rig_v1`](crates/schema/tests/fixtures/rig_v1.ron) and
+  [`rig_v2`](crates/schema/tests/fixtures/rig_v2.ron) fixtures. This crate has
+  no README, so its contract is this page.
+- [`crates/runtime/`](crates/runtime/README.md) — `avengine-animator-runtime`.
+  It owns deterministic clip sampling, pose overlay, forward kinematics,
+  constraints, slot resolution, playback events, motion diagnostics, procedural
+  clips and clip retargeting.
+- [`crates/document/`](crates/document/README.md) — `avengine-animator-document`.
+  It owns the atomic command/revision store, bounded undo/redo, change
+  subscriptions and the JSON wire envelopes.
+- [`crates/wasm/`](crates/wasm/README.md) — `avengine-animator-wasm`. Browser ES
+  module over the store and sampler, with one Rust store per JS `Animator`.
+- [`crates/mcp/`](crates/mcp/README.md) — `avengine-animator-mcp`. Local stdio
+  MCP server with one process per optional document store.
+- [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
+  batch binary for validation, inspection, sampling, RON/JSON conversion and
+  atomic command batches.
+- [`editor/`](editor/README.md) — desktop shell. It loads, validates and samples
+  local projects through the WASM package, authors transforms, slots, skins and
+  clips through revisioned commands, downloads RON/JSON, binds local images and
+  can connect to the local MCP bridge.
+
+## Encoding and compatibility rules
+
+- One canonical data model has two encodings: RON and pretty-printed JSON. Both
+  use `snake_case` field names, strings for identifiers, `null`/`None` for
+  absent options and internally tagged enums (`kind` for attachment/constraint
+  kinds, `mode` for interpolation).
+- `schema_version` is an integer. `1` is the default and legacy version; `2`
+  is the opt-in extension version; any other value is rejected
+  (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
+  are rejected (`deny_unknown_fields`).
+- v1 is preserved unchanged: every v1 document parses, validates and serializes
+  as before, and v2-only fields are omitted from v1 output rather than emitted
+  empty. Leaving `schema_version` at `1` is therefore never a lossy round trip.
+- v2 is strictly additive. Only a document declaring `schema_version: 2` may use
+  the extended constraint kinds or `clip.influence_tracks`; a v1 document that
+  carries any of them fails validation with
+  `ValidationError::VersionRestricted { path, feature, minimum_version,
+  found_version }` (`path` names the offending member, `feature` the construct).
+  The restriction is a schema-ownership rule, not a sampling rule.
+- Any further additive field change is a schema version bump; consumers reject
+  versions they do not know. The one deliberate exception is `textures` (see
+  [Texture references](#texture-references)): it is an optional top-level map
+  accepted at every supported version, skipped when empty, and added without a
+  version bump because it declares data no consumer must sample or draw.
+- Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
+  Serialization helpers (`to_ron`, `to_json`) do not mutate the document.
+  Validation is also available separately via `AnimDocument::validate`.
+- Defaults exist only where marked in the types (`name = ""`, optional vectors
+  and maps empty, `Interpolation::Linear`, `Constraint::blend = 1.0`,
+  `CopyCoefficients` channels = `1.0`). Omitted optional/default fields
+  deserialize to those values; emitted output includes every field except
+  `clip.influence_tracks` and `textures`, which are skipped when empty so v1
+  and v2 output are unchanged.
+
+## Identifiers, units and coordinate space
+
+- Stable IDs are opaque strings, never array indices. Grammar:
+  `[A-Za-z_][A-Za-z0-9_.:-]{0,127}`. `NodeId`, `SlotId`, `SkinId`,
+  `AttachmentId`, `LayerId`, `MaskId`, `ConstraintId`, `ClipId`, `PoseId`,
+  `EventId` and `AssetId` are distinct newtypes. Attachment IDs are unique
+  document-wide; every other ID is unique in its own collection.
+- Geometry and translation are in **rig units**. `units.pixels_per_unit` is the
+  presentation conversion (one rig unit = `pixels_per_unit` pixels) and must be
+  finite and greater than zero.
+- Time is always seconds (`f64`, `*_s` fields). Angles and rotations are always
+  radians (`*_rad` fields), counter-clockwise positive around +Z.
+- Document space is right-handed: +X right, +Y up. Render adapters targeting a
+  Y-down framebuffer flip Y at presentation only; schema values are never
+  pre-flipped.
+- `Transform2d` is a TRS transform with fixed composition order `T * R * S`:
+  translation, rotation, non-uniform scale. Scale is dimensionless. Default /
+  identity is zero translation, zero rotation, scale `(1, 1)`.
+
+## Schema summary
+
+### Document, skeleton and pose
+
+`AnimDocument` contains `schema_version`, `name`, `units`, `skeleton`, `slots`,
+`skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses` and
+the optional `textures` map described next.
+
+`Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
+`parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
+to the parent), `local: Transform2d` (default local pose when no pose or clip
+overrides it) and `length: Option<f64>` (optional positive visual/IK bone length
+in rig units). The hierarchy is defined only by `parent` references; node array
+order is not hierarchy order. v1 requires exactly one root, known parents and no
+cycles. A named pose (`Pose { id, name, nodes: Vec<PoseEntry> }`) holds explicit
+local `Transform2d` replacements for a subset of nodes.
+
+### Slots, skins, attachments and pivots
+
+- `Slot` binds `bone: NodeId`, `layer: LayerId`, `draw_order: i32` and optional
+  `default_attachment`.
+- `Skin { id, name, slots: Vec<SlotSkin> }` groups `Attachment`s by slot.
+  `default_skin` must resolve; `slot.default_attachment`, when present, must be
+  an attachment of that slot in the default skin.
+- `Attachment` has a document-unique `id`, `pivot: Pivot { offset, rotation_rad }`
+  and `kind`:
+  - `rect { size: Vec2 }` — centered at the pivot;
+  - `circle { radius }` — centered at the pivot;
+  - `polygon { points: Vec<Vec2> }` — closed polygon, at least three points;
+  - `image { asset: AssetId, region: Option<[u16; 4]>, size: Vec2 }` — external
+    asset reference; `region` is `[x, y, width, height]` in source pixels.
+- Positive dimensions are required for rect/image; positive radius for circle;
+  all geometry must be finite.
+
+### Texture references
+
+`textures` is an optional top-level map from an image `AssetId` to a canonical
+relative PNG/WebP path, for example `textures: { "hero_body": "parts/body.png"
+}`. It declares where a consumer may find the bytes; the schema itself stores
+references only.
+
+- Keys follow the identifier grammar applied to `AssetId`.
+- Values are forward-slash relative paths to `.png` or `.webp` files, resolved
+  against the directory of the document that declares the map. The accepted
+  form is canonical: absolute paths (`/…`, `C:…`, `~…`), backslashes, empty and
+  dot (`.`/`..`) segments, `:`, control characters, query/fragment markers and
+  percent-encoded escapes are rejected with
+  `ValidationError::InvalidValue { path: "textures.<asset>", .. }`, and the
+  extension must be a lowercase `.png` or `.webp`.
+- The map is declarative. The schema never opens, decodes, probes or caches an
+  image, so an `image` attachment may reference an asset that has no entry (old
+  documents and art that is not bound yet). Entries no attachment uses are also
+  allowed: the map is a lookup table, not a completeness proof.
+- The field is optional at every supported version and carries no version
+  gating, so both v1 and v2 documents may use it. It is omitted when empty, so
+  documents without texture references serialize exactly as before. Store
+  commands, undo/redo history, the WASM session, the MCP server and RON/JSON
+  round trips all carry it unchanged.
+- Consumers resolve paths against the document root and must never read an
+  absolute path or fetch the reference over a network.
+
+### Constraints, IK and the modifier stack
+
+`constraints` is the modifier stack. It is evaluated in array order — array
+order is the stack order and is part of the contract, not a rendering detail —
+with shared `enabled: bool` and `blend` in `0..=1` (`blend` defaults to `1.0`
+when omitted). `Constraint.id` is unique in the document and is the key an
+influence track overrides.
+
+v1 kinds, unchanged:
+
+- `ik { chain: Vec<NodeId>, target: NodeId, iterations, tolerance, pole }` —
+  `chain` is non-empty, unique and ordered root-to-tip; `target` is a node;
+  `iterations` is `1..=1024`; `tolerance > 0`; `pole` is an optional
+  document-space `Vec2`.
+- `transform { node, target, translation, rotation, scale, offset }` — copies
+  selected components from `target` to `node`, then applies `offset`; `node` and
+  `target` must differ.
+
+v2 kinds, each requiring `schema_version: 2`:
+
+- `look_at { node, target: Vec2, offset_rad = 0.0, max_angle_rad? }` — aims
+  `node` at the document-space point `target`; `offset_rad` is added to the
+  solved local rotation and `max_angle_rad`, when present, is a positive bound on
+  that rotation.
+- `rotation_limit { node, min_rad, max_rad }` — clamps the node's local
+  rotation; `min_rad <= max_rad` and the span may not exceed one full turn.
+- `spring_bone { node, stiffness >= 0, damping in 0..=1, gravity: Vec2,
+  max_offset > 0, history }` — secondary motion over a bounded history buffer.
+  `history { capacity, samples }` retains `1..=256` slots; `samples` holds at
+  most `capacity` entries with strictly increasing non-negative `time_s`,
+  each `{ time_s, offset: Vec2, velocity: Vec2 = 0 }`. History is a bounded
+  random-access buffer (`SpringHistory::sample(index)`), not a playback queue.
+- `foot_lock { node, anchor: Vec2, windows: Vec<{ start_s, end_s }> }` — pins
+  `node` to a document-space `anchor` over clip-local time windows. `windows` is
+  non-empty, ordered, non-overlapping, `0 <= start_s < end_s`, and no window may
+  end after the longest `clip.duration_s` in the document. Window times are
+  evaluated against the sampled clip's own time, so one constraint is shared by
+  every clip that uses it.
+- `two_bone_ik { root, mid, tip, target, pole? }` — two-bone IK over a
+  contiguous chain: `mid.parent == root` and `tip.parent == mid`; `root`, `mid`
+  and `tip` are distinct, `target` is a node outside the solved chain, and
+  `pole` is an optional document-space `Vec2`.
+- `copy_transform { source, target, coefficients }` — copies transform channels
+  from `source` onto `target`, each scaled by a coefficient in `0..=1`.
+  `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
+  scale_x = 1.0, scale_y = 1.0 }`; `1` copies fully, `0` leaves the channel
+  untouched. `source` and `target` must differ.
+
+Per-clip influence (v2):
+
+- `Clip.influence_tracks: Vec<InfluenceTrack>` is `#[serde(default)]` and
+  omitted from output when empty. An `InfluenceTrack { constraint:
+  ConstraintId, keys: Vec<ScalarKey> }` overrides that constraint's constant
+  `blend` for the clip.
+- At most one track per constraint per clip; `constraint` must resolve; `keys`
+  is non-empty with the same strictly increasing `time_s` in `0..=duration_s`
+  rule as other scalar channels, and every key `value` must be finite and within
+  `0..=1`.
+- A clip without a track for a constraint leaves that constraint's `blend` in
+  force. The effective influence of a constraint is therefore `enabled ?
+  track(t) ?? blend : 0`.
+
+### Layers and masks
+
+- `layers` is ordered back-to-front. A `Layer` has `id`, `name`, `visible`,
+  `locked` and optional `mask`; a slot's `layer` must resolve.
+- A `Mask` selects unique `nodes` and unique `slots`; `invert` negates
+  membership.
+- `Clip.mask` selects nodes/slots the clip may animate. A layer's `mask`
+  restricts which slots render on that layer.
+
+### Clips, keys, events and discrete tracks
+
+A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
+`transform_tracks`, `attachment_tracks`, `draw_order_tracks` and `events`.
+
+- `NodeTransformTrack` targets one node (at most one track per node per clip)
+  with independent `translation: Vec<Vec2Key>`, `rotation: Vec<ScalarKey>` and
+  `scale: Vec<Vec2Key>`. An empty channel leaves that component at its base
+  value.
+- Each key has `time_s` in `0..=duration_s`, a finite value and an
+  `interpolation` for the segment to the next key:
+  - `stepped` — hold current value until the next key;
+  - `linear` — linear in value;
+  - `cubic_bezier { control1, control2 }` — normalized easing control points;
+    each control x must be in `0..=1`, y may be any finite easing value.
+  Times within one channel must be strictly increasing; the last key's
+  interpolation is ignored.
+- `AttachmentTrack` (at most one per slot per clip) holds
+  `{ time_s, attachment: Option<AttachmentId> }`; `None` hides the slot.
+  Discrete/stepped by time.
+- `DrawOrderTrack` (at most one per slot per clip) holds `{ time_s, draw_order }`.
+  Discrete/stepped by time.
+- `EventKey` holds `{ time_s, id: EventId, payload: BTreeMap<String, String> }`.
+  Events are not required to be sorted. For looping clips event times must be
+  strictly less than `duration_s`.
+- All referenced nodes, slots, masks and attachments must exist. Attachment IDs
+  in tracks may belong to any skin; resolution uses the active skin.
+
+## Validation guarantees
+
+`validate_document` is total and checks:
+
+- version, finite/positive unit scale and all finite numeric values;
+- identifier grammar and uniqueness in each namespace;
+- skeleton non-empty, known parents, no self-parent, no cycle, exactly one root;
+- every node, layer, mask, slot, skin, attachment, constraint, clip, pose,
+  track and event reference, including `clip.influence_tracks.constraint`;
+- attachment geometry invariants, default-skin `slot.default_attachment`,
+  constraint ranges, key time ordering/range and Bezier control-x bounds;
+- the v2 extension rules above: version gating (`VersionRestricted`), the
+  two-bone parent chain, distinct node/target sets, rotation-limit spans, spring
+  history capacity and sample ordering, foot-lock window ordering and clip
+  range, copy coefficients in `0..=1`, influence key ranges and one track per
+  constraint per clip.
+
+Errors are `ValidationError` enum variants, not string parsing.
+
+## Sampling contract
+
+Sampling is a pure function of validated `(document, clip_id, active_skin,
+pose_id?, time_s)` and must not mutate the document.
+
+1. **Time normalization.** Reject non-finite `time_s`. A non-looping clip clamps
+   to `[0, duration_s]`; a looping clip wraps with `time_s.rem_euclid(duration_s)`
+   into `[0, duration_s)`.
+2. **Base local pose.** Start from each node's `local`. An applied named pose
+   replaces the local transform of every listed node and keeps `local` for
+   unlisted nodes. A clip starts from that base and overlays clip tracks.
+3. **Track overlay.** For a channel with keys:
+   - before the first key use the first value; after the last key use the last
+     value (for non-looping clips at `time_s == duration_s` also the last value);
+   - between keys `i` and `i+1`, let `dt = t[i+1] - t[i]` and
+     `u = (t - t[i]) / dt` in `[0, 1)`;
+   - `stepped` holds `value[i]`; `linear` interpolates by `u`; `cubic_bezier`
+     solves `x(s) = u` for `s` in `[0, 1]` by monotone bisection (deterministic
+     tolerance `1e-12` on `s`) using control points `(0,0), control1, control2,
+     (1,1)`, then interpolates by `y(s)`;
+   - scalar/vector values interpolate componentwise with the same eased
+     parameter. Rotation interpolates raw radians with no shortest-arc wrap;
+     authors unwrap rotations explicitly;
+   - a clip `mask` (`None` = all) restricts which nodes' transform tracks and
+     which slots' attachment/draw-order tracks apply; `invert` flips membership.
+4. **Forward kinematics.** `world(root) = local(root)`; for a child,
+   `world(child) = world(parent) * local(child)` with `T * R * S` convention.
+   Matrix multiplication order and row/column layout must be fixed and
+   documented by the runtime and identical across Rust and WASM/JS.
+5. **Constraints.** After clip/pose locals, evaluate constraints in document
+   array order using current world transforms. Skip disabled constraints and
+   `blend == 0`. `ik` solves the root-to-tip chain toward the world position of
+   `target` within `tolerance` using at most `iterations` iterations, optionally
+   biased by `pole`, then blends solved locals with pre-constraint locals by
+   `blend`. `transform` copies selected world-space components from `target` to
+   `node`, applies `offset` locally, and blends by `blend`. Solver iteration
+   details must be deterministic and platform-independent.
+   When the sampled clip carries an influence track for a constraint, its
+   interpolated value replaces `blend` for that constraint at that time.
+   A v2 modifier kind (`look_at`, `rotation_limit`, `spring_bone`, `foot_lock`,
+   `two_bone_ik`, `copy_transform`) that is enabled with non-zero influence but
+   has no solver in the running implementation is a hard sampling error
+   (`SampleError::UnsupportedConstraint`), never a silently skipped or
+   half-applied modifier.
+6. **Attachment resolution and slots.** Effective attachment is the last
+   attachment key with `time_s <= t` (wrapped time; no key uses
+   `slot.default_attachment`); `None` hides the slot. Resolve the attachment ID
+   in the active skin for that slot; if absent, hide the slot (not an error).
+   Attachment matrix is `bone_world * T(pivot.offset) * R(pivot.rotation_rad)`;
+   primitive geometry is drawn in that space. `image` pivot and size are in rig
+   units per `units`.
+7. **Draw order.** Effective layer is the slot's layer; `visible == false`
+   skips its slots; a layer mask restricts drawn slots by slot membership with
+   `invert`. Effective `draw_order` is the last draw-order key with
+   `time_s <= t`, else `slot.draw_order`. Sort visible drawables ascending by
+   `(layer array index, effective draw_order, slot array index)`.
+8. **Events.** Sampling a pose at a time returns no events. Playback advance
+   from `t0` to `t1` (`0 <= t0 < t1`, forward, within one clip period or with
+   wrap reporting) emits each event in `(t0, t1]` sorted by
+   `(time_s, event array index)`. A looping wrap splits into `(t0, duration_s]`
+   then `[0, t1]` and emits wrapped 0-time events once. Playback start explicitly
+   emits keys exactly at `0` once. Events are not masked by clip/layer masks.
+   Attachment and draw-order changes are stepped at key times using the same
+   `<= t` selection.
+9. **Output.** A sampled result exposes per-node local and world transforms,
+   per-slot resolved `{ attachment_id: Option<AttachmentId>, layer, draw_order,
+   pivot, kind }`, and normalized sample time, serializable for WASM/MCP.
+
+## Atomic command/revision contract
+
+All mutating consumers share one state machine; WASM, MCP and the editor must
+not implement a second mutation path.
+
+### State invariants
+
+- A store holds `{ document: AnimDocument, revision: u64 }`. Revision starts at
+  `0` when a validated document is loaded; every accepted mutation increments it
+  by exactly `1`.
+- A command carries `base_revision` and is accepted only when
+  `base_revision == revision`.
+- Acceptance is atomic: clone/apply to a staged document, run
+  `validate_document`, and only on success swap the document and publish the
+  next revision. On any error (stale revision, unknown ID, invalid argument,
+  schema/validation failure), document and revision are unchanged.
+- Commands execute one at a time in FIFO order per store; readers see revision
+  `n` or `n+1`, never a partial edit. Notifications/subscriptions fire after
+  commit and carry the new revision.
+- Reads (`snapshot`, `sample`) never mutate state. A snapshot includes its
+  revision and validated document; callers must not mix a snapshot with a
+  different revision's command result.
+
+### Wire envelopes (JSON; RON is equivalent for Rust)
+
+Request:
+
+```json
+{
+  "base_revision": 7,
+  "command": {
+    "type": "set_keyframe",
+    "clip": "idle",
+    "node": "arm",
+    "channel": "rotation",
+    "time_s": 0.4,
+    "value": 0.25,
+    "interpolation": { "mode": "linear" }
+  }
+}
+```
+
+Success response:
+
+```json
+{ "ok": true, "revision": 8 }
+```
+
+Failure response:
+
+```json
+{
+  "ok": false,
+  "revision": 8,
+  "error": {
+    "code": "stale_revision",
+    "message": "base_revision 7 does not match current revision 8",
+    "expected": 7,
+    "actual": 8
+  }
+}
+```
+
+On failure `revision` is the unchanged authoritative store revision; for
+`stale_revision`, `expected` echoes the request's `base_revision` and `actual`
+reports the store's current revision, matching the tested wire format.
+
+Stable error codes: `stale_revision`, `invalid_argument`, `unknown_id`,
+`invalid_document` (include validation error variant/message), `parse_error`,
+`unsupported_schema_version`, `not_loaded`. A v2-only member inside a v1
+document is reported as `invalid_document` with variant `VersionRestricted`;
+the `invalid_document` path is used because the document version itself is
+known, only the member is not.
+
+### Rust document store interface
+
+```text
+DocumentStore::new(document: AnimDocument) -> Result<Self, ValidationError>
+store.revision() -> u64
+store.document() -> &AnimDocument
+store.snapshot() -> { revision: u64, document: AnimDocument }
+store.apply(base_revision: u64, command: Command) -> Result<u64, CommandError>
+store.subscribe(listener) -> Subscription
+```
+
+`Command` is a serde-tagged enum (`type` field) with `replace_document`,
+`set_keyframe`, `move_keyframe`, `remove_keyframe` and `batch`. Whole-document
+edits go through `replace_document` until typed commands exist. Every command
+is validated by the same schema `validate_document`; no caller may bypass it.
+Command definitions belong below this schema crate or in a later schema version
+if they become part of the wire contract.
+
+### WASM, MCP and editor boundaries
+
+- **WASM:** JSON boundary over the same store and envelopes. Load RON/JSON via
+  schema parse+validate; `snapshot_json()` returns
+  `{ "ok": true, "revision": n, "document": ... }`; apply commands through
+  `apply_command_json(request) -> response_json` with the exact envelopes above;
+  expose sampling results as JSON. Never mutate the document directly from JS,
+  reject stale revisions, and do not add a second validation path.
+- **MCP:** thin tools over the same operations (for example `animator_open`,
+  `animator_snapshot`, `animator_apply`, `animator_sample`) using the canonical
+  envelopes. Return `{ ok: false, error }` on failures rather than panicking or
+  partially writing; keep no hidden global state between documents.
+- **Editor:** consume the JSON fixture and schema v1 types; tag local UI state
+  with the store `revision`; send every edit as `{ base_revision, command }`.
+  On `stale_revision`, discard optimistic local edits (or prompt before retrying
+  with a fresh snapshot); never force-overwrite. Show validation errors by
+  code/variant, preserve stable IDs, and treat RON and JSON as interchangeable
+  imports. The editor owns presentation only; validity, revisioning and sampling
+  stay in Rust/WASM.
+
+## Checks
+
+Run these from the project root. The standalone workspace has its own tracked
+lockfile.
+
+```sh
+cargo test --manifest-path animator/Cargo.toml --locked
+```
+
+`cargo test --manifest-path animator/Cargo.toml` verifies:
+
+- RON fixture parse/validate/roundtrip and JSON roundtrip;
+- JSON fixture parse and equality with the RON fixture;
+- interpolation/discrete-track coverage of the fixture;
+- invalid hierarchy rejection: unknown parent, self-parent, cycle, multiple
+  roots, duplicate node ID, parser-level invalid hierarchy and unsupported
+  schema version;
+- key/event range and Bezier control validation;
+- document store revisioning, exact JSON envelopes, stale-revision rejection,
+  atomic batch rollback, bounded monotonic undo/redo, redo clearing, change
+  notifications, Orbit keyframe editing and RON roundtrip;
+- CLI subprocess coverage for Orbit, the IK fixture, conversion roundtrips,
+  output overwrite safety, failed atomic batches with unchanged input and
+  invalid document diagnostics.
+
+Editor browser checks are separate. They need the built WASM package plus a
+Playwright/Chromium install, and external `NODE_PATH` and `CHROMIUM_PATH` are
+supported. The exact `node tests/*.mjs <capture-dir>` commands and their
+coverage are listed in the [editor README](editor/README.md).
+
+Optional: builds can be serialised and bounded with the guard, which caps each
+run and serialises concurrent Cargo builds through one slot directory.
+
+```sh
+scripts/with-build-slot.sh --slots "$PWD/runs/build-slots" \
+  --target-dir "$PWD/runs/animator/target" -- \
+  cargo test --manifest-path animator/Cargo.toml --locked
+```

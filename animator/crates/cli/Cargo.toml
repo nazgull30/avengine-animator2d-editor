@@ -1,0 +1,13 @@
+[package]
+name = "avengine-animator-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Standalone local batch CLI for animator schema v1 validation, inspection, sampling, conversion and atomic command application"
+
+[dependencies]
+avengine-animator-document = { path = "../document" }
+avengine-animator-runtime = { path = "../runtime" }
+avengine-animator-schema = { path = "../schema" }
+serde.workspace = true
+serde_json.workspace = true

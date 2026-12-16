@@ -1,0 +1,199 @@
+[
+  {
+    "id": "rig-joints",
+    "title": "Build and edit the joint rig",
+    "summary": "Adding joints, editing local transforms and rest transforms, and the structural rules that protect existing keys.",
+    "sections": [
+      {
+        "title": "The base pose",
+        "image": "joint.png",
+        "caption": "Chest is a child of Pelvis. Check the Parent field before you apply a joint edit.",
+        "paragraphs": [
+          "**Setup** samples the project with no clip, so the stage shows the rest of the anatomy you are building. Solid bones show their length along the joint's local X axis and dotted links connect parents to children, which makes the axis and the hierarchy visible at the same time.",
+          "Select a joint in the hierarchy, on the canvas, or by its track name in the timeline. The inspector shows the joint's label, parent, local transform and optional length."
+        ]
+      },
+      {
+        "title": "Add a child joint",
+        "steps": [
+          "Select the joint you want as the parent.",
+          "Press **Add child**. The new joint starts at the selected joint's tip.",
+          "Edit the label, parent, local position, rotation in degrees, scale and optional length.",
+          "Press **Apply joint** before you change the selection."
+        ],
+        "tips": [
+          "The tip is the parent origin plus its length along local X. A joint without a length has its tip at its own origin, so give a limb a length before adding the next segment."
+        ]
+      },
+      {
+        "title": "Rest and local transforms",
+        "paragraphs": [
+          "Each joint stores a rest transform and a local transform. The rest transform is the bind pose the rig is described by, and the local transform is the default pose used when nothing else overrides it. Editing the local fields does not touch the rest transform.",
+          "**Copy local to rest** explicitly replaces the rest transform with the local one. Use it when you have rebuilt a limb and want the new shape to become the bind pose, and remember that every later authoring decision is measured against the rest transform.",
+          "**Joint details** and **Select joint…** let you jump between joints while a chain is being built. Reparenting keeps local coordinates and keys, not world positions, so a rig can look different immediately after a parent change."
+        ]
+      },
+      {
+        "title": "Safety rules and undo",
+        "paragraphs": [
+          "Joint identifiers stay fixed once created. Roots, parents of other joints, and joints referenced by constraints, slots, masks, poses or clips cannot be deleted.",
+          "Each **Apply joint** action is one undo step. If a structural edit is rejected, the document and history are unchanged and the rejection reason names the joint involved."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Open **Setup** on the demo rig and select a limb joint.",
+          "Add a child joint with a length of a few stage units and confirm that the solid bone now runs along local X.",
+          "Change the local rotation and press **Apply joint**, then press **Undo** and confirm the rotation returns.",
+          "Reparent the new joint to another joint and observe which local values were preserved."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "slots-and-artwork",
+    "title": "Create slots and artwork",
+    "summary": "Turning a joint into a drawn part with rectangles, circles, polygons and bound images, in the active skin.",
+    "sections": [
+      {
+        "title": "Which skin you are editing",
+        "paragraphs": [
+          "**Setup** edits the artwork of the selected joint in the skin chosen in the toolbar. Start in the default skin when you create slots, because new slots and their default attachments belong to it.",
+          "Label, layer and draw order belong to the shared slot. Attachment name, artwork and pivot belong to the active skin. That split is why one slot can look different per skin while keeping a single identity in clips."
+        ]
+      },
+      {
+        "title": "Create and update a slot",
+        "steps": [
+          "Select a joint and open the slot editor in **Setup**.",
+          "Choose **Image**, **Rectangle** or **Circle** as the artwork kind.",
+          "Set the dimensions, the pivot offset in project units and the pivot rotation in degrees.",
+          "Press **Create slot** for a new part, or select an existing slot and press **Apply slot**.",
+          "Press **Add slot** when the same joint needs another drawn part."
+        ],
+        "tips": [
+          "Later layers draw in front of earlier layers. Within one layer, larger draw orders draw in front unless an animation key overrides the order."
+        ]
+      },
+      {
+        "title": "Asset IDs and image files",
+        "paragraphs": [
+          "For image artwork, enter a stable asset ID such as `arm.stripe` and then bind a local PNG or WebP file in the binding panel. Reusing an asset ID shares one file and one binding across every attachment that uses it.",
+          "Saved projects store asset IDs, not image bytes, so the same rebinding step is required after every open or reload. Bindings are local and sit outside undo history."
+        ]
+      },
+      {
+        "title": "Locked slots, imports and deletion",
+        "paragraphs": [
+          "A locked slot is read only in every editor. Unlock it before changing artwork, pivot or layer membership.",
+          "Imported image regions, polygon points and existing animation keys are preserved when you edit a slot, so a correction to a pivot does not silently rewrite artwork geometry.",
+          "A slot cannot be deleted while a clip or mask references it, while other skins use it, or while it holds additional attachments. Remove those references first, then delete the slot."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "skins-and-variants",
+    "title": "Skins and attachment variants",
+    "summary": "Alternate artwork per skin, choosing the default attachment, duplicating a skin, and previewing a variant without touching the stage.",
+    "sections": [
+      {
+        "title": "Add an alternate attachment",
+        "steps": [
+          "Select a slot in **Setup** and press **Add alternate**.",
+          "Enter the attachment name and choose the artwork kind and dimensions.",
+          "Press **Create attachment**.",
+          "Select the new attachment to keep editing it, then press **Apply slot** to save the change."
+        ],
+        "paragraphs": [
+          "An alternate lives in the active skin only. Other skins keep their own artwork for the same slot, and the slot itself is shared.",
+          "**Set default** moves an attachment first in its slot and makes it the artwork **Setup** shows for that slot."
+        ]
+      },
+      {
+        "title": "Separate and renamed skins",
+        "paragraphs": [
+          "**Duplicate skin** creates a copy with fresh skin and attachment identifiers while sharing the image asset IDs. Editing the copy never changes the original, and both keep reading the same bound files.",
+          "**Rename skin** changes the display name only. **New attachment** is available when a slot needs another entry that is not derived from an existing one.",
+          "Switching the toolbar skin does not change the document. The switch is a view choice, and it is the fastest way to compare two skins on the same rig."
+        ]
+      },
+      {
+        "title": "Local preview of a variant",
+        "paragraphs": [
+          "The stage shows only the document's default attachments while you are in **Setup**. **Local preview** shows the applied artwork and pivot of a chosen attachment relative to its joint, including bound images, marked with a plus at the joint origin.",
+          "This preview is an inspector view. It never changes the stage, the keys, the undo history or the export."
+        ]
+      },
+      {
+        "title": "Switch every default at once",
+        "steps": [
+          "Press **Move first** to choose which artwork should become the default in a skin.",
+          "Review the selection and press **Make default**.",
+          "Confirm that every slot in the skin now shows its first attachment."
+        ],
+        "paragraphs": [
+          "Slots without a default stay unset and are reported rather than guessed. A locked default attachment or a slot with no replacement blocks the switch, and the document stays unchanged.",
+          "Clip keys keep their original attachment identifiers during this switch, so a keyed variant still resolves to the same artwork it always did."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ik-constraints",
+    "title": "IK and constraints",
+    "summary": "Building an inverse kinematics chain, tuning the solver, and the ordering and reparent rules the list enforces.",
+    "sections": [
+      {
+        "title": "Add an IK chain",
+        "steps": [
+          "Select the joint where the chain should start and press **Add IK**.",
+          "Choose a tip on that joint or below it. The displayed chain includes every intermediate parent.",
+          "Choose a target node outside the start joint's subtree. Another child of the root is the usual choice.",
+          "Set the blend, iteration count, tolerance and an optional world space pole.",
+          "Press **Apply IK**."
+        ],
+        "paragraphs": [
+          "The solver aims the tip's local X endpoint at the target node's origin. Because the endpoint is measured along local X, a tip joint without a length behaves as if its endpoint were its own origin, which is rarely what a limb wants.",
+          "**Apply IK** changes the sampled pose without baking joint transforms. The authored local values stay as they were, so the constraint remains editable and reversible."
+        ]
+      },
+      {
+        "title": "Solver settings",
+        "paragraphs": [
+          "Blend runs from zero to one and mixes the solved locals with the pre-constraint locals, so a partial blend gives a softer, partial pose. A blend of zero skips the constraint entirely.",
+          "Iterations run from one to one thousand twenty four. More iterations give the solver more attempts to reach the tolerance and cost more sampling time. Tolerance must be positive and is measured in rig units.",
+          "The pole is an optional point in document space that biases the bend direction. Use it when a chain flips the wrong way and you want to choose the elbow side rather than fight the default."
+        ]
+      },
+      {
+        "title": "Ordering, toggling and deleting",
+        "paragraphs": [
+          "The constraint list follows evaluation order and the engine evaluates it in that order. A chain that depends on an earlier solve therefore behaves predictably, and reordering the list changes the result.",
+          "Check or clear a constraint to enable or disable it. Only IK constraints can be created, edited or deleted here, while every listed constraint can be toggled.",
+          "Applying an IK, toggling a constraint or deleting one is a single undo step. Collapse the **Constraints** section to return to joint and slot editing."
+        ]
+      },
+      {
+        "title": "Rules that block a reparent",
+        "paragraphs": [
+          "A reparent that would break a chain, or that would place a chain's target inside its own chain, is blocked. The edit is refused rather than silently re-solved.",
+          "When you need that move, remove the IK constraint first, reparent, then rebuild the chain with the new hierarchy."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "On the demo rig, build a two joint chain down an arm and target the head instead of a hand.",
+          "Press **Apply IK** and confirm that the arm points at the head's origin.",
+          "Lower the blend to about half and observe that the arm only partly follows.",
+          "Uncheck the constraint, then press **Undo** twice and confirm the pose history is consistent."
+        ],
+        "tips": [
+          "A two joint chain has a closed form solution, so it reaches a sensible answer with few iterations. Longer chains need more iterations and a pole to stay stable."
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,12 @@
+[package]
+name = "avengine-animator-document"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Atomic revisioned document store with keyframe commands, undo/redo and JSON envelopes for animator schema v1"
+
+[dependencies]
+avengine-animator-runtime = { path = "../runtime" }
+avengine-animator-schema = { path = "../schema" }
+serde.workspace = true
+serde_json.workspace = true

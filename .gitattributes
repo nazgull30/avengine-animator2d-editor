@@ -1,0 +1,12 @@
+# The Rust manifests are pinned so every checkout of the MCP binary and the
+# WASM package builds from the same bytes, on any host.
+Cargo.lock text eol=crlf
+Cargo.toml text eol=crlf
+
+# Binary artifacts are never line-ending converted or diffed as text.
+*.gif binary
+*.mp4 binary
+*.png binary
+*.wasm binary
+*.webp binary
+*.zip binary

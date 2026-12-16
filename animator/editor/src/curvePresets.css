@@ -1,0 +1,39 @@
+.curveSettings .curvePresets {
+  display: grid;
+  grid-template-columns: repeat(6, 30px) 1fr;
+  gap: 3px;
+  align-items: center;
+  margin: 4px 16px 0;
+  font-size: 11px;
+  line-height: 1.15;
+  text-align: center;
+  color: var(--muted);
+}
+.curvePresets button {
+  height: 28px;
+  padding: 3px;
+  background: #191c22;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.curvePresets button:hover:not(:disabled),
+.curvePresets button[aria-pressed="true"] {
+  background: #344441;
+  border-color: var(--mint);
+  color: var(--mint);
+}
+.curvePresets button:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 1px;
+}
+.curvePresets path {
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.7;
+}
+.curvePresets:has([aria-pressed="true"]) span {
+  color: var(--mint);
+}
+.curvePresets + select {
+  margin-block: 5px;
+}

@@ -1,0 +1,238 @@
+# Animator browser MCP bridge client
+
+Nonvisual browser-side peer for the opt-in `avengine-animator-mcp-bridge-v1`
+wire documented in [`../../../crates/mcp/README.md`](../../../crates/mcp/README.md).
+It connects one browser page to the stdio MCP server's loopback listener and
+executes incoming `tool_request` messages against the caller's existing
+[`AnimatorSession`](../session/README.md). The client owns no document store,
+does not validate documents in JavaScript and never creates a second session.
+
+## Launcher ownership
+
+Only the local launcher inserts `<meta name="avengine-animator-launcher" content="1">`.
+Without it, the editor keeps the manual port and secret dialog and never requests
+a session. A marked page needs an exclusive `avengine-animator-mcp` Web Lock;
+if another tab owns it, disconnect that tab and choose **Reconnect** here.
+Missing lock support fails closed. The lock owner obtains each fresh port and
+secret from an empty same-origin `POST /__animator/session` with
+`X-Animator-Session: 1`, omitting credentials, redirects and caching. The normal
+client performs authentication before serving tools, including after recovery.
+
+The lock spans retries. A failed bootstrap, 15-second connection deadline or
+unexpected loss starts a fresh attempt after 0.5 seconds, doubling to at most
+8 seconds until connected. No command is replayed. Transport replacement does
+not replace the active editor, selection, history or dirty-open guard. **Disconnect**
+cancels pending work and releases ownership until explicit **Reconnect** or a
+new page load. Leaving the page releases the lock; a cached page resumes only
+if connection was enabled.
+
+With built `dist/`, Playwright and an isolated checkout (no existing launcher),
+run `AVENGINE_ANIMATOR_MCP_BIN=/path/to/binary node tests/managed.mjs` from
+`animator/editor/`. Set `CHROMIUM_PATH` if needed. This starts the real launcher
+and checks CLI inspection, two-tab exclusion, recovery after socket loss and a
+failed bootstrap, edit/undo continuity, manual disconnect and fresh credentials.
+
+## API
+
+```ts
+import { connectBrowserMcpBridge } from "./bridge";
+
+const bridge = await connectBrowserMcpBridge({
+  port, // explicit 1..65535; URL is always ws://127.0.0.1:<port>/mcp
+  secret, // in-memory per-session secret; never logged or persisted
+  getSession: () => activeSession,
+  onChange: (event) => {
+    // { type: "open" | "apply" | "undo" | "redo", revision, ... }
+  },
+  onConnectionStatus: (status) => {
+    // idle | connecting | authenticating | connected | disconnected | closed | error
+  },
+  guardOpen: async ({ content, format, session }) => {
+    // Return false to reject replacement and preserve the dirty document.
+    return !editorDirty || (await confirmDiscard());
+  },
+  onPreview: async (request) => {
+    // Bridge-only preview renderer; return one raw base64 PNG string.
+    return await renderPreviewPng(request);
+  },
+});
+```
+
+### Preview callback interface
+
+`onPreview` is optional and used only by the bridge-only `animator_preview`
+tool. The client validates the tool arguments before calling it and always
+passes a normalized request with defaults resolved:
+
+```ts
+type BridgePreviewRequest = {
+  clip?: string;
+  skin?: string;
+  times_s: number[]; // 1..12 finite nonnegative numbers
+  cell_width: number; // integer 64..512, default 256
+  cell_height: number; // integer 64..512, default 256
+  columns: number; // integer 1..6, default min(4, times_s.length)
+  bones: boolean; // default false
+};
+```
+
+The callback returns `Promise<string>` with raw base64 PNG data (no `data:`
+prefix). The client checks the base64 PNG signature, wraps it into the text
+plus standard MCP `image/png` content result, and rejects an invalid or
+oversized result with a compact `invalid_argument` tool failure. When
+`onPreview` is omitted, `animator_preview` returns the same failure envelope
+without changing the document or revision. No UI or capture implementation
+lives in this bridge module.
+
+`port` and `secret` are required constructor inputs. The secret is validated as
+at least 16 bytes without control characters, sent once in the first
+`bridge_auth` frame, then cleared from the client. It is never printed, put in
+the URL, persisted or included in status/error text. A missing, wrong-length or
+wrong secret leaves the transport closed without a fallback store.
+
+Callbacks:
+
+- `getSession()` returns the active `AnimatorSession` (or `null`); it is called
+  per tool request so a workspace may replace its session between calls.
+- `onChange(event)` fires after a successful MCP `animator_open`,
+  `animator_apply`, `animator_undo` or `animator_redo` so the editor can refresh
+  from the authoritative session.
+- `onConnectionStatus(status)` reports transport transitions and clean server
+  close codes; it never receives the secret.
+- `guardOpen(request)` is awaited before `animator_open` replaces an already
+  loaded document. Returning false, throwing, or omitting the callback rejects
+  the open with `invalid_argument`, the unchanged revision and untouched
+  document/history. An unloaded session opens without a callback.
+
+## Tool behaviour
+
+All nine standalone tools are handled through the WASM session and return the
+same compact canonical envelopes as standalone mode:
+
+- `animator_open { content }` — format is detected by content (JSON starts
+  with `{`, otherwise RON); success resets the session to revision `0` and
+  returns `{ ok, revision, format, summary }`.
+- `animator_inspect { mode? }` — `summary` (default) or `snapshot`; never
+  returns the document body for summary.
+- `animator_apply { base_revision, command? | commands? }` — one command or an
+  atomic `commands` batch; stale bases and failed batches preserve the revision
+  and document.
+- `animator_undo { base_revision }` / `animator_redo { base_revision }`.
+- `animator_sample { clip?, pose?, skin, time_s, nodes? }` — optional `nodes`
+  filters in document order and rejects unknown node ids with `unknown_id`.
+- `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
+  joint_limits?, thresholds?, base_revision?, mode? }` — calls typed
+  `session.diagnoseMotion` and returns the same envelope shapes as standalone
+  mode: compact `{ ok, revision, summary }` by default or explicit
+  `mode: "full"` with `{ ok, revision, report }` containing the complete
+  runtime motion report, its bounded `issues` list and the `truncated` flag.
+  The optional `thresholds` object is forwarded verbatim; its members are the
+  runtime `MotionIssueThresholds` names, so the browser rejects unknown,
+  negative, non-finite and inconsistent members through the WASM adapter
+  instead of the bridge. The summary carries `issue_count`,
+  `issue_error_count`, `issue_warning_count` and `issues_truncated` in place of
+  the findings, matching standalone mode, so both modes report the same issue
+  totals for the same request. Optional `base_revision` is checked by the WASM
+  session (`stale_revision` expected/actual, or `invalid_argument` for a
+  non-integer, negative or unsafe number); diagnostics never mutate the
+  document, revision or history. Runtime failures preserve `error.code =
+  "motion_error"`, the runtime `kind`, the rejected `field` name and the other
+  structured fields forwarded by the session error type.
+- `animator_export { format? }` — `json` (default) or `ron` content text.
+- `animator_generate { base_revision, kind, request }` — generate one editable
+  looping breathing or walk-cycle clip and insert it as exactly one
+  `replace_document` revision. `kind` is `breathing` or `walk_cycle`; `request`
+  is the corresponding runtime request object, unwrapped and without its own
+  `base_revision` (a nested `base_revision` is rejected with `parse_error`).
+  The client reads the authoritative session revision first: a mismatched
+  tool-level `base_revision` returns `stale_revision` (`expected`/`actual`)
+  before any generation. Generation calls the WASM
+  `session.generateBreathing`/`session.generateWalkCycle` preview; on success
+  the returned clip is appended to a cloned document and committed with one
+  `session.apply` `replace_document` command at the same base revision, then
+  `onChange` fires with `{ type: "apply", revision }`. Success returns the
+  compact `{ ok, revision, clip, kind, name, duration_s, looping, node_ids,
+  track_count, key_count }` envelope and never the document body. Malformed
+  arguments are `parse_error`; runtime failures keep `error.code =
+  "procedural_error"` with the runtime `kind` and structured fields (`clip`,
+  `role`, `node`, `first`, `second`, `parameter`, `value`, `min`, `max`,
+  `duration_s`). Every rejection leaves the browser document, revision and
+  undo/redo history untouched, so one undo removes one generated clip.
+
+The bridge additionally accepts `animator_preview { clip?, skin?, times_s,
+cell_width?, cell_height?, columns?, bones? }`. Invalid arguments return a
+`parse_error` envelope with the unchanged revision; success returns the compact
+`{ ok, revision, times_s }` text item plus one standard MCP image item carrying
+the callback's base64 PNG. A missing `onPreview` callback, a thrown callback or
+an invalid/oversized PNG result returns an `invalid_argument` envelope and never
+mutates the session. The browser result is still bounded by the bridge's 8 MiB
+message cap.
+
+Tool failures set `isError: true` and keep the canonical
+`{ ok: false, revision, error }` text envelope. Transport failures, protocol
+violations and disconnects stay on the WebSocket/MCP side; the client closes
+with code `1002` for malformed or unsolicited server messages and never falls
+back to a private store. `close()` sends close `1000`; a server EOF close is
+reported as `disconnected` with its close code.
+
+## Browser check
+
+The nonvisual harness drives the real stdio MCP binary and real Chromium WASM
+through Vite. It uses no images or screenshots. Build the WASM package first per
+[`../../../crates/wasm/README.md`](../../../crates/wasm/README.md), then run from
+`animator/editor` with Playwright and Chromium supplied externally:
+
+```sh
+AVENGINE_ANIMATOR_MCP_BIN="${CARGO_TARGET_DIR:?}/debug/avengine-animator-mcp" \
+AVENGINE_ANIMATOR_MCP_BRIDGE_TEST_PORT=47431 \
+AVENGINE_ANIMATOR_BRIDGE_LOG_DIR=<log-dir> \
+NODE_PATH=<playwright-node-modules> \
+CHROMIUM_PATH=<chromium-headless-shell> \
+node tests/bridge.mjs
+```
+
+Set `AVENGINE_ANIMATOR_MCP_BRIDGE_TEST_PORT` to an isolated loopback port (or
+omit it to let the harness select a free port). The harness uses a fresh Vite
+origin, a random in-memory secret, asserts no secret appears in raw logs and
+writes sanitized stdio logs to the log directory. It exercises a browser edit
+visible through MCP, an MCP edit visible in the browser, undo/redo, stale
+revision rejection, invalid batch rollback, guarded dirty-open rejection and
+approved open, all nine standalone tools including `animator_analyze` summary
+and full motion diagnostics with and without issue thresholds, and
+`animator_generate` for both breathing and walk
+cycles with stale/malformed/collision/unknown-binding rejections, undo/redo,
+sample, export and reopen, preview normalization and PNG content, invalid
+preview arguments, missing callback, callback failures and oversized preview
+results, disconnect tool failure, and clean MCP stdin EOF
+with WebSocket close `1000`, then closes Chromium, Vite and both MCP processes.
+The harness uses synthetic base64 PNG placeholders and text assertions only; it
+never decodes, renders or inspects pixels.
+
+The focused `tests/bridge-issues.mjs` harness reuses the same real stdio binary,
+WebSocket bridge and Chromium WASM path on its own ephemeral loopback ports and
+isolated Vite build directory. It covers issue threshold forwarding, the full
+`issues`/`truncated` report, the four summary issue counts, measurement-only
+parity when `thresholds` is omitted, threshold and revision error parity against
+standalone mode, and the guarantee that summary, full and rejected calls leave
+the browser document, revision and history untouched.
+
+```sh
+AVENGINE_ANIMATOR_MCP_BIN="${CARGO_TARGET_DIR:?}/debug/avengine-animator-mcp" \
+AVENGINE_ANIMATOR_BRIDGE_LOG_DIR=<log-dir> \
+AVENGINE_ANIMATOR_BRIDGE_DATA_DIR=<isolated vite dir> \
+NODE_PATH=<playwright-node-modules> \
+CHROMIUM_PATH=<chromium-headless-shell> \
+node tests/bridge-issues.mjs
+```
+
+It starts the same binary twice, once standalone stdio and once in bridge mode,
+and compares the `animator_analyze` envelopes of both. Numbers may differ only
+inside float noise between the WASM and native builds; codes, kinds, structured
+fields and ordering must match. Failure envelopes are compared as structured
+errors, including the runtime `field` member (`invalid_issue_threshold` reports
+the rejected threshold name), so bridge mode never loses a machine-readable
+rejection reason. The two surfaces deliberately keep their own human-readable
+parse prefix — the browser WASM request decoder says `parse request:` and
+standalone says `parse arguments:` — and that prefix is left untouched because it
+names the surface that produced the message; only a `parse_error` message is
+excluded from the structured comparison.

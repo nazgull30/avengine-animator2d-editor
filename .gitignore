@@ -1,0 +1,16 @@
+# Build and tool output. `runs/` holds the documented default Cargo target
+# (`runs/animator/target`) and the shared build-slot directory
+# (`runs/build-slots`); neither may ever live inside a checkout.
+/target/
+/runs/
+/dist/
+.DS_Store
+/.codegraph/
+__pycache__/
+
+# Node dependencies and production bundles of the editor package.
+node_modules/
+animator/editor/dist/
+
+# Generated WASM package (repeat of animator/crates/wasm/.gitignore).
+animator/crates/wasm/pkg/

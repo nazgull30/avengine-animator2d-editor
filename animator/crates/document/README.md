@@ -1,0 +1,180 @@
+# avengine-animator-document
+
+Atomic revisioned document store for validated animator schema documents. It
+implements the command/revision contract in [../../README.md](../../README.md):
+every accepted mutation stages a clone, validates the whole document with
+`avengine-animator-schema`, commits the next revision and then notifies
+subscribers. Failed commands leave document, revision, history and listeners
+untouched.
+
+## API
+
+```rust
+use avengine_animator_document::{Command, DocumentStore};
+use avengine_animator_schema::AnimDocument;
+
+let document = AnimDocument::from_json(input)?;
+let mut store = DocumentStore::new(document)?; // revision 0
+let snapshot = store.snapshot();               // { revision, document }
+let subscription = store.subscribe(|event| { /* event.revision */ });
+
+let revision = store.apply(0, command)?;       // staged, validated, committed
+store.undo(revision)?;                         // revision + 1
+store.redo(revision + 1)?;                     // revision + 1
+```
+
+- `DocumentStore::new` validates and starts at revision `0`;
+  `with_history_limit` bounds the undo/redo depth (default `64`).
+- `revision`, `document`, `snapshot` are read-only.
+- `apply(base_revision, command)` rejects mismatches with
+  `ErrorCode::StaleRevision`; each accepted command increments the revision by
+  exactly `1` and pushes one bounded undo state. A new mutation clears redo.
+- `undo(base_revision)` and `redo(base_revision)` also increment the revision
+  monotonically and fire change notifications. Empty history returns
+  `invalid_argument`.
+- `subscribe` returns a `Subscription`; dropping or calling `unsubscribe`
+  removes the listener. Notifications fire after commit with the new revision.
+- `apply_request_json` / `apply_json` implement the wire envelopes
+  `{ base_revision, command }` → `{ ok: true, revision }` or
+  `{ ok: false, revision, error }`. `revision` on a failure is the unchanged
+  authoritative store revision. `CommandError` carries `code`, `message`,
+  optional `expected`/`actual` for stale revisions and `variant` for schema
+  validation failures.
+- `snapshot_json` returns `{ ok: true, revision, document }`.
+
+## Commands
+
+`Command` is internally tagged by `type` and serde-compatible with JSON and
+RON:
+
+- `replace_document { document }` — replace the whole document; accepts all
+  schema edits until typed commands exist.
+- `set_keyframe { clip, node, channel, time_s, value, interpolation? }` —
+  insert or replace one key. `channel` is `translation`, `rotation` or `scale`;
+  `value` is a `{ x, y }` object for translation/scale and a number for
+  rotation. Interpolation defaults to `linear` and supports `stepped`, `linear`
+  and `cubic_bezier { control1, control2 }`. Missing transform tracks are
+  created.
+- `move_keyframe { clip, node, channel, from_time_s, to_time_s }` — move one
+  key, preserving value and interpolation; moving onto another key is
+  `invalid_argument`.
+- `remove_keyframe { clip, node, channel, time_s }`.
+- `batch { commands }` — atomic ordered commands committed as one revision and
+  one notification; any failure rolls back the whole batch.
+
+### Modifier-stack constraints
+
+Constraint commands address entries by their stable `ConstraintId`, so a rename
+or a reorder never rewrites clip data. Every command is one revision and one
+notification.
+
+- `add_constraint { id, name?, enabled, blend?, kind }` — append a constraint at
+  the end of the evaluation order (`constraints` array order). The host owns the
+  id; `name` defaults to `""` and `blend` to `1.0`.
+- `update_constraint { id, name?, enabled?, blend?, kind? }` — patch only the
+  supplied fields. Omitted fields keep their value; no field is created by an
+  update, and an unknown id is `unknown_id`.
+- `move_constraint { id, direction }` — `direction` is `-1` (earlier) or `1`
+  (later) and moves exactly one position. A move off either end, or any other
+  direction, is `invalid_argument`, so a successful move always changes the
+  document.
+- `delete_constraint { id }` — remove the constraint and every
+  `clip.influence_tracks` entry that references it, across all clips, in the
+  same revision. No dangling reference can be committed.
+
+### Per-clip influence keys
+
+- `set_influence_key { clip, constraint, time_s, value, interpolation? }` —
+  upsert one scalar weight at the exact `time_s` in the clip's influence track
+  for that constraint, creating the track when absent and keeping keys
+  time-sorted. `value` is a fraction in `0..=1`; `interpolation` defaults to
+  `linear` and supports the same forms as `set_keyframe`. Unknown clip or
+  constraint is `unknown_id`; a non-finite time is `invalid_argument`; a time or
+  value outside the schema range fails whole-document validation
+  (`invalid_document`) and commits nothing.
+- `remove_influence_key { clip, constraint, time_s }` — remove that key. When
+  it was the last key the whole track is pruned, because the schema rejects
+  empty influence tracks. A missing track or key is `unknown_id`.
+
+### Baking the modifier stack into one clip
+
+- `bake_modifiers { clip, fps }` — replace that clip's transform tracks with
+  ordinary local transform keys solved by the runtime sampler, as one atomic
+  revision. `fps` is a required integer in `1..=120`; `clip` is the clip id.
+  The command is additive and never edits another clip.
+
+What it does:
+
+1. Sample times are `0, 1/fps, 2/fps, ...` plus the exact `duration_s`
+   endpoint, so a non-looping clip ends on its real last pose and a looping
+   clip repeats its frame-0 pose on the seam at `duration_s`. Sample times are
+   strictly increasing: a frame that would land on or after `duration_s` is
+   dropped in favour of the exact endpoint.
+2. `avengine-animator-runtime::sample` is the only solver. Each sample is taken
+   from the current clip at that time, so the clip's own transform keys, its
+   mask, enabled constraints, constant `blend` and keyed influence curves all
+   contribute exactly as during playback.
+3. Every skeleton node gets one ordinary `NodeTransformTrack` keyed at every
+   sample time in `translation`, `rotation` and `scale`, all with `linear`
+   interpolation. Baked poses match the unbaked sample exactly at the sample
+   times; between them the clip is a plain linear interpolation of the keys.
+4. `clip.mask` is cleared, because the baked tracks cover every node and must
+   not be filtered again. The document's `masks` are untouched.
+5. Every modifier-stack entry gets a single `0` influence key on this clip, so
+   the solved pose is never re-modified. No other clip's influence tracks and
+   no `Constraint::blend` change.
+6. `attachment_tracks`, `draw_order_tracks`, `events`, `id`, `name`,
+   `duration_s` and `looping` are preserved.
+
+Budgets are checked before any allocation or sampling: at most
+`MAX_BAKE_FRAMES` (12 000) frame intervals and at most `MAX_BAKE_NODE_SAMPLES`
+(120 000) `frame x node` locals (three keys each). A bake is rejected with
+`invalid_argument` for an `fps` outside `1..=120`, an empty modifier stack, a
+non-finite or non-positive `duration_s`, an exceeded budget or an unsolvable
+constraint; an unknown clip is `unknown_id`. Nothing is committed on failure.
+
+Because the bake writes per-clip influence tracks, it upgrades a v1 document to
+`schema_version: 2` in the same revision; undo restores the previous v1
+document byte for byte.
+
+### Version policy
+
+Documents stay at the version they were loaded with until a command needs more,
+and are never downgraded:
+
+- `add_constraint` or `update_constraint` with a v2 `kind` (`look_at`,
+  `rotation_limit`, `spring_bone`, `foot_lock`, `two_bone_ik`,
+  `copy_transform`), `set_influence_key` and `bake_modifiers` upgrade a v1
+  document to `schema_version: 2` inside the same revision.
+- Deleting the last v2 constraint or influence track leaves the document at v2.
+- `replace_document` never auto-upgrades: a replacement document declares its
+  own version, so a v1 replacement carrying v2 content fails with
+  `invalid_document` / `VersionRestricted`.
+- Undo restores the whole previous document, including a v1 `schema_version`.
+
+Clip duplicate, rename and duration changes remain `replace_document` edits. The
+commands above stay coherent under them: ids are stable across renames,
+duplicated clips carry their own copy of each influence track, and a shortening
+that would leave a transform, attachment, draw-order, influence or event key
+beyond the new `duration_s` is rejected atomically, so the host prunes the keys
+first (optionally inside one `batch`).
+
+Stable error codes: `stale_revision`, `invalid_argument`, `unknown_id`,
+`invalid_document`, `parse_error`, `unsupported_schema_version`, `not_loaded`.
+
+## Checks
+
+Run from the project root:
+
+```sh
+cargo test --manifest-path animator/Cargo.toml
+```
+
+To serialise and bound the run instead, keep the Cargo target outside the
+checkout and use the optional guard:
+
+```sh
+scripts/with-build-slot.sh --slots "$PWD/runs/build-slots" \
+  --target-dir "$PWD/runs/animator/target" -- \
+  cargo test --manifest-path animator/Cargo.toml
+```

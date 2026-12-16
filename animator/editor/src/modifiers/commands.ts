@@ -1,0 +1,25 @@
+import type { Constraint } from "../session/types";
+import type { StackCommand } from "../session/commands";
+import type { StackIntent } from "./Stack";
+import { modifierLabels } from "./defaults";
+
+type Mutation = Extract<StackIntent, { type: "add" | "patch" | "move" | "delete" | "setKey" | "removeKey" | "bake" }>;
+
+export function addConstraint(entries: readonly Constraint[], kind: Constraint["kind"], name: string, blend: number): StackCommand {
+  const ids = new Set(entries.map(c => c.id));
+  let i = 1;
+  while (ids.has(`${kind.kind}_${i}`)) i++;
+  return { type: "add_constraint", id: `${kind.kind}_${i}`, enabled: true, name, blend, kind };
+}
+
+export function stackCommand(entries: readonly Constraint[], intent: Mutation): StackCommand {
+  switch (intent.type) {
+    case "bake": return { type: "bake_modifiers", clip: intent.clipId, fps: intent.fps };
+    case "add": return addConstraint(entries, intent.kind, modifierLabels[intent.kind.kind], 1);
+    case "patch": return { type: "update_constraint", id: intent.id, ...intent.changes };
+    case "move": return { type: "move_constraint", id: intent.id, direction: intent.direction };
+    case "delete": return { type: "delete_constraint", id: intent.id };
+    case "setKey": return { type: "set_influence_key", clip: intent.clipId, constraint: intent.id, ...intent.key };
+    case "removeKey": return { type: "remove_influence_key", clip: intent.clipId, constraint: intent.id, time_s: intent.time_s };
+  }
+}

@@ -1,0 +1,86 @@
+.clipLibrary dialog.retargetDialog:has(.transferGrid) {
+  width: min(1120px, 94vw);
+}
+.retargetDialog > p {
+  padding: 0;
+  margin: 3px 0 10px;
+}
+.retargetDialog .sourceFile {
+  margin-bottom: 10px;
+}
+.retargetDialog .transferGrid {
+  height: clamp(300px, calc(94vh - 394px), 500px);
+  grid-template-columns: minmax(0, 0.8fr) minmax(300px, 1fr) minmax(0, 1.4fr);
+  gap: 14px;
+}
+.retargetDialog .transferSettings {
+  overflow: auto;
+}
+.retargetDialog .transferOptions {
+  margin: 0;
+}
+.clipLibrary .retargetDialog .transferStack {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.retargetDialog .transferStack legend {
+  padding: 0 5px;
+  font-weight: 600;
+}
+.clipLibrary .retargetDialog .transferStack .bakeChoice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.clipLibrary .retargetDialog .bakeChoice input {
+  width: auto;
+  margin: 0;
+}
+.retargetDialog .transferStack p + label {
+  margin-top: 12px;
+}
+.clipLibrary .retargetDialog .transferOptions input[type=range] {
+  margin: 0;
+  padding: 0;
+  width: 0;
+}
+.retargetDialog .toFactors label:has(input[type=range]) {
+  flex-basis: 100%;
+}
+.retargetDialog .transferOptions [role=alert] {
+  grid-row: 1;
+  margin: 0;
+}
+.retargetDialog fieldset > label {
+  margin-bottom: 10px;
+}
+.retargetDialog .transferGrid p {
+  margin: 8px 0 0;
+  padding: 0;
+}
+.retargetDialog .clipActions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.retargetDialog .transferMaps em {
+  display: block;
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--muted);
+}
+.retargetDialog .transferMaps select:disabled {
+  opacity: 0.55;
+}
+@media (max-width: 930px) {
+  .retargetDialog .transferGrid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+    height: auto;
+  }
+  .retargetDialog .transferMaps, .retargetDialog .transferPreview {
+    grid-column: 1 / -1;
+    height: 320px;
+  }
+}

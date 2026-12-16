@@ -1,0 +1,506 @@
+// Exercise the built editor through its visible controls and real stdio MCP only.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { preview } from "vite";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const dir = process.argv[2];
+const binary = process.env.AVENGINE_ANIMATOR_MCP_BIN;
+assert(
+  dir && binary,
+  "Set AVENGINE_ANIMATOR_MCP_BIN and pass a capture directory",
+);
+await mkdir(dir, { recursive: true });
+async function freePort() {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  server.close();
+  await once(server, "close");
+  return port;
+}
+async function bounded(promise) {
+  let timeout;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error("MCP timeout")), 10000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+const port = await freePort();
+const host = "127.0.0.1";
+const vite = await preview({ preview: { host, port, strictPort: true } });
+const origin = `http://${host}:${port}`;
+const secret = randomBytes(32).toString("hex");
+const logs = [],
+  errors = [];
+let child, browser, exit;
+try {
+  const bridgePort = await freePort();
+  child = spawn(binary, [], {
+    env: {
+      ...process.env,
+      AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
+      AVENGINE_ANIMATOR_MCP_BRIDGE_PORT: String(bridgePort),
+      AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: secret,
+      AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: origin,
+    },
+  });
+  exit = once(child, "exit");
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  child.stderr.on("data", (chunk) => logs.push(chunk.toString()));
+  let id = 0;
+  const send = (msg) =>
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+  async function rpc(method, params) {
+    send({ id: ++id, method, params });
+    const { value } = await bounded(lines.next());
+    logs.push(value);
+    const response = JSON.parse(value);
+    assert.equal(response.id, id);
+    return response;
+  }
+  async function tool(name, args = {}) {
+    const { result } = await rpc("tools/call", {
+      name: `animator_${name}`,
+      arguments: args,
+    });
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(body.ok, !result.isError);
+    return body;
+  }
+  assert(
+    (
+      await rpc("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "connect-test", version: "1" },
+      })
+    ).result,
+  );
+  send({ method: "notifications/initialized" });
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+  });
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (msg) => {
+    logs.push(msg.text());
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  await page.goto(origin);
+  // A canvas read composites the page area under the element, so any DOM
+  // surface painted above the stage lands in the pixels. The editor's hint
+  // popover is exactly that: closing the MCP panel moves its Connect button
+  // away and the stationary pointer then lands on the tree row underneath, so
+  // a hint appears about 420 ms after Connect and overlaps the stage's left
+  // edge (measured: 2292/289560 pixels, max delta 73, box [0,175,28,265]) with
+  // no renderer activity at all. Hide only that popover, so every read below is
+  // the stage surface itself. The stage, camera and playhead are untouched.
+  await page.addStyleTag({ content: ".animatorHint { display: none }" });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const rotation = page.getByLabel("Rotation", { exact: true });
+  const canvas = page.locator("canvas");
+  await canvas.waitFor();
+  await button("MCP · Disconnected").click();
+  await page.getByLabel("MCP port").fill(String(bridgePort));
+  const password = page.getByLabel("MCP secret");
+  assert.equal(await password.getAttribute("type"), "password");
+  await password.fill("cancelled");
+  await page.keyboard.press("Escape");
+  await button("MCP · Disconnected").click();
+  assert.equal(await password.inputValue(), "");
+  await password.evaluate((el, text) => {
+    el.value = text;
+  }, secret);
+  await button("Connect").click();
+  await button("MCP · Connected").waitFor();
+  assert.equal(await password.count(), 0);
+  await page.keyboard.press("Escape");
+  assert.equal((await tool("inspect")).summary.name, "Orbit");
+  console.log(`Connected ${origin} to loopback ${bridgePort}, Orbit r0`);
+  const capture = async (name) => {
+    assert(
+      !JSON.stringify(await page.context().storageState()).includes(secret),
+    );
+    assert(
+      !(await page.evaluate(
+        (s) =>
+          document.documentElement.outerHTML.includes(s) ||
+          Object.values(sessionStorage).some((v) => v.includes(s)) ||
+          [...document.querySelectorAll("input")].some((i) =>
+            i.value.includes(s),
+          ),
+        secret,
+      )),
+    );
+    const pixels = await canvas.screenshot();
+    await page.screenshot({ path: join(dir, `${name}.png`) });
+    return pixels;
+  };
+  // The editor does not redraw between these reads, so a canvas comparison is
+  // expected to come back bit-identical. The pre-preview read is taken twice
+  // with no edit in between: both reads are the baseline, and any difference
+  // between them is this run's measured capture artefact. Across three full
+  // connected runs (36 comparisons) those reads matched exactly; the single
+  // artefact ever measured on this surface was one pixel one channel step off
+  // (341,244 on the IK skin). Only such a recorded site may differ later, and
+  // by one step; every other pixel stays exact.
+  const artefactSites = new Map();
+  const canvasDiff = (a, b) =>
+    page.evaluate(
+      async ([left, right]) => {
+        const load = async (value) =>
+          createImageBitmap(
+            await (await fetch("data:image/png;base64," + value)).blob(),
+          );
+        const [ia, ib] = await Promise.all([load(left), load(right)]);
+        const width = Math.max(ia.width, ib.width);
+        const height = Math.max(ia.height, ib.height);
+        const sheet = new OffscreenCanvas(width, height);
+        const ctx = sheet.getContext("2d");
+        const read = (image) => {
+          ctx.clearRect(0, 0, width, height);
+          ctx.drawImage(image, 0, 0);
+          return ctx.getImageData(0, 0, width, height).data;
+        };
+        const leftPixels = read(ia);
+        const rightPixels = read(ib);
+        const points = [];
+        let differing = 0,
+          maxDelta = 0;
+        for (let i = 0; i < leftPixels.length; i += 4) {
+          const delta = Math.max(
+            Math.abs(leftPixels[i] - rightPixels[i]),
+            Math.abs(leftPixels[i + 1] - rightPixels[i + 1]),
+            Math.abs(leftPixels[i + 2] - rightPixels[i + 2]),
+            Math.abs(leftPixels[i + 3] - rightPixels[i + 3]),
+          );
+          if (delta) {
+            differing++;
+            maxDelta = Math.max(maxDelta, delta);
+            if (points.length < 32)
+              points.push([(i / 4) % width, Math.floor(i / 4 / width), delta]);
+          }
+        }
+        return {
+          size: [ia.width, ia.height],
+          other: [ib.width, ib.height],
+          differing,
+          maxDelta,
+          points,
+          total: leftPixels.length / 4,
+        };
+      },
+      [a.toString("base64"), b.toString("base64")],
+    );
+  const baseline = async (name) => {
+    const first = await canvas.screenshot();
+    const second = await canvas.screenshot();
+    const diff = await canvasDiff(first, second);
+    assert.deepEqual(diff.size, diff.other, `${name}: canvas size changed`);
+    if (diff.differing) {
+      assert(
+        diff.differing === 1 && diff.maxDelta === 1,
+        `${name}: pre-preview canvas is not stable (${diff.differing}/${diff.total} pixels, max delta ${diff.maxDelta})`,
+      );
+      artefactSites.set(`${diff.points[0][0]},${diff.points[0][1]}`, 1);
+    }
+    return first;
+  };
+  const assertCanvasSame = async (after, before, name) => {
+    const diff = await canvasDiff(before, after);
+    assert.deepEqual(diff.size, diff.other, `${name}: canvas size changed`);
+    if (!diff.differing) return;
+    const [x, y] = diff.points[0];
+    assert(
+      diff.differing === 1 &&
+        diff.maxDelta === 1 &&
+        artefactSites.has(`${x},${y}`),
+      `${name}: canvas content changed (${diff.differing}/${diff.total} pixels, max delta ${diff.maxDelta})`,
+    );
+    console.log(`${name}: measured capture artefact at ${x},${y}`);
+  };
+  const assertCanvasChanged = async (after, before, name) => {
+    const diff = await canvasDiff(before, after);
+    assert.deepEqual(diff.size, diff.other, `${name}: canvas size changed`);
+    assert(
+      diff.differing > 1 && diff.maxDelta > 1,
+      `${name}: canvas content did not change (${diff.differing}/${diff.total} pixels, max delta ${diff.maxDelta})`,
+    );
+  };
+  // The first paint of the connected document must already be the final one.
+  // Nothing here touches the document, camera or playhead: each read has to
+  // match the first frame under the same one-pixel artefact rule, so a paint
+  // that lands later fails instead of being tolerated by a quiet window.
+  const assertFirstPaintFinal = async (name, reads = 8) => {
+    const first = await canvas.screenshot();
+    for (let read = 0; read < reads; read += 1) {
+      await page.waitForTimeout(100);
+      const diff = await canvasDiff(first, await canvas.screenshot());
+      assert.deepEqual(diff.size, diff.other, `${name}: canvas size changed`);
+      if (diff.differing)
+        assert(
+          diff.differing === 1 && diff.maxDelta === 1,
+          `${name}: canvas kept changing after the first paint (${diff.differing}/${diff.total} pixels, max delta ${diff.maxDelta})`,
+        );
+    }
+  };
+  // The displayed playhead is the ruler slider plus the transport readout
+  // ("Seconds : frames" and "F nn"). Both must show a real value before and
+  // after every preview, and the two displays must agree.
+  const playhead = page.getByRole("slider", { name: "Frame", exact: true });
+  const transportTime = page.locator(".transport output");
+  const transportFrame = page.locator(".transport code");
+  const state = async () => {
+    const frame = await playhead.getAttribute("aria-valuenow");
+    const min = await playhead.getAttribute("aria-valuemin");
+    const max = await playhead.getAttribute("aria-valuemax");
+    const time = (await transportTime.innerText()).trim();
+    const code = (await transportFrame.innerText()).trim();
+    assert.match(frame ?? "", /^\d+$/, "playhead frame is displayed");
+    assert.match(time, /^\d{2}:\d{2}$/, "playhead time is displayed");
+    assert.match(min ?? "", /^\d+$/, "playhead minimum is displayed");
+    assert.match(max ?? "", /^\d+$/, "playhead maximum is displayed");
+    const value = Number(frame);
+    assert(
+      value >= Number(min) && value <= Number(max),
+      `playhead frame ${value} within ${min}..${max}`,
+    );
+    assert.equal(
+      code,
+      `F ${String(value).padStart(2, "0")}`,
+      "frame and time displays agree",
+    );
+    return {
+      frame: value,
+      time,
+      joint: await page.locator(".tree .selected").innerText(),
+      snapshot: await tool("inspect", { mode: "snapshot" }),
+    };
+  };
+  async function previewPng(name, revision, args, width = 256, height = 256) {
+    const prior = await state();
+    const before = await baseline(name);
+    const { result } = await rpc("tools/call", {
+      name: "animator_preview",
+      arguments: args,
+    });
+    assert(!result.isError, result.content[0].text);
+    assert.deepEqual(JSON.parse(result.content[0].text), {
+      ok: true,
+      revision,
+      times_s: args.times_s,
+    });
+    assert.equal(result.content.length, 2);
+    const { type, mimeType, data } = result.content[1];
+    assert.equal(type, "image");
+    assert.equal(mimeType, "image/png");
+    const png = Buffer.from(data, "base64");
+    assert.equal(png.readUInt32BE(16), width);
+    assert.equal(png.readUInt32BE(20), height);
+    await writeFile(join(dir, `${name}.png`), png);
+    const after = await state();
+    assert.deepEqual(after, prior);
+    await assertCanvasSame(await baseline(name), before, name);
+    console.log(
+      `${name} r${revision} ${width}x${height}: frame ${prior.frame} at ${prior.time}, ${prior.joint}, snapshot and canvas unchanged`,
+    );
+    return png;
+  }
+  const single = { times_s: [0] };
+  await assertFirstPaintFinal("wave");
+  const wave = await previewPng("wave", 0, single);
+  assert.notDeepEqual(
+    await previewPng("bones", 0, { ...single, bones: true }),
+    wave,
+  );
+  const diamonds = page.locator(".lanes i");
+  const initial = await diamonds.count();
+  const before = await capture("before");
+  await rotation.fill("77"); // uncommitted draft must not survive the new base
+  const key = {
+    type: "set_keyframe",
+    clip: "wave",
+    node: "root",
+    channel: "rotation",
+    time_s: 0,
+    value: Math.PI / 6,
+    interpolation: { mode: "stepped" },
+  };
+  assert.deepEqual(
+    await tool("apply", {
+      base_revision: 0,
+      commands: [key, { ...key, time_s: 0.5, value: 0 }],
+    }),
+    { ok: true, revision: 1 },
+  );
+  assert.equal(await rotation.inputValue(), "30");
+  assert.equal(await diamonds.count(), initial + 1);
+  await assertCanvasChanged(await capture("after"), before, "after");
+  assert.notDeepEqual(await previewPng("wave-edited", 1, single), wave);
+  await button("Undo").click();
+  const sample = () =>
+    tool("sample", { clip: "wave", skin: "orbit", time_s: 0, nodes: ["root"] });
+  const undone = await sample();
+  assert.equal(undone.revision, 2);
+  assert.equal(undone.sample.nodes[0].local.rotation_rad, 0);
+  assert.equal(await diamonds.count(), initial);
+  await assertCanvasSame(await baseline("undo"), before, "undo");
+  assert.deepEqual(await previewPng("wave-undone", 2, single), wave);
+  await rotation.fill("45");
+  await rotation.press("Enter");
+  const edited = await sample();
+  assert.equal(edited.revision, 3);
+  assert(
+    Math.abs(edited.sample.nodes[0].local.rotation_rad - Math.PI / 4) < 1e-5,
+  );
+  console.log(
+    "MCP batch r1 updated canvas, keys and inspector; UI undo r2 restored canvas; UI edit r3 sampled by MCP",
+  );
+  assert.notDeepEqual(await previewPng("wave-ui-edited", 3, single), wave);
+  const orbit = JSON.parse(await readFile("demo/orbit.json", "utf8"));
+  orbit.skins[0].slots[0].attachments[0].kind = {
+    kind: "image",
+    asset: "local",
+    region: null,
+    size: { x: 36, y: 70 },
+  };
+  const replacement = {
+    content: JSON.stringify({ ...orbit, name: "Replacement" }),
+  };
+  page.once("dialog", (dialog) => dialog.dismiss());
+  const denied = await tool("open", replacement);
+  assert.equal(denied.error.code, "invalid_argument");
+  assert.equal(denied.revision, 3);
+  assert.deepEqual(await sample(), edited);
+  assert.equal(await rotation.inputValue(), "45");
+  assert.equal((await tool("undo", { base_revision: 3 })).revision, 4);
+  assert.equal(await rotation.inputValue(), "0");
+  assert.deepEqual(await previewPng("wave-before-redo", 4, single), wave);
+  assert.equal((await tool("redo", { base_revision: 4 })).revision, 5);
+  assert.equal(await rotation.inputValue(), "45");
+  await page
+    .locator(".trackNames")
+    .getByRole("button", { name: "Pelvis", exact: true })
+    .click();
+  await page
+    .locator(".identity small")
+    .filter({ hasText: /^pelvis$/ })
+    .waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  assert.equal((await tool("open", replacement)).revision, 0);
+  await page.getByText("Replacement", { exact: true }).waitFor();
+  assert.equal(await page.locator(".identity small").innerText(), "root");
+  assert.equal(await rotation.inputValue(), "0");
+  assert.equal((await tool("inspect")).summary.name, "Replacement");
+  await button("Setup").click();
+  await page
+    .locator('.image-bindings input[type="file"]')
+    .setInputFiles(join(dir, "before.png"));
+  await page.getByText("1 / 1 bound").waitFor();
+  await button("Animate").click();
+  const bound = await previewPng("bound", 0, single);
+  assert.equal((await tool("open", replacement)).revision, 0);
+  await button("Setup").click();
+  await page.getByText("0 / 1 bound").waitFor();
+  await button("Animate").click();
+  assert.notDeepEqual(await previewPng("unbound", 0, single), bound);
+  await page.getByLabel("Project file").setInputFiles("demo/orbit.json");
+  await page.locator(".documentName", { hasText: "Orbit" }).waitFor();
+  assert.equal((await tool("inspect")).summary.name, "Orbit");
+  console.log(
+    "Rejected dirty open preserved r3 and undo/redo; approved open reset selection and assets at r0; local open retargeted MCP",
+  );
+  await page
+    .locator(".trackNames")
+    .getByRole("button", { name: "Pelvis", exact: true })
+    .click();
+  await page
+    .locator(".identity small")
+    .filter({ hasText: /^pelvis$/ })
+    .waitFor();
+  await page.locator(".lanes").click({ position: { x: 180, y: 10 } });
+  // A nonzero playhead must survive the offscreen preview with the same frame
+  // and time shown before and after it.
+  const scrubbed = await state();
+  assert(scrubbed.frame > 0, "scrub moved the playhead to a nonzero frame");
+  await previewPng(
+    "wave-sheet",
+    0,
+    {
+      clip: "wave",
+      skin: "orbit",
+      times_s: Array.from({ length: 12 }, (_, i) => i / 6),
+      columns: 4,
+      cell_width: 240,
+      cell_height: 200,
+    },
+    960,
+    600,
+  );
+  const held = await state();
+  assert(held.frame > 0, "playhead still shows a nonzero frame");
+  assert.deepEqual(
+    { frame: held.frame, time: held.time },
+    { frame: scrubbed.frame, time: scrubbed.time },
+  );
+  await page
+    .getByLabel("Project file")
+    .setInputFiles("../crates/schema/tests/fixtures/rig_v1.json");
+  await page
+    .locator(".documentName", { hasText: "geometric_rig_v1" })
+    .waitFor();
+  const ik = { times_s: [0.5], bones: true };
+  const base = await previewPng("ik", 0, ik);
+  await page.getByLabel("Skin", { exact: true }).selectOption("alt");
+  const alt = await previewPng("ik-alt", 0, ik);
+  assert.notDeepEqual(alt, base);
+  assert.deepEqual(
+    await previewPng("ik-override", 0, { ...ik, skin: "default" }),
+    base,
+  );
+  await button("MCP · Connected").click();
+  await button("Disconnect").click();
+  await button("MCP · Disconnected").waitFor();
+  assert.equal(await password.inputValue(), "");
+  const offline = await rpc("tools/call", {
+    name: "animator_inspect",
+    arguments: {},
+  });
+  assert.match(JSON.stringify(offline), /bridge.unavailable/i);
+  child.stdin.end();
+  assert.deepEqual(await bounded(exit), [0, null]);
+  assert.equal(errors.length, 0, "Unexpected browser errors");
+  console.log(
+    "Disconnected; no fallback store, MCP EOF exit 0, no browser errors",
+  );
+} finally {
+  if (child?.exitCode === null) {
+    child.kill();
+    await bounded(exit).catch(() => {});
+  }
+  await browser?.close();
+  await vite.close();
+  const raw = logs.join("\n");
+  assert(!raw.includes(secret), "Secret found in output; refusing to write");
+  await writeFile(join(dir, "transport.log"), raw);
+}

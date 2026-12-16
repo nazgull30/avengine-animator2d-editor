@@ -1,0 +1,1309 @@
+/// <reference types="vite/client" />
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { Connection, useConnection } from "./Connection";
+import { installTooltips } from "./tooltips";
+import "./autoKey.css";
+import { KeyToolbar, useMultiKeys } from "./MultiKeys";
+import {
+  Activity,
+  Bone,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
+  Crosshair,
+  Diamond,
+  Focus,
+  Grid2X2,
+  Ghost,
+  Spline,
+  Hand,
+  Layers,
+  Minus,
+  MousePointer2,
+  Pause,
+  Play,
+  Plus,
+  Repeat2,
+  Undo2,
+  Redo2,
+  ScanEye,
+  Search,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  StepBack,
+  StepForward,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { Stage, zoomBy, type Camera } from "./Stage";
+import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
+import { fps, modes, type Mode } from "./model";
+import { overlaySampler } from "./overlays";
+import { createAnimatorSession } from "./session";
+import { ProjectFiles, type Project } from "./ProjectFiles";
+import { RigSetup, SetupBones } from "./RigSetup";
+import { ConstraintSetup } from "./modifiers/Host";
+import { ImageAssets } from "./imageAssets";
+import { requiredImageIds } from "./assets/ImageBindings";
+import { SlotSetup } from "./SlotSetup";
+import { SlotKeys } from "./SlotKeys";
+import { TransformFields, timelineRows } from "./live";
+import { CurveEditor } from "./Graph";
+import { ClipLibrary } from "./ClipLibrary";
+import { PoseLibrary } from "./PoseLibrary";
+import { LayerManager } from "./LayerManager";
+import { layerDocumentCommand } from "./layers";
+import { poseDocumentCommand } from "./poses";
+import { MotionPanel } from "./MotionPanel";
+import { Mixer, mixSample, solo } from "./Mixer";
+import { AnglePanel, useAngle } from "./Angle";
+import { KeyLabels, KeyLanes } from "./KeyLanes";
+import {
+  EventEditor,
+  EventLabel,
+  EventMarkers,
+  RecentEvents,
+  usePlayback,
+} from "./Events";
+import type { TransformChannel } from "./session/commands";
+import orbit from "../demo/orbit.json?raw";
+import "./style.css";
+import { VideoExport } from "./video/VideoExport";
+
+function Tool({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      className="tool"
+      onClick={onClick}
+    >
+      <Icon size={16} />
+    </button>
+  );
+}
+function Split({
+  axis,
+  resize,
+}: {
+  axis: "x" | "y";
+  resize: (delta: number) => void;
+}) {
+  const pos = useRef<number | null>(null);
+  return (
+    <div
+      role="separator"
+      aria-orientation={axis === "x" ? "vertical" : "horizontal"}
+      className={"split " + axis}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        pos.current = axis === "x" ? e.clientX : e.clientY;
+      }}
+      onLostPointerCapture={() => (pos.current = null)}
+      onPointerMove={(e) => {
+        if (pos.current !== null) {
+          const n = axis === "x" ? e.clientX : e.clientY;
+          resize(n - pos.current);
+          pos.current = n;
+        }
+      }}
+    />
+  );
+}
+const origin: Camera = { x: 0, y: 0, zoom: 1, fit: "open" };
+const clamp = (x: number, min: number, max: number) =>
+  Math.max(min, Math.min(x, max));
+const pad = (n: number) => String(n).padStart(2, "0");
+const icons = [Box, Diamond, Activity, ScanEye];
+function displayLabels(items: readonly { name: string; id: string }[]) {
+  const labels = items.map(item => item.name || item.id);
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) repeated.add(label);
+    seen.add(label);
+  }
+  return labels.map((label, i) => repeated.has(label) ? `${label} · ${items[i].id}` : label);
+}
+function Workspace({ initial }: { initial: Project }) {
+  const connection = useConnection();
+  const [{ project, generation }, setProject] = useState({
+    project: initial,
+    generation: 0,
+  });
+  const { session } = project;
+  useEffect(() => () => session.dispose(), [session]);
+  // Remote open reloads the same store at revision zero. Invalidate the whole
+  // workspace even then, without disposing that store or losing the connection.
+  return (
+    <AnimatorEditor
+      key={generation}
+      project={project}
+      connection={connection}
+      opened={(next) =>
+        flushSync(() =>
+          setProject({ project: next, generation: generation + 1 }),
+        )
+      }
+    />
+  );
+}
+function AnimatorEditor({
+  project,
+  opened,
+  connection,
+}: {
+  connection: ReturnType<typeof useConnection>;
+  project: Project;
+  opened: (next: Project) => void;
+}) {
+  const { session } = project;
+  const ghost = useReferenceMedia();
+  const [autoKey, setAutoKey] = useState(true);
+  const [snapshot, refresh] = useState(() => session.snapshot());
+  const { document: doc, revision } = snapshot;
+  const content = React.useMemo(() => JSON.stringify(doc), [doc]);
+  const [saved, markSaved] = useState(project.fresh ? null : content);
+  const [images] = useState(() => project.images ?? new ImageAssets());
+  const imageGeneration = React.useSyncExternalStore(
+    React.useCallback((fn) => images.subscribe(fn), [images]),
+    () => images.generation,
+  );
+  const [savedImages, markImagesSaved] = useState(imageGeneration);
+  const dirty = saved !== content || savedImages !== imageGeneration;
+  const [skinId, setSkin] = useState(doc.default_skin);
+  // Undo can remove a duplicated skin. Never sample a missing ID.
+  const skin = doc.skins.some(s => s.id === skinId) ? skinId : doc.default_skin;
+  const skinLabels = React.useMemo(() => displayLabels(doc.skins), [doc.skins]);
+  const [clipId, setClipId] = useState<string | undefined>(
+    project.initialClip ?? doc.clips[0]?.id,
+  );
+  const clipIndex = Math.max(0, doc.clips.findIndex((c) => c.id === clipId));
+  const clip = doc.clips[clipIndex],
+    end = Math.ceil((clip?.duration_s ?? 0) * fps);
+  const interval = Math.max(4, Math.ceil(end / 16));
+  const rig = React.useMemo(
+    () => timelineRows(doc.skeleton.nodes, clip),
+    [doc, clip],
+  );
+  const nextJoint = useRef(1);
+  const imageIds = React.useMemo(() => requiredImageIds(doc), [doc]);
+  const missing = React.useSyncExternalStore(
+    React.useCallback((fn) => images.subscribe(fn), [images]),
+    () => imageIds.filter((id) => !images.file(id)).length,
+  );
+  useEffect(() => () => images.dispose(), [images]);
+  const [error, report] = useState("");
+  const [mode, setMode] = useState<Mode>(project.fresh ? "Setup" : "Animate"),
+    [selectionId, select] = useState(doc.skeleton.nodes[0]?.id ?? "");
+  const selected = rig.has(selectionId) ? selectionId : doc.skeleton.nodes[0]?.id ?? "";
+  const [frame, setFrame] = useState(0),
+    [loop, setLoop] = useState(clip?.looping ?? false);
+  const playback = usePlayback(session, revision, clip, loop, setFrame, report);
+  const { playing, play } = playback;
+  const pauseForHelp = React.useCallback(() => play(false), [play]);
+  const [eventIndex, editEvent] = useState<number | null>(null);
+  React.useLayoutEffect(() => editEvent(null), [revision, clipIndex]);
+  const [camera, setCamera] = useState(origin),
+    [grid, setGrid] = useState(true),
+    [bones, setBones] = useState(!project.images),
+    [onion, setOnion] = useState(false),
+    [trail, setTrail] = useState(false),
+    [pan, setPan] = useState(false);
+  const [left, setLeft] = useState(249),
+    [right, setRight] = useState(267),
+    [bottom, setBottom] = useState(Math.round(innerHeight * 0.3));
+  const [query, search] = useState(""),
+    [collapsed, fold] = useState<string[]>([]);
+  const preview = mode === "Preview",
+    setup = mode === "Setup",
+    graph = mode === "Graph",
+    j = rig.get(selected);
+  const [active, activate] = useState<TransformChannel>("rotation");
+  // The transport steps in frames; a selected source key may be between them.
+  const [exact, setExact] = useState<number | null>(null);
+  // History can remove the selected clip or restore a shorter duration.
+  React.useLayoutEffect(() => {
+    setFrame(0);
+    setExact(null);
+  }, [clip?.id, clip?.duration_s]);
+  React.useLayoutEffect(() => setLoop(clip?.looping ?? false), [clip?.id, clip?.looping]);
+  const time_s = clip ? Math.min(exact ?? frame / fps, clip.duration_s) : 0;
+  const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
+  const library = (
+    <ClipLibrary
+      key={JSON.stringify([revision, clip?.id, selected, skin])}
+      target={{ session, snapshot, images, skin }}
+      clips={doc.clips}
+      clip={clip}
+      pause={() => play(false)}
+      commit={(clips, selectedId, schema_version = doc.schema_version) => {
+        session.apply(revision, {
+          type: "replace_document",
+          document: { ...doc, schema_version, clips },
+        });
+        setClipId(selectedId);
+        if (setup) setMode("Animate");
+        report("");
+        refresh(session.snapshot());
+      }}
+    />
+  );
+  const [poseId, setPoseId] = useState("");
+  const [mix, setMix] = useState(solo);
+  const angle = useAngle(doc, clip?.id, preview);
+  React.useLayoutEffect(() => {
+    if (
+      !preview ||
+      mix.second === clip?.id ||
+      (mix.second && !doc.clips.some((c) => c.id === mix.second)) ||
+      (mix.mask && !doc.masks.some((m) => m.id === mix.mask))
+    ) setMix(solo);
+  }, [preview, mix, doc, clip]);
+  // Scrubbing and export share this render's immutable Preview settings. Only
+  // the sample time and chosen skin vary; stage overlays are not pose inputs.
+  const previewPose = React.useMemo(() => {
+    if (!preview || !clip) return undefined;
+    const { id } = clip;
+    const { active, preset } = angle;
+    const { degrees, mirrored } = angle.view;
+    return {
+      clip: id,
+      mirrored: active && mirrored,
+      sample(skin: string, time_s: number) {
+        const request = { clip: id, pose: null, skin, time_s };
+        if (preset?.joints.length) return session.sampleAngle(request, preset, degrees);
+        if (!active && mix.second) return mixSample(session, id, skin, time_s, mix);
+        return session.sample(request);
+      },
+    };
+  }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
+  const { sample, sampleError } = React.useMemo(() => {
+    try {
+      if (previewPose) return { sample: previewPose.sample(skin, time_s) };
+      return {
+        sample: session.sample({
+          clip: setup ? null : clip?.id ?? null,
+          pose: null,
+          skin,
+          time_s: setup ? 0 : time_s,
+        }),
+      };
+    } catch (error) {
+      // A different skin, clip or frame can exercise unsupported sampler features.
+      return { sampleError: String(error) };
+    }
+  }, [session, snapshot, clip, skin, time_s, setup, previewPose]);
+  const neighbors = React.useMemo(
+    () => clip && overlaySampler(session, clip, skin),
+    [session, snapshot, clip, skin],
+  );
+  const overlays = React.useMemo(
+    () =>
+      mode === "Animate" && (onion || trail) && sample
+        ? neighbors?.(frame, loop, onion, trail)
+        : undefined,
+    [mode, onion, trail, sample, neighbors, frame, loop],
+  );
+  const local = sample?.nodes.find((n) => n.id === selected)?.local;
+  function mutate(action: () => void) {
+    play(false);
+    try {
+      action();
+      report("");
+    } catch (e) {
+      report(e instanceof Error ? e.message : String(e));
+    }
+    refresh(session.snapshot());
+  }
+  React.useLayoutEffect(() => {
+    connection.active.current = {
+      session,
+      images,
+      clip: setup ? null : clip?.id ?? null,
+      skin,
+      dirty,
+      changed(event) {
+        if (event.type === "open") {
+          opened({ session, filename: `mcp.${event.format}` });
+          return;
+        }
+        // Publish the new base and cancel any pending inspector draft before
+        // the next user gesture or tool request can reach the same store.
+        flushSync(() => {
+          play(false);
+          report("");
+          refresh(session.snapshot());
+        });
+      },
+    };
+    return () => {
+      connection.active.current = null;
+    };
+  });
+  const undo = () => mutate(() => session.undo(revision));
+  const redo = () => mutate(() => session.redo(revision));
+  const seek = (f: number) => {
+    playback.reset();
+    setExact(null);
+    setFrame(clamp(f, 0, end));
+  };
+  const toggle = () => {
+    if (!end) return;
+    setExact(null);
+    playback.toggle(time_s);
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (
+        eventIndex !== null ||
+        document.querySelector(".helpGuide[open], .videoDialog[open]") ||
+        (e.target instanceof Element && e.target.closest(".helpLaunch, .videoLaunch, .ghostControls")) ||
+        (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch")) ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      )
+        return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (
+        setup ||
+        !clip ||
+        (e.target instanceof Element && e.target.closest(".modifier-stack, .constraintToggle, .ikSetup")) ||
+        (e.code === "Space" &&
+          e.target instanceof Element &&
+          e.target.closest(
+            ".multiKeys, .keyLabel, .curves button, .eventLane button, .eventLabel button, .recentEvents, .analyze, .clipLibrary button, .slotKeys button, .poseLaunch, .previewTools button",
+          )) ||
+        (e.target instanceof Element &&
+          e.target.closest(".project, .connection"))
+      )
+        return;
+      if (mode === "Animate" && multi.shortcut(e)) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (!e.repeat) toggle();
+      }
+      if (e.key === "ArrowRight") seek(frame + 1);
+      if (e.key === "ArrowLeft") seek(frame - 1);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  const tracks = [
+    selected,
+    ...Array.from(rig.keys()).filter((id) => id !== selected),
+  ];
+  // Reparenting must not reorder the stored nodes or split a displayed subtree.
+  const hierarchy = React.useMemo(() => {
+    const rows = Array.from(rig.values());
+    const children = new Map<string | null, typeof rows>();
+    for (const row of rows) {
+      if (!children.has(row.parent)) children.set(row.parent, []);
+      children.get(row.parent)!.push(row);
+    }
+    const ordered: typeof rows = [];
+    const stack = (children.get(null) ?? []).reverse();
+    while (stack.length) {
+      const row = stack.pop()!;
+      ordered.push(row);
+      stack.push(...(children.get(row.id) ?? []).reverse());
+    }
+    return ordered;
+  }, [rig]);
+  const matches = hierarchy.filter((node) =>
+    query
+      ? node.name.toLowerCase().includes(query.toLowerCase())
+      : !node.ancestors.some((id) => collapsed.includes(id)),
+  );
+  const clock = (f: number) => `${pad(Math.floor(f / fps))}:${pad(f % fps)}`;
+  const keyFrame = (seconds: number) =>
+    seconds === clip.duration_s ? end : seconds * fps;
+  const at = (f: number) => `${(100 * f) / (end || 1)}%`;
+  function selectEvent(index: number) {
+    playback.reset();
+    editEvent(index);
+    if (index >= 0) {
+      const time = clip.events[index].time_s;
+      setFrame(Math.round(keyFrame(time)));
+      setExact(time);
+    }
+  }
+  function choose(channel: TransformChannel, time: number) {
+    playback.reset();
+    activate(channel);
+    setFrame(Math.round(keyFrame(time)));
+    setExact(time);
+    report("");
+  }
+  const multi = useMultiKeys({
+    doc, session, revision, mutate, fps, choose, node: selected, time_s,
+    clip: mode === "Animate" ? clip?.id : undefined,
+  });
+  const selection = {
+    track: j?.track,
+    active,
+    time: time_s,
+    choose,
+    remove(channel: TransformChannel, time_s: number) {
+      mutate(() => {
+        session.removeKeyframe(revision, {
+          clip: clip.id,
+          node: selected,
+          channel,
+          time_s,
+        });
+        choose(channel, time_s);
+      });
+    },
+  };
+  function insert(channel: TransformChannel) {
+    if (!local || j?.track?.[channel].some((k) => k.time_s === time_s)) return;
+    const edit =
+      channel === "rotation"
+        ? ({ channel, value: local.rotation_rad } as const)
+        : ({ channel, value: local[channel] } as const);
+    mutate(() => {
+      const next = session.setKeyframe(revision, {
+        ...edit,
+        clip: clip.id,
+        node: selected,
+        time_s,
+        interpolation: { mode: "stepped" },
+      });
+      multi.single(channel, time_s, next);
+      choose(channel, time_s);
+    });
+  }
+  function move(
+    channel: TransformChannel,
+    from_time_s: number,
+    target: number,
+  ) {
+    const to_time_s = Math.min(target / fps, clip.duration_s);
+    choose(channel, from_time_s);
+    if (from_time_s === to_time_s) return;
+    if (j?.track?.[channel].some((k) => k.time_s === to_time_s)) {
+      report(`Cannot move: ${channel} key already at frame ${target}.`);
+      return;
+    }
+    mutate(() => {
+      const next = session.moveKeyframe(revision, {
+        clip: clip.id,
+        node: selected,
+        channel,
+        from_time_s,
+        to_time_s,
+      });
+      multi.single(channel, to_time_s, next);
+      choose(channel, to_time_s);
+    });
+  }
+  function scrub(e: React.PointerEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    seek(Math.round((end * (e.clientX - rect.left)) / rect.width));
+  }
+  return (
+    <main
+      onBlurCapture={(event) => {
+        // Opening Help must not commit an unfinished inspector field.
+        if (
+          event.currentTarget.querySelector(".helpGuide[open]") &&
+          !event.target.closest(".helpGuide")
+        ) event.stopPropagation();
+      }}
+      style={
+        {
+          "--left": left + "px",
+          "--right": right + "px",
+          "--bottom": (graph ? Math.max(292, bottom) : bottom) + "px",
+        } as React.CSSProperties
+      }
+    >
+      <header>
+        <div className="brand">
+          <svg width="27" height="26" viewBox="0 0 27 26" fill="none">
+            <path
+              d="M2 22 13 3l11 19H2Z"
+              stroke="currentColor"
+              strokeWidth="3"
+              strokeLinejoin="round"
+            />
+            <path d="m7 22 7-10 5 10" fill="currentColor" />
+          </svg>
+          Avengine <span>Animator</span>
+          <Connection {...connection} />
+        </div>
+        <nav>
+          {modes.map((m, i) => {
+            const Icon = icons[i];
+            return (
+              <button
+                key={m}
+                aria-pressed={mode === m}
+                onClick={() => {
+                  setMode(m);
+                  if (m === "Setup") seek(0);
+                }}
+              >
+                <Icon size={15} />
+                {m}
+              </button>
+            );
+          })}
+        </nav>
+        <ProjectFiles
+          disconnectForRecovery={connection.disconnect}
+          project={project}
+          dirty={dirty}
+          pauseForHelp={pauseForHelp}
+          images={images}
+          video={
+            <VideoExport
+              key={revision}
+              project={project}
+              images={images}
+              clips={doc.clips}
+              clipLabels={clipLabels}
+              clip={clip?.id}
+              previewPose={previewPose}
+              skin={skin}
+              skins={doc.skins}
+              skinLabels={skinLabels}
+              pause={pauseForHelp}
+            />
+          }
+          opened={opened}
+          saved={(portable) => {
+            markSaved(content);
+            if (portable) markImagesSaved(imageGeneration);
+          }}
+          report={report}
+        />
+      </header>
+      <div className="workspace">
+        {!preview && (
+          <>
+            <aside className="hierarchy">
+              <h2>
+                <Layers />
+                Hierarchy <small>{rig.size}</small>
+                {mode === "Animate" && (
+                  <PoseLibrary
+                    key={JSON.stringify([revision, clip?.id, skin, selected, time_s])}
+                    doc={doc}
+                    sample={sample}
+                    selected={selected}
+                    clip={clip}
+                    time={time_s}
+                    poseId={poseId}
+                    pause={() => play(false)}
+                    commit={(next, id) => {
+                      session.apply(snapshot.revision, poseDocumentCommand(next));
+                      setPoseId(id);
+                      report("");
+                      refresh(session.snapshot());
+                    }}
+                  />
+                )}
+              </h2>
+              <label className="search">
+                <Search size={14} />
+                <input
+                  aria-label="Search joints"
+                  placeholder="Search joints"
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                />
+                {query && (
+                  <Tool
+                    icon={X}
+                    label="Clear search"
+                    onClick={() => search("")}
+                  />
+                )}
+              </label>
+              <div className="tree">
+                {matches.map((joint) => {
+                  const i = joint.id;
+                  return (
+                    <div
+                      className={"row " + (selected === i ? "selected" : "")}
+                      key={i}
+                      style={{
+                        paddingLeft:
+                          10 + (query ? 0 : joint.ancestors.length * 14),
+                      }}
+                    >
+                      {joint.hasChildren ? (
+                        <Tool
+                          label={
+                            (collapsed.includes(i) ? "Expand " : "Collapse ") +
+                            joint.name
+                          }
+                          icon={
+                            collapsed.includes(i) ? ChevronRight : ChevronDown
+                          }
+                          onClick={() =>
+                            fold(
+                              collapsed.includes(i)
+                                ? collapsed.filter((k) => k !== i)
+                                : [...collapsed, i],
+                            )
+                          }
+                        />
+                      ) : (
+                        <b />
+                      )}
+                      <button
+                        onClick={() => select(i)}
+                        aria-pressed={selected === i}
+                      >
+                        {joint.parent !== null ? (
+                          <Bone color={joint.color} />
+                        ) : (
+                          <Crosshair color={joint.color} />
+                        )}
+                        {joint.name}
+                      </button>
+                    </div>
+                  );
+                })}
+                {!matches.length && <p>No matching joints</p>}
+              </div>
+            </aside>
+            <Split
+              axis="x"
+              resize={(n) => setLeft((l) => clamp(l + n, 204, 360))}
+            />
+          </>
+        )}
+        <section className="viewport">
+          <div className="toolbar">
+            {!preview && (
+              <>
+                <Tool
+                  label="Select joint"
+                  icon={MousePointer2}
+                  active={!pan}
+                  onClick={() => setPan(false)}
+                />
+                <Tool
+                  label="Pan"
+                  icon={Hand}
+                  active={pan}
+                  onClick={() => setPan(true)}
+                />
+                <em />
+                <Tool label="Undo" icon={Undo2} onClick={undo} />
+                <Tool label="Redo" icon={Redo2} onClick={redo} />
+                <LayerManager
+                  doc={doc}
+                  revision={revision}
+                  clip={setup ? undefined : clip}
+                  pause={() => play(false)}
+                  commit={(next) => {
+                    session.apply(revision, layerDocumentCommand(next));
+                    report("");
+                    refresh(session.snapshot());
+                  }}
+                />
+                <em />
+                <Tool
+                  label="Show grid"
+                  active={grid}
+                  icon={Grid2X2}
+                  onClick={() => setGrid(!grid)}
+                />
+                <Tool
+                  label="Show skeleton"
+                  active={bones}
+                  icon={Bone}
+                  onClick={() => setBones(!bones)}
+                />
+                {mode === "Animate" && clip && (
+                  <>
+                    <Tool
+                      label="Onion skin"
+                      icon={Ghost}
+                      active={onion}
+                      onClick={() => setOnion(!onion)}
+                    />
+                    <Tool
+                      label="Motion trail"
+                      icon={Spline}
+                      active={trail}
+                      onClick={() => setTrail(!trail)}
+                    />
+                  </>
+                )}
+              </>
+            )}
+            <div className="space" />
+            <select
+              aria-label="Skin"
+              value={skin}
+              onChange={(e) => setSkin(e.target.value)}
+            >
+              {doc.skins.map((s, i) => (
+                <option key={s.id} value={s.id}>
+                  {skinLabels[i]}
+                </option>
+              ))}
+            </select>
+            <em />
+            <Tool
+              icon={Minus}
+              label="Zoom out"
+              onClick={() => setCamera(zoomBy(camera, 1 / 1.1))}
+            />
+            <code>{Number((camera.zoom * 100).toPrecision(3))}%</code>
+            <Tool
+              icon={Plus}
+              label="Zoom in"
+              onClick={() => setCamera(zoomBy(camera, 1.1))}
+            />
+            <em />
+            <Tool
+              icon={Focus}
+              label="Fit"
+              onClick={() => setCamera({ ...camera, fit: "request" })}
+            />
+          </div>
+          {sample ? (
+            <Stage
+              backdrop={<ReferenceLayer controller={ghost} time_s={time_s} />}
+              posing={mode === "Animate" && clip && !playing
+                ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
+                : undefined}
+              {...{
+                sample,
+                overlays,
+                selected,
+                select,
+                images,
+                pixelsPerUnit: doc.units.pixels_per_unit,
+                camera,
+                setCamera,
+                grid,
+                bones,
+                pan: pan || preview,
+                preview,
+                mirrored: angle.active && angle.view.mirrored,
+                previewBones: angle.active && angle.view.bones,
+              }}
+            />
+          ) : (
+            <p role="alert">{sampleError}</p>
+          )}
+          {setup && bones && sample && (
+            <SetupBones doc={doc} camera={camera} nodes={sample.nodes} selected={selected} />
+          )}
+          {!preview && j && (
+            <div className="legend">
+              <CircleDot size={13} color={j.color} />
+              {j.name}
+            </div>
+          )}
+        </section>
+        {preview && (
+          <div className="previewTools">
+            <div className="previewChoice" role="group" aria-label="Preview tools">
+              <button aria-pressed={!angle.active} onClick={() => angle.enable(false)}>Mixer</button>
+              <button disabled={!clip} aria-pressed={angle.active} onClick={() => angle.enable(true)}>Angle</button>
+            </div>
+            {angle.active ? (
+              <AnglePanel key={JSON.stringify([revision, clip.id])} angle={angle} nodes={doc.skeleton.nodes} />
+            ) : (
+              <Mixer
+                session={session}
+                images={images}
+                skin={skin}
+                pause={pauseForHelp}
+                revision={revision}
+                clips={doc.clips}
+                primary={clip}
+                masks={doc.masks}
+                mix={mix}
+                change={setMix}
+                time={time_s}
+              />
+            )}
+            <ReferenceControls controller={ghost} />
+          </div>
+        )}
+        {!preview && (
+          <>
+            <Split
+              axis="x"
+              resize={(n) => setRight((r) => clamp(r - n, 230, 370))}
+            />
+            <aside className="inspector">
+              <h2>
+                <SlidersHorizontal />
+                Inspector
+                {!setup && (
+                  <button
+                    className="autoKeyToggle"
+                    aria-label="Auto Key"
+                    aria-pressed={autoKey}
+                    title={autoKey
+                      ? "Transform edits add keys at the playhead"
+                      : "Edit existing keys only. Use Key to add a sampled channel."}
+                    onClick={() => setAutoKey(!autoKey)}
+                  >
+                    Auto Key · {autoKey ? "On" : "Off"}
+                  </button>
+                )}
+              </h2>
+              {j && (
+                <div className="identity">
+                  <div style={{ color: j.color }}>
+                    <Bone size={21} />
+                  </div>
+                  <div>
+                    <strong>{j.name}</strong>
+                    <small>{selected}</small>
+                  </div>
+                </div>
+              )}
+              <ReferenceControls controller={ghost} />
+              {(setup || mode === "Animate") && j && (
+                <ConstraintSetup
+                  key={mode}
+                  doc={doc}
+                  selected={selected}
+                  revision={revision}
+                  clipId={clip?.id ?? null}
+                  playhead={time_s}
+                  pause={() => play(false)}
+                  seek={(time) => {
+                    if (setup) setMode("Animate");
+                    choose(active, time);
+                  }}
+                  commit={(command) => mutate(() => session.apply(revision, command))}
+                >
+                  {setup && <SlotSetup
+                    key={selected}
+                    doc={doc}
+                    skinId={skin}
+                    bone={selected}
+                    revision={revision}
+                    images={images}
+                    imageIds={imageIds}
+                    commit={(document, done, active = skin) => mutate(() => {
+                      session.apply(revision, { type: "replace_document", document });
+                      setSkin(active);
+                      done?.();
+                    })}
+                  >
+                    <RigSetup
+                      key={revision}
+                      doc={doc}
+                      node={doc.skeleton.nodes.find((n) => n.id === selected)!}
+                      nextNumber={() => nextJoint.current++}
+                      commit={(nodes, id) => mutate(() => {
+                        session.apply(revision, {
+                          type: "replace_document",
+                          document: { ...doc, skeleton: { ...doc.skeleton, nodes } },
+                        });
+                        select(id);
+                        search("");
+                        fold([]);
+                      })}
+                    />
+                  </SlotSetup>}
+                </ConstraintSetup>
+              )}
+              {!clip && <p>No clips · showing base pose</p>}
+              {(!clip || !j) && library}
+              {!setup && clip && local && j && (
+                <TransformFields
+                  key={`${clip.id}:${selected}:${time_s}:${revision}`}
+                  local={local}
+                  track={j.track}
+                  autoKey={autoKey}
+                  insert={insert}
+                  time_s={time_s}
+                  frame={frame}
+                  pause={() => play(false)}
+                  commit={(edit, interpolation) =>
+                    mutate(() =>
+                      session.setKeyframe(revision, {
+                        ...edit,
+                        clip: clip.id,
+                        node: selected,
+                        time_s,
+                        interpolation,
+                      }),
+                    )
+                  }
+                />
+              )}
+              {mode === "Animate" && clip && sample && j && (
+                <SlotKeys
+                  key={JSON.stringify([selected, clip.id])}
+                  doc={doc}
+                  clip={clip}
+                  bone={selected}
+                  skin={skin}
+                  samples={sample.slots}
+                  time={time_s}
+                  revision={revision}
+                  pause={() => play(false)}
+                  seek={(time) => choose(active, time)}
+                  commit={(next) => mutate(() => {
+                    session.apply(revision, {
+                      type: "replace_document",
+                      document: { ...doc, clips: doc.clips.map(c => c === clip ? next : c) },
+                    });
+                  })}
+                />
+              )}
+              {!setup && j && (
+                <div className="properties">
+                  <h3>Joint details</h3>
+                  <dl>
+                    <dt>Parent</dt>
+                    <dd>
+                      {j.parent === null ? "None" : rig.get(j.parent)?.name}
+                    </dd>
+                    <dt>Length</dt>
+                    <dd>
+                      {j.length === null ? "—" : `${Math.abs(j.length)} u`}
+                    </dd>
+                  </dl>
+                </div>
+              )}
+            </aside>
+          </>
+        )}
+      </div>
+      {!setup && clip && j && (
+        <>
+          <Split
+            axis="y"
+            resize={(n) =>
+              setBottom((b) => clamp(b - n, 154, innerHeight * 0.55))
+            }
+          />
+          <section className={"timeline " + (preview ? "preview" : "")}>
+            <div className="transport">
+              <strong>
+                <Diamond size={15} />
+                <select
+                  aria-label="Clip"
+                  value={clip.id}
+                  onChange={(event) => {
+                    setClipId(event.target.value);
+                  }}
+                >
+                  {doc.clips.map((c, i) => (
+                    <option key={c.id} value={c.id}>
+                      {clipLabels[i]}
+                    </option>
+                  ))}
+                </select>
+              </strong>
+              {!preview && library}
+              <small>{fps} fps</small>
+              {mode === "Animate" && <RecentEvents recent={playback.recent} />}
+              {!preview && (
+                <MotionPanel
+                  key={JSON.stringify([revision, clip.id, skin])}
+                  session={session}
+                  revision={revision}
+                  clip={clip}
+                  skin={skin}
+                  joints={Array.from(rig.keys())}
+                  selected={selected}
+                  pause={() => play(false)}
+                  jump={(node, time) => {
+                    select(node);
+                    choose("rotation", time);
+                  }}
+                />
+              )}
+              <div className="space" />
+              <div className="controls">
+                <Tool
+                  label="First frame"
+                  icon={SkipBack}
+                  onClick={() => seek(0)}
+                />
+                <Tool
+                  label="Previous frame"
+                  icon={StepBack}
+                  onClick={() => seek(frame - 1)}
+                />
+                <Tool
+                  label={playing ? "Pause" : "Play"}
+                  icon={playing ? Pause : Play}
+                  onClick={toggle}
+                />
+                <Tool
+                  label="Next frame"
+                  icon={StepForward}
+                  onClick={() => seek(frame + 1)}
+                />
+                <Tool
+                  label="Last frame"
+                  icon={SkipForward}
+                  onClick={() => seek(end)}
+                />
+                <Tool
+                  label="Loop"
+                  icon={Repeat2}
+                  active={loop}
+                  onClick={() => setLoop(!loop)}
+                />
+              </div>
+              <div className="space" />
+              {exact !== null &&
+                exact !== Math.min(frame / fps, clip.duration_s) && (
+                  <small className="exactTime" title={`${exact}s`}>
+                    {exact}s
+                  </small>
+                )}
+              <output title="Seconds : frames">{clock(frame)}</output>
+              <small> / {clock(end)}</small>
+              <em />
+              <code>F {pad(frame)}</code>
+            </div>
+            {mode === "Animate" && <KeyToolbar multi={multi} />}
+            {graph ? (
+              <CurveEditor
+                {...selection}
+                activate={activate}
+                name={j.name}
+                duration={clip.duration_s}
+                identity={JSON.stringify([revision, clip.id, selected])}
+                pause={() => play(false)}
+                scrub={(t) => seek(Math.round(t * fps))}
+                commit={(channel, index, interpolation) => {
+                  const track = j.track!;
+                  const key =
+                    channel === "rotation"
+                      ? { channel, ...track.rotation[index] }
+                      : { channel, ...track[channel][index] };
+                  mutate(() =>
+                    session.setKeyframe(revision, {
+                      ...key,
+                      clip: clip.id,
+                      node: selected,
+                      interpolation,
+                    }),
+                  );
+                }}
+              />
+            ) : (
+              <div className="sheet">
+                <div className="trackNames">
+                  <h4>Joint tracks</h4>
+                  {!preview && (
+                    <EventLabel events={clip.events} select={selectEvent} />
+                  )}
+                  {!preview &&
+                    tracks.map((i) => (
+                      <React.Fragment key={i}>
+                        <button
+                          className={selected === i ? "selected" : ""}
+                          onClick={() => select(i)}
+                        >
+                          <Bone size={14} color={rig.get(i)!.color} />
+                          {rig.get(i)!.name}
+                          {multi.byNode.has(i) && (
+                            <span className="pickedCount">{multi.byNode.get(i)!.length}</span>
+                          )}
+                        </button>
+                        {i === selected && (
+                          <KeyLabels
+                            {...selection}
+                            insert={insert}
+                            sampled={!!local}
+                          />
+                        )}
+                      </React.Fragment>
+                    ))}
+                </div>
+                <div
+                  className="lanes"
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    scrub(e);
+                  }}
+                  onPointerMove={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId))
+                      scrub(e);
+                  }}
+                >
+                  <div
+                    className="ruler"
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="Frame"
+                    aria-valuemin={0}
+                    aria-valuemax={end}
+                    aria-valuenow={frame}
+                  >
+                    {Array.from(
+                      { length: Math.floor(end / interval) + 1 },
+                      (_, i) => (
+                        <span key={i} style={{ left: at(i * interval) }}>
+                          {i * interval}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                  {!preview && (
+                    <EventMarkers
+                      events={clip.events}
+                      position={(t) => at(keyFrame(t))}
+                      select={selectEvent}
+                    />
+                  )}
+                  {!preview &&
+                    tracks.map((i) => (
+                      <React.Fragment key={i}>
+                        <div
+                          className={
+                            "lane " + (selected === i ? "selected" : "")
+                          }
+                        >
+                          {rig.get(i)!.times.map((k) => (
+                            <i
+                              key={k}
+                              className={multi.byNode.get(i)?.includes(k) ? "pickedTime" : undefined}
+                              style={{
+                                left: at(keyFrame(k)),
+                                background: rig.get(i)!.color,
+                              }}
+                            />
+                          ))}
+                        </div>
+                        {i === selected && (
+                          <KeyLanes
+                            key={`${revision}:${clip.id}`}
+                            {...selection}
+                            position={(t) => at(keyFrame(t))}
+                            multi={multi}
+                            frameOf={keyFrame}
+                            end={end}
+                            move={move}
+                          />
+                        )}
+                      </React.Fragment>
+                    ))}
+                  <div
+                    className="playhead"
+                    style={{ left: at(keyFrame(time_s)) }}
+                  >
+                    <b>{frame}</b>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+      {eventIndex !== null && clip && (
+        <EventEditor
+          key={eventIndex}
+          clip={clip}
+          index={eventIndex}
+          time={time_s}
+          select={selectEvent}
+          close={() => editEvent(null)}
+          save={(key) => {
+            const events = clip.events.slice();
+            if (!key) events.splice(eventIndex, 1);
+            else if (eventIndex < 0) events.push(key);
+            else events[eventIndex] = key;
+            const clips = doc.clips.slice();
+            clips[clipIndex] = { ...clip, events };
+            session.apply(revision, {
+              type: "replace_document",
+              document: { ...doc, clips },
+            });
+            if (key) {
+              setFrame(Math.round(keyFrame(key.time_s)));
+              setExact(key.time_s);
+            }
+            editEvent(null);
+            report("");
+            refresh(session.snapshot());
+          }}
+        />
+      )}
+      <footer>
+        <span className={dirty ? "dirty" : ""} />
+        {dirty ? "Unsaved changes" : "In memory"} <em />
+        <div className="documentName" title={project.filename}>
+          {doc.name}
+        </div>{" "}
+        · {rig.size} joints · r{revision}
+        {!!missing && (
+          <button
+            className="missing"
+            onClick={() => {
+              setMode("Setup");
+              seek(0);
+            }}
+          >
+            {missing} missing {missing === 1 ? "image" : "images"} · Setup
+          </button>
+        )}
+        {error && (
+          <strong role="alert" title={error}>
+            {error}
+          </strong>
+        )}
+        <div className="space" />
+        Wheel to zoom <em /> Alt + drag to pan{" "}
+        {!setup && clip && (
+          <>
+            <em />
+            Space to play
+          </>
+        )}
+      </footer>
+    </main>
+  );
+}
+const container = document.getElementById("root")!;
+installTooltips(container);
+const root = createRoot(container);
+createAnimatorSession()
+  .then((session) => {
+    try {
+      session.loadJson(orbit);
+      root.render(<Workspace initial={{ session, filename: "orbit.json" }} />);
+    } catch (error) {
+      session.dispose();
+      throw error;
+    }
+  })
+  .catch((error) =>
+    root.render(<p role="alert">Cannot open Orbit: {String(error)}</p>),
+  );

@@ -1,0 +1,51 @@
+#animator-button-hint.animatorHint {
+  position: fixed;
+  inset: auto;
+  z-index: 10000;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(292px, calc(100vw - 16px));
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #49566b;
+  border-radius: 8px;
+  background: #19212e;
+  box-shadow: 0 5px 16px #05091066;
+  color: #c7d2e3;
+  font:
+    400 13px/1.45 system-ui,
+    sans-serif;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  letter-spacing: normal;
+  text-transform: none;
+}
+#animator-button-hint > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+  color: #f6f9ff;
+}
+#animator-button-hint strong {
+  font:
+    650 13px/1.4 system-ui,
+    sans-serif;
+  color: inherit;
+}
+#animator-button-hint kbd {
+  flex-shrink: 0;
+  border: 1px solid #506079;
+  border-radius: 4px;
+  background: #273448;
+  color: #b6e3ff;
+  font:
+    600 12px/1.45 system-ui,
+    sans-serif;
+  padding: 0 5px;
+}
+#animator-button-hint kbd[hidden] {
+  display: none;
+}

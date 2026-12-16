@@ -1,0 +1,31 @@
+[
+  {
+    "id": "orbit",
+    "title": "Orbit: animate a robot",
+    "summary": "Compare Wave and Reach, then add a head tilt to a copy of Reach. Save your current work before opening the example.",
+    "sections": [
+      {
+        "title": "Compare two movements",
+        "steps": [
+          "Choose **Open Orbit example**. In **Animate**, select **Wave** in the **Clip** menu.",
+          "Press **Play** to watch the greeting. Press **Space** to pause and drag along the timeline ruler to see how the arm moves.",
+          "Switch to **Reach** and play it. Pause and move the playhead to one second, halfway through the clip."
+        ],
+        "paragraphs": [
+          "Both clips last two seconds. To preview either one from another project without opening Orbit, choose **Transfer clip** and hover over its name under **Other** in **Motion library**."
+        ]
+      },
+      {
+        "title": "Add a head tilt",
+        "steps": [
+          "With **Reach** selected, choose **Duplicate clip**, name the copy “Reach and nod”, then choose **Create clip**.",
+          "In the copy, move the playhead to one second. Select **Head** in **Hierarchy**. In **Inspector**, set **Rotation** to 10 degrees and press Enter.",
+          "Use **Undo** and **Redo** to compare poses. Play the copy, then switch to **Reach** to see the original movement."
+        ],
+        "paragraphs": [
+          "Choose **Save RON** to keep both versions. Use **Open** to return to your saved project. Opening the example again restores the two original clips."
+        ]
+      }
+    ]
+  }
+]

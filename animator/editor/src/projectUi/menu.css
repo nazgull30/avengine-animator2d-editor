@@ -1,0 +1,53 @@
+.portableProject {
+  position: relative;
+  white-space: nowrap;
+}
+.portableProject > button[aria-expanded="true"] {
+  color: var(--mint);
+  border-color: #477069;
+  background: #29423f;
+}
+.portableProject [role="menu"] {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 100;
+  width: 202px;
+  max-height: calc(100dvh - 110px);
+  overflow: auto;
+  border: 1px solid #454956;
+  border-radius: 8px;
+  padding: 5px;
+  background: var(--panel);
+  box-shadow: 0 10px 24px #0006;
+}
+.portableProject hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 4px;
+}
+header .project .portableProject [role="menuitem"] {
+  justify-content: flex-start;
+  width: 100%;
+  gap: 9px;
+  padding: 9px;
+  background: transparent;
+  border: none;
+  font-size: 13px;
+}
+header .project .portableProject [role="menuitem"]:is(:focus, :hover) {
+  color: var(--mint);
+  background: #29423f;
+}
+header .project .portableProject [role="menuitem"] svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+@media (max-width: 1150px) {
+  header:has(.portableProject) {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding-block: 6px;
+  }
+}

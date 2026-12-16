@@ -1,0 +1,405 @@
+import { useEffect, useRef, useState } from "react";
+import { newRig } from "./RigSetup";
+import { Help } from "./help/Help";
+import { CharacterPicker } from "./CharacterPicker";
+import type { ImageAssets } from "./imageAssets";
+import { ProjectMenu } from "./projectUi/ProjectMenu";
+import {
+  directoryPicker,
+  downloadBlob,
+  prepareWrite,
+  readImages,
+  type Folder,
+  type OpenPortable,
+} from "./projectUi/transfer";
+import {
+  buildProjectZip,
+  ensureWritePermission,
+  isPortableIoError,
+  openProjectDirectory,
+  openProjectFileList,
+  openProjectZip,
+  writeProjectDirectory,
+} from "./portable/io";
+import {
+  createBundledPackAssets,
+  hasBundledCharacter,
+  loadBundledCharacterText,
+  packCharacterOfDocument,
+} from "./examples/bundledCharacters";
+import { Recovery, useRecovery } from "./recovery/Recovery";
+import type { RecoveryDraft } from "./recovery/store";
+import { Download, FilePlus, FolderOpen } from "lucide-react";
+import { createAnimatorSession, type AnimatorSession } from "./session";
+
+export type Project = {
+  session: AnimatorSession;
+  filename: string;
+  fresh?: boolean;
+  initialClip?: string;
+  images?: ImageAssets;
+  folder?: Folder;
+  characterId?: string;
+};
+
+export function ProjectFiles({
+  project,
+  disconnectForRecovery,
+  dirty,
+  pauseForHelp,
+  video,
+  images: registry,
+  saved,
+  opened,
+  report,
+}: {
+  project: Project;
+  disconnectForRecovery: () => void;
+  dirty: boolean;
+  pauseForHelp: () => void;
+  video: React.ReactNode;
+  images: ImageAssets;
+  saved: (portable: boolean) => void;
+  opened: (project: Project) => void;
+  report: (message: string) => void;
+}) {
+  const { session, filename } = project;
+  const recovery = useRecovery(project);
+  const picker = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const [folder, setFolder] = useState(project.folder);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const zipInput = useRef<HTMLInputElement>(null);
+  const stamp = () => ({
+    revision: session.revision,
+    generation: registry.generation,
+  });
+  const pending = useRef<ReturnType<typeof stamp> | null>(null);
+  useEffect(() => {
+    function cancel() {
+      pending.current = null;
+    }
+    const inputs = [picker.current, folderInput.current, zipInput.current];
+    inputs.forEach((input) => input?.addEventListener("cancel", cancel));
+    return () =>
+      inputs.forEach((input) => input?.removeEventListener("cancel", cancel));
+  }, []);
+  function choose(input: HTMLInputElement | null) {
+    pending.current = stamp();
+    input?.click();
+  }
+  function picked() {
+    const base = pending.current ?? stamp();
+    pending.current = null;
+    return base;
+  }
+  function current(base: ReturnType<typeof stamp>) {
+    return (
+      picker.current?.isConnected &&
+      base.revision === session.revision &&
+      base.generation === registry.generation
+    );
+  }
+  const unsaved = useRef(dirty);
+  useEffect(() => {
+    unsaved.current = dirty;
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  async function open(
+    source?: File | string | RecoveryDraft | OpenPortable,
+    base = stamp(),
+  ) {
+    if (reading) return;
+    const example = typeof source === "string";
+    const file = source instanceof File ? source : undefined;
+    const draft =
+      source && typeof source === "object" && !(source instanceof File)
+        ? source
+        : undefined;
+    const filename =
+      typeof source === "function"
+        ? "animator.ron"
+        : example
+          ? `${source}.ron`
+          : (draft?.project_label ?? file?.name ?? "Untitled.json");
+    setReading(true);
+    let candidate: AnimatorSession | undefined;
+    let images: ImageAssets | undefined;
+    try {
+      const extension =
+        draft?.format ?? filename.split(".").pop()?.toLowerCase();
+      if (extension !== "ron" && extension !== "json")
+        throw new Error("Choose a .ron or .json project.");
+      const portable =
+        typeof source === "function" ? await source() : undefined;
+      const text = portable
+        ? await portable.source.readDocumentText()
+        : example
+          ? await loadBundledCharacterText(source)
+          : (draft?.text ??
+            (file ? await file.text() : JSON.stringify(newRig())));
+      if (text === undefined)
+        throw new Error("This example pack is not available in this build.");
+      candidate = await createAnimatorSession();
+      candidate.load(text, extension);
+      // Do not touch the live store (including undo/redo) until the new rig samples.
+      const { document } = candidate.snapshot();
+      const initialClip =
+        example && document.clips.some((clip) => clip.id === "idle")
+          ? "idle"
+          : document.clips[0]?.id;
+      candidate.sample({
+        clip: initialClip ?? null,
+        skin: document.default_skin,
+        pose: null,
+        time_s: 0,
+      });
+      // Portable sources own their images. A loose file or a draft can only
+      // resolve its declared textures against the example pack its own skin ids
+      // identify. A rig drawn from procedural shapes declares no `textures` map,
+      // so it opens with an empty registry and nothing to bind; only a document
+      // that asks for art reads a pack.
+      let characterId: string | undefined;
+      if (portable) {
+        images = await readImages(portable.source, document.textures ?? {});
+      } else {
+        const id = example ? source : packCharacterOfDocument(document);
+        if (id && hasBundledCharacter(id)) {
+          characterId = id;
+          if (Object.keys(document.textures ?? {}).length)
+            images = await createBundledPackAssets(document, id, {
+              strict: example,
+            });
+        } else if (!example && hasBundledCharacter(draft?.character_id)) {
+          // A recovered draft keeps its pack id even when the rig needs no art.
+          characterId = draft?.character_id ?? undefined;
+        }
+      }
+      await recovery.flush();
+      // A remote replacement can remount us while the file is being read.
+      if (!picker.current?.isConnected) return;
+      if (!current(base)) {
+        report("Project changed while opening. Choose the file again.");
+        return;
+      }
+      const bound = registry.ids().length > 0;
+      if (
+        (unsaved.current || ((!source || example || draft) && bound)) &&
+        !window.confirm(
+          (bound ? "Local image bindings will be cleared. " : "") +
+            (unsaved.current ? "Discard unsaved changes and open " : "Open ") +
+            `${filename}?`,
+        )
+      )
+        return;
+      if (draft) disconnectForRecovery();
+      opened({
+        session: candidate,
+        filename,
+        characterId,
+        folder: portable?.folder,
+        fresh: !source || !!draft,
+        initialClip,
+        images,
+      });
+      candidate = undefined;
+      images = undefined;
+    } catch (error) {
+      if (
+        picker.current?.isConnected &&
+        !(error instanceof DOMException && error.name === "AbortError")
+      )
+        report(`Cannot open ${filename}: ${String(error)}`);
+    } finally {
+      images?.dispose();
+      candidate?.dispose();
+      setReading(false);
+    }
+  }
+
+  async function save(packageZip: boolean, as = false) {
+    if (reading) return;
+    const base = stamp();
+    const check = () => {
+      if (!current(base))
+        throw new Error("Project changed while saving. Save again.");
+    };
+    setReading(true);
+    try {
+      let target: Folder | undefined;
+      if (!packageZip) {
+        target =
+          (!as && folder) || (await directoryPicker()?.({ mode: "readwrite" }));
+        if (!target)
+          throw new Error(
+            "Folder writing is unavailable. Use Export Package ZIP instead.",
+          );
+        await ensureWritePermission(target);
+        check();
+      }
+      const plan = await prepareWrite(session, registry);
+      check();
+      if (target) {
+        await writeProjectDirectory(target, plan, {
+          confirm: async (paths) =>
+            !!current(base) &&
+            window.confirm(
+              `Replace ${paths.length} existing file(s) in “${target.name}”?\n` +
+                paths.slice(0, 6).join("\n") +
+                (paths.length > 6 ? "\n…" : ""),
+            ),
+        });
+        check();
+        setFolder(target);
+      } else {
+        downloadBlob(
+          filename.replace(/\.(ron|json)$/i, "") + ".zip",
+          buildProjectZip(plan),
+        );
+      }
+      saved(true);
+      report("");
+    } catch (error) {
+      if (
+        !picker.current?.isConnected ||
+        (error instanceof DOMException && error.name === "AbortError")
+      )
+        return;
+      if (
+        isPortableIoError(error) &&
+        error.code === "confirm_declined" &&
+        current(base)
+      )
+        return;
+      report(`Cannot save project: ${String(error)}`);
+    } finally {
+      setReading(false);
+    }
+  }
+
+  function download(format: "ron" | "json") {
+    try {
+      const { document } = session.export(format);
+      downloadBlob(
+        filename.replace(/\.(ron|json)$/i, "") + "." + format,
+        new Blob([document], {
+          type:
+            format === "json" ? "application/json" : "text/plain;charset=utf-8",
+        }),
+      );
+      saved(false);
+      report("");
+    } catch (error) {
+      report(`Cannot save: ${String(error)}`);
+    }
+  }
+
+  return (
+    <div className="projectWithHelp">
+      <div className="project">
+        <ProjectMenu
+          busy={reading}
+          folder={folder?.name}
+          openFolder={() => {
+            const pick = directoryPicker();
+            if (!pick) return choose(folderInput.current);
+            void open(async () => {
+              const folder = await pick({ mode: "read" });
+              return { folder, source: await openProjectDirectory(folder) };
+            });
+          }}
+          openZip={() => choose(zipInput.current)}
+          saveFolder={(as) => void save(false, as)}
+          exportZip={() => void save(true)}
+        />
+        <input
+          hidden
+          ref={folderInput}
+          type="file"
+          aria-label="Project folder"
+          {...{ webkitdirectory: "" }}
+          multiple
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (files.length)
+              void open(
+                async () => ({ source: await openProjectFileList(files) }),
+                picked(),
+              );
+          }}
+        />
+        <input
+          hidden
+          ref={zipInput}
+          type="file"
+          aria-label="Project package"
+          accept=".zip"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file)
+              void open(
+                async () => ({ source: await openProjectZip(file) }),
+                picked(),
+              );
+          }}
+        />
+        <input
+          hidden
+          ref={picker}
+          type="file"
+          aria-label="Project file"
+          accept=".json,.ron"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void open(file, picked());
+          }}
+        />
+        <button
+          disabled={reading}
+          aria-label="New project"
+          onClick={() => void open()}
+        >
+          <FilePlus size={15} /> New
+        </button>
+        <button disabled={reading} onClick={() => choose(picker.current)}>
+          <FolderOpen size={15} />
+          Open
+        </button>
+        <CharacterPicker disabled={reading} onOpen={open} />
+        {(["ron", "json"] as const).map((format) => (
+          <button
+            key={format}
+            disabled={reading}
+            onClick={() => download(format)}
+          >
+            <Download size={14} />
+            Save {format.toUpperCase()}
+          </button>
+        ))}
+      </div>
+      <Recovery
+        recovery={recovery}
+        disabled={reading}
+        restore={open}
+        pause={pauseForHelp}
+      />
+      {video}
+      <Help
+        pause={pauseForHelp}
+        onOpenOrbit={
+          hasBundledCharacter("orbit") ? () => void open("orbit") : undefined
+        }
+      />
+    </div>
+  );
+}

@@ -1,0 +1,838 @@
+//! Focused tests for the schema v2 `spring_bone` solver.
+//!
+//! The cases build on the committed `rig_v2` fixture and cover the contract the
+//! runtime README states: real secondary motion driven by the unconstrained
+//! animated pose (the node's own motion and every inherited parent transform),
+//! an authored [`SpringHistory`] seed, a bounded fixed-step replay that is a
+//! pure function of document plus time, and hard bounds on displacement and
+//! velocity so extreme inputs stay finite.
+
+use avengine_animator_runtime::{NodeSample, Sample, SampleRequest, sample};
+use avengine_animator_schema::{
+    AnimDocument, Clip, Constraint, ConstraintKind, InfluenceTrack, Interpolation, NodeId,
+    NodeTransformTrack, ScalarKey, SpringHistory, SpringSample, Vec2, Vec2Key,
+};
+
+const FIXTURE_V2: &str = include_str!("../../schema/tests/fixtures/rig_v2.ron");
+
+/// Rest local translation of the spring node in `rig_v2`.
+const FOREARM_LOCAL: Vec2 = Vec2 { x: 1.2, y: 0.0 };
+
+fn v2_base() -> AnimDocument {
+    let mut doc = AnimDocument::from_ron(FIXTURE_V2).expect("rig_v2 parses and validates");
+    doc.constraints.clear();
+    for clip in &mut doc.clips {
+        clip.influence_tracks.clear();
+    }
+    doc.validate().expect("cleared v2 document validates");
+    doc
+}
+
+fn request(clip: Option<&str>, time_s: f64) -> SampleRequest {
+    SampleRequest {
+        clip: clip.map(Into::into),
+        pose: None,
+        skin: "default".into(),
+        time_s,
+    }
+}
+
+fn node<'a>(sample: &'a Sample, id: &str) -> &'a NodeSample {
+    sample
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == id)
+        .expect("node present")
+}
+
+/// Local translation of `id` minus its rest translation in `rig_v2`.
+fn offset(sample: &Sample, id: &str) -> Vec2 {
+    let local = node(sample, id).local.translation;
+    Vec2::new(local.x - FOREARM_LOCAL.x, local.y - FOREARM_LOCAL.y)
+}
+
+fn length(vector: Vec2) -> f64 {
+    vector.x.hypot(vector.y)
+}
+
+fn clip_mut<'a>(doc: &'a mut AnimDocument, id: &str) -> &'a mut Clip {
+    doc.clips
+        .iter_mut()
+        .find(|clip| clip.id.as_str() == id)
+        .expect("clip present")
+}
+
+/// `aim_cycle` reduced to an empty, unmasked timeline of the requested length.
+fn bare_clip(doc: &mut AnimDocument, duration_s: f64, looping: bool) -> &mut Clip {
+    let clip = clip_mut(doc, "aim_cycle");
+    clip.duration_s = duration_s;
+    clip.looping = looping;
+    clip.mask = None;
+    clip.transform_tracks.clear();
+    clip.attachment_tracks.clear();
+    clip.draw_order_tracks.clear();
+    clip.influence_tracks.clear();
+    clip.events.clear();
+    clip
+}
+
+fn vec2_key(time_s: f64, x: f64, y: f64) -> Vec2Key {
+    Vec2Key {
+        time_s,
+        value: Vec2::new(x, y),
+        interpolation: Interpolation::Linear,
+    }
+}
+
+fn scalar_key(time_s: f64, value: f64) -> ScalarKey {
+    ScalarKey {
+        time_s,
+        value,
+        interpolation: Interpolation::Linear,
+    }
+}
+
+fn translation_track(node: &str, keys: Vec<Vec2Key>) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: NodeId::from(node),
+        translation: keys,
+        rotation: Vec::new(),
+        scale: Vec::new(),
+    }
+}
+
+fn rotation_track(node: &str, keys: Vec<ScalarKey>) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: NodeId::from(node),
+        translation: Vec::new(),
+        rotation: keys,
+        scale: Vec::new(),
+    }
+}
+
+struct SpringSpec {
+    id: &'static str,
+    node: &'static str,
+    stiffness: f64,
+    damping: f64,
+    gravity: Vec2,
+    max_offset: f64,
+    capacity: u32,
+    samples: Vec<SpringSample>,
+    blend: f64,
+    enabled: bool,
+}
+
+impl SpringSpec {
+    fn new() -> Self {
+        Self {
+            id: "arm_spring",
+            node: "forearm",
+            stiffness: 12.0,
+            damping: 0.4,
+            gravity: Vec2::new(0.0, 0.0),
+            max_offset: 0.5,
+            capacity: 256,
+            samples: Vec::new(),
+            blend: 1.0,
+            enabled: true,
+        }
+    }
+
+    fn create(&self) -> Constraint {
+        Constraint {
+            id: self.id.into(),
+            name: String::new(),
+            enabled: self.enabled,
+            blend: self.blend,
+            kind: ConstraintKind::SpringBone {
+                node: NodeId::from(self.node),
+                stiffness: self.stiffness,
+                damping: self.damping,
+                gravity: self.gravity,
+                max_offset: self.max_offset,
+                history: SpringHistory {
+                    capacity: self.capacity,
+                    samples: self.samples.clone(),
+                },
+            },
+        }
+    }
+}
+
+fn approx(left: f64, right: f64, epsilon: f64) {
+    assert!(
+        (left - right).abs() <= epsilon,
+        "expected {right} but got {left} (eps {epsilon})"
+    );
+}
+
+fn assert_finite_sample(sample: &Sample) {
+    for item in &sample.nodes {
+        for value in [
+            item.local.translation.x,
+            item.local.translation.y,
+            item.local.rotation_rad,
+            item.local.scale.x,
+            item.local.scale.y,
+            item.world.m11,
+            item.world.m12,
+            item.world.m21,
+            item.world.m22,
+            item.world.tx,
+            item.world.ty,
+        ] {
+            assert!(value.is_finite(), "non-finite node field in {}", item.id);
+        }
+    }
+}
+
+#[test]
+fn spring_lags_behind_motion_and_recovers_to_rest() {
+    let mut doc = v2_base();
+    // The whole hierarchy translates 4 units/s for half a second, then holds.
+    bare_clip(&mut doc, 10.0, false).transform_tracks = vec![translation_track(
+        "body",
+        vec![
+            vec2_key(0.0, 0.0, 1.5),
+            vec2_key(0.5, 2.0, 1.5),
+            vec2_key(10.0, 2.0, 1.5),
+        ],
+    )];
+    doc.constraints.push(SpringSpec::new().create());
+    doc.validate().unwrap();
+
+    // During the move the trailing mass is measurably behind its target.
+    let moving = sample(&doc, &request(Some("aim_cycle"), 0.25)).unwrap();
+    assert_finite_sample(&moving);
+    let lag = length(offset(&moving, "forearm"));
+    assert!(lag > 0.01, "expected inertial lag while moving, got {lag}");
+    assert!(
+        lag <= 0.5 + 1e-9,
+        "lag must stay inside max_offset, got {lag}"
+    );
+
+    // Long after the move stopped the offset decays back to rest.
+    let settled = sample(&doc, &request(Some("aim_cycle"), 8.0)).unwrap();
+    let residual = length(offset(&settled, "forearm"));
+    assert!(
+        residual < 1e-3,
+        "expected the spring to recover, residual {residual}"
+    );
+
+    // Only translation moves: the authored rotation and scale are untouched.
+    approx(node(&settled, "forearm").local.rotation_rad, 0.0, 1e-12);
+    approx(node(&settled, "forearm").local.scale.x, 1.0, 1e-12);
+    approx(node(&settled, "forearm").local.scale.y, 1.0, 1e-12);
+}
+
+#[test]
+fn parent_rotation_drives_a_spring_with_empty_history() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false).transform_tracks = vec![rotation_track(
+        "arm",
+        vec![scalar_key(0.0, 0.0), scalar_key(0.5, 1.0)],
+    )];
+    doc.constraints.push(SpringSpec::new().create());
+    doc.validate().unwrap();
+
+    // The spring node owns no track of its own: every bit of motion is
+    // inherited parent motion, so an empty history still yields real lag.
+    let moving = sample(&doc, &request(Some("aim_cycle"), 0.25)).unwrap();
+    assert_finite_sample(&moving);
+    assert!(
+        length(offset(&moving, "forearm")) > 1e-3,
+        "parent rotation must drive the spring, got {:?}",
+        offset(&moving, "forearm")
+    );
+}
+
+/// The same document without any animation produces an exactly zero offset:
+/// secondary motion is driven by motion, never invented at rest.
+#[test]
+fn a_static_drive_keeps_the_spring_at_exact_rest() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false);
+    doc.constraints.push(SpringSpec::new().create());
+    doc.validate().unwrap();
+
+    for time_s in [0.0, 0.25, 1.0, 8.0] {
+        let sampled = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let rest = offset(&sampled, "forearm");
+        assert_eq!(rest.x, 0.0);
+        assert_eq!(rest.y, 0.0);
+    }
+}
+
+#[test]
+fn authored_history_seeds_the_replay() {
+    // A 40-step window is 0.667 s, so a sample at t = 0 is in effect at the
+    // origin of every sample below.
+    let mut offset_seed = SpringSpec::new();
+    offset_seed.capacity = 40;
+    offset_seed.damping = 0.1;
+    offset_seed.samples = vec![SpringSample {
+        time_s: 0.0,
+        offset: Vec2::new(0.3, 0.0),
+        velocity: Vec2::new(0.0, 0.0),
+    }];
+    let mut velocity_seed = SpringSpec::new();
+    velocity_seed.capacity = 40;
+    velocity_seed.damping = 0.1;
+    velocity_seed.samples = vec![SpringSample {
+        time_s: 0.0,
+        offset: Vec2::new(0.0, 0.0),
+        velocity: Vec2::new(2.0, 0.0),
+    }];
+
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false);
+    doc.constraints.push(offset_seed.create());
+    doc.validate().unwrap();
+    let author = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    let authored = offset(&author, "forearm");
+    // The authored offset decays but is clearly still present, on whichever
+    // side of the oscillation the replay ends up.
+    let authored_length = length(authored);
+    assert!(
+        authored_length > 0.05 && authored_length <= 0.3,
+        "got {authored:?}"
+    );
+    approx(authored.y, 0.0, 1e-12);
+
+    // Authored velocity alone also carries motion the static drive cannot.
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false);
+    doc.constraints.push(velocity_seed.create());
+    doc.validate().unwrap();
+    let pushed = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    assert!(length(offset(&pushed, "forearm")) > 0.01);
+
+    // An empty (or too old) history seeds rest instead.
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false);
+    doc.constraints.push(SpringSpec::new().create());
+    doc.validate().unwrap();
+    let rest = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    assert_eq!(offset(&rest, "forearm").x, 0.0);
+    assert_eq!(offset(&rest, "forearm").y, 0.0);
+}
+
+#[test]
+fn looped_and_seeked_sampling_is_order_independent() {
+    let mut doc = v2_base();
+    // `aim_cycle` keeps its authored looping arm rotation track.
+    doc.constraints.push(SpringSpec::new().create());
+    doc.validate().unwrap();
+
+    let times = [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95];
+    let forward: Vec<Sample> = times
+        .iter()
+        .map(|time_s| sample(&doc, &request(Some("aim_cycle"), *time_s)).unwrap())
+        .collect();
+
+    // Repeated, reversed and shuffled seeks never change a sample.
+    let reversed: Vec<Sample> = times
+        .iter()
+        .rev()
+        .map(|time_s| sample(&doc, &request(Some("aim_cycle"), *time_s)).unwrap())
+        .collect();
+    let shuffled: Vec<Sample> = [3usize, 0, 6, 1, 5, 2, 4]
+        .iter()
+        .map(|index| sample(&doc, &request(Some("aim_cycle"), times[*index])).unwrap())
+        .collect();
+
+    for index in 0..times.len() {
+        assert_eq!(
+            forward[index].nodes,
+            reversed[times.len() - 1 - index].nodes
+        );
+    }
+    for (position, index) in [3usize, 0, 6, 1, 5, 2, 4].iter().enumerate() {
+        assert_eq!(forward[*index].nodes, shuffled[position].nodes);
+    }
+
+    // With a 60-step window the replay covers exactly one period of the
+    // 1.0 s loop, so the next loop reports the same secondary motion.
+    let mut period_doc = v2_base();
+    let mut spec = SpringSpec::new();
+    spec.capacity = 60;
+    period_doc.constraints.push(spec.create());
+    period_doc.validate().unwrap();
+    let first = sample(&period_doc, &request(Some("aim_cycle"), 0.3)).unwrap();
+    let second = sample(&period_doc, &request(Some("aim_cycle"), 1.3)).unwrap();
+    let (first_offset, second_offset) = (offset(&first, "forearm"), offset(&second, "forearm"));
+    approx(first_offset.x, second_offset.x, 1e-6);
+    approx(first_offset.y, second_offset.y, 1e-6);
+}
+
+#[test]
+fn extreme_parameters_stay_finite() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 1.0, true).transform_tracks = vec![rotation_track(
+        "arm",
+        vec![scalar_key(0.0, 0.0), scalar_key(1.0, 0.5)],
+    )];
+    let mut spec = SpringSpec::new();
+    spec.stiffness = 1.0e12;
+    spec.damping = 0.0;
+    spec.gravity = Vec2::new(1.0e6, -1.0e6);
+    spec.max_offset = 1.0e6;
+    spec.capacity = 256;
+    doc.constraints.push(spec.create());
+    doc.validate().unwrap();
+
+    for time_s in [-5.0, 0.0, 0.5, 1.0e6] {
+        let sampled = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_finite_sample(&sampled);
+        assert!(length(offset(&sampled, "forearm")) <= 1.0e6);
+    }
+}
+
+#[test]
+fn zero_influence_is_an_exact_noop_and_never_mutates_the_document() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false);
+    let mut spec = SpringSpec::new();
+    spec.damping = 0.1;
+    spec.samples = vec![SpringSample {
+        time_s: 0.0,
+        offset: Vec2::new(0.3, 0.1),
+        velocity: Vec2::new(1.0, 0.0),
+    }];
+    doc.constraints.push(spec.create());
+    clip_mut(&mut doc, "aim_cycle").influence_tracks = vec![InfluenceTrack {
+        constraint: "arm_spring".into(),
+        keys: vec![scalar_key(0.0, 0.0)],
+    }];
+    doc.validate().unwrap();
+
+    let before = doc.clone();
+    let with_spring = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    assert_eq!(doc, before, "sampling must never mutate the document");
+
+    let mut without = before.clone();
+    without.constraints.clear();
+    without
+        .clips
+        .iter_mut()
+        .for_each(|clip| clip.influence_tracks.clear());
+    without.validate().unwrap();
+    let plain = sample(&without, &request(Some("aim_cycle"), 1.0)).unwrap();
+    assert_eq!(with_spring.nodes, plain.nodes);
+}
+
+/// Without a clip the drive is the constant animated pose, so the replay
+/// settles on the analytic equilibrium `gravity / stiffness`.
+#[test]
+fn no_clip_settles_on_the_static_equilibrium() {
+    let mut doc = v2_base();
+    let mut spec = SpringSpec::new();
+    spec.stiffness = 4.0;
+    spec.damping = 1.0;
+    spec.gravity = Vec2::new(0.0, -1.0);
+    doc.constraints.push(spec.create());
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    let settled = offset(&sampled, "forearm");
+    approx(settled.x, 0.0, 1e-9);
+    // 256 steps of critically damped decay reach -0.25 to well under 1e-3.
+    approx(settled.y, -0.25, 1e-3);
+
+    // The static drive has no time dependence: another time is identical.
+    let later = sample(&doc, &request(None, 3.0)).unwrap();
+    let later_offset = offset(&later, "forearm");
+    approx(later_offset.x, settled.x, 1e-9);
+    approx(later_offset.y, settled.y, 1e-9);
+}
+
+#[test]
+fn displacement_never_exceeds_max_offset() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false).transform_tracks = vec![translation_track(
+        "body",
+        vec![vec2_key(0.0, 0.0, 1.5), vec2_key(0.3, 40.0, 1.5)],
+    )];
+    let mut spec = SpringSpec::new();
+    spec.stiffness = 0.0;
+    spec.damping = 0.0;
+    spec.gravity = Vec2::new(0.0, -1000.0);
+    doc.constraints.push(spec.create());
+    doc.validate().unwrap();
+
+    for time_s in [0.1, 0.3, 1.0, 6.0] {
+        let sampled = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_finite_sample(&sampled);
+        let displacement = length(offset(&sampled, "forearm"));
+        assert!(
+            displacement <= 0.5 + 1e-9,
+            "offset {displacement} escaped max_offset at {time_s}"
+        );
+    }
+}
+
+#[test]
+fn stack_order_applies_the_spring_on_top_of_earlier_entries() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false).transform_tracks = vec![rotation_track(
+        "arm",
+        vec![scalar_key(0.0, 0.0), scalar_key(0.5, 1.0)],
+    )];
+    doc.constraints.push(SpringSpec::new().create());
+    // A later entry still sees the spring's output and clamps it normally.
+    doc.constraints.push(Constraint {
+        id: "forearm_limit".into(),
+        name: String::new(),
+        enabled: true,
+        blend: 1.0,
+        kind: ConstraintKind::RotationLimit {
+            node: NodeId::from("forearm"),
+            min_rad: -0.5,
+            max_rad: 0.5,
+        },
+    });
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(Some("aim_cycle"), 0.25)).unwrap();
+    assert_finite_sample(&sampled);
+    // The spring's translational lag survives the later rotation limit.
+    assert!(length(offset(&sampled, "forearm")) > 1e-3);
+    approx(node(&sampled, "forearm").local.rotation_rad, 0.0, 1e-12);
+}
+
+// ---------------------------------------------------------------------------
+// Overlapping secondary motion for adjacent parent→child `spring_bone` entries
+// ---------------------------------------------------------------------------
+
+/// Rest local translation of `body`, `arm` and `forearm` in `rig_v2`.
+const BODY_LOCAL: Vec2 = Vec2 { x: 0.0, y: 1.5 };
+const ARM_LOCAL: Vec2 = Vec2 { x: 0.75, y: 0.25 };
+
+/// Local translation of `id` minus its rest translation in `rig_v2`.
+fn displacement(sample: &Sample, id: &str, rest: Vec2) -> Vec2 {
+    let local = node(sample, id).local.translation;
+    Vec2::new(local.x - rest.x, local.y - rest.y)
+}
+
+fn body_displacement(sample: &Sample) -> Vec2 {
+    displacement(sample, "body", BODY_LOCAL)
+}
+
+fn arm_displacement(sample: &Sample) -> Vec2 {
+    displacement(sample, "arm", ARM_LOCAL)
+}
+
+fn chain_spec(id: &'static str, node: &'static str) -> SpringSpec {
+    SpringSpec {
+        id,
+        node,
+        ..SpringSpec::new()
+    }
+}
+
+/// `root` turns 0.6 rad over half a second, so every child origin moves and the
+/// whole `body → arm → forearm` stack has a moving drive to trail behind.
+fn chain_doc(nodes: &[&'static str]) -> AnimDocument {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 10.0, false).transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.6),
+            scalar_key(10.0, 0.6),
+        ],
+    )];
+    let names = ["body_spring", "arm_spring", "forearm_spring"];
+    for (slot, node) in nodes.iter().enumerate() {
+        let id: &'static str = names[slot];
+        doc.constraints.push(chain_spec(id, node).create());
+    }
+    doc.validate().unwrap();
+    doc
+}
+
+#[test]
+fn earlier_spring_movement_feeds_the_next_chain_link() {
+    let full = chain_doc(&["body", "arm", "forearm"]);
+    let one_link = chain_doc(&["arm", "forearm"]);
+    let standalone = chain_doc(&["forearm"]);
+    let body_only = chain_doc(&["body"]);
+
+    for time_s in [0.1, 0.25, 0.4, 0.8] {
+        let sampled_full = sample(&full, &request(Some("aim_cycle"), time_s)).unwrap();
+        let sampled_link = sample(&one_link, &request(Some("aim_cycle"), time_s)).unwrap();
+        let sampled_alone = sample(&standalone, &request(Some("aim_cycle"), time_s)).unwrap();
+        let sampled_body = sample(&body_only, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_finite_sample(&sampled_full);
+
+        let tip_full = offset(&sampled_full, "forearm");
+        let tip_link = offset(&sampled_link, "forearm");
+        let tip_alone = offset(&sampled_alone, "forearm");
+        let gap = |left: Vec2, right: Vec2| length(Vec2::new(left.x - right.x, left.y - right.y));
+
+        // Each extra link above the tip changes the tip's motion: the chain is
+        // coupled, not a set of independent per-joint springs.
+        assert!(
+            gap(tip_full, tip_alone) > 1e-4,
+            "the fed tip must differ from the standalone tip at {time_s}: {tip_full:?} vs {tip_alone:?}"
+        );
+        assert!(
+            gap(tip_link, tip_alone) > 1e-4,
+            "one feeding link must already change the tip at {time_s}"
+        );
+        assert!(
+            gap(tip_full, tip_link) > 1e-6,
+            "the second feeding link must add its own contribution at {time_s}"
+        );
+
+        // The chain never reaches backwards: the head spring is identical to
+        // the same spring sampled alone.
+        assert_eq!(
+            body_displacement(&sampled_full),
+            body_displacement(&sampled_body)
+        );
+        assert!(
+            length(offset(&sampled_full, "forearm")) <= 0.5 + 1e-9,
+            "the fed link keeps its own max_offset"
+        );
+    }
+}
+
+#[test]
+fn individual_lag_stays_tunable_along_a_fed_chain() {
+    let soft_tip = {
+        let mut doc = chain_doc(&["arm", "forearm"]);
+        if let ConstraintKind::SpringBone { stiffness, .. } = &mut doc.constraints[1].kind {
+            *stiffness = 4.0;
+        }
+        doc.validate().unwrap();
+        doc
+    };
+    let stiff_tip = {
+        let mut doc = chain_doc(&["arm", "forearm"]);
+        if let ConstraintKind::SpringBone { stiffness, .. } = &mut doc.constraints[1].kind {
+            *stiffness = 120.0;
+        }
+        doc.validate().unwrap();
+        doc
+    };
+
+    let soft = sample(&soft_tip, &request(Some("aim_cycle"), 0.25)).unwrap();
+    let stiff = sample(&stiff_tip, &request(Some("aim_cycle"), 0.25)).unwrap();
+    let (soft_tip_offset, stiff_tip_offset) = (offset(&soft, "forearm"), offset(&stiff, "forearm"));
+
+    // Both links read the same parent feed, but their own stiffness decides how
+    // far each trails: that is the per-entry lag knob of the chain.
+    assert!(length(soft_tip_offset) > length(stiff_tip_offset) + 1e-3);
+    assert!(length(soft_tip_offset) <= 0.5 + 1e-9);
+    assert!(length(stiff_tip_offset) <= 0.5 + 1e-9);
+    // The feed itself does not depend on the child's parameters.
+    assert_eq!(arm_displacement(&soft), arm_displacement(&stiff));
+}
+
+#[test]
+fn a_disabled_zero_weight_or_later_link_leaves_the_child_standalone() {
+    let standalone = sample(&chain_doc(&["forearm"]), &request(Some("aim_cycle"), 0.25)).unwrap();
+
+    // Disabled earlier entry.
+    let mut disabled = chain_doc(&["arm", "forearm"]);
+    disabled.constraints[0].enabled = false;
+    disabled.validate().unwrap();
+    let disabled_sample = sample(&disabled, &request(Some("aim_cycle"), 0.25)).unwrap();
+    assert_eq!(disabled_sample.nodes, standalone.nodes);
+
+    // Zero influence earlier entry.
+    let mut muted = chain_doc(&["arm", "forearm"]);
+    clip_mut(&mut muted, "aim_cycle").influence_tracks = vec![InfluenceTrack {
+        constraint: "body_spring".into(),
+        keys: vec![scalar_key(0.0, 0.0)],
+    }];
+    muted.validate().unwrap();
+    let muted_sample = sample(&muted, &request(Some("aim_cycle"), 0.25)).unwrap();
+    assert_eq!(muted_sample.nodes, standalone.nodes);
+
+    // Document order decides: a child spring placed before its parent spring
+    // cannot observe it and stays standalone.
+    let mut reordered = v2_base();
+    bare_clip(&mut reordered, 10.0, false).transform_tracks = vec![rotation_track(
+        "root",
+        vec![
+            scalar_key(0.0, 0.0),
+            scalar_key(0.5, 0.6),
+            scalar_key(10.0, 0.6),
+        ],
+    )];
+    reordered
+        .constraints
+        .push(chain_spec("forearm_spring", "forearm").create());
+    reordered
+        .constraints
+        .push(chain_spec("arm_spring", "arm").create());
+    reordered.validate().unwrap();
+    let reordered_sample = sample(&reordered, &request(Some("aim_cycle"), 0.25)).unwrap();
+    assert_eq!(
+        offset(&reordered_sample, "forearm"),
+        offset(&standalone, "forearm")
+    );
+}
+
+#[test]
+fn unrelated_springs_neither_feed_nor_disturb_each_other() {
+    const TARGET_LOCAL: Vec2 = Vec2 { x: 1.5, y: 0.5 };
+
+    let forearm_only = chain_doc(&["forearm"]);
+    let mut target_only = chain_doc(&[]);
+    target_only
+        .constraints
+        .push(chain_spec("target_spring", "ik_target").create());
+    target_only.validate().unwrap();
+    let mut combined = chain_doc(&["forearm"]);
+    // `ik_target` is a sibling branch of `root`, so neither node is an ancestor
+    // of the other and no chain link exists between them.
+    combined
+        .constraints
+        .push(chain_spec("target_spring", "ik_target").create());
+    combined.validate().unwrap();
+
+    for time_s in [0.1, 0.25, 0.6, 2.0] {
+        let alone = sample(&forearm_only, &request(Some("aim_cycle"), time_s)).unwrap();
+        let target = sample(&target_only, &request(Some("aim_cycle"), time_s)).unwrap();
+        let both = sample(&combined, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(
+            offset(&alone, "forearm"),
+            offset(&both, "forearm"),
+            "an unrelated spring must not perturb the tip at {time_s}"
+        );
+        assert_eq!(
+            displacement(&target, "ik_target", TARGET_LOCAL),
+            displacement(&both, "ik_target", TARGET_LOCAL),
+            "the unrelated spring must not be disturbed at {time_s}"
+        );
+    }
+}
+
+#[test]
+fn chained_springs_stay_pure_under_seeks_and_loops() {
+    let mut doc = v2_base();
+    let clip = bare_clip(&mut doc, 1.0, true);
+    clip.transform_tracks = vec![rotation_track(
+        "root",
+        vec![scalar_key(0.0, 0.0), scalar_key(1.0, 0.5)],
+    )];
+    for (slot, node) in ["body", "arm", "forearm"].iter().enumerate() {
+        let id: &'static str = ["body_spring", "arm_spring", "forearm_spring"][slot];
+        let mut spec = chain_spec(id, node);
+        // One period of the 1.0 s loop, so the chain repeats per loop.
+        spec.capacity = 60;
+        doc.constraints.push(spec.create());
+    }
+    doc.validate().unwrap();
+
+    let times = [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95];
+    let forward: Vec<Sample> = times
+        .iter()
+        .map(|time_s| sample(&doc, &request(Some("aim_cycle"), *time_s)).unwrap())
+        .collect();
+    let reversed: Vec<Sample> = times
+        .iter()
+        .rev()
+        .map(|time_s| sample(&doc, &request(Some("aim_cycle"), *time_s)).unwrap())
+        .collect();
+    let order = [3usize, 0, 6, 1, 5, 2, 4];
+    let shuffled: Vec<Sample> = order
+        .iter()
+        .map(|index| sample(&doc, &request(Some("aim_cycle"), times[*index])).unwrap())
+        .collect();
+
+    for index in 0..times.len() {
+        assert_eq!(
+            forward[index].nodes,
+            reversed[times.len() - 1 - index].nodes
+        );
+        assert_eq!(forward[order[index]].nodes, shuffled[index].nodes);
+    }
+
+    let first = sample(&doc, &request(Some("aim_cycle"), 0.3)).unwrap();
+    let second = sample(&doc, &request(Some("aim_cycle"), 1.3)).unwrap();
+    for rest in [
+        ("body", BODY_LOCAL),
+        ("arm", ARM_LOCAL),
+        ("forearm", FOREARM_LOCAL),
+    ] {
+        let (a, b) = (
+            displacement(&first, rest.0, rest.1),
+            displacement(&second, rest.0, rest.1),
+        );
+        approx(a.x, b.x, 1e-6);
+        approx(a.y, b.y, 1e-6);
+    }
+}
+
+#[test]
+fn a_chained_stack_stays_bounded_at_extreme_parameters() {
+    let mut doc = v2_base();
+    bare_clip(&mut doc, 1.0, true).transform_tracks = vec![rotation_track(
+        "root",
+        vec![scalar_key(0.0, 0.0), scalar_key(1.0, 2.5)],
+    )];
+    for (slot, node) in ["body", "arm", "forearm"].iter().enumerate() {
+        let id: &'static str = ["body_spring", "arm_spring", "forearm_spring"][slot];
+        let mut spec = chain_spec(id, node);
+        spec.stiffness = 1.0e12;
+        spec.damping = 0.0;
+        spec.gravity = Vec2::new(1.0e6, -1.0e6);
+        spec.max_offset = 2.0;
+        spec.capacity = 256;
+        doc.constraints.push(spec.create());
+    }
+    doc.validate().unwrap();
+
+    for time_s in [-5.0, 0.0, 0.25, 1.0, 1.0e6] {
+        let sampled = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_finite_sample(&sampled);
+        // Per-entry bounds compose along the chain: no link escapes its own
+        // `max_offset`, so the summed displacement stays finite and bounded.
+        for (offset_value, node) in [
+            (body_displacement(&sampled), "body"),
+            (arm_displacement(&sampled), "arm"),
+            (offset(&sampled, "forearm"), "forearm"),
+        ] {
+            assert!(
+                length(offset_value) <= 2.0 + 1e-9,
+                "{node} escaped its max_offset at {time_s}: {offset_value:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chained_sampling_cost_stays_proportional_to_the_spring_count() {
+    use std::time::{Duration, Instant};
+
+    // A bake is one `sample` per key time, so 120 samples is the cost shape of
+    // baking a 120-key clip. A recursive chain replay would grow with
+    // `capacity ^ depth` instead of `depth`, and blow through this guard.
+    let single = chain_doc(&["forearm"]);
+    let chain = chain_doc(&["body", "arm", "forearm"]);
+    let times: Vec<f64> = (0..120).map(|index| index as f64 / 120.0).collect();
+    let run = |doc: &AnimDocument| {
+        let started = Instant::now();
+        for time_s in &times {
+            sample(doc, &request(Some("aim_cycle"), *time_s)).unwrap();
+        }
+        started.elapsed()
+    };
+
+    // Warm both paths so the comparison is not dominated by first-touch costs.
+    let _ = run(&single);
+    let _ = run(&chain);
+    let single_time = run(&single).max(Duration::from_micros(10));
+    let chain_time = run(&chain);
+
+    assert!(
+        chain_time <= single_time * 6 + Duration::from_millis(250),
+        "a three-link chain must stay within a small multiple of one spring: \
+         one spring {single_time:?}, three-link chain {chain_time:?}"
+    );
+}

@@ -1,0 +1,558 @@
+//! Deterministic layered animation mixing.
+//!
+//! A [`MixRequest`] composes ordered clip layers over a base pose (node
+//! defaults plus an optional named pose). Each layer samples its own clip at
+//! its own independent time through the same track sampling, mask filtering
+//! and time normalization used by [`sample`]. The resulting locals are then
+//! constrained exactly once and converted to the same forward-kinematic node,
+//! slot and drawable result types as ordinary sampling.
+//!
+//! **Composite influence rule.** Constraints still run once, after every layer
+//! is combined, but each entry's influence is resolved from the layers instead
+//! of the constant `blend`: with the constant `blend` as the base value, every
+//! active layer (`weight > 0`) that keys an
+//! [`InfluenceTrack`](avengine_animator_schema::InfluenceTrack) for that entry
+//! contributes its keyed value sampled at its own normalized layer time —
+//! `Override` interpolates from the running value, `Additive` adds the delta
+//! from the base value — and the result is clamped to `0..=1`. An unkeyed layer
+//! contributes nothing, so a legacy document keeps `blend` exactly; a disabled
+//! entry stays `0`. A single full-weight layer therefore resolves the same
+//! influence as sampling that clip alone, including a baked clip whose
+//! zero-influence keys suppress a second constraint pass.
+//!
+//! **Temporal driver rule.** `foot_lock` windows and the `spring_bone` replay
+//! need a clip-local time, which a composite pose does not have. The driver is
+//! the highest-order active layer (the last layer with `weight > 0`): its
+//! normalized layer time and clip are used, and the pre-constraint combined
+//! pose is the spring replay's drive. A mix with no active layer has no clip
+//! time, so `foot_lock` is inert and the spring replay sits at time zero. With
+//! one full-weight layer this is exactly the ordinary sample of that clip.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use avengine_animator_schema::{
+    AnimDocument, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId, Transform2d, Vec2,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, apply_constraints,
+    apply_transform_tracks_masked, forward_kinematics, last_key_at_or_before, mask_allows_slot,
+    normalize_time, resolve_slots, sample_scalar_channel, spring_drive_enabled,
+};
+
+/// How a clip layer contributes its sampled channels relative to the base pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixLayerMode {
+    /// Override the assembled lower layers on the channels this layer keys.
+    /// For each keyed and mask-allowed channel,
+    /// `result = current + weight * (layer_value - current)`. Untouched
+    /// channels (unkeyed, or excluded by the clip or layer mask) are preserved.
+    /// The layer's keyed influence curves are folded in the same way to build
+    /// each constraint's composite influence.
+    Override,
+    /// Add this layer's delta relative to the base pose:
+    /// `result = current + weight * (layer_value - base_value)` componentwise
+    /// on the channels this layer keys. Rotation deltas are raw radians with no
+    /// wrap. Untouched channels contribute nothing. Keyed influence curves
+    /// contribute `weight * (value - blend)` instead.
+    Additive,
+}
+
+/// One ordered clip layer in a [`MixRequest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixLayer {
+    /// Clip sampled by this layer.
+    pub clip: ClipId,
+    /// Independent layer time in seconds. Finite; normalized by the clip's
+    /// `looping` flag exactly like [`sample`].
+    pub time_s: f64,
+    /// Layer weight in the inclusive range `0..=1`.
+    pub weight: f64,
+    /// Override or additive contribution relative to the base pose.
+    pub mode: MixLayerMode,
+    /// Optional existing mask intersecting the clip's own mask for node
+    /// transform channels and slot discrete tracks of this layer.
+    #[serde(default)]
+    pub mask: Option<MaskId>,
+}
+
+/// Serializable layered mixing request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixRequest {
+    /// Optional named pose applied before any layer.
+    pub pose: Option<PoseId>,
+    /// Active skin used to resolve slot attachments.
+    pub skin: SkinId,
+    /// Ordered clip layers; later layers act after earlier ones.
+    pub layers: Vec<MixLayer>,
+    /// Explicit deterministic selection rule for discrete attachment and
+    /// draw-order tracks.
+    pub discrete_policy: DiscreteTrackPolicy,
+}
+
+/// Explicit selection policy for discrete attachment and draw-order tracks.
+///
+/// Attachment and draw-order tracks are selected independently per slot. Only
+/// layers with `weight > 0` that actually contain a key at or before their
+/// normalized layer time, allowed by both the clip mask and the layer mask,
+/// participate. If no layer supplies a track for a slot, the slot default is
+/// kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscreteTrackPolicy {
+    /// The highest-order (last) participating layer wins.
+    #[default]
+    TopmostActiveLayer,
+    /// The lowest-order (first) participating layer wins.
+    BottommostActiveLayer,
+}
+
+/// Serializable two-clip crossfade request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossfadeRequest {
+    /// Clip at `blend == 0`.
+    pub from_clip: ClipId,
+    /// Independent sample time for `from_clip`.
+    pub from_time_s: f64,
+    /// Clip at `blend == 1`.
+    pub to_clip: ClipId,
+    /// Independent sample time for `to_clip`.
+    pub to_time_s: f64,
+    /// Crossfade weight in the inclusive range `0..=1`; `0` is `from`, `1` is
+    /// `to`, and `0.5` is the exact midpoint.
+    pub blend: f64,
+    /// Optional existing mask applied to both crossfade layers.
+    #[serde(default)]
+    pub mask: Option<MaskId>,
+    /// Optional named pose applied before both clips.
+    pub pose: Option<PoseId>,
+    /// Active skin used to resolve slot attachments.
+    pub skin: SkinId,
+    /// Explicit discrete track selection policy for the two layers.
+    pub discrete_policy: DiscreteTrackPolicy,
+}
+
+/// Explicit mixing failure. Invalid weights, IDs and times are rejected before
+/// any pose is produced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MixError {
+    UnknownSkin { skin: SkinId },
+    UnknownPose { pose: PoseId },
+    UnknownClip { layer: usize, clip: ClipId },
+    UnknownMask { layer: usize, mask: MaskId },
+    NonFiniteTime { layer: usize },
+    InvalidWeight { layer: usize },
+    InvalidBlend,
+    Sampling { error: SampleError },
+}
+
+impl fmt::Display for MixError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownSkin { skin } => write!(f, "unknown skin {skin:?}"),
+            Self::UnknownPose { pose } => write!(f, "unknown pose {pose:?}"),
+            Self::UnknownClip { layer, clip } => {
+                write!(f, "mix layer {layer} references unknown clip {clip:?}")
+            }
+            Self::UnknownMask { layer, mask } => {
+                write!(f, "mix layer {layer} references unknown mask {mask:?}")
+            }
+            Self::NonFiniteTime { layer } => {
+                write!(f, "mix layer {layer} time must be finite")
+            }
+            Self::InvalidWeight { layer } => {
+                write!(f, "mix layer {layer} weight must be finite and in 0..=1")
+            }
+            Self::InvalidBlend => write!(f, "crossfade blend must be finite and in 0..=1"),
+            Self::Sampling { error } => write!(f, "post-mix sampling failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for MixError {}
+
+struct ValidatedLayer<'a> {
+    request: &'a MixLayer,
+    clip: &'a Clip,
+    clip_mask: Option<&'a Mask>,
+    layer_mask: Option<&'a Mask>,
+    time_s: f64,
+}
+
+/// Evaluate a layered mix request into a deterministic [`Sample`].
+///
+/// All layer locals are combined before constraints run once in document
+/// order, followed by forward kinematics, slot resolution and drawable sorting.
+/// The input document is never mutated. For the composite result, `Sample`'s
+/// `clip` is `None` and `time_s` is `0.0` (per-layer clips and times are in the
+/// request); `pose` and `skin` are copied from the request.
+pub fn mix(document: &AnimDocument, request: &MixRequest) -> Result<Sample, MixError> {
+    let skin = document
+        .skins
+        .iter()
+        .find(|skin| skin.id == request.skin)
+        .ok_or_else(|| MixError::UnknownSkin {
+            skin: request.skin.clone(),
+        })?;
+    let pose = match &request.pose {
+        Some(id) => Some(
+            document
+                .poses
+                .iter()
+                .find(|pose| &pose.id == id)
+                .ok_or_else(|| MixError::UnknownPose { pose: id.clone() })?,
+        ),
+        None => None,
+    };
+
+    let mut validated = Vec::with_capacity(request.layers.len());
+    for (index, layer_spec) in request.layers.iter().enumerate() {
+        if !layer_spec.time_s.is_finite() {
+            return Err(MixError::NonFiniteTime { layer: index });
+        }
+        if !layer_spec.weight.is_finite() || !(0.0..=1.0).contains(&layer_spec.weight) {
+            return Err(MixError::InvalidWeight { layer: index });
+        }
+        let clip = document
+            .clips
+            .iter()
+            .find(|clip| clip.id == layer_spec.clip)
+            .ok_or_else(|| MixError::UnknownClip {
+                layer: index,
+                clip: layer_spec.clip.clone(),
+            })?;
+        let layer_mask = match &layer_spec.mask {
+            Some(id) => Some(
+                document
+                    .masks
+                    .iter()
+                    .find(|mask| &mask.id == id)
+                    .ok_or_else(|| MixError::UnknownMask {
+                        layer: index,
+                        mask: id.clone(),
+                    })?,
+            ),
+            None => None,
+        };
+        let clip_mask = clip
+            .mask
+            .as_ref()
+            .and_then(|id| document.masks.iter().find(|mask| &mask.id == id));
+        let time_s = normalize_time(Some(clip), layer_spec.time_s);
+        validated.push(ValidatedLayer {
+            request: layer_spec,
+            clip,
+            clip_mask,
+            layer_mask,
+            time_s,
+        });
+    }
+
+    let base_locals = base_pose_locals(document, pose);
+    let mut locals = base_locals.clone();
+
+    for layer in &validated {
+        if layer.request.weight == 0.0 {
+            continue;
+        }
+        let mut layer_locals = base_locals.clone();
+        let mut touched = vec![ChannelTouch::default(); document.skeleton.nodes.len()];
+        apply_transform_tracks_masked(
+            layer.clip,
+            layer.clip_mask,
+            layer.layer_mask,
+            document,
+            layer.time_s,
+            &mut layer_locals,
+            Some(&mut touched),
+        );
+        for (index, touch) in touched.iter().enumerate() {
+            let base = base_locals[index];
+            let sampled = layer_locals[index];
+            let current = locals[index];
+            match layer.request.mode {
+                MixLayerMode::Override => {
+                    if touch.translation {
+                        locals[index].translation = mix_vec2(
+                            current.translation,
+                            sampled.translation,
+                            layer.request.weight,
+                        );
+                    }
+                    if touch.rotation {
+                        locals[index].rotation_rad = mix_scalar(
+                            current.rotation_rad,
+                            sampled.rotation_rad,
+                            layer.request.weight,
+                        );
+                    }
+                    if touch.scale {
+                        locals[index].scale =
+                            mix_vec2(current.scale, sampled.scale, layer.request.weight);
+                    }
+                }
+                MixLayerMode::Additive => {
+                    if touch.translation {
+                        locals[index].translation = add_delta_vec2(
+                            current.translation,
+                            sampled.translation,
+                            base.translation,
+                            layer.request.weight,
+                        );
+                    }
+                    if touch.rotation {
+                        locals[index].rotation_rad = add_delta_scalar(
+                            current.rotation_rad,
+                            sampled.rotation_rad,
+                            base.rotation_rad,
+                            layer.request.weight,
+                        );
+                    }
+                    if touch.scale {
+                        locals[index].scale = add_delta_vec2(
+                            current.scale,
+                            sampled.scale,
+                            base.scale,
+                            layer.request.weight,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let discrete = mixed_discrete_tracks(request, &validated, document);
+    // Exactly one constraint pass over the combined locals. The composite
+    // influence of every entry is resolved up front from the layers' keyed
+    // curves at their own normalized times, so the pass never samples a clip
+    // again and a keyed zero (a baked clip) suppresses the entry entirely.
+    let resolved = resolve_influences(document, &validated);
+    let temporal = temporal_layer(&validated);
+    let unconstrained = spring_drive_enabled(document).then(|| locals.clone());
+    let influence = InfluenceContext {
+        clip: temporal.map(|layer| layer.clip),
+        time_s: temporal.map_or(0.0, |layer| layer.time_s),
+        base: unconstrained.as_deref(),
+        resolved: Some(&resolved),
+    };
+    apply_constraints(document, &mut locals, Some(influence))
+        .map_err(|error| MixError::Sampling { error })?;
+    let nodes = forward_kinematics(document, &locals);
+    let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
+    Ok(Sample {
+        time_s: 0.0,
+        clip: None,
+        pose: request.pose.clone(),
+        skin: request.skin.clone(),
+        nodes,
+        slots,
+        drawables,
+    })
+}
+
+/// Deterministic two-clip crossfade helper.
+///
+/// Expands to two additive layers relative to the base pose with weights
+/// `1 - blend` and `blend`, so every keyed, mask-allowed channel is
+/// `base + (1 - blend) * (from - base) + blend * (to - base)`, preserving
+/// unkeyed components and raw unwrapped radians. Endpoints exactly select one
+/// clip on keyed channels and resolve only that clip's keyed influence curves;
+/// `blend == 0.5` is the exact midpoint. The result is then constrained once
+/// and resolved through the shared sampling path.
+pub fn crossfade(document: &AnimDocument, request: &CrossfadeRequest) -> Result<Sample, MixError> {
+    if !request.blend.is_finite() || !(0.0..=1.0).contains(&request.blend) {
+        return Err(MixError::InvalidBlend);
+    }
+    let mix_request = MixRequest {
+        pose: request.pose.clone(),
+        skin: request.skin.clone(),
+        layers: vec![
+            MixLayer {
+                clip: request.from_clip.clone(),
+                time_s: request.from_time_s,
+                weight: 1.0 - request.blend,
+                mode: MixLayerMode::Additive,
+                mask: request.mask.clone(),
+            },
+            MixLayer {
+                clip: request.to_clip.clone(),
+                time_s: request.to_time_s,
+                weight: request.blend,
+                mode: MixLayerMode::Additive,
+                mask: request.mask.clone(),
+            },
+        ],
+        discrete_policy: request.discrete_policy,
+    };
+    mix(document, &mix_request)
+}
+
+fn base_pose_locals(
+    document: &AnimDocument,
+    pose: Option<&avengine_animator_schema::Pose>,
+) -> Vec<Transform2d> {
+    let mut locals: Vec<Transform2d> = document
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.local)
+        .collect();
+    if let Some(pose) = pose {
+        let node_index: HashMap<&str, usize> = document
+            .skeleton
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (node.id.as_str(), i))
+            .collect();
+        for entry in &pose.nodes {
+            if let Some(&index) = node_index.get(entry.node.as_str()) {
+                locals[index] = entry.transform;
+            }
+        }
+    }
+    locals
+}
+
+fn mixed_discrete_tracks(
+    request: &MixRequest,
+    layers: &[ValidatedLayer<'_>],
+    _document: &AnimDocument,
+) -> DiscreteTracks {
+    let mut tracks = DiscreteTracks::default();
+    let topmost = request.discrete_policy == DiscreteTrackPolicy::TopmostActiveLayer;
+    for layer in layers {
+        if layer.request.weight == 0.0 {
+            continue;
+        }
+        for track in &layer.clip.attachment_tracks {
+            if !mask_allows_slot(layer.clip_mask, &track.slot)
+                || !mask_allows_slot(layer.layer_mask, &track.slot)
+            {
+                continue;
+            }
+            let Some(key) = last_key_at_or_before(&track.keys, layer.time_s, |key| key.time_s)
+            else {
+                continue;
+            };
+            if topmost || !tracks.attachments.contains_key(&track.slot) {
+                tracks
+                    .attachments
+                    .insert(track.slot.clone(), key.attachment.clone());
+            }
+        }
+        for track in &layer.clip.draw_order_tracks {
+            if !mask_allows_slot(layer.clip_mask, &track.slot)
+                || !mask_allows_slot(layer.layer_mask, &track.slot)
+            {
+                continue;
+            }
+            let Some(key) = last_key_at_or_before(&track.keys, layer.time_s, |key| key.time_s)
+            else {
+                continue;
+            };
+            if topmost || !tracks.draw_orders.contains_key(&track.slot) {
+                tracks
+                    .draw_orders
+                    .insert(track.slot.clone(), key.draw_order);
+            }
+        }
+    }
+    tracks
+}
+
+/// Resolve every constraint's composite influence, index-aligned with
+/// `document.constraints`.
+///
+/// The constant `blend` is the base value (so a document without influence
+/// keys keeps it exactly), each active layer that keys a curve for the entry
+/// folds its sampled value in by layer order and mode, and the final value is
+/// clamped to `0..=1`. Disabled entries are `0.0` regardless of their keys, and
+/// an unkeyed or weight-zero layer contributes nothing.
+fn resolve_influences(document: &AnimDocument, layers: &[ValidatedLayer<'_>]) -> Vec<f64> {
+    let mut resolved = Vec::with_capacity(document.constraints.len());
+    for constraint in &document.constraints {
+        if !constraint.enabled {
+            resolved.push(0.0);
+            continue;
+        }
+        let base = clamp_influence(constraint.blend);
+        let mut current = base;
+        for layer in layers {
+            if layer.request.weight == 0.0 {
+                continue;
+            }
+            let Some(value) = layer_influence(layer.clip, &constraint.id, layer.time_s) else {
+                continue;
+            };
+            current = match layer.request.mode {
+                MixLayerMode::Override => mix_scalar(current, value, layer.request.weight),
+                MixLayerMode::Additive => {
+                    add_delta_scalar(current, value, base, layer.request.weight)
+                }
+            };
+        }
+        resolved.push(clamp_influence(current));
+    }
+    resolved
+}
+
+/// The highest-order active layer, which drives clip-local temporal modifiers
+/// and the `spring_bone` replay. Later layers act after earlier ones, so the
+/// topmost active layer is the one whose clip time a composite pose can
+/// meaningfully report; a full-weight single layer is therefore the ordinary
+/// sample of that clip.
+fn temporal_layer<'a, 'b>(layers: &'b [ValidatedLayer<'a>]) -> Option<&'b ValidatedLayer<'a>> {
+    layers.iter().rev().find(|layer| layer.request.weight > 0.0)
+}
+
+/// One layer's keyed influence for `constraint`, sampled at the layer's
+/// normalized time. `None` when the layer's clip keys no curve for the entry,
+/// so an unkeyed layer leaves the running value untouched.
+fn layer_influence(clip: &Clip, constraint: &ConstraintId, time_s: f64) -> Option<f64> {
+    let track = clip
+        .influence_tracks
+        .iter()
+        .find(|track| &track.constraint == constraint)?;
+    if track.keys.is_empty() {
+        return None;
+    }
+    Some(clamp_influence(sample_scalar_channel(&track.keys, time_s)))
+}
+
+fn clamp_influence(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn mix_scalar(current: f64, sampled: f64, weight: f64) -> f64 {
+    current + (sampled - current) * weight
+}
+
+fn mix_vec2(current: Vec2, sampled: Vec2, weight: f64) -> Vec2 {
+    Vec2::new(
+        mix_scalar(current.x, sampled.x, weight),
+        mix_scalar(current.y, sampled.y, weight),
+    )
+}
+
+fn add_delta_scalar(current: f64, sampled: f64, base: f64, weight: f64) -> f64 {
+    current + (sampled - base) * weight
+}
+
+fn add_delta_vec2(current: Vec2, sampled: Vec2, base: Vec2, weight: f64) -> Vec2 {
+    Vec2::new(
+        add_delta_scalar(current.x, sampled.x, base.x, weight),
+        add_delta_scalar(current.y, sampled.y, base.y, weight),
+    )
+}

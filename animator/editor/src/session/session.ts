@@ -1,0 +1,557 @@
+import type {
+  AdvanceEventsRequest,
+  ApplyRequest,
+  BreathingRequest,
+  Command,
+  CrossfadeRequest,
+  ExportEnvelope,
+  FailureEnvelope,
+  GeneratedClipResult,
+  KeyframeEdit,
+  KeyframeTarget,
+  LoadEnvelope,
+  MixEnvelope,
+  MixRequest,
+  MixResult,
+  MotionDiagnosticsEnvelope,
+  MotionDiagnosticsRequest,
+  MotionDiagnosticsResult,
+  MoveKeyframeCommand,
+  MoveKeyframeTarget,
+  MutationEnvelope,
+  PlaybackEnvelope,
+  PlaybackResult,
+  ProceduralEnvelope,
+  RemoveKeyframeCommand,
+  RetargetEnvelope,
+  RetargetRequest,
+  RetargetResult,
+  SampleEnvelope,
+  SetKeyframeCommand,
+  StartEventsRequest,
+  WalkCycleRequest,
+  WireError,
+} from "./commands";
+import {
+  createBackendAnimator,
+  ensureAnimatorRuntime,
+  type BackendAnimator,
+  type InitInput,
+} from "./runtime";
+import type {
+  AnimDocument,
+  ExportFormat,
+  ExportResult,
+  Sample,
+  SampleRequest,
+  Snapshot,
+} from "./types";
+
+// Companion file only; never included in an AnimDocument or its history.
+export type AnglePreset = {
+  version: 1;
+  clip: string;
+  fade_fraction?: number;
+  joints: { node: string; weight: number; min_deg: number; max_deg: number }[];
+};
+
+export type SessionErrorCode =
+  | "stale_revision"
+  | "invalid_argument"
+  | "unknown_id"
+  | "invalid_document"
+  | "parse_error"
+  | "unsupported_schema_version"
+  | "not_loaded"
+  | "sample_error"
+  | "playback_error"
+  | "motion_error"
+  | "mix_error"
+  | "retarget_error"
+  | "procedural_error"
+  | "disposed"
+  | "invalid_response";
+
+export type SessionErrorDetails = {
+  revision: number;
+  expected?: number;
+  actual?: number;
+  variant?: string;
+  kind?: string;
+  /** Structured field name for validation rejections; never reworded. */
+  field?: string;
+  clip?: string;
+  skin?: string;
+  pose?: string;
+  mask?: string;
+  layer?: number;
+  sample_count?: number;
+  min_samples?: number;
+  max_samples?: number;
+  duration_s?: number;
+  required_samples?: number;
+  window_index?: number;
+  limit_index?: number;
+  node?: string;
+  reason?: string;
+  document?: string;
+  constraint?: string;
+  source?: string;
+  target?: string;
+  attachment?: string;
+  slot?: string;
+  component?: string;
+  channel?: string;
+  sampling?: WireError;
+  role?: string;
+  first?: string;
+  second?: string;
+  parameter?: string;
+  value?: number;
+  min?: number;
+  max?: number;
+};
+
+/** Revision-aware failure raised by a session call. */
+export class SessionError extends Error {
+  readonly code: SessionErrorCode;
+  readonly revision: number;
+  readonly expected?: number;
+  readonly actual?: number;
+  readonly variant?: string;
+  readonly kind?: string;
+  readonly field?: string;
+  readonly clip?: string;
+  readonly skin?: string;
+  readonly pose?: string;
+  readonly mask?: string;
+  readonly layer?: number;
+  readonly sample_count?: number;
+  readonly min_samples?: number;
+  readonly max_samples?: number;
+  readonly duration_s?: number;
+  readonly required_samples?: number;
+  readonly window_index?: number;
+  readonly limit_index?: number;
+  readonly node?: string;
+  readonly reason?: string;
+  readonly document?: string;
+  readonly constraint?: string;
+  readonly source?: string;
+  readonly target?: string;
+  readonly attachment?: string;
+  readonly slot?: string;
+  readonly component?: string;
+  readonly channel?: string;
+  readonly sampling?: WireError;
+  readonly role?: string;
+  readonly first?: string;
+  readonly second?: string;
+  readonly parameter?: string;
+  readonly value?: number;
+  readonly min?: number;
+  readonly max?: number;
+
+  constructor(
+    code: SessionErrorCode,
+    message: string,
+    details: SessionErrorDetails,
+  ) {
+    super(message);
+    this.name = "SessionError";
+    this.code = code;
+    this.revision = details.revision;
+    if (details.expected !== undefined) this.expected = details.expected;
+    if (details.actual !== undefined) this.actual = details.actual;
+    if (details.variant !== undefined) this.variant = details.variant;
+    if (details.kind !== undefined) this.kind = details.kind;
+    if (details.field !== undefined) this.field = details.field;
+    if (details.clip !== undefined) this.clip = details.clip;
+    if (details.skin !== undefined) this.skin = details.skin;
+    if (details.pose !== undefined) this.pose = details.pose;
+    if (details.mask !== undefined) this.mask = details.mask;
+    if (details.layer !== undefined) this.layer = details.layer;
+    if (details.sample_count !== undefined) this.sample_count = details.sample_count;
+    if (details.min_samples !== undefined) this.min_samples = details.min_samples;
+    if (details.max_samples !== undefined) this.max_samples = details.max_samples;
+    if (details.duration_s !== undefined) this.duration_s = details.duration_s;
+    if (details.required_samples !== undefined) {
+      this.required_samples = details.required_samples;
+    }
+    if (details.window_index !== undefined) this.window_index = details.window_index;
+    if (details.limit_index !== undefined) this.limit_index = details.limit_index;
+    if (details.node !== undefined) this.node = details.node;
+    if (details.role !== undefined) this.role = details.role;
+    if (details.first !== undefined) this.first = details.first;
+    if (details.second !== undefined) this.second = details.second;
+    if (details.parameter !== undefined) this.parameter = details.parameter;
+    if (details.value !== undefined) this.value = details.value;
+    if (details.min !== undefined) this.min = details.min;
+    if (details.max !== undefined) this.max = details.max;
+    if (details.reason !== undefined) this.reason = details.reason;
+    if (details.document !== undefined) this.document = details.document;
+    if (details.constraint !== undefined) this.constraint = details.constraint;
+    if (details.source !== undefined) this.source = details.source;
+    if (details.target !== undefined) this.target = details.target;
+    if (details.attachment !== undefined) this.attachment = details.attachment;
+    if (details.slot !== undefined) this.slot = details.slot;
+    if (details.component !== undefined) this.component = details.component;
+    if (details.channel !== undefined) this.channel = details.channel;
+    if (details.sampling !== undefined) this.sampling = details.sampling;
+  }
+}
+
+function parseEnvelope<T>(text: string, revision: number): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw new SessionError(
+      "invalid_response",
+      "WASM adapter returned unreadable JSON",
+      { revision, kind: error instanceof Error ? error.message : undefined },
+    );
+  }
+}
+
+function fromFailure(failure: FailureEnvelope): SessionError {
+  const error: WireError = failure.error;
+  const details: SessionErrorDetails = {
+    revision: failure.revision,
+    expected: typeof error.expected === "number" ? error.expected : undefined,
+    actual: typeof error.actual === "number" ? error.actual : undefined,
+    variant: typeof error.variant === "string" ? error.variant : undefined,
+    kind: typeof error.kind === "string" ? error.kind : undefined,
+  };
+  for (const key of [
+    "clip",
+    "skin",
+    "pose",
+    "mask",
+    "node",
+    "role",
+    "first",
+    "second",
+    "parameter",
+    "reason",
+    "document",
+    "constraint",
+    "source",
+    "target",
+    "attachment",
+    "slot",
+    "component",
+    "channel",
+    "field",
+  ] as const) {
+    if (typeof error[key] === "string") details[key] = error[key];
+  }
+  for (const key of [
+    "layer",
+    "sample_count",
+    "min_samples",
+    "max_samples",
+    "duration_s",
+    "required_samples",
+    "window_index",
+    "limit_index",
+    "value",
+    "min",
+    "max",
+  ] as const) {
+    if (typeof error[key] === "number") details[key] = error[key];
+  }
+  if (typeof error.error === "object" && error.error !== null) {
+    details.sampling = error.error as WireError;
+  }
+  return new SessionError(
+    error.code as SessionErrorCode,
+    error.message ?? error.code,
+    details,
+  );
+}
+
+/**
+ * One session owns exactly one WASM Animator and therefore one Rust
+ * DocumentStore. All validation, edits, history and sampling stay in Rust.
+ */
+export class AnimatorSession {
+  private backend: BackendAnimator | null;
+  private disposedRevision = 0;
+
+  constructor(backend: BackendAnimator) {
+    this.backend = backend;
+  }
+
+  get disposed(): boolean {
+    return this.backend === null;
+  }
+
+  get loaded(): boolean {
+    return this.alive().is_loaded();
+  }
+
+  get revision(): number {
+    return this.alive().revision();
+  }
+
+  private alive(): BackendAnimator {
+    if (!this.backend) {
+      throw new SessionError("disposed", "Animator session has been disposed", {
+        revision: this.disposedRevision,
+      });
+    }
+    return this.backend;
+  }
+
+  private revisionOrZero(): number {
+    return this.backend ? this.backend.revision() : this.disposedRevision;
+  }
+
+  private mutation(envelope: string): number {
+    const response = parseEnvelope<MutationEnvelope>(
+      envelope,
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return response.revision;
+  }
+
+  /** Parse, validate and replace the document at revision 0. */
+  loadJson(text: string): number {
+    return this.load(text, "json");
+  }
+
+  /** Parse, validate and replace the document at revision 0. */
+  loadRon(text: string): number {
+    return this.load(text, "ron");
+  }
+
+  load(text: string, format: ExportFormat): number {
+    const backend = this.alive();
+    const revision = this.revisionOrZero();
+    const envelope =
+      format === "ron" ? backend.load_ron(text) : backend.load_json(text);
+    const response = parseEnvelope<LoadEnvelope>(envelope, revision);
+    if (!response.ok) throw fromFailure(response);
+    return response.revision;
+  }
+
+  /** Current typed snapshot; revision and document come from one WASM call. */
+  snapshot(): Snapshot {
+    const backend = this.alive();
+    const response = parseEnvelope<
+      { ok: true; revision: number; document: AnimDocument } | FailureEnvelope
+    >(backend.snapshot_json(), this.revisionOrZero());
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, document: response.document };
+  }
+
+  /** Sample the current document; never mutates the store or revision. */
+  sample(request: SampleRequest): Sample {
+    const backend = this.alive();
+    const response = parseEnvelope<SampleEnvelope>(
+      backend.sample_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return response.sample;
+  }
+
+  sampleAngle(sample: SampleRequest, preset: AnglePreset, angle_deg: number): Sample {
+    const backend = this.alive();
+    const response = parseEnvelope<SampleEnvelope>(
+      backend.sample_angle_json(JSON.stringify({ sample, preset, angle_deg })),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return response.sample;
+  }
+
+  /** Emit playback start events at absolute time 0; never mutates history. */
+  startEvents(request: StartEventsRequest): PlaybackResult {
+    return this.playback(
+      this.alive().start_events_json(JSON.stringify(request)),
+    );
+  }
+
+  /** Emit events over absolute (from_s, to_s]; never mutates history. */
+  advanceEvents(request: AdvanceEventsRequest): PlaybackResult {
+    return this.playback(
+      this.alive().advance_events_json(JSON.stringify(request)),
+    );
+  }
+
+  private playback(envelope: string): PlaybackResult {
+    const response = parseEnvelope<PlaybackEnvelope>(
+      envelope,
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, batch: response.batch };
+  }
+
+  /** Diagnose clip motion; never mutates the store, revision or history. */
+  diagnoseMotion(request: MotionDiagnosticsRequest): MotionDiagnosticsResult {
+    const response = parseEnvelope<MotionDiagnosticsEnvelope>(
+      this.alive().diagnose_motion_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, report: response.report };
+  }
+
+  /** Compose ordered clip layers; never mutates the store, revision or history. */
+  mix(request: MixRequest): MixResult {
+    const response = parseEnvelope<MixEnvelope>(
+      this.alive().mix_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, sample: response.sample };
+  }
+
+  /** Crossfade two clips; never mutates the store, revision or history. */
+  crossfade(request: CrossfadeRequest): MixResult {
+    const response = parseEnvelope<MixEnvelope>(
+      this.alive().crossfade_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, sample: response.sample };
+  }
+
+  /** Retarget an external clip onto this document; read-only preview. */
+  retarget(request: RetargetRequest): RetargetResult {
+    const payload = JSON.stringify({
+      ...request,
+      speed: request.speed === 1 ? undefined : request.speed,
+      amplitude: request.amplitude === 1 ? undefined : request.amplitude,
+      mirror: request.mirror === false ? undefined : request.mirror,
+    });
+    const response = parseEnvelope<RetargetEnvelope>(
+      this.alive().retarget_json(payload),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      revision: response.revision,
+      clip: response.clip,
+      schema_version: response.schema_version,
+    };
+  }
+
+  /** Generate a read-only breathing preview; never mutates revision or history. */
+  generateBreathing(request: BreathingRequest): GeneratedClipResult {
+    return this.generate(
+      this.alive().generate_breathing_json(JSON.stringify(request)),
+    );
+  }
+
+  /** Generate a read-only walk-cycle preview; never mutates revision or history. */
+  generateWalkCycle(request: WalkCycleRequest): GeneratedClipResult {
+    return this.generate(
+      this.alive().generate_walk_cycle_json(JSON.stringify(request)),
+    );
+  }
+
+  private generate(envelope: string): GeneratedClipResult {
+    const response = parseEnvelope<ProceduralEnvelope>(
+      envelope,
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, clip: response.clip };
+  }
+
+  /** Apply one canonical document-store command against an explicit base. */
+  apply(baseRevision: number, command: Command): number {
+    const backend = this.alive();
+    const request: ApplyRequest = { base_revision: baseRevision, command };
+    return this.mutation(backend.apply_command_json(JSON.stringify(request)));
+  }
+
+  /** Insert or replace one transform keyframe atomically. */
+  setKeyframe(baseRevision: number, edit: KeyframeEdit): number {
+    const command = { type: "set_keyframe", ...edit } as SetKeyframeCommand;
+    return this.apply(baseRevision, command);
+  }
+
+  /** Move one transform keyframe, preserving its value and interpolation. */
+  moveKeyframe(baseRevision: number, target: MoveKeyframeTarget): number {
+    const command: MoveKeyframeCommand = { type: "move_keyframe", ...target };
+    return this.apply(baseRevision, command);
+  }
+
+  /** Remove one transform keyframe at an exact time. */
+  removeKeyframe(baseRevision: number, target: KeyframeTarget): number {
+    const command: RemoveKeyframeCommand = { type: "remove_keyframe", ...target };
+    return this.apply(baseRevision, command);
+  }
+
+  /** Apply several commands as one atomic revision; failures roll back all. */
+  batch(baseRevision: number, commands: Command[]): number {
+    return this.apply(baseRevision, { type: "batch", commands });
+  }
+
+  /** Undo against the caller's revision; returns the new revision. */
+  undo(baseRevision: number): number {
+    return this.mutation(this.alive().undo(baseRevision));
+  }
+
+  /** Redo against the caller's revision; returns the new revision. */
+  redo(baseRevision: number): number {
+    return this.mutation(this.alive().redo(baseRevision));
+  }
+
+  exportJson(): ExportResult {
+    return this.export("json");
+  }
+
+  exportRon(): ExportResult {
+    return this.export("ron");
+  }
+
+  export(format: ExportFormat): ExportResult {
+    const backend = this.alive();
+    const envelope =
+      format === "ron" ? backend.export_ron() : backend.export_json();
+    const response = parseEnvelope<ExportEnvelope>(
+      envelope,
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      revision: response.revision,
+      format: response.format,
+      document: response.document,
+    };
+  }
+
+  /** Release the Rust store and WASM handle. Safe to call more than once. */
+  dispose(): void {
+    const backend = this.backend;
+    if (!backend) return;
+    this.disposedRevision = backend.revision();
+    this.backend = null;
+    backend.free();
+  }
+}
+
+export type CreateSessionOptions = {
+  moduleOrPath?: InitInput;
+};
+
+/**
+ * Initialize the shared WASM runtime if needed and return a new session with
+ * its own Animator/store. Call `dispose()` when the owner unmounts.
+ */
+export async function createAnimatorSession(
+  options: CreateSessionOptions = {},
+): Promise<AnimatorSession> {
+  if (options.moduleOrPath !== undefined) {
+    await ensureAnimatorRuntime(options.moduleOrPath);
+  } else {
+    await ensureAnimatorRuntime();
+  }
+  return new AnimatorSession(createBackendAnimator());
+}

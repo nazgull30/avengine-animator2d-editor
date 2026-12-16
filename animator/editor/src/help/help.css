@@ -1,0 +1,273 @@
+.projectWithHelp {
+  display: flex;
+  align-items: center;
+}
+@media (max-width: 1200px) {
+  header:has(.projectWithHelp) > nav {
+    position: static;
+    transform: none;
+  }
+}
+.helpLaunch {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: 8px;
+  color: var(--mint);
+  background: #73e5c410;
+  border: 1px solid #73e5c438;
+  border-radius: 50%;
+}
+.helpLaunch:hover {
+  background: #73e5c425;
+}
+.helpGuide {
+  width: min(1056px, 94vw);
+  height: min(820px, 92dvh);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid #474e5c;
+  border-radius: 14px;
+  color: #e6e9ef;
+  background: #20232b;
+  box-shadow: 0 22px 84px #0009;
+  overflow: hidden;
+  user-select: text;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  grid-template: auto minmax(0, 1fr) / clamp(230px, 24vw, 290px) minmax(0, 1fr);
+}
+.helpGuide[open] {
+  display: grid;
+}
+.helpGuide::backdrop {
+  background: #080a10b8;
+}
+.helpBar,
+.helpSearch,
+#helpTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.helpBar {
+  grid-column: 1 / -1;
+  padding: 14px 18px 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+#helpTitle {
+  flex: 1;
+  font-weight: 650;
+  font-size: 17px;
+}
+#helpTitle svg,
+.helpTip svg {
+  color: var(--mint);
+}
+.helpBar button {
+  width: 32px;
+  height: 32px;
+}
+.helpLanguage {
+  display: flex;
+  padding: 2px;
+  background: #16191f;
+  border: 1px solid #414754;
+  border-radius: 8px;
+}
+.helpLanguage button {
+  width: auto;
+  padding-inline: 12px;
+  color: #b7bfce;
+  font-size: 13px;
+  font-weight: 600;
+}
+.helpLanguage button[aria-pressed="true"] {
+  background: #73e5c422;
+  color: var(--mint);
+}
+.helpSearch {
+  width: min(45%, 420px);
+  padding: 0 4px 0 12px;
+  border: 1px solid #414754;
+  border-radius: 8px;
+  color: #b7bfce;
+  background: #16191f;
+}
+.helpSearch:focus-within {
+  border-color: var(--mint);
+}
+.helpSearch input {
+  min-width: 0;
+  flex: 1;
+  height: 36px;
+  outline: none;
+  color: white;
+}
+.helpSearch input::placeholder {
+  color: var(--muted);
+}
+.helpList,
+.helpGuide article {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #545d6c transparent;
+}
+.helpList {
+  background: #191c23;
+  padding: 22px 12px;
+  border-right: 1px solid var(--line);
+}
+.helpLabel {
+  color: var(--mint);
+  font-weight: 650;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+}
+.helpList .helpLabel {
+  margin: 0 12px 12px;
+  color: #adb6c6;
+}
+.helpList button {
+  display: block;
+  position: relative;
+  width: 100%;
+  margin: 2px 0;
+  padding: 10px 12px 10px 42px;
+  line-height: 1.4;
+  text-align: left;
+  color: #cdd3de;
+}
+.helpList button span {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  color: var(--muted);
+  font: 12px/1.4 monospace;
+}
+.helpList button[aria-current] {
+  background: #73e5c419;
+  color: var(--mint);
+  font-weight: 600;
+}
+.helpList button[aria-current] span {
+  color: inherit;
+}
+.helpList .helpHit {
+  padding-block: 5px;
+  font-size: 13px;
+  color: #aab4c5;
+}
+.helpGuide article {
+  padding: 32px clamp(24px, 4vw, 54px) 56px;
+  font-size: 15px;
+  line-height: 1.65;
+  color: #d3d8e2;
+}
+.helpGuide article:focus-visible {
+  outline: 1px solid var(--mint);
+  outline-offset: -2px;
+}
+.helpGuide h1,
+.helpGuide h2 {
+  all: revert;
+  line-height: 1.25;
+  color: #f5f7fb;
+  overflow-wrap: anywhere;
+}
+.helpGuide h1 {
+  font-size: 29px;
+  letter-spacing: -0.6px;
+  margin: 8px 0;
+}
+.helpGuide h2 {
+  font-size: 19px;
+  margin: 28px 0 12px;
+  scroll-margin-top: 24px;
+}
+.helpGuide h2:focus {
+  color: var(--mint);
+  outline: none;
+}
+.helpGuide p {
+  margin: 10px 0;
+  padding: 0;
+  color: inherit;
+}
+.helpGuide strong {
+  color: #f0f3f9;
+}
+.helpGuide code {
+  color: #acdecf;
+  font-size: 14px;
+}
+.helpGuide .helpIntro {
+  color: #b7c1d0;
+  font-size: 16px;
+}
+.helpIndex {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 10px 0 20px;
+  border-bottom: 1px solid #393e49;
+}
+.helpIndex button,
+.helpExample {
+  display: block;
+  padding: 5px 10px;
+  text-align: left;
+  background: #303642;
+  color: #cddfed;
+  font-size: 13px;
+}
+.helpIndex button:hover,
+.helpExample {
+  background: #73e5c41a;
+  color: var(--mint);
+}
+.helpGuide ol {
+  padding-left: 24px;
+}
+.helpGuide li {
+  padding-left: 7px;
+  margin: 9px 0;
+}
+.helpGuide li::marker {
+  color: var(--mint);
+  font-weight: 650;
+}
+.helpTip {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  background: #73e5c40d;
+  border-left: 2px solid #73e5c489;
+  font-size: 14px;
+}
+.helpTip svg {
+  margin-top: 3px;
+}
+.helpGuide figure {
+  margin: 18px 0;
+}
+.helpGuide img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.helpGuide figcaption {
+  margin-top: 6px;
+  color: #adb6c6;
+  font-size: 13px;
+}
+.helpGuide mark {
+  color: #ffe4a0;
+  background: #f4c45026;
+  border-radius: 2px;
+}

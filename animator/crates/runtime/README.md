@@ -1,0 +1,1076 @@
+# avengine-animator-runtime
+
+Deterministic clip sampling, pose overlay, forward kinematics, ordered
+constraints and modifiers (IK, world transform copy, look-at, rotation limit
+and channel copy) and slot resolution for validated animator schema v1/v2
+documents. Sampling is read-only:
+it never mutates the [`AnimDocument`](../../README.md) and depends only on
+`(document, clip?, pose?, active_skin, time_s)`.
+
+## Scope
+
+Implemented in this slice:
+
+- time normalization (clamp for non-looping clips, `rem_euclid` wrap into
+  `[0, duration_s)` for looping clips), finite-time rejection;
+- base local pose from `Node.local`, named pose overlays, and clip transform
+  track overlays (`translation`, `rotation`, `scale`) with clip-mask filtering;
+- key evaluation before first / after last / at exact keys, stepped segments,
+  linear interpolation, and deterministic normalized cubic Bezier easing
+  (monotone bisection to `1e-12` on `s`);
+- rotation interpolation in raw radians with no shortest-arc wrapping;
+- forward kinematics in arbitrary node array order using `T * R * S` locals and
+  `world(child) = world(parent) * local(child)`;
+- constraints evaluated in document order after clip/pose locals, each
+  weighted by its **effective influence** — `enabled ? influence(t) ?? blend :
+  0` for the sampled clip, the layer-resolved composite influence under layered
+  mixing; a zero
+  influence skips the entry; each constraint recomputes world
+  transforms before the next one so descendants and attachment matrices use the
+  post-constraint pose;
+- `ik` solving (conventions below): deterministic analytic two-link solve for
+  eligible chains, general CCD fallback with optional pole bias, bounded
+  iterations, tolerance stop and componentwise local blend;
+- `transform` world-component copy for selected `translation`/`rotation`/`scale`
+  flags, local `offset` application and componentwise local blend;
+- `look_at`, `rotation_limit`, `copy_transform`, `two_bone_ik`, `foot_lock`
+  and `spring_bone` modifier solvers (schema v2) with the same ordered stack,
+  influence weighting and local blend (conventions below);
+- slot attachment and draw-order tracks (discrete `<= t` selection), active-skin
+  attachment resolution, pivot `bone_world * T(pivot.offset) * R(pivot.rotation)`
+  attachment matrices, layer visibility/mask filtering, and deterministic
+  drawable sorting by `(layer array index, effective draw_order, slot array
+  index)`;
+- serializable request, error, sample and matrix types;
+- layered clip mixing (`MixRequest`/`mix`), explicit discrete track policy and
+  the deterministic two-clip `crossfade` helper (see below);
+- pure playback event emission for clip start and forward absolute-clock
+  advance, including multi-wrap looping ordering, non-looping clamping and
+  serializable event batches and errors;
+- read-only clip retargeting (`retarget_clip`) between compatible skeletons
+  with an explicit one-to-one node map and explicit translation scaling (see
+  below);
+- pure procedural clip authoring (`generate_breathing_clip` and
+  `generate_walk_cycle_clip`) producing editable looping schema v1 clips from
+  explicit joint bindings and finite parameters (see below).
+
+Not implemented in this slice (separate follow-ups):
+
+- document store/revision, WASM/MCP and UI adapters.
+
+## Playback events
+
+Sampling stays pure and event-free: [`Sample`] has no event list and
+`Sample`ing a pose never emits events. Playback events are exposed separately
+as pure functions over the same validated document:
+
+```rust
+use avengine_animator_runtime::{advance_events, start_events};
+use avengine_animator_schema::ClipId;
+
+let clip: ClipId = "idle".into();
+let started = start_events(&document, &clip)?;
+let advanced = advance_events(&document, &clip, 0.0, 2.5)?;
+```
+
+- `start_events(&AnimDocument, &ClipId) -> Result<EventBatch, PlaybackError>`
+  starts playback at absolute time `0.0` and emits every event key whose time
+  is exactly `0.0` once. It does not emit duration-end events.
+- `advance_events(&AnimDocument, &ClipId, from_s, to_s) -> Result<EventBatch,
+  PlaybackError>` advances forward over the absolute half-open interval
+  `(from_s, to_s]`. Bounds must be finite with `0 <= from_s < to_s`; equality,
+  reversal and negative bounds are rejected with `PlaybackError`.
+- `EventBatch { clip, looping, from_s, to_s, events }` and
+  `PlaybackEvent { id, payload, occurrence_s, clip_time_s, event_index }` are
+  serializable. `occurrence_s` is the absolute playback clock time,
+  `clip_time_s` is the source key time, and `event_index` is the key's index in
+  `Clip.events`.
+- Events are always sorted by `(occurrence_s, event_index)`. Unsorted source
+  keys and tied key times therefore produce deterministic stable order.
+- Events are never filtered by clip masks or layer visibility.
+
+### Absolute clock, wraps and endpoints
+
+- **Looping clips.** Each event at clip time `e` occurs at absolute times
+  `e + k * duration_s` for integer `k >= 0`. An advance emits every occurrence
+  in `(from_s, to_s]` across any number of loop wraps in one chronologically
+  sorted batch. Start emits the `k == 0` zero-time events once at `0.0`;
+  later wraps emit zero-time events once at each `duration_s` multiple. An
+  occurrence exactly at `from_s` is excluded (already emitted by the previous
+  half-open advance) and one exactly at `to_s` is included, so repeated
+  advances and one multi-wrap advance produce identical events without
+  duplicates.
+- **Non-looping clips.** The effective clock clamps to `[0, duration_s]`.
+  `EventBatch.from_s`/`to_s` report the effective clamped bounds. Events in
+  `(effective_from_s, effective_to_s]` are emitted once; events exactly at
+  `duration_s` are included at the end, and advances after the clamped end
+  emit nothing.
+- Sampling a looping clip still wraps with `rem_euclid`; playback event
+  clock bounds are absolute and never wrap the reported `occurrence_s` or
+  `EventBatch.to_s`.
+
+### Limits and errors
+
+`MAX_PLAYBACK_EVENTS` (1,000,000) bounds the events one call may emit. A
+looping advance plans all occurrence counts before allocating output; a range
+that would emit more than the limit, a non-finite intermediate, or a loop
+index beyond the exact `f64` integer range returns
+`PlaybackError::AdvanceTooLarge { from_s, to_s, max_events }` with no events
+and no silent truncation. An empty clip advances safely without allocation
+regardless of range. `PlaybackError::EventLimitExceeded` covers an oversized
+start.
+
+`PlaybackError` is serde-tagged by `kind` with variants `non_finite_time`,
+`invalid_time_range`, `unknown_clip`, `invalid_clip_duration`,
+`invalid_event_time`, `event_limit_exceeded` and `advance_too_large`. Invalid
+event key times in a malformed document are rejected explicitly rather than
+normalized; validated documents already satisfy the schema ranges.
+
+## Motion diagnostics
+
+Read-only motion diagnostics sample a clip through the shared `sample`
+function and return a compact, serializable report:
+
+```rust
+use avengine_animator_runtime::{
+    MotionDiagnosticsRequest, MotionIssueThresholds, diagnose_motion,
+};
+
+let request = MotionDiagnosticsRequest {
+    clip: "idle".into(),
+    pose: None,
+    skin: "default".into(),
+    sample_count: 11,
+    contact_windows: vec![],
+    joint_limits: vec![],
+    thresholds: MotionIssueThresholds::default(),
+};
+let report = diagnose_motion(&document, &request)?;
+```
+
+- `diagnose_motion(&AnimDocument, &MotionDiagnosticsRequest) -> Result<MotionDiagnosticsReport, MotionDiagnosticsError>`
+  never mutates the input document. The report contains `clip`, `looping`,
+  `duration_s`, `sample_count`, `sample_dt_s`, `samples_evaluated`, per-node
+  diagnostics, contact sliding diagnostics, joint limit diagnostics, the
+  bounded `issues` list and its `truncated` flag.
+- **Uniform sampling and budget.** `sample_count` is the number of uniform
+  grid samples across `[0, duration_s]` inclusive and must be in
+  `MIN_MOTION_SAMPLES (3)..=MAX_MOTION_SAMPLES (4096)`. Each grid sample costs
+  one shared-sampler evaluation; each contact window adds two evaluations for
+  its exact start and end boundaries. A request whose total required
+  evaluations exceed `MAX_MOTION_SAMPLES` fails with
+  `SampleBudgetExceeded { required_samples, max_samples }` before sampling.
+- **World velocity and acceleration.** For every skeleton node, world origins
+  are differentiated per unit time. Velocity uses one-sided differences at the
+  first and last grid samples and central differences in the interior;
+  acceleration uses central second differences at interior samples. Each node
+  reports peak speed (`units_per_s`) and time, component velocity bounds
+  (`Vec2Bounds`), peak acceleration magnitude (`units_per_s2`) and time, and
+  component acceleration bounds. Ties keep the earliest sample time. The
+  report carries rig units and seconds; world translation is in rig units.
+- **Loop gaps.** For looping clips the same uniform samples are taken over the
+  authored timeline `[0, duration_s]` without wrapping: a private clone of the
+  document with only the diagnosed clip's `looping` flag disabled lets the
+  shared sampler evaluate the actual authored end at `duration_s`. Each node
+  then reports `LoopPoseGap` comparing that end with time `0`: `local_` and
+  `world_` translation distances in rig units, rotation magnitudes in radians
+  using the shortest angular difference, and scale differences. Non-looping
+  clips report `loop_gap: None`. Velocity and acceleration are not polluted by
+  the artificial wrap discontinuity; the loop gap quantifies a broken loop.
+- **Contact sliding.** Contacts are never inferred from node or slot names.
+  Each `ContactWindow { node, start_s, end_s, max_slide_units }` is explicit.
+  The window must reference an existing node and satisfy finite
+  `0 <= start_s < end_s <= duration_s`; `max_slide_units`, when present, must
+  be finite and non-negative. Sliding is measured as the maximum world-origin
+  distance from the node's origin at `start_s` across the interior grid samples
+  and the exact start/end samples. Reports carry node id, window index, times,
+  anchor, `max_slide_units`, `max_slide_time_s`, tolerance and
+  `exceeds_tolerance`. Ties keep the earliest time.
+- **Local joint limits.** Each optional `JointAngleLimit { node, min_rad,
+  max_rad }` is explicit and unique per node. Bounds are inclusive radians
+  compared against sampled local `rotation_rad` (raw authored local angles,
+  not wrapped). Reports carry node id, limits, `max_deviation_rad` outside the
+  interval, earliest worst time and angle, and `violated`.
+- **Issues.** `thresholds` is optional and every limit inside it is opt-in;
+  an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
+  the metric-only behaviour and old requests keep parsing. Each configured
+  limit produces at most one `DiagnosticIssue { kind, severity, node, time_s,
+  value, threshold }` per node, carrying the earliest grid time attaining the
+  worst value:
+  - `foot_slide` reuses an explicit `ContactWindow::max_slide_units` tolerance
+    (`value` = observed slide, rig units); contacts without a tolerance and
+    inferred contacts never report.
+  - `joint_break` compares the sampled parent-child world origin distance with
+    the same distance in the bind/rest pose (`joint_break_units`, rig units);
+    the root node has no parent segment.
+  - `loop_gap` and `loop_velocity` apply to looping clips only and compare the
+    authored end at `duration_s` with time `0` (`loop_gap_units` in rig units,
+    `loop_velocity_units_per_s` in rig units per second). The seam is reported
+    at `time_s = 0.0`; the wrapped endpoint is never sampled into the seam.
+  - `speed_spike` and `rotation_spike` reuse the sampled world series
+    (`speed_units_per_s` in rig units per second, `rotation_rad_per_s` in
+    radians per second). Angular velocity is the shortest-arc world rotation
+    difference per unit time; the loop seam is not folded into the interior
+    angles.
+  - `ground_penetration` runs only for explicitly listed `ground_nodes` while
+    `ground_y_units` is set, and reports the lowest world Y reached (`value`
+    below `threshold` = floor); the floor is any finite signed world Y, since Y
+    is up and a floor below the origin is negative. The runtime compares the raw
+    document Y, since presenting adapters flip Y themselves.
+  - `severity` is `error` for a broken explicit authored constraint
+    (`foot_slide`, `ground_penetration`) and `warning` for a configured metric
+    limit (all other kinds).
+  - Findings are bounded by `MAX_MOTION_ISSUES` (64) and ordered by kind, then
+    `time_s`, then node id, then the larger `value`; `truncated` is `true` when
+    findings were dropped after the cap. Diagnostics remain deterministic: the
+    same document and request produce byte-equal issue lists.
+- **Errors.** `MotionDiagnosticsError` is serde-tagged by `kind` with explicit
+  variants `unknown_clip`, `unknown_skin`, `unknown_pose`,
+  `invalid_sample_count`, `invalid_duration`, `sample_budget_exceeded`,
+  `unknown_contact_node`, `invalid_contact_window`,
+  `unknown_joint_limit_node`, `invalid_joint_limit`, `duplicate_joint_limit`,
+  `invalid_issue_threshold`, `unknown_ground_node` and `sampling` (wrapping a
+  `SampleError`, for example an invalid active constraint). Invalid requests are
+  rejected before producing a partial report. Every threshold value must be
+  finite and, except `ground_y_units`, non-negative. `ground_y_units` is a
+  signed world Y floor: Y is up, so a floor below the origin is negative, and a
+  finite negative value keeps the same `value` below `threshold` comparison.
+  `ground_y_units` is required whenever `ground_nodes` requests a floor test.
+
+## Constraint conventions
+
+All constraint math is deterministic and platform independent.
+
+- **IK chain and axis/end convention.** `chain` is non-empty and ordered
+  root-to-tip. Every consecutive pair must be a direct parent-to-child edge
+  (`chain[i].parent == chain[i - 1]`); the first chain node may be any skeleton
+  node (its parent world is the fixed chain base). The chain end effector is the
+  tip node's origin plus `length.unwrap_or(0)` along the tip node's local `+X`
+  axis: `world(tip) * (length, 0)`. The IK target point is the `target` node's
+  world origin. Rotations stay counter-clockwise in radians; node local
+  transforms keep `T * R * S`.
+- **Analytic two-link solve.** A chain of exactly two nodes is solved
+  analytically when its scales and geometry are non-singular (positive uniform
+  base scale, positive arm `+X` scale, non-zero offset and tip length, and an
+  invertible base parent world). In the base parent space the first link runs
+  from the base joint origin to the next joint with direction `base rotation +
+  atan2(offset.y, offset.x)` and length `base_scale * |offset|`; the second
+  link extends along the tip node's local `+X` axis with direction `base
+  rotation + tip rotation` and length `base_scale * tip_scale.x *
+  length.unwrap_or(0)`. The solve returns the exact target position within the
+  reachable annulus, and deterministic best-effort extension or folding outside
+  it. Solved rotations are placed on the nearest `2*pi`-equivalent branch to
+  the incoming locals before blend. When `pole` is present, the elbow branch is
+  selected on the document-space pole side of the base-target line (inverse-
+  transformed into base parent space); otherwise the incoming elbow side is
+  preserved, with a deterministic positive-side tie. Ineligible or singular
+  chains fall back to CCD.
+- **CCD fallback and iterations.** One CCD iteration is one pass rotating chain
+  joints from tip to root. For each joint, the current end and target points are
+  converted into the joint's parent space with the inverse parent world matrix,
+  then the local rotation is advanced by the wrapped `(-pi, pi]` angle difference
+  around the joint origin. This is exact under arbitrary parent rotation/
+  translation and non-uniform scale. For the CCD path the solver stops before
+  the first pass or after any full pass when end-to-target distance is `<=
+  tolerance`, and never runs more than `iterations` passes; `iterations == 0`
+  performs no solve. Coincident points contribute zero rotation; singular parent
+  matrices are skipped without producing NaN. The analytic path likewise leaves
+  an already-within-tolerance pose unchanged and runs only when `iterations > 0`.
+- **Pole bias for CCD.** When `pole` is present on the CCD fallback and the
+  chain has at least two nodes, before CCD iterations each parent joint is seeded
+  once so its next chain child-origin direction points toward the document-space
+  pole from that joint. CCD then converges from the pole-biased pose; the pole
+  is a deterministic starting bias there, while the analytic two-link branch is
+  selected directly on the pole side.
+- **IK blend.** Solved chain locals are blended with the pre-constraint locals
+  componentwise (`translation`, raw `rotation_rad`, `scale`) by the entry's
+  effective influence.
+- **Transform copy.** `translation` copies the target world origin into the
+  node's parent space. `rotation` copies the target world rotation
+  (`atan2(m21, m11)`) minus the node parent's world rotation. `scale` copies
+  target world scale (column-`+X` norm and signed determinant ratio) divided by
+  the parent's world scale. Unselected local components stay unchanged. `offset`
+  is then applied in the node's local space componentwise (translation added,
+  rotation added, scale multiplied), and the result is blended from the
+  pre-constraint local by the entry's effective influence. World rotation/scale
+  decomposition is exact
+  for TRS/similarity hierarchies and deterministic for sheared parents.
+- **Invalid chains.** Non-contiguous, reversed, duplicate or unknown IK chain
+  nodes return `SampleError::InvalidConstraint { constraint, reason }` instead
+  of panicking or producing non-finite values.
+- **Effective influence and the ordered stack.** Constraints run once, in
+  document array order, after the pose, the clip transform overlay and the
+  additive angle offsets (and, for `mix`/`crossfade`, after every layer weight
+  is combined). The effective influence of one entry while sampling a clip is
+  `enabled ? influence_track(t) ?? blend : 0`, where `t` is the clip's
+  normalized sample time; a keyed `Clip.influence_tracks` entry therefore
+  **replaces** the constant `blend` rather than multiplying it, so a legacy
+  `blend == 0` constraint still applies where its keys are non-zero. Key values
+  use the same stepped/linear/cubic Bezier evaluation as transform channels and
+  the sampled value is clamped to `0..=1`, because Bezier easing may overshoot
+  the key values it interpolates. Layered mixing resolves the analogous
+  composite value from each layer's curve at its own normalized time (see
+  [layered mixing](#layered-mixing)). `enabled == false` is always `0`; an entry
+  whose influence samples to exactly `0` is skipped entirely, before its kind is
+  dispatched, so a zero-influence `spring_bone` costs no replay work. Each entry
+  recomputes forward kinematics before it runs, so a later entry sees every
+  earlier entry's result in document order, and each candidate local is blended
+  from the pre-entry local by that entry's influence.
+- **Look-at.** The `target` point is transformed into the node's parent space
+  (`inverse(parent_world)`), the aim direction is that point minus the node's
+  local translation, and the candidate local rotation is `atan2(direction) +
+  offset_rad` placed on the nearest `2*pi`-equivalent branch to the incoming
+  local. When `max_angle_rad` is present the magnitude of that local rotation is
+  clamped into `-max_angle_rad..=max_angle_rad`. A zero-length or non-finite aim
+  direction, or a singular parent world, leaves the node unchanged instead of
+  producing NaN.
+- **Rotation limit.** The local rotation is clamped into `min_rad..=max_rad`
+  (validation bounds the span to at most one full turn). A rotation that already
+  has a `2*pi`-equivalent inside the range is kept bit-identical, so values
+  near `+-pi` and raw multi-turn values need no special case; a rotation outside
+  every allowed equivalent is clamped to the range endpoint reachable with the
+  smaller angular change and then placed on the nearest `2*pi`-equivalent branch
+  to the incoming local.
+- **Channel copy.** `copy_transform` uses the v1 `transform` world conventions:
+  `translation` copies the source world origin into the target's parent space,
+  `rotation` copies the source world rotation minus the target parent's world
+  rotation, and `scale` copies the source world scale divided by the target
+  parent's world scale. Each `CopyCoefficients` field is an independent channel
+  weight in `0..=1` between the incoming local value (`0`, untouched) and the
+  fully copied value (`1`, exact copy). A singular parent world leaves the
+  dependent channels untouched and a non-finite channel result keeps the
+  incoming local value for that channel.
+- **Two-bone IK.** `two_bone_ik` solves `root -> mid -> tip` toward the
+  `target` node's world origin and writes only the `root` and `mid` local
+  rotations, so `mid` must be the direct child of `root`, `tip` the direct child
+  of `mid`, and `target` outside the chain (several of which document validation
+  already rejects). The end effector is the tip bone end
+  `world(tip) * (length.unwrap_or(0), 0)`. In the root parent space the first
+  link runs from the root origin to the mid origin and the second from the mid
+  origin to the tip bone end, with lengths
+  `root_scale * |mid.translation|` and
+  `root_scale * mid_scale * |tip_translation + R(tip) * S(tip) * (length, 0)|`
+  and directions `root rotation + atan2(...)` and `root rotation + mid rotation
+  + atan2(...)`. Inside the reachable annulus the solve is exact; outside it the
+  chain extends fully toward the target or folds as tightly as the fixed links
+  allow. Because only rotations change, every local translation and scale — and
+  therefore every link length — is preserved exactly; nothing is stretched. The
+  elbow branch follows the document-space `pole` side of the root-target line
+  when a pole off that line exists, otherwise the incoming elbow side with a
+  deterministic positive-side tie. Solved rotations are placed on the nearest
+  `2*pi`-equivalent branch to the incoming locals and both candidates are
+  blended from the pre-entry locals by the entry's influence. Singular parent
+  worlds, non-uniform root/mid scales and degenerate link lengths leave the
+  chain unchanged.
+- **Foot lock.** `foot_lock` holds a node's world origin at the document-space
+  `anchor` while the sampled clip-local time falls inside a half-open
+  `start_s..end_s` window (inside from the start until, not including, the end).
+  The windows are resolved from the same normalized clip time the influence
+  curve uses, so a looping clip re-pins the same windows every wrap; an entry
+  sampled without a clip is inactive rather than an error, and the same holds
+  under layered mixing. Where the foot has a grandparent and parent the pin is
+  the same analytic two-link solve with the grandparent and parent rotating and
+  the foot's own local transform untouched, so `|parent.translation|` and
+  `|foot.translation|` are preserved exactly and the origin lands on the anchor
+  without stretching. With only a parent, that parent rotates so the foot origin
+  points at the anchor on its fixed radius. Unreachable anchors extend or fold
+  the fixed links as far as they allow, and a root foot, singular parent world,
+  non-uniform joint scale or zero-length link leaves the pose unchanged.
+- **Spring bone.** `spring_bone` integrates a damped point mass whose rest
+  position is the node's **unconstrained** animated world origin — the pose from
+  node defaults, the named pose, the clip transform overlay and the caller's
+  angle offsets, with no constraint pass. The node's own animation and every
+  inherited parent transform therefore drive it, including parent rotation,
+  translation and scale, and that holds even when `history.samples` is empty.
+  `stiffness` is `omega^2` (`omega = min(sqrt(stiffness), 30)`), `damping` is a
+  damping ratio in `0..=1` (`2 * damping * omega`), `gravity` is a document-space
+  acceleration and `max_offset` bounds the displacement in the node's parent
+  space. Only local translation changes; the node keeps its authored rotation and
+  scale. The solving rules:
+  - **Bounded fixed-step replay.** Exactly `history.capacity` steps of `1/60 s`
+    end at the sampled time, integrated with semi-implicit Euler under the
+    `omega * dt <= 0.5` bound, so no stiffness can make the replay oscillate or
+    diverge. Nothing is cached between calls: the offset is a pure function of
+    the document and the time (and of the clip phase for a looping clip), so
+    random access, repeated evaluation and reverse seeking are identical.
+  - **Authored history.** The seed is the latest `history.samples` entry at or
+    before the window origin, taken as that sample's `offset` and `velocity`
+    transformed into world space through the parent's linear part. An empty
+    history, or one entirely older than the window, seeds a rest spring; the
+    buffer is a seed for the replay, never a live cache.
+  - **No recursive evaluation.** The drive signal never re-enters
+    `apply_constraints`, so a spring cannot recurse into itself and cannot
+    observe a later entry. Earlier entries are honoured because the solved offset
+    is added to the node's current local translation.
+  - **Overlapping parent→child chain.** A `spring_bone` entry whose target node
+    has a *nearest strict ancestor* that also owns a `spring_bone` entry is a
+    downstream link of that earlier entry. The link is structural and decided
+    by document order, so sampling stays a pure function of the document and the
+    sampled time: only the nearest ancestor `spring_bone` node is a candidate,
+    and only an entry that already solved *earlier in this pass* can feed it. A
+    spring therefore reads exactly one upstream record and never a later entry.
+  - **What the link adds.** A solved entry records its mass's world displacement
+    at each of its own replay instants (`capacity + 1` points) and a downstream
+    entry adds that interpolated displacement, clamped to the recorded range, to
+    the world origin of the upstream node and all its descendants before every
+    replay step. A spring only changes its node's local translation and never its
+    linear part, so inheriting the displacement through those world origins is
+    exact and needs no extra forward pass. Each link therefore costs exactly one
+    bounded replay: the pass is `springs * (capacity + 1)` forward passes with or
+    without chains, never `capacity ^ depth`.
+  - **Individual lag.** Each link keeps its own `stiffness`, `damping`,
+    `gravity` and `max_offset`, and those parameters alone decide how far that
+    link trails the feed it receives. Identical parameters down a chain are a
+    resonant case — the parent's decaying lag drives the child at the child's own
+    natural frequency, so the child can peak later than its parent and reach its
+    own `max_offset`. Chains should stagger the lag root→tip (softer/faster at the
+    root, softer and shorter-travel toward the tip); the per-entry clamp keeps
+    every result bounded and finite in any case.
+  - **What preserves the standalone result.** A spring with no ancestor
+    `spring_bone` node is unchanged byte for byte, because its feed is absent.
+    Two springs on unrelated branches neither feed nor disturb each other. A
+    link whose upstream entry is disabled, samples to zero influence at this time
+    or kept an invalid parameter set has no record, so its child stays standalone
+    rather than reaching past it. An upstream entry ordered *after* the child
+    cannot be observed. Records are kept only for nodes a later entry links to,
+    capped at 64 tracks and 8192 points per pass and bounded by the schema
+    `1..=256` capacity, so no chain grows its history or its cost without limit;
+    a chain past the cap falls back to standalone links, never to a longer
+    replay.
+  - **No-clip and mix semantics.** Without a clip the drive is the constant
+    animated pose, so the node settles on the analytic equilibrium
+    `gravity / stiffness` instead of sampling a moving lag; under layered mixing
+    the same rule applies, because a composite pose has no single clip time.
+    The result stays time-independent there, so `mix` remains deterministic.
+  - **Stretch and stability.** The mass is held inside `max_offset` in parent
+    space, outward radial velocity is removed on that boundary, velocity is
+    rate-limited to `4 * omega * max_offset` and non-finite intermediate values
+    keep the incoming local. Link length and scale are never modified and no
+    intermediate value reaches the sample.
+- **No unsupported v2 kind.** Every schema v2 constraint kind now has a solver,
+  so ordinary sampling cannot return `SampleError::UnsupportedConstraint`;
+  disabled entries and entries whose influence samples to zero stay inert.
+  `retarget_clip` accepts an enabled source stack only when every enabled entry
+  is provably inert on that clip (a baked clip's zero keys) and still rejects
+  an enabled target stack with its own `RetargetError::UnsupportedConstraint`.
+
+## Layered mixing
+
+`mix` composes ordered clip layers over a base pose (node defaults plus an
+optional named pose) and returns the same `Sample` type as ordinary sampling:
+
+```rust
+use avengine_animator_runtime::{
+    DiscreteTrackPolicy, MixLayer, MixLayerMode, MixRequest, mix,
+};
+
+let request = MixRequest {
+    pose: None,
+    skin: "default".into(),
+    layers: vec![
+        MixLayer {
+            clip: "idle".into(),
+            time_s: 0.4,
+            weight: 1.0,
+            mode: MixLayerMode::Override,
+            mask: None,
+        },
+        MixLayer {
+            clip: "breathe".into(),
+            time_s: 0.2,
+            weight: 0.5,
+            mode: MixLayerMode::Additive,
+            mask: Some("upper".into()),
+        },
+    ],
+    discrete_policy: DiscreteTrackPolicy::TopmostActiveLayer,
+};
+let result = mix(&document, &request)?;
+```
+
+- Each layer samples its own clip at its own finite `time_s`, normalized by
+  the clip's `looping` flag through the same shared sampling path as `sample`.
+  Layer `weight` is finite and in `0..=1`. Unknown clips, masks, poses, skins,
+  non-finite times and invalid weights fail with serializable `MixError`
+  variants before any result is returned.
+- A layer's transform overlay starts from the base pose, is restricted by both
+  the clip mask and the optional layer `mask`, and leaves unkeyed or masked-out
+  channels unchanged. Only channels actually keyed and allowed by the layer are
+  contributed; all other channels are preserved.
+- `Override` blends the assembled lower layers toward the layer's sampled
+  value on those touched channels: `current + weight * (layer - current)`.
+  Weight `0` leaves the pose unchanged and `1` applies the layer value.
+- `Additive` adds the layer's delta relative to the base pose on touched
+  channels: `current + weight * (layer - base)`. Rotation is componentwise raw
+  radians with no wrapping; scale is componentwise additive.
+- After all layers are combined, constraints run exactly once in document
+  order, followed by forward kinematics, slot resolution and drawable sorting.
+  The composite `Sample` has `clip: None`, `time_s: 0.0`, and the request's
+  `pose` and `skin`.
+- **Deterministic influence rule for mixes.** A composite mix has no single
+  clip time, so it cannot resolve one clip's curve. Instead `mix` resolves every
+  entry's composite influence before the single constraint pass: the constant
+  `blend` is the base value, and every active layer (`weight > 0`) that keys
+  `Clip.influence_tracks` for that entry folds its clamped sampled value in at
+  that layer's own normalized time — `Override` interpolates from the running
+  value, `Additive` adds the delta from the base value. The result is clamped to
+  `0..=1`. An unkeyed layer and a weight-zero layer contribute nothing, so a
+  document without influence curves keeps `blend` exactly, a disabled entry
+  stays inert and a keyed zero suppresses the entry. A single full-weight layer
+  therefore resolves exactly the influence `sample` resolves for that clip and
+  time, which is what makes a baked clip reproducible: `bake_modifiers` commits
+  its solved pose as transform tracks plus one zero key per entry, and mixing
+  that clip again does not apply the stack a second time.
+- **Temporal driver of a composite mix.** `foot_lock` windows and the
+  `spring_bone` replay need a clip-local time. The driver is the highest-order
+  active layer (the last layer with `weight > 0`): its clip and normalized layer
+  time resolve the windows, and the pre-constraint combined pose is the spring
+  replay's drive. A mix with no active layer has no clip time, so `foot_lock` is
+  inert and the replay sits at time zero. With one full-weight layer this is the
+  ordinary sample of that clip, including timed `foot_lock` and `spring_bone`.
+- Discrete attachment and draw-order tracks are selected independently per
+  slot by the explicit `discrete_policy`: only layers with `weight > 0` that
+  have a key at or before their normalized layer time (allowed by both masks)
+  participate, and either the topmost (`TopmostActiveLayer`) or bottommost
+  (`BottommostActiveLayer`) participating layer wins. A selected attachment
+  `None` hides the slot. Slots with no participating track keep their default.
+- `crossfade(&document, &CrossfadeRequest)` is the deterministic two-clip
+  helper: it expands to two additive layers with weights `1 - blend` and
+  `blend`, so keyed mask-allowed channels are linearly interpolated between
+  `from_clip` and `to_clip` relative to the base pose (exact endpoints and
+  midpoint, unkeyed channels preserved, raw unwrapped rotation radians). It
+  rejects non-finite or out-of-range `blend` with `MixError::InvalidBlend`.
+- `mix` and `crossfade` are read-only and never mutate the document. All
+  request, policy, layer and error types derive `Serialize`/`Deserialize`.
+
+## Clip retargeting
+
+`retarget_clip(&source, &target, &request)` copies one source clip onto a
+compatible target skeleton and returns a new editable `Clip` without mutating
+either input document. Both documents are validated first; an invalid input is
+a structured error. The caller inserts the returned clip into the target.
+
+```rust
+use std::collections::BTreeMap;
+use avengine_animator_runtime::{RetargetRequest, retarget_clip};
+use avengine_animator_schema::{ClipId, NodeId, Vec2};
+
+let request = RetargetRequest {
+    source_clip: "idle".into(),
+    target_clip: "idle_tall".into(),
+    node_map: BTreeMap::from([
+        (NodeId::from("root"), NodeId::from("root")),
+        (NodeId::from("body"), NodeId::from("body")),
+    ]),
+    translation_scale: Vec2::new(1.2, 0.9),
+    slot_map: BTreeMap::new(),
+    attachment_map: BTreeMap::new(),
+    mask_map: BTreeMap::new(),
+    // Optional motion options; these values are the identity defaults and are
+    // omitted from the serialized request while they hold them.
+    speed: 1.0,
+    amplitude: 1.0,
+    mirror: false,
+    included_nodes: None,
+    // Optional target-stack policy; `None` keeps the historical strict
+    // rejection of an enabled target constraint stack.
+    target_stack: None,
+};
+let retargeted = retarget_clip(&source, &target, &request)?;
+```
+
+Contract:
+
+- **Explicit mapping.** `node_map` maps source node ids to target node ids.
+  Both ids must exist in their documents, target ids must be unique (one-to-
+  one), and every mapped node must preserve its parent/root relationship
+  through the map (`IncompatibleHierarchy` otherwise). Only mapped nodes are
+  retargeted; a source transform track for an unmapped node returns
+  `UnmappedTrackNode` instead of being dropped. Target nodes without a mapped
+  source track are untouched.
+- **Rest-relative deltas.** For each keyed channel the delta relative to the
+  source node's `rest` transform is applied to the target node's `rest`,
+  shortened by `amplitude` (`0.0..=2.0`, default `1.0`) and optionally
+  mirrored by `mirror` (default `false`, negating the horizontal delta only):
+  - translation: `target.rest.translation + (key - source.rest.translation) * translation_scale * amplitude`
+    componentwise, with the x delta sign flipped when `mirror` is set. Here
+    `translation_scale` is a mandatory finite `Vec2` so differing proportions
+    are always explicit;
+  - rotation: `target.rest.rotation_rad + (key - source.rest.rotation_rad) * amplitude`
+    in raw radians with no shortest-arc wrapping, negated when `mirror` is set;
+  - scale: `target.rest.scale * (1 + (key / source.rest.scale - 1) * amplitude)`
+    componentwise, unaffected by `mirror`. A
+    zero source rest scale component on a keyed scale channel is rejected with
+    `DegenerateSourceScale`; any non-finite intermediate/result is rejected
+    with `NonFiniteResult` before a clip is returned.
+  `amplitude = 0.0` transfers timing only: every keyed channel sits exactly on
+  the target rest pose while its keys and interpolation are kept. `mirror`
+  flips the motion-space delta of every mapped node and never remaps
+  left/right nodes, slots or attachments, so a mirrored transfer still needs an
+  explicit `node_map`.
+- **Speed.** `speed` (`0.1..=4.0`, default `1.0`) divides the clip `duration_s`,
+  every transform key time, every attachment/draw-order key time and every
+  event time, so `2.0` plays the motion twice as fast in half the time. Values
+  outside the range are `SpeedOutOfRange`; `speed` and `amplitude` must be
+  finite (`NonFiniteSpeed` / `NonFiniteAmplitude`).
+- **Timing, easing and events.** Key times (after `speed`), interpolation
+  (stepped, linear, cubic Bezier including control points), looping, clip name
+  and all event keys (ids, times, payloads) are copied; event order is
+  preserved.
+- **Partial body.** `included_nodes` (`None`, the default, transfers the whole
+  clip) selects an explicit subset of source joint ids for a partial-body
+  transfer. The list must be non-empty, free of duplicates and contain only
+  source skeleton nodes (`EmptyIncludedNodes` / `DuplicateIncludedNode` /
+  `UnknownIncludedNode`). A subset transfers only the transform tracks of the
+  selected joints: attachment tracks, draw-order tracks and events are not
+  transferred, and a masked source clip is rejected with
+  `SubsetMaskUnsupported` instead of being silently unmasked. Ancestor
+  validation still applies to every mapped node, so a selected joint keeps its
+  required ancestor `node_map` entry, while source tracks for joints outside
+  the selection may stay unmapped.
+- **Baked sources and influence tracks.** A baked clip keeps the whole modifier
+  stack enabled and neutralises it per clip with one influence track per
+  constraint carrying a single zero key (`bake_modifiers` in the document
+  crate). Such a source is accepted: every enabled source constraint is proven
+  to have zero influence on the source clip, the tracks are not copied, and no
+  source-local constraint id crosses into the target. A constraint counts as
+  inert when it is disabled, when the clip has an influence track for it with
+  every key exactly `0.0` (keyed influence overrides the constant `blend`), or
+  when it has no track and its constant `blend` is exactly `0.0`. Any nonzero
+  keyed influence is active and rejected with
+  `UnsupportedInfluenceTrack { constraint }`, and an enabled source constraint
+  that keeps a nonzero constant `blend` is rejected with
+  `UnsupportedConstraint { document: "source", constraint }`, so active
+  influence is never silently dropped. Retargeting never re-solves or
+  re-applies constraints, so a baked clip is never solved twice.
+- **Masks.** A clip `mask` is preserved only when the target document has an
+  equivalent mask: same `invert`, and identical mapped node and slot
+  membership. `mask_map` maps a source mask id to a different target mask id;
+  otherwise the same id is used. Missing masks, unmapped mask members and
+  membership mismatches are structured errors, never silent mask removal.
+  Source transform tracks excluded by the source mask remain in the result so
+  the equivalent target mask excludes the same mapped nodes.
+- **Discrete tracks.** Attachment and draw-order tracks require explicit
+  `slot_map` entries. Attachment keys with `Some(attachment)` also require
+  explicit `attachment_map` entries; `None` stays hidden. Missing mappings
+  return `UnmappedTrackSlot` / `UnmappedAttachment`. Draw orders are copied as
+  authored; attachment ids are mapped. Mapping entries are validated even when
+  unused (unknown source/target ids, duplicate target ids).
+- **Constraints.** Without `target_stack`, any enabled **target** constraint
+  is unsupported and rejected with
+  `UnsupportedConstraint { document: "target", constraint }`, so a transferred
+  clip is never solved twice against the target stack. Disabled constraints in
+  either document do not affect sampling and are allowed.
+- **Target stack policy.** `target_stack` decides what an enabled **target**
+  stack means for the transferred clip. It is a per-request option, so the
+  document, its constraint flags and every other clip stay untouched.
+  - omitted (the default): the historical strict rejection above, byte
+    identical to the previous request;
+  - `Some(TargetStack::Live)`: the enabled stack is accepted and the returned
+    clip carries no `influence_tracks`, so the target's own modifiers evaluate
+    on it at sampling time exactly like on an authored clip;
+  - `Some(TargetStack::Suppress)`: the enabled stack is accepted and the
+    returned clip carries one influence track per **target** constraint id
+    (disabled entries included), each with a single
+    `time_s = 0.0, value = 0.0, linear` key. That is the same shape
+    `bake_modifiers` writes over the document it bakes, and it makes the stack
+    inert for this clip only (see the influence model: an empty or absent track
+    means the stack applies, a zero-keyed track means it does not). An empty
+    target stack produces no tracks and no error.
+  Neither mode copies a source-local constraint id, and neither re-solves or
+  re-applies a stack, so a clip is never baked twice. Influence tracks are
+  schema v2 content: with a schema v1 target the staged result is validated
+  against `max(target.schema_version, 2)` and
+  `required_schema_version(&target, &clip)` reports the version the target must
+  declare after inserting the clip. A caller that stages the clip in a scratch
+  document for preview must declare at least that version.
+- **Result validation.** The candidate clip is inserted into a clone of the
+  target document and validated with `validate_document`; failure returns
+  `InvalidResult`. An invalid target clip id or an existing target clip id is
+  rejected with `InvalidClipId` / `DuplicateTargetClip`. The function never
+  mutates the source or target documents, and all errors are serializable
+  `RetargetError` values.
+
+Limitations: retargeting covers transform key channels plus mapped discrete
+attachment/draw-order tracks, clip metadata, clip masks and events. It does
+not retarget named poses, constraints, slots/skins/layers/attachments, or
+rest-pose geometry; it assumes compatible skeletons with the same mapped
+hierarchy and does not rescale rotations or interpret shear. Attachment and
+draw-order discrete changes are copied as discrete keys, not resampled. A
+partial-body transfer carries no slots, draw orders, events or clip mask.
+
+## Procedural clip authoring
+
+`generate_breathing_clip` and `generate_walk_cycle_clip` generate new editable
+looping schema v1 clips for arbitrary user rigs. Both are pure functions: they
+validate the input document and request, return a `Clip`, and never mutate the
+document. Bindings are explicit node ids; node names, slot names, scene names,
+game assets and reference data are never inspected or used.
+
+```rust
+use avengine_animator_runtime::{
+    BreathingRequest, CubicEasing, WalkCycleBindings, WalkCyclePhases,
+    WalkCycleRequest, generate_breathing_clip, generate_walk_cycle_clip,
+};
+use avengine_animator_schema::Vec2;
+
+let breathing = generate_breathing_clip(
+    &document,
+    &BreathingRequest {
+        clip: "breath_loop".into(),
+        name: "Breathing".into(),
+        torso: "spine".into(),
+        duration_s: 2.4,
+        torso_translation_units: Vec2::new(0.0, 0.5),
+        torso_rotation_rad: 0.04,
+        easing: CubicEasing::SMOOTH,
+    },
+)?;
+
+let walk = generate_walk_cycle_clip(
+    &document,
+    &WalkCycleRequest {
+        clip: "walk_loop".into(),
+        name: "Walk".into(),
+        bindings: WalkCycleBindings {
+            left_leg: "leg_l".into(),
+            right_leg: "leg_r".into(),
+            left_arm: "arm_l".into(),
+            right_arm: "arm_r".into(),
+            torso: Some("spine".into()),
+        },
+        duration_s: 1.0,
+        leg_swing_rad: 0.5,
+        arm_swing_rad: 0.3,
+        torso_bob_units: Vec2::new(0.0, 0.15),
+        phases: WalkCyclePhases {
+            leg_phase_offset_cycles: 0.5,
+            arm_phase_offset_cycles: 0.5,
+            torso_phase_offset_cycles: 0.0,
+        },
+        easing: CubicEasing::SMOOTH,
+    },
+)?;
+// Caller decides when to insert the returned clip; document is unchanged.
+```
+
+### Runtime clip format
+
+Both functions return an ordinary schema v1 `Clip` that validates in the input
+document:
+
+- `id` and `name` are copied from the request, `duration_s` is the validated
+  request duration and `looping` is always `true`;
+- `mask` is `None`, `attachment_tracks`, `draw_order_tracks` and `events` are
+  empty;
+- every authored key uses the request's `CubicBezier` interpolation for its
+  outgoing segment, with explicit finite times in `0..=duration_s`;
+- baseline values come from each bound node's document `local` transform;
+  `rest` transforms are never changed;
+- only translation and/or rotation channels with non-zero amplitude are keyed;
+  scale and all unbound nodes are left unkeyed, so normal schema sampling keeps
+  their document/pose values. A zero-amplitude bound role therefore contributes
+  no track;
+- track order is deterministic: breathing binds only `torso`; walk emits
+  `left_leg`, `right_leg`, `left_arm`, `right_arm` (when the corresponding
+  swing is non-zero) followed by `torso` (when bound and the bob is non-zero).
+
+Before returning, the candidate clip is inserted into a clone of the document
+and checked with `validate_document`; any failure returns
+`ProceduralError::InvalidResult { message }`.
+
+### Breathing contract
+
+`generate_breathing_clip(&AnimDocument, &BreathingRequest) -> Result<Clip,
+ProceduralError>` authors a three-key loop on the explicitly bound `torso`:
+time `0` at the node's local baseline, time `duration_s / 2` at baseline plus
+`torso_translation_units` (rig units, componentwise vector) and
+`torso_rotation_rad` (radians, added raw without wrap), and time `duration_s`
+back at the exact baseline value. Both segments use the request easing.
+
+### Walk-cycle contract
+
+`generate_walk_cycle_clip(&AnimDocument, &WalkCycleRequest) -> Result<Clip,
+ProceduralError>` authors a two-key-per-cycle local rotation oscillation on
+each limb: `+amplitude` at the role phase and `-amplitude` half a cycle later,
+with cubic easing on each half-cycle. The left leg defines cycle phase `0`;
+the right leg uses `leg_phase_offset_cycles`; the left arm uses
+`arm_phase_offset_cycles` relative to the left leg; the right arm uses
+`leg_phase_offset_cycles + arm_phase_offset_cycles` relative to the right leg;
+the optional torso bob uses `torso_phase_offset_cycles`. Values are finite and
+wrapped modulo one cycle, so negative offsets are accepted. With
+`leg_phase_offset_cycles = 0.5` and `arm_phase_offset_cycles = 0.5`, positive
+`leg_swing_rad` puts the left leg at `+amplitude` and right leg at `-amplitude`
+at time `0`, while arms counter-swing opposite their same-side leg (opposing
+limbs). Other offsets produce arbitrary phase/overlap.
+
+For non-zero amplitudes each limb track has an explicit key at time `0` and
+at `duration_s` with exactly equal values, plus its phase-shifted peak/trough
+keys when they fall inside the open interval. The torso bob adds
+`torso_bob_units` (rig units) to the torso local translation at its peak and
+subtracts it at its trough. `Bindings` must be distinct existing skeleton
+nodes; `bindings.torso: None` requires `torso_bob_units == Vec2::ZERO`
+(`TorsoBobWithoutBinding` otherwise).
+
+### Easing, loop seams and limits
+
+`CubicEasing { control1, control2 }` is serializable and maps directly to
+schema `Interpolation::CubicBezier`. Both control x coordinates must be finite
+and in `0..=1`; y coordinates must be finite. `CubicEasing::SMOOTH` is the
+symmetric ease-in-out `(0.37, 0)` / `(0.63, 1)` with zero endpoint slopes.
+
+Every authored channel has an explicit key at `0` and `duration_s` with
+identical values, so value continuity across the loop seam is exact. With
+smooth zero-endpoint-slope easing the generated seam also has matching zero
+velocity; arbitrary valid schema easing still preserves exact seam value
+continuity but may have a non-zero endpoint slope.
+
+Numeric ranges are explicit constants: `MIN_DURATION_S = 0.05`,
+`MAX_DURATION_S = 3600.0`, `MAX_ROTATION_AMPLITUDE_RAD = PI`,
+`MAX_TRANSLATION_AMPLITUDE_UNITS = 1_000_000.0`. Rotation amplitudes are raw
+radians; translation/bob amplitudes are rig units per component. Duration must
+be finite and in range; phases must be finite; every numeric field is checked
+before any clip is built.
+
+### Errors
+
+`ProceduralError` is serde-tagged by `kind` with variants `invalid_document`,
+`invalid_clip_id`, `duplicate_clip`, `unknown_binding_node`,
+`duplicate_binding` (same node bound to two roles, including torso),
+`non_finite_parameter`, `invalid_duration`, `parameter_out_of_range`,
+`invalid_easing`, `torso_bob_without_binding` and `invalid_result`. Invalid
+requests produce no partial clip and leave the document unchanged.
+
+### Limitations
+
+- No automatic name/role inference, no game or reference assets and no hidden
+  rig conventions: callers supply exact node ids, amplitudes and units.
+- No IK, constraints, foot planting or foot locking are generated or implied;
+  feet may slide and remain ordinary FK locals. Callers may add their own
+  constraints or clips afterwards.
+- Only looping local translation/rotation keys are authored; there is no root
+  translation, scale animation, pose creation, mask, event or discrete track
+  generation, and named poses are not applied to the baseline.
+- Walk keyed rotation values use the node `local` baseline; if a named pose is
+  later sampled with the clip, its overrides for keyed channels are replaced by
+  the clip track exactly as in ordinary schema sampling.
+- The walk cycle has one harmonic per cycle for every limb and one bob
+  oscillation per cycle; adjust duration, amplitudes, phases and easing to tune
+  proportions and overlap.
+
+## Additive angle modifier presets
+
+A preset is a standalone serializable JSON object outside the document
+contract; sampling never mutates the document or the preset:
+
+```json
+{
+  "version": 1,
+  "clip": "idle",
+  "fade_fraction": 0.2,
+  "joints": [
+    { "node": "right_forearm", "weight": 1.0, "min_deg": -35.0, "max_deg": 35.0 }
+  ]
+}
+```
+
+`sample_angle_modifier(&document, &request, &preset, angle_deg)` samples exactly
+like [`sample`] and then applies one local additive offset per listed joint:
+
+```text
+offset_deg = clamp(angle_deg * weight, min_deg, max_deg) * fade
+local.rotation_rad += offset_deg.to_radians()
+```
+
+The offset is added to the fresh animated locals after the named pose and clip
+overlay and **before** the constraint pass, so constraints solve against the
+modified pose and nothing is written back to the document, the store or a
+later call. `resolve_angle_offsets` exposes the same resolution as a
+`Vec<f64>` indexed by `skeleton.nodes` order (or `None` when neutral);
+`resolve_angle_offsets_at_time` additionally applies the fade envelope of one
+sample time.
+
+### Fade envelope
+
+`fade_fraction` is optional. Absent (or `0`) is the previous contract exactly:
+the full clamped offset applies to the whole clip, and no field is serialized,
+so older preset files are unchanged and still parse. An explicit JSON `null` is
+**rejected**, not read as absent: a caller that means "no fade" must omit the
+key, while an editor or validator can rely on `null` failing to parse. When
+present it must be
+finite and within `[0, 0.5]`, and the offsets are scaled by a Hermite smoothstep
+envelope of the clip-local phase `p = time_s / duration_s` (clamped into
+`[0, 1]`):
+
+```text
+fade = min(smoothstep(clamp(p / fade_fraction, 0, 1)),
+           smoothstep(clamp((1 - p) / fade_fraction, 0, 1)))
+```
+
+The envelope runs from `0` up over the first fraction and back down over the
+last fraction, is exactly `1` on the whole interior `[fade_fraction, 1 -
+fade_fraction]`, and is exactly `0` at both clip endpoints. A clip whose authored
+pose starts and ends neutral therefore enters and leaves the modifier without an
+angle step, while the middle of the clip keeps its full offset. The sample time
+is normalized exactly as the sampler normalizes it (clamped for a non-looping
+clip, wrapped for a looping one) before the envelope is taken, so a fade follows
+the frame actually sampled. A zero envelope factor resolves to the neutral path,
+so both endpoints are bit-identical to [`sample`].
+
+- Angles are authored-space radians with +Y up, so a positive offset turns
+  counter-clockwise, i.e. toward authored up; the runtime never flips the sign.
+- Facing/mirroring stays one whole-frame reflection owned by the caller and
+  applied after sampling, exactly once.
+- Neutral is exact: `angle_deg == 0`, an empty `joints` list, a sampled clip
+  other than `preset.clip`, or an envelope factor of `0` at a clip endpoint all
+  produce a sample bit-identical to [`sample`].
+- Validation runs before the neutral check, so a malformed preset always fails:
+  `version` must be `1`; `preset.clip` must exist; `fade_fraction` is optional
+  but must be finite and within `[0, 0.5]` and an explicit `null` is a parse
+  error rather than an absent field; every node id must be a
+  known, unique skeleton node; every `weight` must be finite and within
+  `[-2, 2]`; every `min_deg`/`max_deg` must be finite, within `[-180, 180]`,
+  ordered `min_deg <= max_deg` and enclose zero.
+- `angle_deg` must be finite; it is clamped per joint, so any finite value is
+  accepted.
+- Errors are serde-tagged by `kind` (`unsupported_version`, `unknown_clip`,
+  `non_finite_angle`, `non_finite_fade_fraction`, `fade_fraction_out_of_range`,
+  `unknown_node`, `duplicate_node`, `non_finite_weight`,
+  `weight_out_of_range`, `non_finite_limit`, `limit_out_of_range`,
+  `inverted_limits`, `limits_not_enclosing_zero`); `SampleAngleError` also
+  carries unchanged runtime `SampleError` failures.
+
+## API
+
+```rust
+use avengine_animator_runtime::{Sample, SampleRequest, sample};
+use avengine_animator_schema::AnimDocument;
+
+let document = AnimDocument::from_ron(input)?;
+let request = SampleRequest {
+    clip: Some("idle".into()),
+    pose: None,
+    skin: "default".into(),
+    time_s: 0.5,
+};
+let result: Sample = sample(&document, &request)?;
+```
+
+- `sample(&AnimDocument, &SampleRequest) -> Result<Sample, SampleError>` is the
+  entry point; `Sample::evaluate` via the `Sampler` trait is equivalent.
+- `SampleRequest { clip: Option<ClipId>, pose: Option<PoseId>, skin: SkinId, time_s: f64 }`.
+  `clip: None` applies only the base pose/named pose and leaves finite time
+  unchanged.
+- `Sample { time_s, clip, pose, skin, nodes, slots, drawables }`:
+  - `nodes` follows document `skeleton.nodes` array order and carries each
+    node's `id`, `parent`, sampled `local` `Transform2d` and `world` `Affine2`;
+  - `slots` follows document `slots` array order and carries effective
+    `attachment_id`, `layer`, `draw_order`, `pivot`, attachment `kind`,
+    `attachment_world` and `visible`;
+  - `drawables` contains only visible slots sorted for drawing.
+- `SampleError` is serde-tagged by `kind`: `non_finite_time`, `unknown_clip`,
+  `unknown_skin`, `unknown_pose`, `invalid_constraint` (with `constraint` and
+  `reason`) and `unsupported_constraint`. Every schema v2 kind has a solver, so
+  ordinary `sample` no longer emits `unsupported_constraint`; the variant stays
+  in the public error shape for callers that match it.
+- All request/result/error types derive `Serialize` and `Deserialize` for
+  WASM/MCP callers.
+
+## Matrix layout
+
+`Affine2` stores the homogeneous matrix
+
+```text
+[ m11 m12 tx ]
+[ m21 m22 ty ]
+[  0   0   1 ]
+```
+
+and maps a point to `(m11*x + m12*y + tx, m21*x + m22*y + ty)`. `a.mul(b)` is
+`a * b` (apply `b` first, then `a`), matching column-vector matrix
+multiplication. `Affine2::from_transform` builds `T * R * S` with
+counter-clockwise rotation in radians; scale is applied first, then rotation,
+then translation. Render adapters targeting a Y-down framebuffer flip Y only at
+presentation.
+
+## Tests
+
+`cargo test --manifest-path animator/Cargo.toml` covers fixture sampling,
+boundary and looping samples,
+masks and inversion, stepped attachment/draw-order changes, cubic Bezier easing,
+raw rotation interpolation, poses, arbitrary node order, nonuniform transforms,
+skin/layer hiding, fixture `upper_ik` target tolerance and both bend sides,
+reachable/unreachable/disabled/degenerate/singular IK, analytic offset
+geometry, three-link CCD fallback, partial blend, parent transforms, world
+transform copy with offset, ordered constraints, invalid-chain rejection,
+ordered influence curves (full/partial/zero, keyed override of a zero legacy
+`blend`, Bezier overshoot clamping and looping-time normalization), the three
+modifier solvers (look-at with transformed parents, offset and magnitude clamp,
+rotation-limit wrap/in-range/multi-turn cases, channel-weighted
+`copy_transform` through a transformed parent), sequential document order with
+fresh forward kinematics, zero-influence skipping of the
+`spring_bone` kind, the mix composite-influence rule (keyed curves resolved from
+normalized layer times, override/additive folding and clamping, baked
+zero-influence replay with no second constraint pass, crossfade endpoints,
+temporal driver through a timed `foot_lock`/`spring_bone` and across a
+weight-zero later layer), angle offsets applied before the constraint pass,
+and the solved `spring_bone` kind (inertial lag and recovery, parent-rotation
+drive with an empty history, exact rest under a static drive, authored
+`offset`/`velocity` seeding, loop-periodic and forward/reverse/shuffled seek
+identity, extreme stiffness/gravity/offset/time inputs staying finite,
+zero-influence no-op with no document mutation, the no-clip gravity
+`gravity / stiffness` equilibrium, the `max_offset` displacement bound and
+stack order, overlapping parent→child chains: an earlier spring's recorded
+movement changing the next link while the head link stays bit-identical to the
+same entry sampled alone, per-entry lag tuning along one feed, a disabled /
+zero-influence / later-ordered link leaving its child standalone, unrelated
+branches neither feeding nor disturbing each other, chained purity under
+forward/reverse/shuffled seeks and a looping period, a chained stack staying
+finite and inside each `max_offset` at extreme parameters, and chained sampling
+cost staying proportional to the spring count rather than recursive), two-bone
+IK reach from a
+rest and from a rotated/scaled parent, pole-side and preserved-incoming-bend
+selection, out-of-reach extension and too-close folding without length change,
+partial blend, disabled/zero-influence no-ops and degenerate/singular
+two-bone chains, foot-lock window pinning, half-open start/end boundaries,
+outside-window and no-clip inertness, looping wraps, unreachable-anchor
+extension, single-link short chains and ordered foot-lock/limit stacks,
+serialization/determinism, layered mixing: override weights 0/1/midpoint,
+unkeyed and masked channel preservation, additive base-relative deltas and raw
+radians, ordered composition, explicit discrete track policies and draw order,
+crossfade endpoints/midpoint, post-mix single IK solve, invalid weights/IDs/
+times and no document mutation, the orbit editor demo fixture pose/wrap reference,
+playback events: unsorted/tied ordering, start zero keys, exact zero and
+duration endpoints, repeated advance versus one multi-wrap advance, no
+duplicates, mask independence, non-loop clamping, invalid times/clips/event
+keys, event limits and batch/error JSON roundtrips, and motion diagnostics:
+continuous and broken looping clips comparing the authored end before wrapping,
+known velocity/acceleration peaks and bounds, planted versus sliding explicit
+contact windows, joint angle limit violations, non-loop clips, invalid ranges
+and errors, sample-budget boundaries, report/error JSON roundtrips and
+unchanged input, issue thresholds: no findings by default, planted versus
+sliding contacts, rest-relative segment stretch, loop seam gap and velocity
+mismatch against the authored end, speed and rotation peaks with exact times,
+floor tests requiring explicit nodes and a floor, deterministic ordering and
+`MAX_MOTION_ISSUES` truncation, invalid threshold rejection and legacy
+request/report JSON parsing; retargeting: identity preservation of tracks/timing/easing/
+events/masks with sampling equivalence, distinct proportion rigs with explicit
+translation scaling and raw radians, off-grid keys, source masks and mask
+maps/mismatches, unmatched channels, invalid maps, degenerate/non-finite
+scale rejection, enabled-constraint rejection, motion options (speed, amplitude,
+mirror, included_nodes subset), baked zero-key sources with an enabled stack,
+nonzero keyed influence rejection, result validation,
+serialization and unchanged inputs; procedural authoring: breathing sample
+poses and rest/local baselines, opposing walk limbs and torso bob, phase and
+overlap tuning, exact loop seams and near-seam convergence, tunable rig
+proportions/amplitudes/durations and optional torso bob, invalid bindings,
+collisions, ids, finite ranges, easing and documents, JSON request/result
+roundtrips, editability and unchanged inputs; additive angle modifier presets:
+zero angle and non-target clip identity with the ordinary sample, weight and
+signed degree clamp per joint in radians, independent joints, constraint
+ordering, looping-clip continuity, repeated-call determinism and no document
+mutation, malformed preset validation on the neutral path, the absent/zero
+`fade_fraction` identity and serialized legacy shape, exact neutral fade
+endpoints and clamped/wrapped fade times, smoothstep ramp monotonicity and
+symmetry, unchanged interior offsets and untouched non-preset nodes, malformed
+fade rejection, and standalone preset JSON parsing.

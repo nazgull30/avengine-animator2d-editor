@@ -1,0 +1,756 @@
+//! Pure procedural authoring of editable breathing and walk-cycle clips.
+//!
+//! Both generators take a validated schema v1 document, explicit node bindings
+//! and finite authoring parameters. They return a new editable [`Clip`] and
+//! never mutate the document. No node or scene names are inspected and no
+//! contact, IK, foot-locking or constraint behaviour is inferred or added.
+//!
+//! See `README.md` in this crate for the exact API, keyframe format, ranges and
+//! limitations.
+
+use std::fmt;
+
+use avengine_animator_schema::{
+    AnimDocument, Clip, ClipId, Interpolation, Node, NodeId, NodeTransformTrack, ScalarKey, Vec2,
+    Vec2Key, is_valid_id, validate::validate_document,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::eased_parameter;
+
+/// Minimum accepted clip duration in seconds.
+pub const MIN_DURATION_S: f64 = 0.05;
+/// Maximum accepted clip duration in seconds.
+pub const MAX_DURATION_S: f64 = 3600.0;
+/// Largest accepted rotation amplitude magnitude in radians.
+pub const MAX_ROTATION_AMPLITUDE_RAD: f64 = std::f64::consts::PI;
+/// Largest accepted translation/bob amplitude magnitude per component in rig
+/// units.
+pub const MAX_TRANSLATION_AMPLITUDE_UNITS: f64 = 1_000_000.0;
+
+/// Explicit cubic Bezier easing applied to every authored segment.
+///
+/// `control1` and `control2` are normalized segment-space control points.
+/// Both control x coordinates must be finite and in `0..=1`; y coordinates may
+/// be any finite value. The schema's deterministic monotone bisection defines
+/// the evaluated curve.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CubicEasing {
+    pub control1: Vec2,
+    pub control2: Vec2,
+}
+
+impl CubicEasing {
+    /// Common symmetric ease-in-out controls with zero endpoint slopes. This
+    /// gives a zero-slope seam for looping cycles.
+    pub const SMOOTH: Self = Self {
+        control1: Vec2::new(0.37, 0.0),
+        control2: Vec2::new(0.63, 1.0),
+    };
+
+    /// Schema interpolation value corresponding to this easing.
+    #[must_use]
+    pub fn interpolation(self) -> Interpolation {
+        Interpolation::CubicBezier {
+            control1: self.control1,
+            control2: self.control2,
+        }
+    }
+
+    fn validate(self) -> Result<(), ProceduralError> {
+        validate_easing_component("easing.control1.x", self.control1.x, true)?;
+        validate_easing_component("easing.control1.y", self.control1.y, false)?;
+        validate_easing_component("easing.control2.x", self.control2.x, true)?;
+        validate_easing_component("easing.control2.y", self.control2.y, false)?;
+        Ok(())
+    }
+}
+
+/// Explicit role of a node binding in a procedural request. Roles appear in
+/// structured errors and are never derived from node names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingRole {
+    Torso,
+    LeftLeg,
+    RightLeg,
+    LeftArm,
+    RightArm,
+}
+
+impl BindingRole {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Torso => "torso",
+            Self::LeftLeg => "left_leg",
+            Self::RightLeg => "right_leg",
+            Self::LeftArm => "left_arm",
+            Self::RightArm => "right_arm",
+        }
+    }
+}
+
+/// Serializable breathing generator request.
+///
+/// The torso node's document `local` transform is the baseline. The clip keys
+/// a looping inhale peak at half the duration: translation adds
+/// `torso_translation_units` (rig units) and rotation adds
+/// `torso_rotation_rad` (radians). Only channels with non-zero amplitude are
+/// authored. Unkeyed channels keep the document/pose value through normal
+/// schema sampling.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BreathingRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    /// Explicit torso node; no name inference is performed.
+    pub torso: NodeId,
+    /// Clip duration in seconds, `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Local translation delta at the inhale peak, rig units.
+    pub torso_translation_units: Vec2,
+    /// Local rotation delta at the inhale peak, radians.
+    pub torso_rotation_rad: f64,
+    /// Cubic easing for both authored segments.
+    pub easing: CubicEasing,
+}
+
+/// Explicit walk-cycle joint bindings. Every non-optional binding must be a
+/// distinct existing skeleton node; nodes are never inferred by name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalkCycleBindings {
+    pub left_leg: NodeId,
+    pub right_leg: NodeId,
+    pub left_arm: NodeId,
+    pub right_arm: NodeId,
+    /// Optional torso node. When absent, `torso_bob_units` must be zero.
+    pub torso: Option<NodeId>,
+}
+
+/// Explicit phase offsets in clip cycles. Values are finite and normalized
+/// modulo one (so `0.5` and `-0.5` are equivalent).
+///
+/// The left leg defines cycle phase zero. The right leg uses
+/// `leg_phase_offset_cycles`; each arm uses `arm_phase_offset_cycles` relative
+/// to its same-side leg; the torso bob uses `torso_phase_offset_cycles`
+/// relative to the left leg. `leg = 0.5, arm = 0.5` gives alternating legs and
+/// classically opposing arms. Other values create arbitrary overlap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalkCyclePhases {
+    pub leg_phase_offset_cycles: f64,
+    pub arm_phase_offset_cycles: f64,
+    pub torso_phase_offset_cycles: f64,
+}
+
+/// Serializable walk-cycle generator request.
+///
+/// Positive `leg_swing_rad` puts the left leg at `+leg_swing_rad` local
+/// rotation delta at time `0` and the right leg at `-leg_swing_rad` when
+/// `leg_phase_offset_cycles = 0.5`. Positive `arm_swing_rad` reverses the
+/// arm direction relative to the same-side leg when
+/// `arm_phase_offset_cycles = 0.5`, producing opposing arm swing. Rotation
+/// deltas are added to each bound node's document `local` rotation. The
+/// optional torso bob adds `torso_bob_units` (rig units) to the torso node's
+/// local translation at the cycle peak and subtracts it at the trough.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalkCycleRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    pub bindings: WalkCycleBindings,
+    /// Clip duration in seconds, `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Leg local rotation amplitude in radians, `|value| <= PI`.
+    pub leg_swing_rad: f64,
+    /// Arm local rotation amplitude in radians, `|value| <= PI`.
+    pub arm_swing_rad: f64,
+    /// Torso local translation oscillation amplitude in rig units per
+    /// component. Must be zero when `bindings.torso` is `None`.
+    pub torso_bob_units: Vec2,
+    pub phases: WalkCyclePhases,
+    /// Cubic easing for every authored segment.
+    pub easing: CubicEasing,
+}
+
+/// Structured procedural authoring failure. Requests are validated before a
+/// clip is produced; nothing is partially generated and no document is
+/// mutated.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProceduralError {
+    InvalidDocument {
+        message: String,
+    },
+    InvalidClipId {
+        clip: ClipId,
+    },
+    DuplicateClip {
+        clip: ClipId,
+    },
+    UnknownBindingNode {
+        role: BindingRole,
+        node: NodeId,
+    },
+    DuplicateBinding {
+        first: BindingRole,
+        second: BindingRole,
+        node: NodeId,
+    },
+    NonFiniteParameter {
+        parameter: String,
+    },
+    InvalidDuration {
+        duration_s: f64,
+    },
+    ParameterOutOfRange {
+        parameter: String,
+        value: f64,
+        min: f64,
+        max: f64,
+    },
+    InvalidEasing {
+        parameter: String,
+    },
+    TorsoBobWithoutBinding,
+    InvalidResult {
+        message: String,
+    },
+}
+
+impl fmt::Display for ProceduralError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidDocument { message } => write!(f, "invalid document: {message}"),
+            Self::InvalidClipId { clip } => write!(f, "invalid clip id {clip:?}"),
+            Self::DuplicateClip { clip } => write!(f, "clip {clip:?} already exists"),
+            Self::UnknownBindingNode { role, node } => {
+                write!(f, "unknown {} binding node {node:?}", role.as_str())
+            }
+            Self::DuplicateBinding {
+                first,
+                second,
+                node,
+            } => write!(
+                f,
+                "node {node:?} is bound to both {} and {}",
+                first.as_str(),
+                second.as_str()
+            ),
+            Self::NonFiniteParameter { parameter } => {
+                write!(f, "parameter {parameter} must be finite")
+            }
+            Self::InvalidDuration { duration_s } => write!(
+                f,
+                "duration {duration_s} must be in {MIN_DURATION_S}..={MAX_DURATION_S} seconds"
+            ),
+            Self::ParameterOutOfRange {
+                parameter,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "parameter {parameter} value {value} must be in {min}..={max}"
+            ),
+            Self::InvalidEasing { parameter } => {
+                write!(f, "easing control {parameter} is invalid")
+            }
+            Self::TorsoBobWithoutBinding => {
+                write!(f, "torso_bob_units requires a torso binding")
+            }
+            Self::InvalidResult { message } => {
+                write!(f, "generated clip failed schema validation: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProceduralError {}
+
+/// Generate an editable looping breathing clip for the explicitly bound torso.
+///
+/// The returned clip is validated against a clone of `document` and uses only
+/// schema v1 keys with cubic Bezier interpolation. The caller inserts it into
+/// the document; `document` itself is never modified. A zero translation
+/// vector omits the translation channel, and a zero rotation omits the rotation
+/// channel.
+pub fn generate_breathing_clip(
+    document: &AnimDocument,
+    request: &BreathingRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+    validate_bindings(document, &[(BindingRole::Torso, &request.torso)])?;
+    validate_duration(request.duration_s)?;
+    validate_translation_amplitude("torso_translation_units", request.torso_translation_units)?;
+    validate_rotation_amplitude("torso_rotation_rad", request.torso_rotation_rad)?;
+    request.easing.validate()?;
+
+    let torso = node_by_id(document, &request.torso)
+        .expect("binding validation confirmed the torso node exists");
+    let base = torso.local;
+    let interpolation = request.easing.interpolation();
+    let half_s = request.duration_s * 0.5;
+
+    let translation = if request.torso_translation_units == Vec2::ZERO {
+        Vec::new()
+    } else {
+        let peak = Vec2::new(
+            base.translation.x + request.torso_translation_units.x,
+            base.translation.y + request.torso_translation_units.y,
+        );
+        vec![
+            Vec2Key {
+                time_s: 0.0,
+                value: base.translation,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: half_s,
+                value: peak,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: request.duration_s,
+                value: base.translation,
+                interpolation,
+            },
+        ]
+    };
+
+    let rotation = if request.torso_rotation_rad == 0.0 {
+        Vec::new()
+    } else {
+        vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: base.rotation_rad,
+                interpolation,
+            },
+            ScalarKey {
+                time_s: half_s,
+                value: base.rotation_rad + request.torso_rotation_rad,
+                interpolation,
+            },
+            ScalarKey {
+                time_s: request.duration_s,
+                value: base.rotation_rad,
+                interpolation,
+            },
+        ]
+    };
+
+    let mut transform_tracks = Vec::new();
+    if !translation.is_empty() || !rotation.is_empty() {
+        transform_tracks.push(NodeTransformTrack {
+            node: request.torso.clone(),
+            translation,
+            rotation,
+            scale: Vec::new(),
+        });
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s: request.duration_s,
+        looping: true,
+        mask: None,
+        transform_tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Generate an editable looping walk-cycle clip for explicitly bound limbs and
+/// an optional torso bob node.
+///
+/// The returned clip is validated against a clone of `document` and uses only
+/// schema v1 keys with cubic Bezier interpolation. No IK, constraints or foot
+/// locking are added. Zero leg/arm swing omits those rotation tracks; a missing
+/// or zero torso bob omits the torso translation track. The caller inserts the
+/// returned clip; `document` is never modified.
+pub fn generate_walk_cycle_clip(
+    document: &AnimDocument,
+    request: &WalkCycleRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+
+    let mut bindings = vec![
+        (BindingRole::LeftLeg, &request.bindings.left_leg),
+        (BindingRole::RightLeg, &request.bindings.right_leg),
+        (BindingRole::LeftArm, &request.bindings.left_arm),
+        (BindingRole::RightArm, &request.bindings.right_arm),
+    ];
+    if let Some(torso) = &request.bindings.torso {
+        bindings.push((BindingRole::Torso, torso));
+    }
+    validate_bindings(document, &bindings)?;
+
+    if request.bindings.torso.is_none() && request.torso_bob_units != Vec2::ZERO {
+        return Err(ProceduralError::TorsoBobWithoutBinding);
+    }
+
+    validate_duration(request.duration_s)?;
+    validate_rotation_amplitude("leg_swing_rad", request.leg_swing_rad)?;
+    validate_rotation_amplitude("arm_swing_rad", request.arm_swing_rad)?;
+    validate_translation_amplitude("torso_bob_units", request.torso_bob_units)?;
+    validate_finite(
+        "phases.leg_phase_offset_cycles",
+        request.phases.leg_phase_offset_cycles,
+    )?;
+    validate_finite(
+        "phases.arm_phase_offset_cycles",
+        request.phases.arm_phase_offset_cycles,
+    )?;
+    validate_finite(
+        "phases.torso_phase_offset_cycles",
+        request.phases.torso_phase_offset_cycles,
+    )?;
+    request.easing.validate()?;
+
+    let interpolation = request.easing.interpolation();
+    let duration_s = request.duration_s;
+    let mut transform_tracks = Vec::new();
+
+    if request.leg_swing_rad != 0.0 {
+        let left = node_by_id(document, &request.bindings.left_leg)
+            .expect("binding validation confirmed left leg exists");
+        let right = node_by_id(document, &request.bindings.right_leg)
+            .expect("binding validation confirmed right leg exists");
+        let left_keys = rotation_keys(
+            left.local.rotation_rad,
+            request.leg_swing_rad,
+            0.0,
+            duration_s,
+            interpolation,
+        );
+        let right_keys = rotation_keys(
+            right.local.rotation_rad,
+            request.leg_swing_rad,
+            request.phases.leg_phase_offset_cycles,
+            duration_s,
+            interpolation,
+        );
+        transform_tracks.push(rotation_track(&request.bindings.left_leg, left_keys));
+        transform_tracks.push(rotation_track(&request.bindings.right_leg, right_keys));
+    }
+
+    if request.arm_swing_rad != 0.0 {
+        let left = node_by_id(document, &request.bindings.left_arm)
+            .expect("binding validation confirmed left arm exists");
+        let right = node_by_id(document, &request.bindings.right_arm)
+            .expect("binding validation confirmed right arm exists");
+        // Each arm is offset relative to its own same-side leg.
+        let left_phase = request.phases.arm_phase_offset_cycles;
+        let right_phase =
+            request.phases.leg_phase_offset_cycles + request.phases.arm_phase_offset_cycles;
+        let left_keys = rotation_keys(
+            left.local.rotation_rad,
+            request.arm_swing_rad,
+            left_phase,
+            duration_s,
+            interpolation,
+        );
+        let right_keys = rotation_keys(
+            right.local.rotation_rad,
+            request.arm_swing_rad,
+            right_phase,
+            duration_s,
+            interpolation,
+        );
+        transform_tracks.push(rotation_track(&request.bindings.left_arm, left_keys));
+        transform_tracks.push(rotation_track(&request.bindings.right_arm, right_keys));
+    }
+
+    if let Some(torso_id) = &request.bindings.torso {
+        if request.torso_bob_units != Vec2::ZERO {
+            let torso =
+                node_by_id(document, torso_id).expect("binding validation confirmed torso exists");
+            let translation = translation_keys(
+                torso.local.translation,
+                request.torso_bob_units,
+                request.phases.torso_phase_offset_cycles,
+                duration_s,
+                interpolation,
+            );
+            transform_tracks.push(NodeTransformTrack {
+                node: torso_id.clone(),
+                translation,
+                rotation: Vec::new(),
+                scale: Vec::new(),
+            });
+        }
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s,
+        looping: true,
+        mask: None,
+        transform_tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+fn node_by_id<'a>(document: &'a AnimDocument, id: &NodeId) -> Option<&'a Node> {
+    document.skeleton.nodes.iter().find(|node| node.id == *id)
+}
+
+fn validate_new_clip_id(document: &AnimDocument, clip: &ClipId) -> Result<(), ProceduralError> {
+    if !is_valid_id(clip.as_str()) {
+        return Err(ProceduralError::InvalidClipId { clip: clip.clone() });
+    }
+    if document.clips.iter().any(|existing| existing.id == *clip) {
+        return Err(ProceduralError::DuplicateClip { clip: clip.clone() });
+    }
+    Ok(())
+}
+
+fn validate_bindings(
+    document: &AnimDocument,
+    bindings: &[(BindingRole, &NodeId)],
+) -> Result<(), ProceduralError> {
+    for (role, node) in bindings {
+        if node_by_id(document, node).is_none() {
+            return Err(ProceduralError::UnknownBindingNode {
+                role: *role,
+                node: (*node).clone(),
+            });
+        }
+    }
+    for (index, (first_role, first_node)) in bindings.iter().enumerate() {
+        for (second_role, second_node) in bindings.iter().skip(index + 1) {
+            if first_node == second_node {
+                return Err(ProceduralError::DuplicateBinding {
+                    first: *first_role,
+                    second: *second_role,
+                    node: (*first_node).clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_duration(duration_s: f64) -> Result<(), ProceduralError> {
+    validate_finite("duration_s", duration_s)?;
+    if !(MIN_DURATION_S..=MAX_DURATION_S).contains(&duration_s) {
+        return Err(ProceduralError::InvalidDuration { duration_s });
+    }
+    Ok(())
+}
+
+fn validate_finite(parameter: &str, value: f64) -> Result<(), ProceduralError> {
+    if !value.is_finite() {
+        return Err(ProceduralError::NonFiniteParameter {
+            parameter: parameter.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_magnitude(parameter: &str, value: f64, max: f64) -> Result<(), ProceduralError> {
+    validate_finite(parameter, value)?;
+    if value.abs() > max {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: parameter.to_owned(),
+            value,
+            min: -max,
+            max,
+        });
+    }
+    Ok(())
+}
+
+fn validate_rotation_amplitude(parameter: &str, value: f64) -> Result<(), ProceduralError> {
+    validate_magnitude(parameter, value, MAX_ROTATION_AMPLITUDE_RAD)
+}
+
+fn validate_translation_amplitude(parameter: &str, value: Vec2) -> Result<(), ProceduralError> {
+    validate_magnitude(
+        &format!("{parameter}.x"),
+        value.x,
+        MAX_TRANSLATION_AMPLITUDE_UNITS,
+    )?;
+    validate_magnitude(
+        &format!("{parameter}.y"),
+        value.y,
+        MAX_TRANSLATION_AMPLITUDE_UNITS,
+    )?;
+    Ok(())
+}
+
+fn validate_easing_component(
+    parameter: &str,
+    value: f64,
+    normalized_x: bool,
+) -> Result<(), ProceduralError> {
+    if !value.is_finite() {
+        return Err(ProceduralError::InvalidEasing {
+            parameter: parameter.to_owned(),
+        });
+    }
+    if normalized_x && !(0.0..=1.0).contains(&value) {
+        return Err(ProceduralError::InvalidEasing {
+            parameter: parameter.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_generated_clip(document: &AnimDocument, clip: &Clip) -> Result<(), ProceduralError> {
+    let mut candidate = document.clone();
+    candidate.clips.push(clip.clone());
+    validate_document(&candidate).map_err(|error| ProceduralError::InvalidResult {
+        message: error.to_string(),
+    })
+}
+
+fn normalize_phase(phase_cycles: f64) -> f64 {
+    let wrapped = phase_cycles.rem_euclid(1.0);
+    if wrapped >= 1.0 { 0.0 } else { wrapped }
+}
+
+fn fraction_to_time(fraction: f64, duration_s: f64) -> f64 {
+    if fraction <= 0.0 {
+        0.0
+    } else if fraction >= 1.0 {
+        duration_s
+    } else {
+        fraction * duration_s
+    }
+}
+
+/// Two-key-per-cycle scalar waveform: `+amplitude` at `phase` and
+/// `-amplitude` at `phase + 0.5`, with the configured cubic easing on each
+/// half-cycle. Returned pairs are `(fraction in 0..=1, delta)` sorted by time,
+/// including explicit equal-valued keys at `0` and `1`.
+fn cyclic_scalar_keyframes(
+    amplitude: f64,
+    phase_cycles: f64,
+    interpolation: Interpolation,
+) -> Vec<(f64, f64)> {
+    let phase = normalize_phase(phase_cycles);
+    let trough_phase = normalize_phase(phase + 0.5);
+
+    let (s0, v0, s1, v1) = if phase < trough_phase {
+        (phase, amplitude, trough_phase, -amplitude)
+    } else {
+        (trough_phase, -amplitude, phase, amplitude)
+    };
+
+    let start_delta = if s0 == 0.0 {
+        v0
+    } else if s1 == 0.0 {
+        v1
+    } else {
+        evaluate_cyclic_waveform(0.0, s0, v0, s1, v1, interpolation)
+    };
+
+    let mut keys = vec![(0.0, start_delta)];
+    if phase > 0.0 && phase < 1.0 {
+        keys.push((phase, amplitude));
+    }
+    if trough_phase > 0.0 && trough_phase < 1.0 {
+        keys.push((trough_phase, -amplitude));
+    }
+    keys.push((1.0, start_delta));
+    keys.sort_by(|left, right| left.0.total_cmp(&right.0));
+    keys
+}
+
+fn evaluate_cyclic_waveform(
+    t: f64,
+    s0: f64,
+    v0: f64,
+    s1: f64,
+    v1: f64,
+    interpolation: Interpolation,
+) -> f64 {
+    let (start, end, start_value, end_value) = if t >= s0 && t < s1 {
+        (s0, s1, v0, v1)
+    } else if t >= s1 {
+        (s1, s0 + 1.0, v1, v0)
+    } else {
+        (s1 - 1.0, s0, v1, v0)
+    };
+    let u = (t - start) / (end - start);
+    let eased = eased_parameter(interpolation, u);
+    start_value + (end_value - start_value) * eased
+}
+
+fn rotation_keys(
+    base_rotation_rad: f64,
+    amplitude_rad: f64,
+    phase_cycles: f64,
+    duration_s: f64,
+    interpolation: Interpolation,
+) -> Vec<ScalarKey> {
+    cyclic_scalar_keyframes(amplitude_rad, phase_cycles, interpolation)
+        .into_iter()
+        .map(|(fraction, delta)| ScalarKey {
+            time_s: fraction_to_time(fraction, duration_s),
+            value: base_rotation_rad + delta,
+            interpolation,
+        })
+        .collect()
+}
+
+fn translation_keys(
+    base_translation: Vec2,
+    amplitude: Vec2,
+    phase_cycles: f64,
+    duration_s: f64,
+    interpolation: Interpolation,
+) -> Vec<Vec2Key> {
+    let x_keys = cyclic_scalar_keyframes(amplitude.x, phase_cycles, interpolation);
+    let y_keys = cyclic_scalar_keyframes(amplitude.y, phase_cycles, interpolation);
+    debug_assert_eq!(x_keys.len(), y_keys.len());
+    x_keys
+        .into_iter()
+        .zip(y_keys)
+        .map(|((fraction_x, delta_x), (fraction_y, delta_y))| {
+            debug_assert_eq!(fraction_x, fraction_y);
+            Vec2Key {
+                time_s: fraction_to_time(fraction_x, duration_s),
+                value: Vec2::new(base_translation.x + delta_x, base_translation.y + delta_y),
+                interpolation,
+            }
+        })
+        .collect()
+}
+
+fn rotation_track(node: &NodeId, rotation: Vec<ScalarKey>) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: node.clone(),
+        translation: Vec::new(),
+        rotation,
+        scale: Vec::new(),
+    }
+}

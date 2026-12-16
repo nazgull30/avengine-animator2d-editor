@@ -1,0 +1,985 @@
+use avengine_animator_runtime::{
+    ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit, MAX_MOTION_ISSUES,
+    MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES, MotionDiagnosticsError, MotionDiagnosticsRequest,
+    MotionIssueKind, MotionIssueThresholds, diagnose_motion,
+};
+use avengine_animator_schema::{
+    AnimDocument, Interpolation, NodeTransformTrack, ScalarKey, Vec2, Vec2Key,
+};
+
+const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
+
+fn base_document() -> AnimDocument {
+    let mut doc = AnimDocument::from_ron(FIXTURE_RON).expect("fixture parses and validates");
+    for constraint in &mut doc.constraints {
+        constraint.enabled = false;
+    }
+    let clip = &mut doc.clips[0];
+    clip.mask = None;
+    clip.attachment_tracks.clear();
+    clip.draw_order_tracks.clear();
+    clip.events.clear();
+    clip.transform_tracks.clear();
+    doc.validate().expect("base document validates");
+    doc
+}
+
+fn base_request(looping: bool) -> MotionDiagnosticsRequest {
+    let _ = looping;
+    MotionDiagnosticsRequest {
+        clip: "idle".into(),
+        pose: None,
+        skin: "default".into(),
+        sample_count: 11,
+        contact_windows: vec![],
+        joint_limits: vec![],
+        thresholds: MotionIssueThresholds::default(),
+    }
+}
+
+fn body_translation_track(keys: Vec<(f64, f64)>) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: "body".into(),
+        translation: keys
+            .into_iter()
+            .map(|(time_s, x)| Vec2Key {
+                time_s,
+                value: Vec2::new(x, 0.0),
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        rotation: vec![],
+        scale: vec![],
+    }
+}
+
+fn doc_with_body_keys(looping: bool, keys: Vec<(f64, f64)>) -> AnimDocument {
+    let mut doc = base_document();
+    doc.clips[0].looping = looping;
+    doc.clips[0].duration_s = 1.0;
+    doc.clips[0].transform_tracks = vec![body_translation_track(keys)];
+    doc.validate().expect("modified document validates");
+    doc
+}
+
+fn node<'a>(
+    report: &'a avengine_animator_runtime::MotionDiagnosticsReport,
+    id: &str,
+) -> &'a avengine_animator_runtime::NodeMotionDiagnostic {
+    report
+        .nodes
+        .iter()
+        .find(|node| node.node.as_str() == id)
+        .expect("node diagnostic present")
+}
+
+fn approx(left: f64, right: f64, epsilon: f64) {
+    assert!(
+        (left - right).abs() <= epsilon,
+        "expected {right} but got {left} (eps {epsilon})"
+    );
+}
+
+#[test]
+fn continuous_and_broken_loops_compare_authored_end_before_wrapping() {
+    let continuous = doc_with_body_keys(true, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let request = base_request(true);
+    let report = diagnose_motion(&continuous, &request).expect("continuous loop diagnoses");
+    assert!(report.looping);
+    let body = node(&report, "body");
+    let gap = body.loop_gap.expect("looping clip reports loop gaps");
+    approx(gap.local_translation_units, 0.0, 1e-12);
+    approx(gap.world_translation_units, 0.0, 1e-12);
+    approx(gap.local_rotation_rad, 0.0, 1e-12);
+    assert!(body.velocity_peak_units_per_s > 0.0);
+
+    // Authored end at duration_s is (2, 0), while start is (0, 0). If the end
+    // were wrapped to 0 the gap would incorrectly vanish.
+    let broken = doc_with_body_keys(true, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 2.0)]);
+    let report = diagnose_motion(&broken, &request).expect("broken loop diagnoses");
+    let body = node(&report, "body");
+    let gap = body.loop_gap.expect("looping clip reports loop gaps");
+    approx(gap.local_translation_units, 2.0, 1e-12);
+    approx(gap.world_translation_units, 2.0, 1e-12);
+    approx(gap.local_rotation_rad, 0.0, 1e-12);
+    approx(gap.local_scale, 0.0, 1e-12);
+    // The broken loop is still sampled through its authored timeline.
+    approx(body.velocity_bounds_units_per_s.min_x, 2.0, 1e-12);
+    assert!(body.velocity_bounds_units_per_s.max_x >= 2.0);
+}
+
+#[test]
+fn non_looping_clip_reports_no_loop_gaps_and_known_peaks_bounds() {
+    // Piecewise linear: 0 -> 1 at 0.5 s -> 0 at 1 s, sampled every 0.1 s.
+    // Velocity is +2, 0 at the kink, then -2 units/s; the kink produces a
+    // central second difference of -40 units/s^2 at t = 0.5 s.
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let report = diagnose_motion(&doc, &base_request(false)).expect("non-loop diagnoses");
+    assert!(!report.looping);
+    assert_eq!(report.duration_s, 1.0);
+    assert_eq!(report.sample_count, 11);
+    approx(report.sample_dt_s, 0.1, 1e-12);
+    assert_eq!(report.samples_evaluated, 11);
+    assert!(report.nodes.iter().all(|node| node.loop_gap.is_none()));
+
+    let body = node(&report, "body");
+    approx(body.velocity_peak_units_per_s, 2.0, 1e-12);
+    assert!((0.0..=0.4).contains(&body.velocity_peak_time_s));
+    approx(body.velocity_bounds_units_per_s.min_x, -2.0, 1e-12);
+    approx(body.velocity_bounds_units_per_s.max_x, 2.0, 1e-12);
+    approx(body.velocity_bounds_units_per_s.min_y, 0.0, 1e-12);
+    approx(body.velocity_bounds_units_per_s.max_y, 0.0, 1e-12);
+    approx(body.acceleration_peak_units_per_s2, 40.0, 1e-9);
+    approx(body.acceleration_peak_time_s, 0.5, 1e-12);
+    approx(body.acceleration_bounds_units_per_s2.min_x, -40.0, 1e-9);
+    approx(body.acceleration_bounds_units_per_s2.max_x, 0.0, 1e-9);
+
+    let root = node(&report, "root");
+    approx(root.velocity_peak_units_per_s, 0.0, 1e-12);
+    approx(root.acceleration_peak_units_per_s2, 0.0, 1e-12);
+    approx(root.velocity_bounds_units_per_s.min_x, 0.0, 1e-12);
+    approx(root.acceleration_bounds_units_per_s2.max_y, 0.0, 1e-12);
+}
+
+#[test]
+fn planted_contact_has_zero_slide_and_sliding_contact_reports_deviation() {
+    let planted_doc = base_document();
+    let mut planted_request = base_request(true);
+    planted_request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(0.0),
+    }];
+    let planted = diagnose_motion(&planted_doc, &planted_request).expect("planted contact");
+    assert_eq!(planted.contacts.len(), 1);
+    let contact = &planted.contacts[0];
+    assert_eq!(contact.node, "body".into());
+    assert_eq!(contact.window_index, 0);
+    approx(contact.anchor_units.x, 0.0, 1e-12);
+    approx(contact.anchor_units.y, 1.5, 1e-12);
+    approx(contact.max_slide_units, 0.0, 1e-12);
+    assert_eq!(contact.exceeds_tolerance, Some(false));
+
+    // Linear slide 0 -> 3 rig units over 1 s; over [0, 0.5] the body slides
+    // 1.5 units. An explicit root window stays planted because contacts are
+    // chosen by node id, never inferred from names.
+    let sliding_doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 3.0)]);
+    let mut sliding_request = base_request(false);
+    sliding_request.contact_windows = vec![
+        ContactWindow {
+            node: "body".into(),
+            start_s: 0.0,
+            end_s: 0.5,
+            max_slide_units: Some(0.5),
+        },
+        ContactWindow {
+            node: "root".into(),
+            start_s: 0.0,
+            end_s: 0.5,
+            max_slide_units: None,
+        },
+    ];
+    let sliding = diagnose_motion(&sliding_doc, &sliding_request).expect("sliding contact");
+    assert_eq!(sliding.samples_evaluated, 11 + 4);
+    let body = &sliding.contacts[0];
+    approx(body.max_slide_units, 1.5, 1e-12);
+    approx(body.max_slide_time_s, 0.5, 1e-12);
+    assert_eq!(body.exceeds_tolerance, Some(true));
+    let root = &sliding.contacts[1];
+    approx(root.max_slide_units, 0.0, 1e-12);
+    assert_eq!(root.exceeds_tolerance, None);
+}
+
+#[test]
+fn joint_angle_limit_violations_report_node_time_angle_and_deviation() {
+    let mut doc = base_document();
+    doc.clips[0].looping = false;
+    doc.clips[0].duration_s = 1.0;
+    doc.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 1.0,
+                value: 0.5,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        scale: vec![],
+    }];
+    doc.validate().unwrap();
+
+    let mut request = base_request(false);
+    request.joint_limits = vec![
+        JointAngleLimit {
+            node: "arm".into(),
+            min_rad: -0.1,
+            max_rad: 0.1,
+        },
+        JointAngleLimit {
+            node: "body".into(),
+            min_rad: -1.0,
+            max_rad: 1.0,
+        },
+    ];
+    let report = diagnose_motion(&doc, &request).expect("joint limits diagnose");
+    let arm = &report.joint_limits[0];
+    assert!(arm.violated);
+    assert_eq!(arm.node, "arm".into());
+    approx(arm.max_deviation_rad, 0.4, 1e-12);
+    approx(arm.worst_time_s, 1.0, 1e-12);
+    approx(arm.worst_angle_rad, 0.5, 1e-12);
+    let body = &report.joint_limits[1];
+    assert!(!body.violated);
+    approx(body.max_deviation_rad, 0.0, 1e-12);
+    approx(body.worst_angle_rad, 0.0, 1e-12);
+}
+
+#[test]
+fn invalid_requests_are_rejected_explicitly() {
+    let doc = base_document();
+
+    let mut request = base_request(true);
+    request.clip = "missing".into();
+    assert_eq!(
+        diagnose_motion(&doc, &request).unwrap_err(),
+        MotionDiagnosticsError::UnknownClip {
+            clip: "missing".into()
+        }
+    );
+
+    let mut request = base_request(true);
+    request.skin = "missing".into();
+    assert_eq!(
+        diagnose_motion(&doc, &request).unwrap_err(),
+        MotionDiagnosticsError::UnknownSkin {
+            skin: "missing".into()
+        }
+    );
+
+    let mut request = base_request(true);
+    request.pose = Some("missing".into());
+    assert_eq!(
+        diagnose_motion(&doc, &request).unwrap_err(),
+        MotionDiagnosticsError::UnknownPose {
+            pose: "missing".into()
+        }
+    );
+
+    for bad_count in [0, MIN_MOTION_SAMPLES - 1, MAX_MOTION_SAMPLES + 1] {
+        let mut request = base_request(true);
+        request.sample_count = bad_count;
+        assert_eq!(
+            diagnose_motion(&doc, &request).unwrap_err(),
+            MotionDiagnosticsError::InvalidSampleCount {
+                sample_count: bad_count,
+                min_samples: MIN_MOTION_SAMPLES,
+                max_samples: MAX_MOTION_SAMPLES,
+            }
+        );
+    }
+
+    let mut bad_window = base_request(true);
+    bad_window.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.6,
+        end_s: 0.4,
+        max_slide_units: None,
+    }];
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow {
+            window_index: 0,
+            ..
+        }
+    ));
+    bad_window.contact_windows[0].start_s = -0.1;
+    bad_window.contact_windows[0].end_s = 0.5;
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow { .. }
+    ));
+    bad_window.contact_windows[0].start_s = 0.0;
+    bad_window.contact_windows[0].end_s = 1.1;
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow { .. }
+    ));
+    bad_window.contact_windows[0].end_s = f64::NAN;
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow { .. }
+    ));
+    bad_window.contact_windows[0].end_s = 0.5;
+    bad_window.contact_windows[0].max_slide_units = Some(-1.0);
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow { .. }
+    ));
+    bad_window.contact_windows[0].max_slide_units = None;
+    bad_window.contact_windows[0].node = "missing".into();
+    assert_eq!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::UnknownContactNode {
+            window_index: 0,
+            node: "missing".into()
+        }
+    );
+
+    let mut bad_limit = base_request(true);
+    bad_limit.joint_limits = vec![JointAngleLimit {
+        node: "missing".into(),
+        min_rad: 0.0,
+        max_rad: 1.0,
+    }];
+    assert_eq!(
+        diagnose_motion(&doc, &bad_limit).unwrap_err(),
+        MotionDiagnosticsError::UnknownJointLimitNode {
+            limit_index: 0,
+            node: "missing".into()
+        }
+    );
+    bad_limit.joint_limits = vec![JointAngleLimit {
+        node: "arm".into(),
+        min_rad: 1.0,
+        max_rad: -1.0,
+    }];
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_limit).unwrap_err(),
+        MotionDiagnosticsError::InvalidJointLimit { .. }
+    ));
+    bad_limit.joint_limits = vec![
+        JointAngleLimit {
+            node: "arm".into(),
+            min_rad: -1.0,
+            max_rad: 1.0,
+        },
+        JointAngleLimit {
+            node: "arm".into(),
+            min_rad: -2.0,
+            max_rad: 2.0,
+        },
+    ];
+    assert_eq!(
+        diagnose_motion(&doc, &bad_limit).unwrap_err(),
+        MotionDiagnosticsError::DuplicateJointLimit { node: "arm".into() }
+    );
+
+    let mut budget = base_request(true);
+    budget.sample_count = MAX_MOTION_SAMPLES;
+    budget.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: None,
+    }];
+    assert_eq!(
+        diagnose_motion(&doc, &budget).unwrap_err(),
+        MotionDiagnosticsError::SampleBudgetExceeded {
+            required_samples: MAX_MOTION_SAMPLES + 2,
+            max_samples: MAX_MOTION_SAMPLES,
+        }
+    );
+
+    let mut bad_duration = doc.clone();
+    bad_duration.clips[0].duration_s = 0.0;
+    let error = diagnose_motion(&bad_duration, &base_request(true)).unwrap_err();
+    assert_eq!(
+        error,
+        MotionDiagnosticsError::InvalidDuration {
+            clip: "idle".into(),
+            duration_s: 0.0
+        }
+    );
+    let json = serde_json::to_string(&error).unwrap();
+    assert!(json.contains("\"kind\":\"invalid_duration\""));
+    let roundtrip: MotionDiagnosticsError = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip, error);
+}
+
+#[test]
+fn sample_budget_limits_accept_boundaries_and_unchanged_input_roundtrips() {
+    let doc = doc_with_body_keys(true, vec![(0.0, 0.0), (1.0, 1.0)]);
+    let before = doc.clone();
+
+    let mut min_request = base_request(true);
+    min_request.sample_count = MIN_MOTION_SAMPLES;
+    let min_report = diagnose_motion(&doc, &min_request).expect("minimum sample count accepted");
+    assert_eq!(min_report.sample_count, MIN_MOTION_SAMPLES);
+    assert_eq!(min_report.samples_evaluated, MIN_MOTION_SAMPLES);
+
+    let mut max_request = base_request(true);
+    max_request.sample_count = MAX_MOTION_SAMPLES;
+    let max_report = diagnose_motion(&doc, &max_request).expect("maximum sample count accepted");
+    assert_eq!(max_report.sample_count, MAX_MOTION_SAMPLES);
+    assert_eq!(max_report.samples_evaluated, MAX_MOTION_SAMPLES);
+
+    let full_request = base_request(true);
+    let first = diagnose_motion(&doc, &full_request).expect("full report");
+    let second = diagnose_motion(&doc, &full_request).expect("deterministic repeat");
+    assert_eq!(first, second);
+    assert_eq!(
+        doc, before,
+        "diagnostics must not mutate the input document"
+    );
+    assert!(doc.clips[0].looping, "input loop flag stays unchanged");
+
+    let json = serde_json::to_string(&first).unwrap();
+    let roundtrip: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip.clip, first.clip);
+    assert_eq!(roundtrip.looping, first.looping);
+    assert_eq!(roundtrip.sample_count, first.sample_count);
+    assert_eq!(roundtrip.nodes.len(), first.nodes.len());
+    for (restored, original) in roundtrip.nodes.iter().zip(&first.nodes) {
+        assert_eq!(restored.node, original.node);
+        approx(
+            restored.loop_gap.unwrap().world_translation_units,
+            original.loop_gap.unwrap().world_translation_units,
+            1e-12,
+        );
+        approx(
+            restored.velocity_peak_units_per_s,
+            original.velocity_peak_units_per_s,
+            1e-12,
+        );
+    }
+}
+
+fn issue_kinds(
+    report: &avengine_animator_runtime::MotionDiagnosticsReport,
+) -> Vec<MotionIssueKind> {
+    report.issues.iter().map(|issue| issue.kind).collect()
+}
+
+fn issues_for<'a>(
+    report: &'a avengine_animator_runtime::MotionDiagnosticsReport,
+    kind: MotionIssueKind,
+    node_id: &str,
+) -> Vec<&'a DiagnosticIssue> {
+    report
+        .issues
+        .iter()
+        .filter(|issue| issue.kind == kind && issue.node.as_str() == node_id)
+        .collect()
+}
+
+#[test]
+fn default_request_reports_no_issues_and_keeps_metric_rows() {
+    // Piecewise linear motion above any plausible default, but no threshold is
+    // configured, so nothing is reported.
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let report = diagnose_motion(&doc, &base_request(false)).expect("diagnoses");
+    assert!(
+        report.issues.is_empty(),
+        "no configured threshold must not invent findings"
+    );
+    assert!(!report.truncated);
+    // Metric rows and the sample budget stay exactly as before.
+    assert_eq!(report.samples_evaluated, 11);
+    let body = node(&report, "body");
+    approx(body.velocity_peak_units_per_s, 2.0, 1e-12);
+    approx(body.acceleration_peak_units_per_s2, 40.0, 1e-9);
+
+    // A contact window without a tolerance is a measurement, never a finding.
+    let mut request = base_request(false);
+    request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: None,
+    }];
+    let sliding_only = diagnose_motion(&doc, &request).expect("measures slide");
+    approx(sliding_only.contacts[0].max_slide_units, 1.0, 1e-12);
+    assert!(sliding_only.issues.is_empty());
+}
+
+#[test]
+fn explicit_contact_tolerance_reports_foot_slide_only_when_exceeded() {
+    let sliding_doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 3.0)]);
+    let mut sliding_request = base_request(false);
+    sliding_request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(0.5),
+    }];
+    let sliding = diagnose_motion(&sliding_doc, &sliding_request).expect("sliding contact");
+    assert_eq!(issue_kinds(&sliding), vec![MotionIssueKind::FootSlide]);
+    let issue = &sliding.issues[0];
+    assert_eq!(issue.kind, MotionIssueKind::FootSlide);
+    assert_eq!(issue.severity, IssueSeverity::Error);
+    assert_eq!(issue.node, "body".into());
+    approx(issue.time_s, 0.5, 1e-12);
+    approx(issue.value, 1.5, 1e-12);
+    approx(issue.threshold, 0.5, 1e-12);
+    assert!(!sliding.truncated);
+
+    // A planted node inside its tolerance reports nothing.
+    let mut planted_request = base_request(true);
+    planted_request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(0.0),
+    }];
+    let planted = diagnose_motion(&base_document(), &planted_request).expect("planted contact");
+    assert_eq!(planted.contacts[0].exceeds_tolerance, Some(false));
+    assert!(planted.issues.is_empty());
+
+    // A looser tolerance still accepts the same authored slide.
+    sliding_request.contact_windows[0].max_slide_units = Some(2.0);
+    let accepted = diagnose_motion(&sliding_doc, &sliding_request).expect("accepted slide");
+    assert!(accepted.issues.is_empty());
+}
+
+#[test]
+fn rest_relative_segment_length_reports_joint_break() {
+    let mut doc = base_document();
+    doc.clips[0].looping = false;
+    doc.clips[0].duration_s = 1.0;
+    // The arm rests at (0.75, 0.25) in body space and slides to (1.25, 0.25),
+    // so the body-to-arm segment stretches from 0.7906 to 1.2748 rig units.
+    doc.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![
+            Vec2Key {
+                time_s: 0.0,
+                value: Vec2::new(0.75, 0.25),
+                interpolation: Interpolation::Linear,
+            },
+            Vec2Key {
+                time_s: 1.0,
+                value: Vec2::new(1.25, 0.25),
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        rotation: vec![],
+        scale: vec![],
+    }];
+    doc.validate().expect("arm slide validates");
+
+    let rest_length = 0.75_f64.hypot(0.25);
+    let stretched_length = 1.25_f64.hypot(0.25);
+    let expected = stretched_length - rest_length;
+
+    let mut request = base_request(false);
+    request.thresholds = MotionIssueThresholds {
+        joint_break_units: Some(0.25),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("joint break diagnoses");
+    let arm = issues_for(&report, MotionIssueKind::JointBreak, "arm");
+    assert_eq!(arm.len(), 1);
+    approx(arm[0].time_s, 1.0, 1e-12);
+    approx(arm[0].value, expected, 1e-12);
+    approx(arm[0].threshold, 0.25, 1e-12);
+    assert_eq!(arm[0].severity, IssueSeverity::Warning);
+    // Segments that keep their rest length stay silent.
+    assert!(issues_for(&report, MotionIssueKind::JointBreak, "body").is_empty());
+    assert!(issues_for(&report, MotionIssueKind::JointBreak, "ik_target").is_empty());
+
+    // A limit above the actual stretch reports nothing.
+    request.thresholds.joint_break_units = Some(1.0);
+    let relaxed = diagnose_motion(&doc, &request).expect("relaxed limit diagnoses");
+    assert!(relaxed.issues.is_empty());
+}
+
+#[test]
+fn speed_and_rotation_spikes_report_the_measured_peak_time() {
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let mut request = base_request(false);
+    request.thresholds = MotionIssueThresholds {
+        speed_units_per_s: Some(1.0),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("speed spike diagnoses");
+    let body_issues = issues_for(&report, MotionIssueKind::SpeedSpike, "body");
+    assert_eq!(body_issues.len(), 1);
+    approx(body_issues[0].value, 2.0, 1e-12);
+    approx(body_issues[0].threshold, 1.0, 1e-12);
+    // The plateau is flat to within floating-point noise, so the finding
+    // reports exactly the peak the metric row reports, inside the plateau.
+    approx(
+        body_issues[0].time_s,
+        node(&report, "body").velocity_peak_time_s,
+        0.0,
+    );
+    assert!((0.0..=0.4).contains(&body_issues[0].time_s));
+    assert_eq!(body_issues[0].severity, IssueSeverity::Warning);
+    // The static root never spikes.
+    assert!(issues_for(&report, MotionIssueKind::SpeedSpike, "root").is_empty());
+
+    // A quick 0 -> 1 rad flip between 0.45 s and 0.55 s: the central
+    // difference peaks uniquely at 0.5 s (5 rad/s).
+    let mut rotating = base_document();
+    rotating.clips[0].looping = false;
+    rotating.clips[0].duration_s = 1.0;
+    rotating.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 0.45,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 0.55,
+                value: 1.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 1.0,
+                value: 1.0,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        scale: vec![],
+    }];
+    rotating.validate().expect("rotation validates");
+
+    let mut rotation_request = base_request(false);
+    rotation_request.thresholds = MotionIssueThresholds {
+        rotation_rad_per_s: Some(0.5),
+        ..MotionIssueThresholds::default()
+    };
+    let rotation = diagnose_motion(&rotating, &rotation_request).expect("rotation spike diagnoses");
+    let arm = issues_for(&rotation, MotionIssueKind::RotationSpike, "arm");
+    assert_eq!(arm.len(), 1);
+    approx(arm[0].value, 5.0, 1e-9);
+    approx(arm[0].threshold, 0.5, 1e-12);
+    approx(arm[0].time_s, 0.5, 1e-12);
+    assert!(issues_for(&rotation, MotionIssueKind::RotationSpike, "body").is_empty());
+}
+
+#[test]
+fn loop_seam_reports_gap_and_velocity_mismatch_against_the_authored_end() {
+    // Authored end is 1.0 while time 0 is 0.0 (gap 1.0), and the end interval
+    // is flat while the start interval moves 2 units/s (mismatch 2 units/s).
+    let doc = doc_with_body_keys(true, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)]);
+    let mut request = base_request(true);
+    request.thresholds = MotionIssueThresholds {
+        loop_gap_units: Some(0.5),
+        loop_velocity_units_per_s: Some(0.5),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("loop seam diagnoses");
+    let body = node(&report, "body");
+    approx(
+        body.loop_gap.expect("loop gap").world_translation_units,
+        1.0,
+        1e-12,
+    );
+
+    let gap = issues_for(&report, MotionIssueKind::LoopGap, "body");
+    assert_eq!(gap.len(), 1);
+    approx(gap[0].time_s, 0.0, 1e-12);
+    approx(gap[0].value, 1.0, 1e-12);
+    approx(gap[0].threshold, 0.5, 1e-12);
+
+    let seam = issues_for(&report, MotionIssueKind::LoopVelocity, "body");
+    assert_eq!(seam.len(), 1);
+    approx(seam[0].time_s, 0.0, 1e-12);
+    approx(seam[0].value, 2.0, 1e-12);
+    approx(seam[0].threshold, 0.5, 1e-12);
+    // The static root has no seam mismatch.
+    assert!(issues_for(&report, MotionIssueKind::LoopVelocity, "root").is_empty());
+    assert!(issues_for(&report, MotionIssueKind::LoopGap, "root").is_empty());
+
+    // A non-looping clip has no seam, so the same thresholds stay silent.
+    let one_shot = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)]);
+    let one_shot_report = diagnose_motion(&one_shot, &request).expect("one-shot diagnoses");
+    assert!(!one_shot_report.looping);
+    assert!(one_shot_report.issues.is_empty());
+}
+
+#[test]
+fn floor_tests_need_an_explicit_floor_and_explicit_nodes() {
+    let doc = base_document();
+    // The body rests at world Y 1.5.
+    let mut request = base_request(true);
+    request.thresholds = MotionIssueThresholds {
+        ground_y_units: Some(1.6),
+        ground_nodes: vec!["body".into()],
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("floor diagnoses");
+    let body = issues_for(&report, MotionIssueKind::GroundPenetration, "body");
+    assert_eq!(body.len(), 1);
+    approx(body[0].value, 1.5, 1e-12);
+    approx(body[0].threshold, 1.6, 1e-12);
+    approx(body[0].time_s, 0.0, 1e-12);
+    assert_eq!(body[0].severity, IssueSeverity::Error);
+
+    // A floor without listed nodes never guesses which nodes are feet.
+    request.thresholds.ground_nodes.clear();
+    let unlisted = diagnose_motion(&doc, &request).expect("floor without nodes");
+    assert!(unlisted.issues.is_empty());
+
+    // Nodes above the floor are fine.
+    request.thresholds.ground_nodes = vec!["body".into()];
+    request.thresholds.ground_y_units = Some(1.0);
+    let above = diagnose_motion(&doc, &request).expect("floor below the body");
+    assert!(above.issues.is_empty());
+
+    // Nodes without a floor are rejected rather than silently ignored.
+    request.thresholds.ground_y_units = None;
+    assert_eq!(
+        diagnose_motion(&doc, &request).unwrap_err(),
+        MotionDiagnosticsError::InvalidIssueThreshold {
+            field: "ground_y_units".to_owned(),
+            reason: "required when ground_nodes requests a floor test".to_owned(),
+        }
+    );
+
+    request.thresholds.ground_y_units = Some(1.6);
+    request.thresholds.ground_nodes = vec!["missing".into()];
+    assert_eq!(
+        diagnose_motion(&doc, &request).unwrap_err(),
+        MotionDiagnosticsError::UnknownGroundNode {
+            node: "missing".into()
+        }
+    );
+}
+
+#[test]
+fn floor_levels_accept_any_finite_signed_world_y() {
+    // Y is up, so a floor below the origin is a negative world Y. Push the body
+    // to a negative world Y with a -5 unit local translation and check both
+    // sides of the threshold.
+    let mut doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 0.0)]);
+    for key in &mut doc.clips[0].transform_tracks[0].translation {
+        key.value = Vec2::new(0.0, -5.0);
+    }
+    doc.validate().expect("shifted document validates");
+
+    let mut request = base_request(false);
+    request.thresholds = MotionIssueThresholds {
+        ground_y_units: Some(-2.0),
+        ground_nodes: vec!["body".into()],
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("negative floor diagnoses");
+    let body = issues_for(&report, MotionIssueKind::GroundPenetration, "body");
+    assert_eq!(body.len(), 1, "negative floor must flag a lower Y");
+    assert!(
+        body[0].value < 0.0,
+        "the shifted body must sit at a negative world Y: {}",
+        body[0].value
+    );
+    approx(body[0].threshold, -2.0, 1e-12);
+    assert_eq!(body[0].severity, IssueSeverity::Error);
+    let lowest = body[0].value;
+
+    // One unit lower the same node is above the floor and stays silent.
+    request.thresholds.ground_y_units = Some(lowest - 1.0);
+    let below = diagnose_motion(&doc, &request).expect("floor under the body");
+    assert!(below.issues.is_empty());
+
+    // One unit higher the identical node is flagged: only the sign of the floor
+    // changed, not the comparison direction.
+    request.thresholds.ground_y_units = Some(lowest + 1.0);
+    let above = diagnose_motion(&doc, &request).expect("floor over the body");
+    let flagged = issues_for(&above, MotionIssueKind::GroundPenetration, "body");
+    assert_eq!(flagged.len(), 1);
+    approx(flagged[0].value, lowest, 1e-12);
+
+    // Zero and positive floors keep their previous meaning.
+    for floor in [0.0, 1.6] {
+        request.thresholds.ground_y_units = Some(floor);
+        let old = diagnose_motion(&doc, &request).expect("non-negative floor");
+        let old_body = issues_for(&old, MotionIssueKind::GroundPenetration, "body");
+        assert_eq!(
+            old_body.len(),
+            usize::from(lowest < floor),
+            "floor {floor} keeps flagging a lower Y"
+        );
+        if let Some(issue) = old_body.first() {
+            approx(issue.threshold, floor, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn issues_are_bounded_ordered_and_flag_truncation() {
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 3.0)]);
+    let mut request = base_request(false);
+    request.contact_windows = (0..80)
+        .map(|_| ContactWindow {
+            node: "body".into(),
+            start_s: 0.0,
+            end_s: 0.5,
+            max_slide_units: Some(0.0),
+        })
+        .collect();
+    let report = diagnose_motion(&doc, &request).expect("eighty sliding contacts");
+    assert_eq!(report.issues.len(), MAX_MOTION_ISSUES);
+    assert!(report.truncated);
+    // The budget is unchanged: grid samples plus two evaluations per window.
+    assert_eq!(report.samples_evaluated, 11 + 2 * 80);
+    // Deterministic and ordered by kind, time, node.
+    let repeat = diagnose_motion(&doc, &request).expect("deterministic repeat");
+    assert_eq!(report, repeat);
+    for pair in report.issues.windows(2) {
+        let ordering = pair[0]
+            .kind
+            .cmp(&pair[1].kind)
+            .then_with(|| pair[0].time_s.total_cmp(&pair[1].time_s))
+            .then_with(|| pair[0].node.as_str().cmp(pair[1].node.as_str()));
+        assert!(
+            ordering.is_le(),
+            "issues must stay deterministically ordered"
+        );
+    }
+    assert!(
+        report
+            .issues
+            .iter()
+            .all(|issue| issue.kind == MotionIssueKind::FootSlide)
+    );
+
+    // Below the cap the flag stays false.
+    request.contact_windows.truncate(2);
+    let bounded = diagnose_motion(&doc, &request).expect("two sliding contacts");
+    assert_eq!(bounded.issues.len(), 2);
+    assert!(!bounded.truncated);
+}
+
+#[test]
+fn invalid_issue_thresholds_are_rejected_explicitly() {
+    let doc = base_document();
+    let mut request = base_request(true);
+
+    for (field, thresholds) in [
+        (
+            "joint_break_units",
+            MotionIssueThresholds {
+                joint_break_units: Some(-1.0),
+                ..MotionIssueThresholds::default()
+            },
+        ),
+        (
+            "loop_gap_units",
+            MotionIssueThresholds {
+                loop_gap_units: Some(f64::NAN),
+                ..MotionIssueThresholds::default()
+            },
+        ),
+        (
+            "loop_velocity_units_per_s",
+            MotionIssueThresholds {
+                loop_velocity_units_per_s: Some(f64::INFINITY),
+                ..MotionIssueThresholds::default()
+            },
+        ),
+        (
+            "speed_units_per_s",
+            MotionIssueThresholds {
+                speed_units_per_s: Some(-0.5),
+                ..MotionIssueThresholds::default()
+            },
+        ),
+        (
+            "rotation_rad_per_s",
+            MotionIssueThresholds {
+                rotation_rad_per_s: Some(f64::NAN),
+                ..MotionIssueThresholds::default()
+            },
+        ),
+    ] {
+        request.thresholds = thresholds;
+        match diagnose_motion(&doc, &request).unwrap_err() {
+            MotionDiagnosticsError::InvalidIssueThreshold {
+                field: reported, ..
+            } => {
+                assert_eq!(reported, field)
+            }
+            other => panic!("unexpected error for {field}: {other:?}"),
+        }
+    }
+
+    // The floor is a signed world coordinate, so only non-finite values are
+    // rejected; a negative floor is a floor below the origin.
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        request.thresholds = MotionIssueThresholds {
+            ground_y_units: Some(value),
+            ..MotionIssueThresholds::default()
+        };
+        assert_eq!(
+            diagnose_motion(&doc, &request).unwrap_err(),
+            MotionDiagnosticsError::InvalidIssueThreshold {
+                field: "ground_y_units".to_owned(),
+                reason: "must be finite".to_owned(),
+            },
+            "floor {value} must be rejected"
+        );
+    }
+
+    // Zero is a valid hard limit.
+    request.thresholds = MotionIssueThresholds {
+        speed_units_per_s: Some(0.0),
+        rotation_rad_per_s: Some(0.0),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&base_document(), &request).expect("zero limits diagnose");
+    assert!(!report.truncated);
+}
+
+#[test]
+fn issue_thresholds_stay_optional_in_json_and_reports_roundtrip() {
+    // A request written before issue thresholds existed still parses.
+    let legacy = r#"{"clip":"idle","pose":null,"skin":"default","sample_count":11,"contact_windows":[],"joint_limits":[]}"#;
+    let parsed: MotionDiagnosticsRequest = serde_json::from_str(legacy).expect("legacy request");
+    assert_eq!(parsed.thresholds, MotionIssueThresholds::default());
+
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 3.0)]);
+    let mut request = parsed;
+    request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(0.5),
+    }];
+    let report = diagnose_motion(&doc, &request).expect("report with one issue");
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["issues"][0]["kind"], "foot_slide");
+    assert_eq!(json["issues"][0]["severity"], "error");
+    assert_eq!(json["truncated"], false);
+    // Exact finding shape handed to the editor, MCP and WASM JSON consumers.
+    assert_eq!(
+        json["issues"][0],
+        serde_json::json!({
+            "kind": "foot_slide",
+            "severity": "error",
+            "node": "body",
+            "time_s": 0.5,
+            "value": 1.5,
+            "threshold": 0.5,
+        })
+    );
+    let roundtrip: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(roundtrip, report);
+
+    // A report serialized before the issue fields existed still parses.
+    let mut legacy_report = json;
+    let object = legacy_report.as_object_mut().unwrap();
+    object.remove("issues");
+    object.remove("truncated");
+    let restored: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_value(legacy_report).unwrap();
+    assert!(restored.issues.is_empty());
+    assert!(!restored.truncated);
+}

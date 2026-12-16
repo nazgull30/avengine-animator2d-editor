@@ -1,0 +1,7 @@
+# Browser PNG preview
+
+`renderPreview(session, images, { clip, skin }, options)` returns a `Promise<string>` containing PNG base64 without a data URL prefix. Pass a loaded [session](../session/README.md) and its live `ImageAssets`. `clip` may be `null` for the base pose. A request's optional `clip` and `skin` override the current IDs. Sampling errors reject the promise; missing images and invalid regions use the same blue placeholders as [Stage](../Stage.tsx).
+
+The caller supplies normalized `PreviewOptions`: 1–12 finite `times_s` in display order, integer `cell_width` and `cell_height` of 64–512 pixels, integer `columns` of 1–6, and `bones: boolean`. One sample fills one cell without a label. Sheets use at most as many columns as samples, row-major, with requested seconds rounded to milliseconds in an 18 px footer inside each cell. All poses share a fit computed from the union of Stage artwork and joint positions. The renderer uses a detached WebGL surface and a neutral 2D sheet; it does not select, seek, or change the editor camera. Callers retain ownership of the session and image textures.
+
+From `animator/editor` with the [editor prerequisites](../../README.md), generated WASM, Playwright and Chromium available, run `node tests/preview.mjs <capture-dir>` (`NODE_PATH` and `CHROMIUM_PATH` may point to external installs). The test starts its own loopback server and saves Orbit, IK, missing-image and bound-image PNGs.

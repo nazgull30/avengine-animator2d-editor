@@ -1,0 +1,186 @@
+import { ImageSource, Rectangle, Texture } from "pixi.js";
+
+export type AssetId = string;
+export type ImageRegion = readonly [number, number, number, number];
+type Entry = {
+  file: File;
+  bitmap: ImageBitmap;
+  texture: Texture;
+  frames: Map<string, Texture>;
+};
+
+function release(entry: Entry) {
+  for (const frame of entry.frames.values()) frame.destroy();
+  entry.texture.destroy(true);
+  entry.bitmap.close();
+}
+
+async function decode(file: File) {
+  // File names and MIME labels are not authoritative. Never load a URL.
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const magic = String.fromCharCode(...header);
+  if (
+    !magic.startsWith("\x89PNG\r\n\x1a\n") &&
+    !(magic.startsWith("RIFF") && magic.slice(8) === "WEBP")
+  ) {
+    throw Error("expected PNG or WebP");
+  }
+  return createImageBitmap(file, { premultiplyAlpha: "premultiply" });
+}
+
+/** Caller-owned. Textures returned by resolve are borrowed until replacement. */
+export class ImageAssets {
+  private entries = new Map<AssetId, Entry>();
+  private pending = new Map<AssetId, symbol>();
+  private failures = new Map<AssetId, string>();
+  private listeners = new Set<() => void>();
+  private revisions = new Map<AssetId, number>();
+  private published = 0;
+  private disposed = false;
+
+  /**
+   * Bumped on every publish, clear and dispose. Capture it before an async
+   * step and compare afterwards to detect a stale view; `load` additionally
+   * returns `false` when its own decode was superseded.
+   */
+  get generation(): number {
+    return this.published;
+  }
+
+  /** Generation that last published this asset; `0` when it holds none. */
+  revision(id: AssetId): number {
+    return this.entries.has(id) ? (this.revisions.get(id) ?? 0) : 0;
+  }
+
+  ids(): readonly AssetId[] {
+    return [...this.entries.keys()].sort();
+  }
+
+  subscribe(listener: () => void) {
+    if (!this.disposed) this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
+
+  /** The exact bytes this asset was loaded from, unchanged. */
+  file(id: AssetId) {
+    return this.entries.get(id)?.file;
+  }
+
+  blob(id: AssetId): Blob | undefined {
+    return this.entries.get(id)?.file;
+  }
+
+  /** Last request wins; a superseded decode returns false and publishes nothing. */
+  async load(id: AssetId, file: File): Promise<boolean> {
+    if (this.disposed) throw Error("ImageAssets disposed");
+    if (!/^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/.test(id))
+      throw Error("invalid AssetId");
+    const request = Symbol();
+    this.pending.set(id, request);
+    let next: Entry;
+    let bitmap: ImageBitmap | undefined;
+    try {
+      bitmap = await decode(file);
+      if (this.pending.get(id) !== request) {
+        bitmap.close();
+        return false;
+      }
+      const source = new ImageSource({
+        resource: bitmap,
+        alphaMode: "premultiplied-alpha",
+        scaleMode: "nearest", // Do not sample neighboring atlas regions.
+      });
+      next = {
+        file,
+        bitmap,
+        texture: new Texture({ source }),
+        frames: new Map(),
+      };
+    } catch (error) {
+      bitmap?.close();
+      if (this.pending.get(id) !== request) return false;
+      this.pending.delete(id);
+      const message = `${id}: invalid PNG/WebP`;
+      if (!this.entries.has(id)) {
+        this.failures.set(id, message);
+        this.published += 1;
+        this.notify();
+      }
+      throw Error(message, { cause: error });
+    }
+    this.pending.delete(id);
+    this.failures.delete(id);
+    const previous = this.entries.get(id);
+    this.entries.set(id, next);
+    this.revisions.set(id, ++this.published);
+    if (previous) release(previous);
+    this.notify();
+    return true;
+  }
+
+  /** Drop one texture and its bytes; a pending load for it can no longer publish. */
+  clear(id: AssetId): boolean {
+    if (this.disposed) return false;
+    const hadPending = this.pending.delete(id);
+    const entry = this.entries.get(id);
+    const hadFailure = this.failures.delete(id);
+    if (!entry && !hadPending && !hadFailure) return false;
+    this.entries.delete(id);
+    this.revisions.delete(id);
+    this.published += 1;
+    if (entry) release(entry);
+    this.notify();
+    return true;
+  }
+
+  resolve(id: AssetId, region?: ImageRegion | null): Texture | string {
+    const entry = this.entries.get(id);
+    if (!entry) return this.failures.get(id) ?? `${id}: missing image`;
+    if (region == null) return entry.texture;
+    const { texture, frames } = entry;
+    if (
+      !Array.isArray(region) ||
+      region.length !== 4 ||
+      !Array.from(region).every(
+        (n) => Number.isInteger(n) && n >= 0 && n <= 65535,
+      )
+    )
+      return `${id}: invalid image region`;
+    const [x, y, width, height] = region;
+    if (
+      !width ||
+      !height ||
+      x + width > texture.width ||
+      y + height > texture.height
+    )
+      return `${id}: invalid image region`;
+    const key = region.join(",");
+    let frame = frames.get(key);
+    if (!frame) {
+      frame = new Texture({
+        source: texture.source,
+        frame: new Rectangle(x, y, width, height),
+      });
+      frames.set(key, frame);
+    }
+    return frame;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.pending.clear();
+    this.failures.clear();
+    this.revisions.clear();
+    for (const entry of this.entries.values()) release(entry);
+    this.entries.clear();
+    this.published += 1;
+    this.notify();
+    this.listeners.clear();
+  }
+}

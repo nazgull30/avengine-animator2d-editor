@@ -1,0 +1,512 @@
+{
+  "schema_version": 1,
+  "name": "geometric_rig_v1",
+  "units": {
+    "pixels_per_unit": 1.0
+  },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": null
+      },
+      {
+        "id": "body",
+        "name": "Body",
+        "parent": "root",
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 1.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 1.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 1.5
+      },
+      {
+        "id": "arm",
+        "name": "Arm",
+        "parent": "body",
+        "rest": {
+          "translation": {
+            "x": 0.75,
+            "y": 0.25
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.75,
+            "y": 0.25
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 1.2
+      },
+      {
+        "id": "ik_target",
+        "name": "IK Target",
+        "parent": "root",
+        "rest": {
+          "translation": {
+            "x": 1.5,
+            "y": 0.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 1.5,
+            "y": 0.5
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": null
+      }
+    ]
+  },
+  "slots": [
+    {
+      "id": "body_slot",
+      "name": "Body Slot",
+      "bone": "body",
+      "layer": "base",
+      "default_attachment": "body_rect",
+      "draw_order": 0
+    },
+    {
+      "id": "arm_slot",
+      "name": "Arm Slot",
+      "bone": "arm",
+      "layer": "base",
+      "default_attachment": "arm_rect",
+      "draw_order": 1
+    }
+  ],
+  "skins": [
+    {
+      "id": "default",
+      "name": "Default",
+      "slots": [
+        {
+          "slot": "body_slot",
+          "attachments": [
+            {
+              "id": "body_rect",
+              "name": "Body Rect",
+              "pivot": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 1.2,
+                  "y": 1.5
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "arm_slot",
+          "attachments": [
+            {
+              "id": "arm_rect",
+              "name": "Arm Rect",
+              "pivot": {
+                "offset": {
+                  "x": 0.2,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 1.4,
+                  "y": 0.35
+                }
+              }
+            },
+            {
+              "id": "hand_circle",
+              "name": "Hand Circle",
+              "pivot": {
+                "offset": {
+                  "x": 0.9,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.25
+              },
+              "kind": {
+                "kind": "circle",
+                "radius": 0.3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alt",
+      "name": "Alt",
+      "slots": [
+        {
+          "slot": "body_slot",
+          "attachments": [
+            {
+              "id": "body_triangle",
+              "name": "Body Triangle",
+              "pivot": {
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "polygon",
+                "points": [
+                  {
+                    "x": -0.6,
+                    "y": -0.75
+                  },
+                  {
+                    "x": 0.6,
+                    "y": -0.75
+                  },
+                  {
+                    "x": 0.0,
+                    "y": 0.75
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_skin": "default",
+  "constraints": [
+    {
+      "id": "upper_ik",
+      "name": "Arm IK",
+      "enabled": true,
+      "blend": 1.0,
+      "kind": {
+        "kind": "ik",
+        "chain": [
+          "body",
+          "arm"
+        ],
+        "target": "ik_target",
+        "iterations": 8,
+        "tolerance": 0.001,
+        "pole": {
+          "x": 0.5,
+          "y": 2.0
+        }
+      }
+    },
+    {
+      "id": "target_follow",
+      "name": "Target Offset",
+      "enabled": false,
+      "blend": 0.5,
+      "kind": {
+        "kind": "transform",
+        "node": "ik_target",
+        "target": "root",
+        "translation": true,
+        "rotation": false,
+        "scale": false,
+        "offset": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        }
+      }
+    }
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "name": "Base",
+      "visible": true,
+      "locked": false,
+      "mask": null
+    }
+  ],
+  "masks": [
+    {
+      "id": "upper",
+      "name": "Upper Body",
+      "nodes": [
+        "body",
+        "arm"
+      ],
+      "slots": [
+        "arm_slot"
+      ],
+      "invert": false
+    }
+  ],
+  "clips": [
+    {
+      "id": "idle",
+      "name": "Idle",
+      "duration_s": 1.0,
+      "looping": true,
+      "mask": "upper",
+      "transform_tracks": [
+        {
+          "node": "body",
+          "translation": [
+            {
+              "time_s": 0.0,
+              "value": {
+                "x": 0.0,
+                "y": 1.5
+              },
+              "interpolation": {
+                "mode": "linear"
+              }
+            },
+            {
+              "time_s": 1.0,
+              "value": {
+                "x": 0.05,
+                "y": 1.5
+              },
+              "interpolation": {
+                "mode": "linear"
+              }
+            }
+          ],
+          "rotation": [],
+          "scale": []
+        },
+        {
+          "node": "arm",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0.0,
+              "value": 0.0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.4,
+              "value": 0.25,
+              "interpolation": {
+                "mode": "linear"
+              }
+            },
+            {
+              "time_s": 0.8,
+              "value": -0.15,
+              "interpolation": {
+                "mode": "cubic_bezier",
+                "control1": {
+                  "x": 0.25,
+                  "y": 0.1
+                },
+                "control2": {
+                  "x": 0.25,
+                  "y": 1.0
+                }
+              }
+            },
+            {
+              "time_s": 1.0,
+              "value": 0.0,
+              "interpolation": {
+                "mode": "linear"
+              }
+            }
+          ],
+          "scale": [
+            {
+              "time_s": 0.0,
+              "value": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "interpolation": {
+                "mode": "linear"
+              }
+            },
+            {
+              "time_s": 1.0,
+              "value": {
+                "x": 1.1,
+                "y": 1.1
+              },
+              "interpolation": {
+                "mode": "linear"
+              }
+            }
+          ]
+        }
+      ],
+      "attachment_tracks": [
+        {
+          "slot": "arm_slot",
+          "keys": [
+            {
+              "time_s": 0.0,
+              "attachment": "arm_rect"
+            },
+            {
+              "time_s": 0.5,
+              "attachment": "hand_circle"
+            },
+            {
+              "time_s": 0.9,
+              "attachment": "arm_rect"
+            }
+          ]
+        }
+      ],
+      "draw_order_tracks": [
+        {
+          "slot": "arm_slot",
+          "keys": [
+            {
+              "time_s": 0.0,
+              "draw_order": 1
+            },
+            {
+              "time_s": 0.5,
+              "draw_order": 3
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "time_s": 0.25,
+          "id": "footstep",
+          "payload": {
+            "surface": "grass"
+          }
+        },
+        {
+          "time_s": 0.75,
+          "id": "release",
+          "payload": {}
+        }
+      ]
+    }
+  ],
+  "poses": [
+    {
+      "id": "rest",
+      "name": "Rest",
+      "nodes": [
+        {
+          "node": "arm",
+          "transform": {
+            "translation": {
+              "x": 0.75,
+              "y": 0.25
+            },
+            "rotation_rad": 0.0,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "aim",
+      "name": "Aim",
+      "nodes": [
+        {
+          "node": "arm",
+          "transform": {
+            "translation": {
+              "x": 0.75,
+              "y": 0.25
+            },
+            "rotation_rad": 0.5,
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

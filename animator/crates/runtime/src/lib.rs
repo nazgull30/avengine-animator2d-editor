@@ -1,0 +1,1762 @@
+//! Deterministic clip sampler and forward kinematics for animator schema v1.
+//!
+//! Sampling is a pure function of a validated [`AnimDocument`], an optional
+//! clip, an optional named pose, an active skin and a time in seconds. It never
+//! mutates the document. Constraints are evaluated in document order after
+//! the sampled locals, each weighted by its effective influence (constant
+//! `blend` or a keyed per-clip influence curve): IK solves eligible two-link
+//! chains analytically and falls back to deterministic CCD for general chains,
+//! transform constraints copy selected world-space components, and the schema
+//! v2 `look_at`, `rotation_limit` and `copy_transform` modifiers run through the
+//! ordered modifier solvers. The separate playback
+//! event API ([`start_events`], [`advance_events`]) emits ordered clip events
+//! on the absolute clock without making sampling impure. Layered mixing
+//! ([`mix`], [`crossfade`]) reuses the same sampling, constraint, kinematic and
+//! slot paths over ordered clip layers before computing final drawables.
+//! Procedural authoring ([`generate_breathing_clip`],
+//! [`generate_walk_cycle_clip`]) produces editable looping schema clips from
+//! explicit joint bindings and finite parameters without mutating documents.
+//!
+//! See `README.md` in this crate for the matrix layout, interpolation rules,
+//! constraint conventions, slot resolution and playback event contract.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use avengine_animator_schema::{
+    AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, Constraint, ConstraintId,
+    ConstraintKind, Interpolation, LayerId, Mask, NodeId, Pivot, PoseId, ScalarKey, SkinId, SlotId,
+    Transform2d, Vec2, Vec2Key,
+};
+use serde::{Deserialize, Serialize};
+
+mod angle;
+mod mix;
+mod modifier;
+mod motion;
+mod playback;
+mod procedural;
+mod retarget;
+
+pub use angle::{
+    ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,
+    ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
+    angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
+};
+pub use mix::{
+    CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
+    mix,
+};
+pub use motion::{
+    ContactSlidingDiagnostic, ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit,
+    JointLimitDiagnostic, LoopPoseGap, MAX_MOTION_ISSUES, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
+    MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
+    MotionIssueThresholds, NodeMotionDiagnostic, Vec2Bounds, diagnose_motion,
+};
+pub use playback::{
+    EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,
+};
+pub use procedural::{
+    BindingRole, BreathingRequest, CubicEasing, MAX_DURATION_S, MAX_ROTATION_AMPLITUDE_RAD,
+    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError, WalkCycleBindings,
+    WalkCyclePhases, WalkCycleRequest, generate_breathing_clip, generate_walk_cycle_clip,
+};
+pub use retarget::{
+    MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest, TargetStack,
+    required_schema_version, retarget_clip,
+};
+
+/// Deterministic bisection tolerance on the Bezier parameter `s`.
+pub const BEZIER_BISECTION_TOLERANCE: f64 = 1e-12;
+
+/// Affine 2D matrix in a fixed row-vector-free layout.
+///
+/// The six fields represent the homogeneous matrix
+///
+/// ```text
+/// [ m11 m12 tx ]
+/// [ m21 m22 ty ]
+/// [  0   0   1 ]
+/// ```
+///
+/// so a point `(x, y)` maps to
+/// `(m11*x + m12*y + tx, m21*x + m22*y + ty)`.
+/// Composition `a.mul(b)` is `a * b` (apply `b` first, then `a`). This matches
+/// standard column-vector matrix multiplication and is identical in Rust and
+/// WASM/JS implementations.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Affine2 {
+    pub m11: f64,
+    pub m12: f64,
+    pub m21: f64,
+    pub m22: f64,
+    pub tx: f64,
+    pub ty: f64,
+}
+
+impl Affine2 {
+    pub const IDENTITY: Self = Self {
+        m11: 1.0,
+        m12: 0.0,
+        m21: 0.0,
+        m22: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
+    /// Build a matrix from a `T * R * S` local transform. Rotation is
+    /// counter-clockwise around +Z in radians; scale is applied before
+    /// rotation, translation last.
+    #[must_use]
+    pub fn from_transform(transform: Transform2d) -> Self {
+        let (sin, cos) = transform.rotation_rad.sin_cos();
+        Self {
+            m11: cos * transform.scale.x,
+            m12: -sin * transform.scale.y,
+            m21: sin * transform.scale.x,
+            m22: cos * transform.scale.y,
+            tx: transform.translation.x,
+            ty: transform.translation.y,
+        }
+    }
+
+    /// Build `T(offset) * R(rotation_rad)` for an attachment pivot.
+    #[must_use]
+    pub fn from_pivot(pivot: Pivot) -> Self {
+        Self::from_transform(Transform2d {
+            translation: pivot.offset,
+            rotation_rad: pivot.rotation_rad,
+            scale: Vec2::ONE,
+        })
+    }
+
+    /// Multiply `self * rhs`: apply `rhs` first, then `self`.
+    #[must_use]
+    pub fn mul(self, rhs: Self) -> Self {
+        Self {
+            m11: self.m11 * rhs.m11 + self.m12 * rhs.m21,
+            m12: self.m11 * rhs.m12 + self.m12 * rhs.m22,
+            m21: self.m21 * rhs.m11 + self.m22 * rhs.m21,
+            m22: self.m21 * rhs.m12 + self.m22 * rhs.m22,
+            tx: self.m11 * rhs.tx + self.m12 * rhs.ty + self.tx,
+            ty: self.m21 * rhs.tx + self.m22 * rhs.ty + self.ty,
+        }
+    }
+
+    /// Transform a point by this affine matrix.
+    #[must_use]
+    pub fn transform_point(self, point: Vec2) -> Vec2 {
+        Vec2::new(
+            self.m11 * point.x + self.m12 * point.y + self.tx,
+            self.m21 * point.x + self.m22 * point.y + self.ty,
+        )
+    }
+}
+
+impl Default for Affine2 {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// Sampling failure. All variants are serializable for WASM/MCP callers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SampleError {
+    /// `time_s` was NaN or infinite.
+    NonFiniteTime,
+    /// The requested clip id does not exist in the document.
+    UnknownClip { clip: ClipId },
+    /// The requested active skin id does not exist in the document.
+    UnknownSkin { skin: SkinId },
+    /// The requested pose id does not exist in the document.
+    UnknownPose { pose: PoseId },
+    /// An enabled constraint with non-zero blend has an invalid chain or
+    /// malformed reference that cannot be solved safely.
+    InvalidConstraint {
+        constraint: ConstraintId,
+        reason: String,
+    },
+    /// An enabled constraint stopped with non-zero influence at a kind that
+    /// cannot be solved safely. Every schema v2 kind has had a solver since the
+    /// `spring_bone` slice landed, so ordinary sampling no longer emits this;
+    /// the variant stays for callers that match it explicitly.
+    UnsupportedConstraint { constraint: ConstraintId },
+}
+
+impl fmt::Display for SampleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonFiniteTime => write!(f, "sample time must be finite"),
+            Self::UnknownClip { clip } => write!(f, "unknown clip {clip:?}"),
+            Self::UnknownSkin { skin } => write!(f, "unknown skin {skin:?}"),
+            Self::UnknownPose { pose } => write!(f, "unknown pose {pose:?}"),
+            Self::InvalidConstraint { constraint, reason } => {
+                write!(f, "invalid constraint {constraint:?}: {reason}")
+            }
+            Self::UnsupportedConstraint { constraint } => write!(
+                f,
+                "active constraint {constraint:?} is unsupported in this sampling slice"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SampleError {}
+
+/// Inputs of one pure sampling call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SampleRequest {
+    /// Clip to apply. `None` samples only the base pose without clip tracks.
+    pub clip: Option<ClipId>,
+    /// Optional named pose replacing listed node locals before clip overlay.
+    pub pose: Option<PoseId>,
+    /// Active skin used to resolve slot attachments.
+    pub skin: SkinId,
+    /// Sample time in seconds. Finite; normalized per clip looping rules.
+    pub time_s: f64,
+}
+
+impl SampleRequest {
+    /// Convenience constructor for a clip sample with no named pose.
+    #[must_use]
+    pub fn clip(clip: impl Into<ClipId>, skin: impl Into<SkinId>, time_s: f64) -> Self {
+        Self {
+            clip: Some(clip.into()),
+            pose: None,
+            skin: skin.into(),
+            time_s,
+        }
+    }
+}
+
+/// Sampled node with local transform and world affine matrix.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSample {
+    pub id: NodeId,
+    pub parent: Option<NodeId>,
+    pub local: Transform2d,
+    pub world: Affine2,
+}
+
+/// Resolved slot state at the normalized sample time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotSample {
+    pub id: SlotId,
+    pub bone: NodeId,
+    pub layer: LayerId,
+    pub draw_order: i32,
+    /// Resolved attachment id in the active skin, `None` when hidden.
+    pub attachment_id: Option<AttachmentId>,
+    pub pivot: Option<Pivot>,
+    pub kind: Option<AttachmentKind>,
+    /// `bone_world * T(pivot.offset) * R(pivot.rotation_rad)` when attached.
+    pub attachment_world: Option<Affine2>,
+    /// Whether layer visibility, layer mask and attachment resolution all allow
+    /// this slot to be drawn.
+    pub visible: bool,
+}
+
+/// Visible drawable in final draw order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawable {
+    pub slot: SlotId,
+    pub attachment_id: AttachmentId,
+    pub layer: LayerId,
+    pub draw_order: i32,
+    pub pivot: Pivot,
+    pub kind: AttachmentKind,
+    pub attachment_world: Affine2,
+}
+
+/// Complete immutable sample result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    /// Normalized sample time: clamped for non-looping clips, wrapped into
+    /// `[0, duration_s)` for looping clips, or unchanged without a clip.
+    pub time_s: f64,
+    pub clip: Option<ClipId>,
+    pub pose: Option<PoseId>,
+    pub skin: SkinId,
+    /// Per-node locals and world matrices in document skeleton array order.
+    pub nodes: Vec<NodeSample>,
+    /// Per-slot effective state in document slot array order.
+    pub slots: Vec<SlotSample>,
+    /// Visible drawables sorted by `(layer index, draw_order, slot index)`.
+    pub drawables: Vec<Drawable>,
+}
+
+/// Evaluate a validated document and request into a deterministic sample.
+pub fn sample(document: &AnimDocument, request: &SampleRequest) -> Result<Sample, SampleError> {
+    <Sample as Sampler>::evaluate(document, request)
+}
+
+/// Extension trait offering the same evaluation as [`sample`] as a method.
+pub trait Sampler {
+    fn evaluate(document: &AnimDocument, request: &SampleRequest) -> Result<Self, SampleError>
+    where
+        Self: Sized;
+}
+
+impl Sample {
+    /// Evaluate one sample request, optionally adding per-node radian angle
+    /// offsets (indexed by document skeleton node order) to the fresh animated
+    /// locals after the pose/clip overlay and before the constraint pass.
+    pub(crate) fn evaluate_with_angle_offsets(
+        document: &AnimDocument,
+        request: &SampleRequest,
+        angle_offsets: Option<&[f64]>,
+    ) -> Result<Self, SampleError> {
+        if !request.time_s.is_finite() {
+            return Err(SampleError::NonFiniteTime);
+        }
+
+        let clip = match &request.clip {
+            Some(id) => Some(
+                document
+                    .clips
+                    .iter()
+                    .find(|clip| &clip.id == id)
+                    .ok_or_else(|| SampleError::UnknownClip { clip: id.clone() })?,
+            ),
+            None => None,
+        };
+        let skin = document
+            .skins
+            .iter()
+            .find(|skin| skin.id == request.skin)
+            .ok_or_else(|| SampleError::UnknownSkin {
+                skin: request.skin.clone(),
+            })?;
+        let pose = match &request.pose {
+            Some(id) => Some(
+                document
+                    .poses
+                    .iter()
+                    .find(|pose| &pose.id == id)
+                    .ok_or_else(|| SampleError::UnknownPose { pose: id.clone() })?,
+            ),
+            None => None,
+        };
+
+        let time_s = normalize_time(clip, request.time_s);
+
+        // Base local pose: node defaults, then named pose replacements.
+        let mut locals: Vec<Transform2d> = document
+            .skeleton
+            .nodes
+            .iter()
+            .map(|node| node.local)
+            .collect();
+        if let Some(pose) = pose {
+            let node_index: HashMap<&str, usize> = document
+                .skeleton
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, node)| (node.id.as_str(), i))
+                .collect();
+            for entry in &pose.nodes {
+                if let Some(&i) = node_index.get(entry.node.as_str()) {
+                    locals[i] = entry.transform;
+                }
+            }
+        }
+
+        // Clip track overlay, restricted by the clip mask.
+        let clip_mask = clip.and_then(|clip| {
+            clip.mask
+                .as_ref()
+                .and_then(|id| document.masks.iter().find(|mask| &mask.id == id))
+        });
+        if let Some(clip) = clip {
+            apply_transform_tracks(clip, clip_mask, document, time_s, &mut locals);
+        }
+
+        // Additive angle-modifier offsets touch only fresh animated locals and
+        // are never written back, so they cannot accumulate across calls.
+        if let Some(offsets) = angle_offsets {
+            for (local, offset) in locals.iter_mut().zip(offsets) {
+                if *offset != 0.0 {
+                    local.rotation_rad += *offset;
+                }
+            }
+        }
+
+        // Constraints run in document order against the current world pose,
+        // once, after the pose, the clip overlay and the angle offsets.
+        // `spring_bone` replays a bounded window of the unconstrained animated
+        // pose, so the pre-constraint locals are kept when such an entry is
+        // enabled; no other kind reads them and no document takes the copy
+        // otherwise.
+        let unconstrained = spring_drive_enabled(document).then(|| locals.clone());
+        let influence = InfluenceContext {
+            clip,
+            time_s,
+            base: unconstrained.as_deref(),
+            resolved: None,
+        };
+        apply_constraints(document, &mut locals, Some(influence))?;
+
+        let nodes = forward_kinematics(document, &locals);
+        let discrete = clip_discrete_tracks(clip, clip_mask, time_s);
+        let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
+        Ok(Sample {
+            time_s,
+            clip: request.clip.clone(),
+            pose: request.pose.clone(),
+            skin: request.skin.clone(),
+            nodes,
+            slots,
+            drawables,
+        })
+    }
+}
+
+impl Sampler for Sample {
+    fn evaluate(document: &AnimDocument, request: &SampleRequest) -> Result<Self, SampleError> {
+        Self::evaluate_with_angle_offsets(document, request, None)
+    }
+}
+
+/// Clip-local time and clip used to resolve per-constraint influence tracks,
+/// plus the composite-mix influence table.
+///
+/// Ordinary sampling always supplies the sampled clip (or `None` without a
+/// clip) and leaves `resolved` empty, so every entry uses
+/// `enabled ? track(t) ?? blend : 0`.
+///
+/// Layered mixing has no single clip time. It supplies an explicit influence
+/// table shaped like `document.constraints` — the composite value already
+/// resolved from the normalized layer times, weights and modes — and only the
+/// highest-order active layer's clip and time as the clip-local temporal
+/// driver for `foot_lock` windows and the `spring_bone` replay. Entries in the
+/// table are final: they are never re-multiplied by a layer weight.
+#[derive(Clone, Copy)]
+struct InfluenceContext<'a> {
+    clip: Option<&'a Clip>,
+    time_s: f64,
+    /// Unconstrained animated locals of this sample (before any constraint),
+    /// present only when the document enables a `spring_bone` entry. The spring
+    /// replay drives from this signal, never from a partially solved stack.
+    base: Option<&'a [Transform2d]>,
+    /// Pre-resolved influence per constraint in document order, used only by
+    /// the composite mixing path.
+    resolved: Option<&'a [f64]>,
+}
+
+/// Whether any enabled `spring_bone` entry needs the pre-constraint pose as its
+/// replay drive.
+fn spring_drive_enabled(document: &AnimDocument) -> bool {
+    document.constraints.iter().any(|constraint| {
+        constraint.enabled && matches!(constraint.kind, ConstraintKind::SpringBone { .. })
+    })
+}
+
+/// Effective influence of one constraint: `enabled ? track(t) ?? blend : 0`.
+///
+/// A keyed influence track replaces — never multiplies — the constant `blend`,
+/// so a legacy constraint whose `blend` is `0.0` still applies wherever its keys
+/// are non-zero. Values are clamped to `0..=1` because cubic Bezier easing may
+/// overshoot the key values it interpolates. A disabled constraint is `0.0`
+/// regardless of its keys.
+///
+/// A composite `mix` supplies the index-aligned `resolved` table instead; those
+/// values are already the final composite influence and are used as-is.
+fn constraint_influence(
+    index: usize,
+    constraint: &Constraint,
+    context: Option<InfluenceContext<'_>>,
+) -> f64 {
+    if !constraint.enabled {
+        return 0.0;
+    }
+    if let Some(value) = context
+        .and_then(|context| context.resolved)
+        .and_then(|resolved| resolved.get(index))
+    {
+        return if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    let keyed = context.and_then(|context| {
+        context
+            .clip
+            .and_then(|clip| {
+                clip.influence_tracks
+                    .iter()
+                    .find(|track| track.constraint == constraint.id)
+            })
+            .filter(|track| !track.keys.is_empty())
+            .map(|track| sample_scalar_channel(&track.keys, context.time_s))
+    });
+    let influence = keyed.unwrap_or(constraint.blend);
+    if influence.is_finite() {
+        influence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Structural `spring_bone` chain of one constraint pass.
+///
+/// A spring can only add translation to its own node's local transform, so a
+/// solved earlier spring that sits on an ancestor of a later spring's node is a
+/// genuine parent→child link: the child's drive has to include the parent's lag
+/// or the chain reads as independent per-joint springs.
+///
+/// The link is structural and order-based, so the semantics stay a pure
+/// function of the document and the sampled time: the *nearest* ancestor
+/// `spring_bone` node is the only candidate, a spring never observes a later
+/// entry (document order decides), and a link whose solved track is empty (the
+/// entry was disabled, had no influence at this time or kept an invalid
+/// parameter set) leaves the child standalone instead of reaching past it.
+struct SpringChain {
+    parents: Vec<Option<usize>>,
+    /// Node indices that own a `spring_bone` entry.
+    spring_nodes: Vec<bool>,
+    /// Node indices worth retaining a solved track for, because a later spring
+    /// entry names them as its nearest ancestor spring.
+    retained: Vec<bool>,
+}
+
+impl SpringChain {
+    fn build(document: &AnimDocument, node_index: &HashMap<&str, usize>) -> Option<Self> {
+        if !document
+            .constraints
+            .iter()
+            .any(|constraint| matches!(constraint.kind, ConstraintKind::SpringBone { .. }))
+        {
+            return None;
+        }
+        let nodes = &document.skeleton.nodes;
+        let parents: Vec<Option<usize>> = nodes
+            .iter()
+            .map(|node| {
+                node.parent
+                    .as_ref()
+                    .and_then(|parent| node_index.get(parent.as_str()).copied())
+            })
+            .collect();
+        let mut spring_nodes = vec![false; nodes.len()];
+        for constraint in &document.constraints {
+            if let ConstraintKind::SpringBone { node, .. } = &constraint.kind {
+                if let Some(&index) = node_index.get(node.as_str()) {
+                    spring_nodes[index] = true;
+                }
+            }
+        }
+        let mut chain = Self {
+            parents,
+            spring_nodes,
+            retained: vec![false; nodes.len()],
+        };
+        // Retain a track only for a node some later entry actually links to.
+        for constraint in &document.constraints {
+            if let ConstraintKind::SpringBone { node, .. } = &constraint.kind {
+                if let Some(&index) = node_index.get(node.as_str()) {
+                    if let Some(source) = chain.source(index) {
+                        chain.retained[source] = true;
+                    }
+                }
+            }
+        }
+        Some(chain)
+    }
+
+    /// Nearest strict ancestor that owns a `spring_bone` entry.
+    fn source(&self, index: usize) -> Option<usize> {
+        let mut cursor = self.parents.get(index).copied().flatten();
+        let mut walk = 0;
+        while let Some(current) = cursor {
+            if walk >= modifier::SPRING_CHAIN_MAX_WALK {
+                return None;
+            }
+            if self.spring_nodes[current] {
+                return Some(current);
+            }
+            cursor = self.parents[current];
+            walk += 1;
+        }
+        None
+    }
+
+    /// `source` plus every node that inherits its transform.
+    fn descendants(&self, source: usize) -> Vec<usize> {
+        let mut affected = Vec::new();
+        for index in 0..self.parents.len() {
+            let mut cursor = Some(index);
+            let mut walk = 0;
+            while let Some(current) = cursor {
+                if current == source {
+                    affected.push(index);
+                    break;
+                }
+                if walk >= modifier::SPRING_CHAIN_MAX_WALK {
+                    break;
+                }
+                cursor = self.parents[current];
+                walk += 1;
+            }
+        }
+        affected
+    }
+}
+
+fn apply_constraints(
+    document: &AnimDocument,
+    locals: &mut [Transform2d],
+    influence: Option<InfluenceContext<'_>>,
+) -> Result<(), SampleError> {
+    let nodes = &document.skeleton.nodes;
+    let node_index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+    let solve_context = modifier::SolveContext::new(document, &node_index);
+    // Overlapping secondary motion along a parent→child chain: an earlier entry's
+    // solved displacement record, kept only for nodes a later spring links to.
+    let chain = SpringChain::build(document, &node_index);
+    let mut tracks: Vec<Option<modifier::SpringTrack>> = match &chain {
+        Some(chain) => vec![None; chain.parents.len()],
+        None => Vec::new(),
+    };
+    let mut retained_points = 0usize;
+    let mut retained_tracks = 0usize;
+
+    for (constraint_index, constraint) in document.constraints.iter().enumerate() {
+        let weight = constraint_influence(constraint_index, constraint, influence);
+        if weight == 0.0 {
+            continue;
+        }
+        let pre = locals.to_vec();
+        // Forward kinematics is recomputed per entry, so every constraint reads
+        // the pose produced by all earlier constraints in document order.
+        let worlds = forward_worlds(document, locals);
+        match &constraint.kind {
+            ConstraintKind::Ik {
+                chain,
+                target,
+                iterations,
+                tolerance,
+                pole,
+            } => {
+                let chain_indices = resolve_ik_chain(&constraint.id, nodes, &node_index, chain)?;
+                let target_index = *node_index.get(target.as_str()).ok_or_else(|| {
+                    SampleError::InvalidConstraint {
+                        constraint: constraint.id.clone(),
+                        reason: format!("unknown IK target {target:?}"),
+                    }
+                })?;
+                let target_point = world_origin(worlds[target_index]);
+                solve_ik(
+                    document,
+                    locals,
+                    &chain_indices,
+                    target_point,
+                    *iterations,
+                    *tolerance,
+                    *pole,
+                );
+                for &index in &chain_indices {
+                    locals[index] = blend_transform(pre[index], locals[index], weight);
+                }
+            }
+            ConstraintKind::Transform {
+                node,
+                target,
+                translation,
+                rotation,
+                scale,
+                offset,
+            } => {
+                let node_index_value = *node_index.get(node.as_str()).ok_or_else(|| {
+                    SampleError::InvalidConstraint {
+                        constraint: constraint.id.clone(),
+                        reason: format!("unknown transform node {node:?}"),
+                    }
+                })?;
+                let target_index = *node_index.get(target.as_str()).ok_or_else(|| {
+                    SampleError::InvalidConstraint {
+                        constraint: constraint.id.clone(),
+                        reason: format!("unknown transform target {target:?}"),
+                    }
+                })?;
+                if node_index_value == target_index {
+                    return Err(SampleError::InvalidConstraint {
+                        constraint: constraint.id.clone(),
+                        reason: "transform node and target must differ".to_owned(),
+                    });
+                }
+                let node = &nodes[node_index_value];
+                let parent_world = match &node.parent {
+                    Some(parent) => {
+                        worlds[*node_index
+                            .get(parent.as_str())
+                            .expect("validated document parent must exist")]
+                    }
+                    None => Affine2::IDENTITY,
+                };
+                let mut candidate = pre[node_index_value];
+                let target_trs = decompose_world(worlds[target_index]);
+                let parent_trs = decompose_world(parent_world);
+                if *translation {
+                    if let Some(inverse_parent) = affine_inverse(parent_world) {
+                        candidate.translation =
+                            inverse_parent.transform_point(world_origin(worlds[target_index]));
+                    }
+                }
+                if *rotation {
+                    candidate.rotation_rad = target_trs.rotation_rad - parent_trs.rotation_rad;
+                }
+                if *scale {
+                    candidate.scale.x = copy_ratio(target_trs.scale.x, parent_trs.scale.x);
+                    candidate.scale.y = copy_ratio(target_trs.scale.y, parent_trs.scale.y);
+                }
+                candidate.translation.x += offset.translation.x;
+                candidate.translation.y += offset.translation.y;
+                candidate.rotation_rad += offset.rotation_rad;
+                candidate.scale.x *= offset.scale.x;
+                candidate.scale.y *= offset.scale.y;
+                locals[node_index_value] =
+                    blend_transform(pre[node_index_value], candidate, weight);
+            }
+            ConstraintKind::LookAt {
+                node,
+                target,
+                offset_rad,
+                max_angle_rad,
+            } => {
+                let (index, candidate) = modifier::solve_look_at(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    &worlds,
+                    node,
+                    *target,
+                    *offset_rad,
+                    *max_angle_rad,
+                )?;
+                locals[index] = blend_transform(pre[index], candidate, weight);
+            }
+            ConstraintKind::RotationLimit {
+                node,
+                min_rad,
+                max_rad,
+            } => {
+                let (index, candidate) = modifier::solve_rotation_limit(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    node,
+                    *min_rad,
+                    *max_rad,
+                )?;
+                locals[index] = blend_transform(pre[index], candidate, weight);
+            }
+            ConstraintKind::CopyTransform {
+                source,
+                target,
+                coefficients,
+            } => {
+                let (index, candidate) = modifier::solve_copy_transform(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    &worlds,
+                    source,
+                    target,
+                    coefficients,
+                )?;
+                locals[index] = blend_transform(pre[index], candidate, weight);
+            }
+            ConstraintKind::TwoBoneIk {
+                root,
+                mid,
+                tip,
+                target,
+                pole,
+            } => {
+                let solved = modifier::solve_two_bone_ik(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    &worlds,
+                    root,
+                    mid,
+                    tip,
+                    target,
+                    *pole,
+                )?;
+                for (index, candidate) in solved {
+                    locals[index] = blend_transform(pre[index], candidate, weight);
+                }
+            }
+            ConstraintKind::FootLock {
+                node,
+                anchor,
+                windows,
+            } => {
+                // Windows are clip-local, so a sample without a clip cannot
+                // resolve them; the entry is inert rather than an error.
+                if let Some(context) = influence.filter(|context| context.clip.is_some()) {
+                    let solved = modifier::solve_foot_lock(
+                        &solve_context,
+                        &constraint.id,
+                        locals,
+                        &worlds,
+                        node,
+                        *anchor,
+                        windows,
+                        context.time_s,
+                    )?;
+                    for (index, candidate) in solved {
+                        locals[index] = blend_transform(pre[index], candidate, weight);
+                    }
+                }
+            }
+            ConstraintKind::SpringBone {
+                node,
+                stiffness,
+                damping,
+                gravity,
+                max_offset,
+                history,
+            } => {
+                // The drive is the unconstrained animated pose: the sampler's
+                // pre-constraint locals when it supplied them, otherwise the
+                // pose this entry already sees (the layered `mix` path, which
+                // has no single clip time and therefore no moving drive).
+                let base: &[Transform2d] =
+                    influence.and_then(|context| context.base).unwrap_or(&pre);
+                let clip = influence.and_then(|context| context.clip);
+                let clip_mask = clip.and_then(|clip| {
+                    clip.mask
+                        .as_ref()
+                        .and_then(|id| document.masks.iter().find(|mask| &mask.id == id))
+                });
+                let index = solve_context.index(&constraint.id, "spring_bone", node)?;
+                // An earlier spring on the nearest ancestor drives this entry, so
+                // the chain's lag overlaps instead of resolving per joint.
+                let source = chain
+                    .as_ref()
+                    .and_then(|chain| chain.source(index))
+                    .filter(|source| tracks.get(*source).is_some_and(|track| track.is_some()));
+                let affected = match (chain.as_ref(), source) {
+                    (Some(chain), Some(source)) => chain.descendants(source),
+                    _ => Vec::new(),
+                };
+                let solved = {
+                    let feed = source.and_then(|source| {
+                        tracks
+                            .get(source)
+                            .and_then(|track| track.as_ref())
+                            .map(|track| modifier::SpringFeed::new(track, &affected))
+                    });
+                    let drive =
+                        modifier::SpringDrive::new(document, clip, clip_mask, base).with_feed(feed);
+                    modifier::solve_spring_bone(
+                        &solve_context,
+                        &constraint.id,
+                        locals,
+                        &worlds,
+                        node,
+                        *stiffness,
+                        *damping,
+                        *gravity,
+                        *max_offset,
+                        history,
+                        influence.map_or(0.0, |context| context.time_s),
+                        &drive,
+                    )?
+                };
+                let solved_index = solved.index;
+                locals[solved_index] = blend_transform(pre[solved_index], solved.transform, weight);
+                // Record what the stack actually applied, then keep the record
+                // only when a later entry links to this node and the pass budget
+                // allows it. The budget keeps a pathological document bounded
+                // without changing the result of any chain inside the limits.
+                let retain = chain.as_ref().is_some_and(|chain| {
+                    chain.retained.get(solved_index).copied().unwrap_or(false)
+                        && retained_tracks < modifier::SPRING_CHAIN_MAX_TRACKS
+                        && retained_points + solved.track.point_count()
+                            <= modifier::SPRING_CHAIN_MAX_POINTS
+                });
+                if retain {
+                    let applied = Vec2::new(
+                        locals[solved_index].translation.x - pre[solved_index].translation.x,
+                        locals[solved_index].translation.y - pre[solved_index].translation.y,
+                    );
+                    let parent_world = solve_context.parent_world(&worlds, solved_index);
+                    let track = solved
+                        .track
+                        .applied(weight, modifier::transform_direction(parent_world, applied));
+                    if track.point_count() > 0 {
+                        retained_points += track.point_count();
+                        retained_tracks += 1;
+                        tracks[solved_index] = Some(track);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_ik_chain(
+    constraint: &ConstraintId,
+    nodes: &[avengine_animator_schema::Node],
+    node_index: &HashMap<&str, usize>,
+    chain: &[NodeId],
+) -> Result<Vec<usize>, SampleError> {
+    if chain.is_empty() {
+        return Err(SampleError::InvalidConstraint {
+            constraint: constraint.clone(),
+            reason: "IK chain is empty".to_owned(),
+        });
+    }
+    let mut indices = Vec::with_capacity(chain.len());
+    for (position, id) in chain.iter().enumerate() {
+        let index = *node_index
+            .get(id.as_str())
+            .ok_or_else(|| SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("unknown IK chain node {id:?}"),
+            })?;
+        if indices.contains(&index) {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("duplicate IK chain node {id:?}"),
+            });
+        }
+        if position > 0 {
+            let previous = &nodes[indices[position - 1]];
+            let is_child = nodes[index]
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent == &previous.id);
+            if !is_child {
+                return Err(SampleError::InvalidConstraint {
+                    constraint: constraint.clone(),
+                    reason: format!(
+                        "IK chain must be contiguous parent-to-child root-to-tip; {id:?} is not a child of {:?}",
+                        previous.id
+                    ),
+                });
+            }
+        }
+        indices.push(index);
+    }
+    Ok(indices)
+}
+
+fn solve_ik(
+    document: &AnimDocument,
+    locals: &mut [Transform2d],
+    chain: &[usize],
+    target_point: Vec2,
+    iterations: u32,
+    tolerance: f64,
+    pole: Option<Vec2>,
+) {
+    let nodes = &document.skeleton.nodes;
+    let tip_index = *chain.last().expect("validated IK chain is non-empty");
+
+    if iterations > 0 {
+        let initial_worlds = forward_worlds(document, locals);
+        if try_solve_two_link_ik(
+            document,
+            locals,
+            chain,
+            &initial_worlds,
+            target_point,
+            tolerance,
+            pole,
+        ) {
+            return;
+        }
+    }
+
+    // Pole bias: steer each parent joint's next child origin toward the
+    // document-space pole before CCD iterations. CCD then converges from the
+    // pole-biased starting pose; the pole is a deterministic bias, not a hard
+    // spatial clamp.
+    if let Some(pole) = pole {
+        if chain.len() >= 2 {
+            for pair in chain.windows(2) {
+                let worlds = forward_worlds(document, locals);
+                let child_origin = world_origin(worlds[pair[1]]);
+                rotate_joint_toward(document, locals, &worlds, pair[0], child_origin, pole);
+            }
+        }
+    }
+
+    for _ in 0..iterations {
+        let worlds = forward_worlds(document, locals);
+        let end = chain_end(&worlds, nodes, tip_index);
+        if point_distance(end, target_point) <= tolerance {
+            break;
+        }
+        // CCD pass tip-to-root. Worlds are refreshed before each joint so
+        // every rotation is applied against the exact current pose, including
+        // non-uniform scales and arbitrary parent rotations.
+        for &joint in chain.iter().rev() {
+            let worlds = forward_worlds(document, locals);
+            let end = chain_end(&worlds, nodes, tip_index);
+            rotate_joint_toward(document, locals, &worlds, joint, end, target_point);
+        }
+    }
+}
+
+/// Analytic solve for a two-node chain with a rigid link between the joint
+/// origins. The first local translation is converted to an offset direction
+/// (first link angle = base rotation + offset angle), and the tip extends along
+/// the second node's local `+X` axis. Returns `None` for ineligible or singular
+/// chains so the caller keeps the general CCD path.
+fn try_solve_two_link_ik(
+    document: &AnimDocument,
+    locals: &mut [Transform2d],
+    chain: &[usize],
+    worlds: &[Affine2],
+    target_point: Vec2,
+    tolerance: f64,
+    pole: Option<Vec2>,
+) -> bool {
+    if chain.len() != 2 {
+        return false;
+    }
+    let nodes = &document.skeleton.nodes;
+    let base_index = chain[0];
+    let tip_index = chain[1];
+    let base_node = &nodes[base_index];
+    let tip_node = &nodes[tip_index];
+
+    let parent_world = match &base_node.parent {
+        Some(parent) => match nodes.iter().position(|node| &node.id == parent) {
+            Some(index) => worlds[index],
+            None => return false,
+        },
+        None => Affine2::IDENTITY,
+    };
+    let Some(inverse_parent) = affine_inverse(parent_world) else {
+        return false;
+    };
+
+    let base = locals[base_index];
+    let tip = locals[tip_index];
+    let base_scale = base.scale;
+    if !base_scale.x.is_finite()
+        || !base_scale.y.is_finite()
+        || base_scale.x <= 0.0
+        || base_scale.y <= 0.0
+        || (base_scale.x - base_scale.y).abs()
+            > 1e-12 * base_scale.x.abs().max(base_scale.y.abs()).max(1.0)
+    {
+        return false;
+    }
+    if !tip.scale.x.is_finite() || tip.scale.x <= 0.0 {
+        return false;
+    }
+    let tip_length = tip_node.length.unwrap_or(0.0);
+    if !tip_length.is_finite() || tip_length <= 0.0 {
+        return false;
+    }
+    let offset = tip.translation;
+    if !offset.x.is_finite() || !offset.y.is_finite() {
+        return false;
+    }
+    let base_rotation = base.rotation_rad;
+    let tip_rotation = tip.rotation_rad;
+    if !base_rotation.is_finite() || !tip_rotation.is_finite() {
+        return false;
+    }
+
+    let first_length = base_scale.x * offset.x.hypot(offset.y);
+    let second_length = base_scale.x * tip.scale.x * tip_length;
+    if !first_length.is_finite()
+        || !second_length.is_finite()
+        || first_length <= 0.0
+        || second_length <= 0.0
+    {
+        return false;
+    }
+    let offset_angle = offset.y.atan2(offset.x);
+    if !offset_angle.is_finite() {
+        return false;
+    }
+
+    let target_local = inverse_parent.transform_point(target_point);
+    if !target_local.x.is_finite() || !target_local.y.is_finite() {
+        return false;
+    }
+    let origin = base.translation;
+    let delta = Vec2::new(target_local.x - origin.x, target_local.y - origin.y);
+    let distance = delta.x.hypot(delta.y);
+    if !distance.is_finite() {
+        return false;
+    }
+
+    let current_end = chain_end(worlds, nodes, tip_index);
+    if point_distance(current_end, target_point) <= tolerance {
+        return true;
+    }
+    if distance <= 1e-12 * first_length.max(second_length).max(1.0) {
+        return false;
+    }
+
+    let target_angle = delta.y.atan2(delta.x);
+    let min_reach = (first_length - second_length).abs();
+    let max_reach = first_length + second_length;
+    let (first_angle, second_angle) = if distance >= max_reach {
+        // Best effort: fully extended toward the target.
+        (target_angle, target_angle)
+    } else if distance <= min_reach {
+        // Best effort: folded as tightly as the two links allow.
+        if first_length >= second_length {
+            (target_angle, target_angle + std::f64::consts::PI)
+        } else {
+            (target_angle + std::f64::consts::PI, target_angle)
+        }
+    } else {
+        let cosine = ((first_length * first_length + distance * distance
+            - second_length * second_length)
+            / (2.0 * first_length * distance))
+            .clamp(-1.0, 1.0);
+        let gamma = cosine.acos();
+        let side = choose_two_link_bend_side(delta, origin, base, offset, inverse_parent, pole);
+        let first_angle = target_angle + side * gamma;
+        let elbow = Vec2::new(
+            origin.x + first_length * first_angle.cos(),
+            origin.y + first_length * first_angle.sin(),
+        );
+        let second_vector = Vec2::new(target_local.x - elbow.x, target_local.y - elbow.y);
+        let second_angle = second_vector.y.atan2(second_vector.x);
+        (first_angle, second_angle)
+    };
+    if !first_angle.is_finite() || !second_angle.is_finite() {
+        return false;
+    }
+
+    // The first link direction is base rotation + offset angle; the second link
+    // direction is base rotation + tip rotation. Keep solved rotations on the
+    // nearest 2*pi-equivalent branch to the incoming locals so raw-radian
+    // blending stays continuous.
+    let desired_base_rotation = first_angle - offset_angle;
+    let new_base_rotation = base_rotation + wrap_angle(desired_base_rotation - base_rotation);
+    let desired_tip_rotation = second_angle - new_base_rotation;
+    let new_tip_rotation = tip_rotation + wrap_angle(desired_tip_rotation - tip_rotation);
+    if !new_base_rotation.is_finite() || !new_tip_rotation.is_finite() {
+        return false;
+    }
+    locals[base_index].rotation_rad = new_base_rotation;
+    locals[tip_index].rotation_rad = new_tip_rotation;
+    true
+}
+
+fn choose_two_link_bend_side(
+    delta: Vec2,
+    origin: Vec2,
+    base: Transform2d,
+    offset: Vec2,
+    inverse_parent: Affine2,
+    pole: Option<Vec2>,
+) -> f64 {
+    if let Some(pole_point) = pole {
+        let pole_local = inverse_parent.transform_point(pole_point);
+        if pole_local.x.is_finite() && pole_local.y.is_finite() {
+            let pole_relative = Vec2::new(pole_local.x - origin.x, pole_local.y - origin.y);
+            let pole_cross = delta.x * pole_relative.y - delta.y * pole_relative.x;
+            if pole_cross.is_finite() && pole_cross != 0.0 {
+                return if pole_cross > 0.0 { 1.0 } else { -1.0 };
+            }
+        }
+    }
+    // Without a pole off the base-target line, preserve the incoming elbow
+    // side when it is defined; otherwise take the deterministic positive side.
+    let current_elbow = Affine2::from_transform(base).transform_point(offset);
+    let elbow_relative = Vec2::new(current_elbow.x - origin.x, current_elbow.y - origin.y);
+    let current_cross = delta.x * elbow_relative.y - delta.y * elbow_relative.x;
+    if current_cross.is_finite() && current_cross != 0.0 {
+        if current_cross > 0.0 { 1.0 } else { -1.0 }
+    } else {
+        1.0
+    }
+}
+
+fn forward_worlds(document: &AnimDocument, locals: &[Transform2d]) -> Vec<Affine2> {
+    forward_kinematics(document, locals)
+        .into_iter()
+        .map(|node| node.world)
+        .collect()
+}
+
+fn chain_end(worlds: &[Affine2], nodes: &[avengine_animator_schema::Node], tip: usize) -> Vec2 {
+    let length = nodes[tip].length.unwrap_or(0.0);
+    worlds[tip].transform_point(Vec2::new(length, 0.0))
+}
+
+fn world_origin(world: Affine2) -> Vec2 {
+    Vec2::new(world.tx, world.ty)
+}
+
+fn rotate_joint_toward(
+    document: &AnimDocument,
+    locals: &mut [Transform2d],
+    worlds: &[Affine2],
+    joint: usize,
+    current_point_world: Vec2,
+    target_point_world: Vec2,
+) {
+    let nodes = &document.skeleton.nodes;
+    let node = &nodes[joint];
+    let node_index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item.id.as_str(), i))
+        .collect();
+    let parent_world = match &node.parent {
+        Some(parent) => {
+            worlds[*node_index
+                .get(parent.as_str())
+                .expect("validated document parent must exist")]
+        }
+        None => Affine2::IDENTITY,
+    };
+    let Some(inverse_parent) = affine_inverse(parent_world) else {
+        return;
+    };
+    let origin = locals[joint].translation;
+    let current = inverse_parent.transform_point(current_point_world);
+    let target = inverse_parent.transform_point(target_point_world);
+    let current_vector = Vec2::new(current.x - origin.x, current.y - origin.y);
+    let target_vector = Vec2::new(target.x - origin.x, target.y - origin.y);
+    let current_length_squared =
+        current_vector.x * current_vector.x + current_vector.y * current_vector.y;
+    let target_length_squared =
+        target_vector.x * target_vector.x + target_vector.y * target_vector.y;
+    if current_length_squared == 0.0 || target_length_squared == 0.0 {
+        return;
+    }
+    let current_angle = current_vector.y.atan2(current_vector.x);
+    let target_angle = target_vector.y.atan2(target_vector.x);
+    if !current_angle.is_finite() || !target_angle.is_finite() {
+        return;
+    }
+    let delta = wrap_angle(target_angle - current_angle);
+    if delta.is_finite() && delta != 0.0 {
+        locals[joint].rotation_rad += delta;
+    }
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    let full_turn = std::f64::consts::TAU;
+    let mut wrapped = angle.rem_euclid(full_turn);
+    if wrapped > std::f64::consts::PI {
+        wrapped -= full_turn;
+    }
+    wrapped
+}
+
+fn affine_inverse(matrix: Affine2) -> Option<Affine2> {
+    let determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21;
+    if !determinant.is_finite() || determinant == 0.0 {
+        return None;
+    }
+    let inverse_determinant = 1.0 / determinant;
+    let inverse = Affine2 {
+        m11: matrix.m22 * inverse_determinant,
+        m12: -matrix.m12 * inverse_determinant,
+        m21: -matrix.m21 * inverse_determinant,
+        m22: matrix.m11 * inverse_determinant,
+        tx: (matrix.m12 * matrix.ty - matrix.m22 * matrix.tx) * inverse_determinant,
+        ty: (matrix.m21 * matrix.tx - matrix.m11 * matrix.ty) * inverse_determinant,
+    };
+    let finite = [
+        inverse.m11,
+        inverse.m12,
+        inverse.m21,
+        inverse.m22,
+        inverse.tx,
+        inverse.ty,
+    ]
+    .iter()
+    .all(|value| value.is_finite());
+    finite.then_some(inverse)
+}
+
+struct WorldTrs {
+    rotation_rad: f64,
+    scale: Vec2,
+}
+
+fn decompose_world(matrix: Affine2) -> WorldTrs {
+    let scale_x = matrix.m11.hypot(matrix.m21);
+    let determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21;
+    let rotation_rad = if scale_x > 0.0 {
+        matrix.m21.atan2(matrix.m11)
+    } else {
+        0.0
+    };
+    let scale_y = if scale_x > 0.0 {
+        determinant / scale_x
+    } else {
+        matrix.m12.hypot(matrix.m22)
+    };
+    WorldTrs {
+        rotation_rad,
+        scale: Vec2::new(scale_x, scale_y),
+    }
+}
+
+fn copy_ratio(target: f64, parent: f64) -> f64 {
+    if parent == 0.0 {
+        target
+    } else {
+        target / parent
+    }
+}
+
+fn blend_transform(pre: Transform2d, solved: Transform2d, blend: f64) -> Transform2d {
+    if blend >= 1.0 {
+        return solved;
+    }
+    if blend <= 0.0 {
+        return pre;
+    }
+    let mix = |before: f64, after: f64| before + (after - before) * blend;
+    Transform2d {
+        translation: Vec2::new(
+            mix(pre.translation.x, solved.translation.x),
+            mix(pre.translation.y, solved.translation.y),
+        ),
+        rotation_rad: mix(pre.rotation_rad, solved.rotation_rad),
+        scale: Vec2::new(
+            mix(pre.scale.x, solved.scale.x),
+            mix(pre.scale.y, solved.scale.y),
+        ),
+    }
+}
+
+fn point_distance(left: Vec2, right: Vec2) -> f64 {
+    (right.x - left.x).hypot(right.y - left.y)
+}
+
+pub(crate) fn normalize_time(clip: Option<&Clip>, time_s: f64) -> f64 {
+    match clip {
+        Some(clip) if clip.looping => time_s.rem_euclid(clip.duration_s),
+        Some(clip) => time_s.clamp(0.0, clip.duration_s),
+        None => time_s,
+    }
+}
+
+fn mask_allows_node(mask: Option<&Mask>, node: &NodeId) -> bool {
+    match mask {
+        None => true,
+        Some(mask) => {
+            let member = mask.nodes.iter().any(|id| id == node);
+            member != mask.invert
+        }
+    }
+}
+
+fn mask_allows_slot(mask: Option<&Mask>, slot: &SlotId) -> bool {
+    match mask {
+        None => true,
+        Some(mask) => {
+            let member = mask.slots.iter().any(|id| id == slot);
+            member != mask.invert
+        }
+    }
+}
+
+/// Node transform channels touched by a clip track (used by layered mixing).
+#[derive(Clone, Copy, Debug, Default)]
+struct ChannelTouch {
+    translation: bool,
+    rotation: bool,
+    scale: bool,
+}
+
+fn apply_transform_tracks(
+    clip: &Clip,
+    clip_mask: Option<&Mask>,
+    document: &AnimDocument,
+    time_s: f64,
+    locals: &mut [Transform2d],
+) {
+    apply_transform_tracks_masked(clip, clip_mask, None, document, time_s, locals, None);
+}
+
+fn apply_transform_tracks_masked(
+    clip: &Clip,
+    clip_mask: Option<&Mask>,
+    layer_mask: Option<&Mask>,
+    document: &AnimDocument,
+    time_s: f64,
+    locals: &mut [Transform2d],
+    mut touched: Option<&mut [ChannelTouch]>,
+) {
+    let node_index: HashMap<&str, usize> = document
+        .skeleton
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+
+    for track in &clip.transform_tracks {
+        if !mask_allows_node(clip_mask, &track.node) || !mask_allows_node(layer_mask, &track.node) {
+            continue;
+        }
+        let Some(&i) = node_index.get(track.node.as_str()) else {
+            continue;
+        };
+        if !track.translation.is_empty() {
+            locals[i].translation = sample_vec2_channel(&track.translation, time_s);
+            if let Some(touched) = touched.as_deref_mut() {
+                touched[i].translation = true;
+            }
+        }
+        if !track.rotation.is_empty() {
+            locals[i].rotation_rad = sample_scalar_channel(&track.rotation, time_s);
+            if let Some(touched) = touched.as_deref_mut() {
+                touched[i].rotation = true;
+            }
+        }
+        if !track.scale.is_empty() {
+            locals[i].scale = sample_vec2_channel(&track.scale, time_s);
+            if let Some(touched) = touched.as_deref_mut() {
+                touched[i].scale = true;
+            }
+        }
+    }
+}
+
+fn forward_kinematics(document: &AnimDocument, locals: &[Transform2d]) -> Vec<NodeSample> {
+    let nodes = &document.skeleton.nodes;
+    let node_index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+    let mut worlds: Vec<Option<Affine2>> = vec![None; nodes.len()];
+
+    for start in 0..nodes.len() {
+        if worlds[start].is_some() {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut cursor = start;
+        while worlds[cursor].is_none() {
+            chain.push(cursor);
+            match &nodes[cursor].parent {
+                Some(parent) => {
+                    cursor = node_index
+                        .get(parent.as_str())
+                        .copied()
+                        .expect("validated document parent must exist");
+                }
+                None => break,
+            }
+        }
+        while let Some(i) = chain.pop() {
+            let local = Affine2::from_transform(locals[i]);
+            let world = match &nodes[i].parent {
+                Some(parent) => {
+                    let parent_index = node_index
+                        .get(parent.as_str())
+                        .copied()
+                        .expect("validated document parent must exist");
+                    worlds[parent_index]
+                        .expect("parent resolved before child")
+                        .mul(local)
+                }
+                None => local,
+            };
+            worlds[i] = Some(world);
+        }
+    }
+
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| NodeSample {
+            id: node.id.clone(),
+            parent: node.parent.clone(),
+            local: locals[i],
+            world: worlds[i].expect("all nodes resolved"),
+        })
+        .collect()
+}
+
+/// Discrete attachment/draw-order selections for slots from one or more layers.
+#[derive(Clone, Debug, Default)]
+struct DiscreteTracks {
+    attachments: HashMap<SlotId, Option<AttachmentId>>,
+    draw_orders: HashMap<SlotId, i32>,
+}
+
+fn clip_discrete_tracks(
+    clip: Option<&Clip>,
+    clip_mask: Option<&Mask>,
+    time_s: f64,
+) -> DiscreteTracks {
+    let mut tracks = DiscreteTracks::default();
+    let Some(clip) = clip else {
+        return tracks;
+    };
+    for track in &clip.attachment_tracks {
+        if !mask_allows_slot(clip_mask, &track.slot) {
+            continue;
+        }
+        if let Some(key) = last_key_at_or_before(&track.keys, time_s, |key| key.time_s) {
+            tracks
+                .attachments
+                .insert(track.slot.clone(), key.attachment.clone());
+        }
+    }
+    for track in &clip.draw_order_tracks {
+        if !mask_allows_slot(clip_mask, &track.slot) {
+            continue;
+        }
+        if let Some(key) = last_key_at_or_before(&track.keys, time_s, |key| key.time_s) {
+            tracks
+                .draw_orders
+                .insert(track.slot.clone(), key.draw_order);
+        }
+    }
+    tracks
+}
+
+fn resolve_slots(
+    document: &AnimDocument,
+    skin: &avengine_animator_schema::Skin,
+    nodes: &[NodeSample],
+    discrete: &DiscreteTracks,
+) -> (Vec<SlotSample>, Vec<Drawable>) {
+    let node_index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+    let layer_index: HashMap<&str, usize> = document
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, layer)| (layer.id.as_str(), i))
+        .collect();
+    let mask_by_id: HashMap<&str, &Mask> = document
+        .masks
+        .iter()
+        .map(|mask| (mask.id.as_str(), mask))
+        .collect();
+    let slot_skin_by_slot: HashMap<&str, &avengine_animator_schema::SlotSkin> = skin
+        .slots
+        .iter()
+        .map(|slot_skin| (slot_skin.slot.as_str(), slot_skin))
+        .collect();
+
+    let mut slots = Vec::with_capacity(document.slots.len());
+    let mut drawables = Vec::new();
+
+    for slot in &document.slots {
+        let layer_position = *layer_index
+            .get(slot.layer.as_str())
+            .expect("validated slot layer must exist");
+        let layer = &document.layers[layer_position];
+
+        let effective_attachment = discrete
+            .attachments
+            .get(&slot.id)
+            .cloned()
+            .unwrap_or_else(|| slot.default_attachment.clone());
+        let draw_order = discrete
+            .draw_orders
+            .get(&slot.id)
+            .copied()
+            .unwrap_or(slot.draw_order);
+
+        let resolved = effective_attachment.and_then(|id| {
+            let slot_skin = slot_skin_by_slot.get(slot.id.as_str())?;
+            slot_skin
+                .attachments
+                .iter()
+                .find(|attachment| attachment.id == id)
+                .map(|attachment| (id, attachment))
+        });
+
+        let layer_visible = layer.visible;
+        let layer_mask = layer
+            .mask
+            .as_ref()
+            .and_then(|id| mask_by_id.get(id.as_str()))
+            .copied();
+        let layer_allows = mask_allows_slot(layer_mask, &slot.id);
+        let visible = layer_visible && layer_allows && resolved.is_some();
+
+        let bone_world = nodes[*node_index
+            .get(slot.bone.as_str())
+            .expect("validated slot bone must exist")]
+        .world;
+
+        let (attachment_id, pivot, kind, attachment_world) = match resolved {
+            Some((id, attachment)) => {
+                let world = bone_world.mul(Affine2::from_pivot(attachment.pivot));
+                (
+                    Some(id),
+                    Some(attachment.pivot),
+                    Some(attachment.kind.clone()),
+                    Some(world),
+                )
+            }
+            None => (None, None, None, None),
+        };
+
+        if visible {
+            drawables.push((
+                layer_position,
+                Drawable {
+                    slot: slot.id.clone(),
+                    attachment_id: attachment_id
+                        .clone()
+                        .expect("visible slot has resolved attachment"),
+                    layer: slot.layer.clone(),
+                    draw_order,
+                    pivot: pivot.expect("visible slot has pivot"),
+                    kind: kind.clone().expect("visible slot has kind"),
+                    attachment_world: attachment_world.expect("visible slot has matrix"),
+                },
+            ));
+        }
+
+        slots.push(SlotSample {
+            id: slot.id.clone(),
+            bone: slot.bone.clone(),
+            layer: slot.layer.clone(),
+            draw_order,
+            attachment_id,
+            pivot,
+            kind,
+            attachment_world,
+            visible,
+        });
+    }
+
+    drawables.sort_by_key(|(layer_position, drawable)| {
+        let slot_position = document
+            .slots
+            .iter()
+            .position(|slot| slot.id == drawable.slot)
+            .expect("drawable slot exists");
+        (*layer_position, drawable.draw_order, slot_position)
+    });
+    let drawables = drawables.into_iter().map(|(_, item)| item).collect();
+    (slots, drawables)
+}
+
+fn last_key_at_or_before<'a, K>(
+    keys: &'a [K],
+    time_s: f64,
+    key_time: impl Fn(&K) -> f64,
+) -> Option<&'a K> {
+    let mut result = None;
+    for key in keys {
+        if key_time(key) <= time_s {
+            result = Some(key);
+        } else {
+            break;
+        }
+    }
+    result
+}
+
+fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
+    if time_s < keys[0].time_s {
+        return keys[0].value;
+    }
+    let last = &keys[keys.len() - 1];
+    if time_s >= last.time_s {
+        return last.value;
+    }
+    let index = keys
+        .iter()
+        .position(|key| key.time_s > time_s)
+        .expect("time inside key range");
+    let left = &keys[index - 1];
+    let right = &keys[index];
+    let dt = right.time_s - left.time_s;
+    let u = (time_s - left.time_s) / dt;
+    let eased = eased_parameter(left.interpolation, u);
+    left.value + (right.value - left.value) * eased
+}
+
+fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
+    if time_s < keys[0].time_s {
+        return keys[0].value;
+    }
+    let last = &keys[keys.len() - 1];
+    if time_s >= last.time_s {
+        return last.value;
+    }
+    let index = keys
+        .iter()
+        .position(|key| key.time_s > time_s)
+        .expect("time inside key range");
+    let left = &keys[index - 1];
+    let right = &keys[index];
+    let dt = right.time_s - left.time_s;
+    let u = (time_s - left.time_s) / dt;
+    let eased = eased_parameter(left.interpolation, u);
+    Vec2::new(
+        left.value.x + (right.value.x - left.value.x) * eased,
+        left.value.y + (right.value.y - left.value.y) * eased,
+    )
+}
+
+/// Map normalized segment time `u` in `[0, 1]` to the eased interpolation
+/// parameter. Rotation channels interpolate raw radians with no wrap.
+fn eased_parameter(interpolation: Interpolation, u: f64) -> f64 {
+    match interpolation {
+        Interpolation::Stepped => 0.0,
+        Interpolation::Linear => u,
+        Interpolation::CubicBezier { control1, control2 } => {
+            let s = solve_bezier_x(u, control1.x, control2.x);
+            bezier_component(s, control1.y, control2.y)
+        }
+    }
+}
+
+fn bezier_component(s: f64, c1: f64, c2: f64) -> f64 {
+    let inv = 1.0 - s;
+    3.0 * inv * inv * s * c1 + 3.0 * inv * s * s * c2 + s * s * s
+}
+
+/// Solve `bezier_x(s) = u` for `s` in `[0, 1]` by monotone bisection. Control
+/// x coordinates are validated to lie in `0..=1`, so `bezier_x` is
+/// nondecreasing and the result is deterministic and platform independent.
+fn solve_bezier_x(u: f64, c1_x: f64, c2_x: f64) -> f64 {
+    let mut low = 0.0;
+    let mut high = 1.0;
+    for _ in 0..128 {
+        let mid = (low + high) * 0.5;
+        if (high - low) <= BEZIER_BISECTION_TOLERANCE {
+            return mid;
+        }
+        let x = bezier_component(mid, c1_x, c2_x);
+        if x < u {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    (low + high) * 0.5
+}

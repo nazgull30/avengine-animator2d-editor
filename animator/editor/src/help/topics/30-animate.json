@@ -1,0 +1,254 @@
+[
+  {
+    "id": "transform-editing",
+    "title": "Edit joint transforms",
+    "summary": "How authored, solved and sampled values differ, and exactly when typing a number writes a key.",
+    "sections": [
+      {
+        "title": "Three kinds of value",
+        "paragraphs": [
+          "Position, rotation and scale rows can show three different things. **Key** is the authored value at exactly the playhead time, which is the number a saved file stores. **Solved local** is the read only result the constraint solver produced and the value actually used on stage. **Sampled** means there is no key at this time and the field starts from the runtime sample after constraints.",
+          "Reading the label before typing is the difference between editing animation and accidentally baking a solver result. Only an authored value becomes a key."
+        ]
+      },
+      {
+        "title": "Write a value",
+        "steps": [
+          "Select a joint in the hierarchy, on the canvas, or by its track name.",
+          "Scrub to the time you want.",
+          "Type the new number into a transform field and press Enter, or move focus out of the field.",
+          "Press Escape instead if you change your mind before committing."
+        ],
+        "paragraphs": [
+          "Touched fields write a key, untouched fields do nothing. Editing one component of a vector keeps the other component and keeps the segment interpolation, while a brand new key is stepped.",
+          "Position and length are in rig units, written as u, and are never screen pixels. Rotation is written in degrees even though the stored document uses radians."
+        ]
+      },
+      {
+        "title": "Coordinates that surprise people",
+        "paragraphs": [
+          "Document space is right handed with X to the right and Y upwards, and rotations are counter clockwise. A positive rotation therefore turns the joint the opposite way from a pointer drag that feels clockwise, and a positive Y moves a joint up rather than down the screen.",
+          "Rotations do not take the shortest path when they are interpolated. If a limb must spin past one hundred eighty degrees, author the intermediate angles instead of expecting the engine to unwrap them for you."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "timeline-keys",
+    "title": "Timeline and key editing",
+    "summary": "Scrubbing, the seconds and frames clock, moving and deleting keys, and what happens when a destination is occupied.",
+    "sections": [
+      {
+        "title": "Scrub and play",
+        "steps": [
+          "Drag the ruler or a track to scrub.",
+          "Press **Space** to play or pause.",
+          "Press the left and right arrow keys to step one frame at a time.",
+          "Drag the **Frame** slider for coarse movement."
+        ],
+        "paragraphs": [
+          "The clock reads seconds and frames at 24 frames per second. Joint rows summarise all three transform channels, so a row tells you that animation exists even when the channel you want is collapsed.",
+          "**Loop** beside the transport repeats preview playback. It is a preview switch and does not change the clip's authored looping, which lives in **Clip settings**."
+        ]
+      },
+      {
+        "title": "Select a key's time exactly",
+        "image": "key.png",
+        "caption": "The outlined diamond marks the selected Chest rotation key. The playhead lines up with it at frame 6.",
+        "steps": [
+          "Expand a joint row and click the diamond on the channel you want.",
+          "Or press Tab until the diamond has focus and press Enter.",
+          "Read the exact time in seconds beside the nearest frame when the key is off grid."
+        ],
+        "paragraphs": [
+          "Off grid keys are real. A key can sit between two frames, and the inspector then shows seconds beside the frame number rather than pretending the time is a whole frame."
+        ]
+      },
+      {
+        "title": "Move and delete keys",
+        "paragraphs": [
+          "Drag a focused diamond to move it, and it snaps to a frame. Press Shift with the left or right arrow key to move it to the adjacent frame.",
+          "A move keeps the original value and the original interpolation. If the destination time on that channel is already occupied, the editor reports a collision and leaves the document and history unchanged.",
+          "Delete or Backspace removes the focused key. Each channel row also offers keyboard reachable buttons that insert the sampled local value as a stepped key at the playhead, or delete the channel's current key."
+        ]
+      },
+      {
+        "title": "Where to change values",
+        "paragraphs": [
+          "Use the inspector to change an existing key's value. Use the timeline to add, move and delete keys. **Preview** hides the editing overlays, so do not look for diamonds there.",
+          "Every accepted key action is one undo step, which makes a mistaken drag cheap to reverse."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "graph-and-easing",
+    "title": "Graph curves and easing",
+    "summary": "Reading the plot, choosing an outgoing interpolation, and shaping a cubic segment with its two handles.",
+    "sections": [
+      {
+        "title": "Read the plot",
+        "steps": [
+          "Open **Graph** and select a joint.",
+          "Choose Position X, Position Y, Rotation, Scale X or Scale Y.",
+          "Click a diamond to seek its exact time, or drag across the plot to scrub in frames."
+        ],
+        "paragraphs": [
+          "The plot shows the joint's authored values against seconds before constraints run. What you see is what a saved file stores, not the solved result used on stage."
+        ]
+      },
+      {
+        "title": "Choose the outgoing segment",
+        "paragraphs": [
+          "**Outgoing** edits the segment from the highlighted key to the next one. The last key in a channel has no outgoing segment, so selecting it shows nothing to shape.",
+          "The choices are **Stepped**, **Linear** and **Cubic Bézier**. Stepped holds the current value until the next key, Linear changes at a constant rate, and Cubic Bézier eases with the handles you place."
+        ]
+      },
+      {
+        "title": "Shape a cubic segment",
+        "image": "handles.png",
+        "caption": "Drag the gold handle to shape the start of the curve and the pink handle to shape the end.",
+        "steps": [
+          "Select a key whose outgoing interpolation is Cubic Bézier.",
+          "Drag either coloured handle in the normalised easing plot. One undo step is written per release.",
+          "Or type into the matching control fields and press Enter, or leave the field.",
+          "Press Escape while a field is focused to cancel the pending number."
+        ],
+        "paragraphs": [
+          "The horizontal axis is clamped between zero and one, while the vertical value may overshoot. Overshoot is how you get anticipation and settle without adding extra keys.",
+          "Both components of a vector share one easing, as the **Shared by X and Y** note states, so Position X and Position Y always ease identically on the same segment."
+        ]
+      },
+      {
+        "title": "Combining graph and timeline",
+        "paragraphs": [
+          "Change key values in the inspector and add or move keys in **Animate**. The graph is for the shape between keys, not for their values.",
+          "A common loop is to place two keys one second apart, switch the outgoing segment to Cubic Bézier, then soften both handles until the motion accelerates and settles the way you want."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "clips-and-settings",
+    "title": "Clips and clip settings",
+    "summary": "Creating, duplicating and deleting clips, editing duration and authored looping, and the limits the editor enforces.",
+    "sections": [
+      {
+        "title": "Create, duplicate and delete",
+        "image": "duplicate.png",
+        "caption": "Type over the selected name to rename the copy before you click Create clip.",
+        "paragraphs": [
+          "In **Animate** or **Graph**, use **New clip**, **Duplicate clip** or **Clip settings** beside the clip selector. When the project has no clips at all, the inspector offers **New clip**.",
+          "A blank clip starts with no tracks and no events. A duplicate keeps every authored track, key and event under a new identifier, which makes it the fast route to a variation.",
+          "**Delete clip** asks for confirmation, including when it is the last clip in the project. Each of these actions is one undo step."
+        ]
+      },
+      {
+        "title": "Settings that do not rename",
+        "paragraphs": [
+          "**Clip settings** change the display name, the duration in seconds and the authored looping flag. The clip identifier never changes, so references from automation, exports and other tools stay valid.",
+          "Changing duration or switching clips resets the playhead. Nothing in the document is trimmed, so shortening a clip can leave keys outside the new duration, and the settings dialog reports that instead of deleting them."
+        ]
+      },
+      {
+        "title": "Limits",
+        "paragraphs": [
+          "A clip cannot end before one of its keys or events. For a looping clip every event time must be strictly before the end, because an event at the exact end would be ambiguous across the wrap.",
+          "Duration must be greater than zero. The transport **Loop** switch only affects preview playback, so two clips with identical keys can preview differently purely because of that switch."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Duplicate the Wave clip and open **Clip settings**.",
+          "Rename the copy, then set the authored looping flag the other way and scrub past the end.",
+          "Return the duration to its original value and confirm that no keys were lost.",
+          "Delete the copy and confirm the original clip is untouched."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "events",
+    "title": "Timeline events",
+    "summary": "Authoring events on the timeline, browsing every entry, and reading the playback log the engine actually emitted.",
+    "sections": [
+      {
+        "title": "Add and edit an event",
+        "steps": [
+          "In **Animate**, press the plus button on the events lane to add an event at the playhead.",
+          "Click a flag to seek to its exact time, or open **Events** to browse every entry.",
+          "Edit the time in seconds, the event identifier and the payload object of string keys and string values.",
+          "Press **Save event**, or **Delete event** to remove it.",
+          "Press Escape to discard the draft."
+        ],
+        "paragraphs": [
+          "Each edit replaces the document in one undoable command and does not reorder the other entries, so a correction never shuffles neighbouring events."
+        ]
+      },
+      {
+        "title": "Browsing ties and overlaps",
+        "paragraphs": [
+          "**Events** lists entries by their source index, which keeps tied times and overlapping flags readable in the order the file stores them. Two events at the same instant are a normal case, not an error.",
+          "The engine emits events sorted by time and then by source index, so the browse order is the order a listener receives."
+        ]
+      },
+      {
+        "title": "Read the playback log",
+        "paragraphs": [
+          "The flag beside the frame rate shows the last twelve events the engine emitted, with absolute seconds and their payloads. Use it to confirm that your authoring produces the calls you expect.",
+          "Starting playback at zero includes zero time events. Pause and resume preserve the running clock, so resuming does not re-emit events you already saw.",
+          "Scrubbing and selecting a marker never emit anything, because sampling is pure and event emission belongs to playback."
+        ]
+      },
+      {
+        "title": "Runtime rules and limits",
+        "paragraphs": [
+          "A non-looping clip clamps its clock, and replaying a finished one-shot clip restarts its player at each boundary. A looping clip emits every occurrence across any number of wraps in one chronologically sorted batch.",
+          "Advances cover a half open interval, so an event exactly at the start of an advance is not repeated and one exactly at the end is included. One call may emit at most one million events and a larger range is rejected rather than truncated silently."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "poses",
+    "title": "Poses and stamping",
+    "summary": "Capturing a named pose and keying it into a clip, including the constraint and mask cases that block a stamp.",
+    "sections": [
+      {
+        "title": "Capture a pose",
+        "image": "pose.png",
+        "caption": "Check the clip and time above the pose name. Whole rig includes all 12 joints in Orbit.",
+        "steps": [
+          "Disable active constraints in **Setup** first, so solved transforms are not captured and applied twice.",
+          "In **Animate**, open **Poses** in the hierarchy.",
+          "Name the pose and capture either the whole rig or the selected joint at the current sample.",
+          "Choose a saved pose later to rename or delete it."
+        ],
+        "paragraphs": [
+          "A pose stores explicit local transforms for the joints it captured. Joints outside the capture keep their ordinary local values when the pose is applied."
+        ]
+      },
+      {
+        "title": "Stamp at the playhead",
+        "paragraphs": [
+          "**Stamp at playhead** keys the pose's local position, rotation and scale in the active clip at the exact current time. New keys are stepped, so the stamped value holds until the next key on each channel.",
+          "Deleting a pose leaves stamped keys in place. The keys are ordinary clip data once written and no longer depend on the pose."
+        ]
+      },
+      {
+        "title": "Replace keys and masks",
+        "paragraphs": [
+          "If the destination time already has keys on the affected channels, **Replace keys** asks once for all overlaps and keeps their existing interpolation. Declining the confirmation leaves the document unchanged.",
+          "A clip mask that excludes any captured joint blocks the entire stamp rather than writing a partial pose. Widen the mask or capture a smaller selection instead."
+        ]
+      },
+      {
+        "title": "History and pending edits",
+        "paragraphs": [
+          "Each pose action is one undo step. A new revision, from any other edit, closes the dialog and discards your pending edits, so save the name or capture before editing elsewhere."
+        ]
+      }
+    ]
+  }
+]

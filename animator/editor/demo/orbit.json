@@ -1,0 +1,1306 @@
+{
+  "schema_version": 1,
+  "name": "Orbit",
+  "units": {
+    "pixels_per_unit": 1
+  },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": null
+      },
+      {
+        "id": "pelvis",
+        "name": "Pelvis",
+        "parent": "root",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": 117
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": 117
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": null
+      },
+      {
+        "id": "chest",
+        "name": "Chest",
+        "parent": "pelvis",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 81
+      },
+      {
+        "id": "head",
+        "name": "Head",
+        "parent": "chest",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": 82
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": 82
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 46
+      },
+      {
+        "id": "upper_arm.L",
+        "name": "Upper arm.L",
+        "parent": "chest",
+        "rest": {
+          "translation": {
+            "x": -47,
+            "y": 60
+          },
+          "rotation_rad": -0.47123889803846897,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": -47,
+            "y": 60
+          },
+          "rotation_rad": -0.47123889803846897,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 54
+      },
+      {
+        "id": "forearm.L",
+        "name": "Forearm.L",
+        "parent": "upper_arm.L",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": -54
+          },
+          "rotation_rad": 0.24434609527920614,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": -54
+          },
+          "rotation_rad": 0.24434609527920614,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 51
+      },
+      {
+        "id": "upper_arm.R",
+        "name": "Upper arm.R",
+        "parent": "chest",
+        "rest": {
+          "translation": {
+            "x": 47,
+            "y": 60
+          },
+          "rotation_rad": 0.8552113334772214,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 47,
+            "y": 60
+          },
+          "rotation_rad": 0.8552113334772214,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 54
+      },
+      {
+        "id": "forearm.R",
+        "name": "Forearm.R",
+        "parent": "upper_arm.R",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": -54
+          },
+          "rotation_rad": 1.605702911834783,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": -54
+          },
+          "rotation_rad": 1.605702911834783,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 51
+      },
+      {
+        "id": "thigh.L",
+        "name": "Thigh.L",
+        "parent": "pelvis",
+        "rest": {
+          "translation": {
+            "x": -22,
+            "y": 0
+          },
+          "rotation_rad": -0.24434609527920614,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": -22,
+            "y": 0
+          },
+          "rotation_rad": -0.24434609527920614,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 51
+      },
+      {
+        "id": "shin.L",
+        "name": "Shin.L",
+        "parent": "thigh.L",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": -51
+          },
+          "rotation_rad": 0.15707963267948966,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": -51
+          },
+          "rotation_rad": 0.15707963267948966,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 52
+      },
+      {
+        "id": "thigh.R",
+        "name": "Thigh.R",
+        "parent": "pelvis",
+        "rest": {
+          "translation": {
+            "x": 22,
+            "y": 0
+          },
+          "rotation_rad": 0.24434609527920614,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 22,
+            "y": 0
+          },
+          "rotation_rad": 0.24434609527920614,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 51
+      },
+      {
+        "id": "shin.R",
+        "name": "Shin.R",
+        "parent": "thigh.R",
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": -51
+          },
+          "rotation_rad": -0.15707963267948966,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": -51
+          },
+          "rotation_rad": -0.15707963267948966,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": 52
+      }
+    ]
+  },
+  "slots": [
+    {
+      "id": "slot.thigh.L",
+      "name": "Thigh.L",
+      "bone": "thigh.L",
+      "layer": "body",
+      "default_attachment": "orbit.thigh.L",
+      "draw_order": 0
+    },
+    {
+      "id": "slot.thigh.R",
+      "name": "Thigh.R",
+      "bone": "thigh.R",
+      "layer": "body",
+      "default_attachment": "orbit.thigh.R",
+      "draw_order": 1
+    },
+    {
+      "id": "slot.shin.L",
+      "name": "Shin.L",
+      "bone": "shin.L",
+      "layer": "body",
+      "default_attachment": "orbit.shin.L",
+      "draw_order": 2
+    },
+    {
+      "id": "slot.shin.R",
+      "name": "Shin.R",
+      "bone": "shin.R",
+      "layer": "body",
+      "default_attachment": "orbit.shin.R",
+      "draw_order": 3
+    },
+    {
+      "id": "slot.upper_arm.L",
+      "name": "Upper arm.L",
+      "bone": "upper_arm.L",
+      "layer": "body",
+      "default_attachment": "orbit.upper_arm.L",
+      "draw_order": 4
+    },
+    {
+      "id": "slot.forearm.L",
+      "name": "Forearm.L",
+      "bone": "forearm.L",
+      "layer": "body",
+      "default_attachment": "orbit.forearm.L",
+      "draw_order": 5
+    },
+    {
+      "id": "slot.upper_arm.R",
+      "name": "Upper arm.R",
+      "bone": "upper_arm.R",
+      "layer": "body",
+      "default_attachment": "orbit.upper_arm.R",
+      "draw_order": 6
+    },
+    {
+      "id": "slot.forearm.R",
+      "name": "Forearm.R",
+      "bone": "forearm.R",
+      "layer": "body",
+      "default_attachment": "orbit.forearm.R",
+      "draw_order": 7
+    },
+    {
+      "id": "slot.pelvis",
+      "name": "Pelvis",
+      "bone": "pelvis",
+      "layer": "body",
+      "default_attachment": "orbit.pelvis",
+      "draw_order": 8
+    },
+    {
+      "id": "slot.chest",
+      "name": "Chest",
+      "bone": "chest",
+      "layer": "body",
+      "default_attachment": "orbit.chest",
+      "draw_order": 9
+    },
+    {
+      "id": "slot.head",
+      "name": "Head",
+      "bone": "head",
+      "layer": "body",
+      "default_attachment": "orbit.head",
+      "draw_order": 10
+    }
+  ],
+  "skins": [
+    {
+      "id": "orbit",
+      "name": "Orbit",
+      "slots": [
+        {
+          "slot": "slot.thigh.L",
+          "attachments": [
+            {
+              "id": "orbit.thigh.L",
+              "name": "Thigh.L",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": -19
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 36,
+                  "y": 70
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.thigh.R",
+          "attachments": [
+            {
+              "id": "orbit.thigh.R",
+              "name": "Thigh.R",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": -19
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 36,
+                  "y": 70
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.shin.L",
+          "attachments": [
+            {
+              "id": "orbit.shin.L",
+              "name": "Shin.L",
+              "pivot": {
+                "offset": {
+                  "x": -4.5,
+                  "y": -26.5
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 47,
+                  "y": 85
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.shin.R",
+          "attachments": [
+            {
+              "id": "orbit.shin.R",
+              "name": "Shin.R",
+              "pivot": {
+                "offset": {
+                  "x": 4.5,
+                  "y": -26.5
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 47,
+                  "y": 85
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.upper_arm.L",
+          "attachments": [
+            {
+              "id": "orbit.upper_arm.L",
+              "name": "Upper arm.L",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": -19
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 32,
+                  "y": 70
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.forearm.L",
+          "attachments": [
+            {
+              "id": "orbit.forearm.L",
+              "name": "Forearm.L",
+              "pivot": {
+                "offset": {
+                  "x": 2.5,
+                  "y": -30
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 39,
+                  "y": 92
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.upper_arm.R",
+          "attachments": [
+            {
+              "id": "orbit.upper_arm.R",
+              "name": "Upper arm.R",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": -19
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 32,
+                  "y": 70
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.forearm.R",
+          "attachments": [
+            {
+              "id": "orbit.forearm.R",
+              "name": "Forearm.R",
+              "pivot": {
+                "offset": {
+                  "x": 2.5,
+                  "y": -30
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 39,
+                  "y": 92
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.pelvis",
+          "attachments": [
+            {
+              "id": "orbit.pelvis",
+              "name": "Pelvis",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": -1
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 78,
+                  "y": 38
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.chest",
+          "attachments": [
+            {
+              "id": "orbit.chest",
+              "name": "Chest",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": 44
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 82,
+                  "y": 92
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "slot.head",
+          "attachments": [
+            {
+              "id": "orbit.head",
+              "name": "Head",
+              "pivot": {
+                "offset": {
+                  "x": 0.5,
+                  "y": 48
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 145,
+                  "y": 110
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_skin": "orbit",
+  "constraints": [],
+  "layers": [
+    {
+      "id": "body",
+      "name": "Body",
+      "visible": true,
+      "locked": false,
+      "mask": null
+    }
+  ],
+  "masks": [],
+  "clips": [
+    {
+      "id": "wave",
+      "name": "Wave",
+      "duration_s": 2,
+      "looping": true,
+      "mask": null,
+      "transform_tracks": [
+        {
+          "node": "root",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "pelvis",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": -0.05235987755982988,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 0.05235987755982988,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "chest",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.25,
+              "value": 0.05235987755982988,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 0.08726646259971647,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.75,
+              "value": 0.05235987755982988,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.25,
+              "value": -0.05235987755982988,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": -0.08726646259971647,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.75,
+              "value": -0.05235987755982988,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "head",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": -0.12217304763960307,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.75,
+              "value": -0.06981317007977318,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 0.12217304763960307,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.75,
+              "value": 0.06981317007977318,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "upper_arm.L",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": -0.47123889803846897,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": -0.29670597283903605,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": -0.47123889803846897,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": -0.6806784082777885,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": -0.47123889803846897,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "forearm.L",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 0.3665191429188092,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "upper_arm.R",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0.8552113334772214,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.25,
+              "value": 1.1868238913561442,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 1.5184364492350666,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.75,
+              "value": 1.5882496193148399,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 1.5184364492350666,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.25,
+              "value": 1.5882496193148399,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 1.5184364492350666,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.75,
+              "value": 1.1868238913561442,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0.8552113334772214,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "forearm.R",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 1.605702911834783,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.25,
+              "value": 1.7278759594743864,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 2.0420352248333655,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.75,
+              "value": 1.1868238913561442,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 2.0420352248333655,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.25,
+              "value": 1.1868238913561442,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 2.0420352248333655,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.75,
+              "value": 1.7278759594743864,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 1.605702911834783,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "thigh.L",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": -0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": -0.29670597283903605,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": -0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": -0.19198621771937624,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": -0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "shin.L",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 0.22689280275926285,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 0.08726646259971647,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "thigh.R",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": 0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": 0.29670597283903605,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": 0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": 0.19198621771937624,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": 0.24434609527920614,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        },
+        {
+          "node": "shin.R",
+          "translation": [],
+          "rotation": [
+            {
+              "time_s": 0,
+              "value": -0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 0.5,
+              "value": -0.22689280275926285,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1,
+              "value": -0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 1.5,
+              "value": -0.08726646259971647,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            },
+            {
+              "time_s": 2,
+              "value": -0.15707963267948966,
+              "interpolation": {
+                "mode": "stepped"
+              }
+            }
+          ],
+          "scale": []
+        }
+      ],
+      "attachment_tracks": [],
+      "draw_order_tracks": [],
+      "events": []
+    }
+  ],
+  "poses": []
+}

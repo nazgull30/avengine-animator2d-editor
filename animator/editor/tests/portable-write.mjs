@@ -1,0 +1,450 @@
+// Saving a portable project: write plans, overwrite confirmation, partial
+// failures, ZIP export and hostile archives.
+//
+//   node --test tests/portable-write.mjs
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  PNG_BYTES,
+  V1_DOCUMENT,
+  V2_DOCUMENT,
+  WEBP_BYTES,
+  bytesOf,
+  craftZip,
+  crc32Of,
+  loadPortable,
+  mockDirectory,
+  notAnImage,
+} from "./portable-harness.mjs";
+
+const { io, zip } = await loadPortable();
+
+function rejectWith(promise, code, fragment) {
+  return assert.rejects(promise, (error) => {
+    assert.equal(error.name, "PortableIoError");
+    assert.equal(error.code, code);
+    if (fragment) assert.match(error.message, fragment);
+    return true;
+  });
+}
+
+function openedProject() {
+  const root = mockDirectory("mygame");
+  root.addFile("animator.ron", bytesOf(V2_DOCUMENT));
+  root.addFile("parts/body.png", PNG_BYTES);
+  root.addFile("parts/head.webp", WEBP_BYTES);
+  return root;
+}
+
+const textOf = (bytes) => new TextDecoder().decode(bytes);
+
+test("plan writes textures first and animator.ron last", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { head: "parts/head.webp", body: "parts/body.png" },
+  });
+  assert.deepEqual(
+    plan.writes.map((write) => write.path),
+    ["parts/body.png", "parts/head.webp", "animator.ron"],
+  );
+  assert.deepEqual(plan.reused, ["parts/body.png", "parts/head.webp"]);
+  assert.deepEqual(plan.writes[0].bytes, PNG_BYTES);
+  assert.equal(textOf(plan.writes[2].bytes), V2_DOCUMENT);
+  assert.equal(plan.totalBytes, PNG_BYTES.length + WEBP_BYTES.length + bytesOf(V2_DOCUMENT).length);
+});
+
+test("a supplied readTexture wins over the source bytes", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  const replacement = new Uint8Array([...PNG_BYTES, 0xa1, 0xa2, 0xa3]);
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png" },
+    readTexture: async (asset) => (asset === "body" ? replacement : undefined),
+  });
+  assert.deepEqual(plan.writes[0].bytes, replacement, "replaced pixels must be saved");
+  assert.deepEqual(plan.reused, [], "a replaced payload is not marked as reused");
+});
+
+test("nullish readTexture falls back to the source bytes", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png" },
+    readTexture: async () => undefined,
+  });
+  assert.deepEqual(plan.writes[0].bytes, PNG_BYTES);
+  assert.deepEqual(plan.reused, ["parts/body.png"]);
+});
+
+test("a plan with no source supports Save As and new rigs", async () => {
+  const plan = await io.planProjectWrite(null, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png", head: "parts/head.webp" },
+    readTexture: async (_asset, path) =>
+      path.endsWith(".png") ? PNG_BYTES : WEBP_BYTES,
+  });
+  assert.deepEqual(
+    plan.writes.map((write) => write.path),
+    ["parts/body.png", "parts/head.webp", "animator.ron"],
+  );
+  assert.deepEqual(plan.reused, []);
+  await rejectWith(
+    io.planProjectWrite(null, {
+      documentText: V2_DOCUMENT,
+      textures: { body: "parts/body.png" },
+    }),
+    "texture_missing",
+  );
+});
+
+test("a missing or invalid texture fails before anything is written", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  await rejectWith(
+    io.planProjectWrite(source, {
+      documentText: V2_DOCUMENT,
+      textures: { arm: "parts/arm.png" },
+    }),
+    "texture_missing",
+  );
+  await rejectWith(
+    io.planProjectWrite(source, {
+      documentText: V2_DOCUMENT,
+      textures: { arm: "parts/arm.png" },
+      readTexture: async () => notAnImage(64),
+    }),
+    "texture_invalid",
+  );
+  await rejectWith(
+    io.planProjectWrite(
+      source,
+      {
+        documentText: V2_DOCUMENT,
+        textures: { arm: "parts/arm.png" },
+        readTexture: async () => new Uint8Array(64).fill(0x41),
+      },
+      { limits: { maxTextureBytes: 8 } },
+    ),
+    "limit_exceeded",
+  );
+  assert.equal(root.writes.length, 0, "no write may happen when the plan fails");
+});
+
+test("an invalid document is rejected by the planner", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  await rejectWith(io.planProjectWrite(source, { documentText: "" }), "document_empty");
+  await rejectWith(
+    io.planProjectWrite(source, { documentText: new Uint8Array([0xff, 0xfe]) }),
+    "document_invalid_utf8",
+  );
+  await rejectWith(
+    io.planProjectWrite(source, { documentText: V1_DOCUMENT }, { limits: { maxDocumentBytes: 16 } }),
+    "limit_exceeded",
+  );
+  await rejectWith(
+    io.planProjectWrite(source, {
+      documentText: V1_DOCUMENT,
+      textures: { body: "../escape.png" },
+    }),
+    "path_invalid",
+  );
+});
+
+test("writes a new folder, creating subdirectories, without a confirmation", async () => {
+  const target = mockDirectory("target");
+  target.setPermission("granted");
+  const plan = await io.planProjectWrite(null, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png", head: "art/heads/head.webp" },
+    readTexture: async (_asset, path) => (path.endsWith(".png") ? PNG_BYTES : WEBP_BYTES),
+  });
+  const inspected = await io.inspectProjectTarget(target, plan);
+  assert.deepEqual(inspected.conflicts, []);
+  let confirmations = 0;
+  const result = await io.writeProjectDirectory(target, plan, {
+    confirm: async () => {
+      confirmations += 1;
+      return true;
+    },
+  });
+  assert.deepEqual(result.written, ["art/heads/head.webp", "parts/body.png", "animator.ron"]);
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(confirmations, 0, "a fresh folder needs no confirmation");
+  assert.deepEqual(
+    target.writes.map((write) => write.path),
+    ["target/art/heads/head.webp", "target/parts/body.png", "target/animator.ron"],
+  );
+  assert.deepEqual(target.writes[1].bytes, PNG_BYTES);
+  assert.equal(textOf(target.writes[2].bytes), V2_DOCUMENT);
+});
+
+test("an existing file requires confirmation, and declining writes nothing", async () => {
+  const target = mockDirectory("existing");
+  target.addFile("parts/body.png", new Uint8Array(4));
+  const plan = await io.planProjectWrite(null, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png" },
+    readTexture: async () => PNG_BYTES,
+  });
+  const inspected = await io.inspectProjectTarget(target, plan);
+  assert.deepEqual(inspected.conflicts, ["parts/body.png"]);
+
+  await rejectWith(
+    io.writeProjectDirectory(target, plan),
+    "confirm_required",
+    /already holds 1 file/,
+  );
+  let seen = null;
+  await rejectWith(
+    io.writeProjectDirectory(target, plan, {
+      confirm: async (conflicts) => {
+        seen = [...conflicts];
+        return false;
+      },
+    }),
+    "confirm_declined",
+  );
+  assert.deepEqual(seen, ["parts/body.png"]);
+  assert.equal(target.writes.length, 0, "a declined save must not write");
+
+  const result = await io.writeProjectDirectory(target, plan, { confirm: async () => true });
+  assert.deepEqual(result.conflicts, ["parts/body.png"]);
+  assert.deepEqual(target.writes.map((write) => write.path), [
+    "existing/parts/body.png",
+    "existing/animator.ron",
+  ]);
+});
+
+test("a write permission refusal stops before any write", async () => {
+  const target = mockDirectory("readonly");
+  target.setPermission("prompt");
+  const plan = await io.planProjectWrite(null, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png" },
+    readTexture: async () => PNG_BYTES,
+  });
+  await rejectWith(io.writeProjectDirectory(target, plan), "handle_not_permitted");
+  assert.equal(target.writes.length, 0);
+});
+
+test("a partial failure reports what was written and never writes the document", async () => {
+  const target = mockDirectory("partial");
+  target.failWritesFor(["head.webp"]);
+  const plan = await io.planProjectWrite(null, {
+    documentText: V2_DOCUMENT,
+    textures: { head: "parts/head.webp", body: "parts/body.png" },
+    readTexture: async (_asset, path) => (path.endsWith(".png") ? PNG_BYTES : WEBP_BYTES),
+  });
+  const error = await io
+    .writeProjectDirectory(target, plan, { confirm: async () => true })
+    .catch((failure) => failure);
+  assert.equal(error.code, "write_failed");
+  assert.deepEqual(error.partial, ["parts/body.png"]);
+  assert.deepEqual(target.writes.map((write) => write.path), ["partial/parts/body.png"]);
+  assert.equal(
+    target.writes.some((write) => write.path.endsWith("animator.ron")),
+    false,
+    "the document must not be written after a texture failure",
+  );
+});
+
+test("progress is reported in plan order", async () => {
+  const target = mockDirectory("progress");
+  const plan = await io.planProjectWrite(null, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png" },
+    readTexture: async () => PNG_BYTES,
+  });
+  const seen = [];
+  await io.writeProjectDirectory(target, plan, {
+    onProgress: (path, index, total) => seen.push([path, index, total]),
+  });
+  assert.deepEqual(seen, [
+    ["parts/body.png", 0, 2],
+    ["animator.ron", 1, 2],
+  ]);
+});
+
+test("ZIP export round-trips payload bytes exactly", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { body: "parts/body.png", head: "parts/head.webp" },
+    readTexture: async (asset) =>
+      asset === "head" ? new Uint8Array([...WEBP_BYTES, 0x01]) : null,
+  });
+  for (const compression of ["deflate", "store"]) {
+    const blob = io.buildProjectZip(plan, { compression });
+    assert.equal(blob.type, "application/zip");
+    const reopened = await io.openProjectZip(blob);
+    assert.deepEqual(await reopened.readDocument(), bytesOf(V2_DOCUMENT));
+    const textures = reopened.bindTextures({ body: "parts/body.png", head: "parts/head.webp" });
+    assert.deepEqual(
+      new Uint8Array(await (await textures.blob("body")).arrayBuffer()),
+      PNG_BYTES,
+    );
+    assert.deepEqual(
+      new Uint8Array(await (await textures.blob("head")).arrayBuffer()),
+      new Uint8Array([...WEBP_BYTES, 0x01]),
+      "replaced art must survive the archive",
+    );
+  }
+});
+
+test("exports are byte-identical and free of timestamps by default", async () => {
+  const plan = await io.planProjectWrite(null, {
+    documentText: V1_DOCUMENT,
+    textures: { body: "parts/body.png" },
+    readTexture: async () => PNG_BYTES,
+  });
+  const first = new Uint8Array(await io.buildProjectZip(plan).arrayBuffer());
+  const second = new Uint8Array(await io.buildProjectZip(plan).arrayBuffer());
+  assert.deepEqual(first, second);
+});
+
+test("rejects archives that declare an unsupported method or encryption", async () => {
+  const bzip2 = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT), method: 12 },
+  ]);
+  await rejectWith(io.openProjectZip(new Blob([bzip2])), "zip_unsupported", /method 12/);
+
+  const encrypted = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT), flags: 0x0001 },
+  ]);
+  await rejectWith(io.openProjectZip(new Blob([encrypted])), "zip_unsupported", /encrypted/);
+});
+
+test("rejects ZIP64 and multi-volume markers", async () => {
+  const zip64 = craftZip([{ name: "animator.ron", payload: bytesOf(V1_DOCUMENT) }], {
+    eocdEntryCount: 0xffff,
+  });
+  await rejectWith(io.openProjectZip(new Blob([zip64])), "zip_unsupported", /ZIP64/);
+
+  const zipped64 = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT), version: 45 },
+  ]);
+  await rejectWith(io.openProjectZip(new Blob([zipped64])), "zip_unsupported", /ZIP64/);
+});
+
+test("rejects archive entry names that escape or are not portable", async () => {
+  for (const name of ["../evil.png", "/etc/passwd.png", "parts\\body.png", "a/./b.png", "a//b.png"]) {
+    const archive = craftZip([
+      { name: "animator.ron", payload: bytesOf(V1_DOCUMENT) },
+      { name, payload: PNG_BYTES },
+    ]);
+    await rejectWith(io.openProjectZip(new Blob([archive])), "path_invalid");
+  }
+});
+
+test("rejects duplicate and case-colliding archive entries", async () => {
+  const duplicate = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT) },
+    { name: "parts/body.png", payload: PNG_BYTES },
+    { name: "parts/body.png", payload: PNG_BYTES },
+  ]);
+  await rejectWith(io.openProjectZip(new Blob([duplicate])), "path_duplicate");
+
+  const collision = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT) },
+    { name: "parts/Body.png", payload: PNG_BYTES },
+    { name: "parts/body.png", payload: PNG_BYTES },
+  ]);
+  await rejectWith(io.openProjectZip(new Blob([collision])), "path_case_collision");
+});
+
+test("rejects truncated, corrupt and oversized archives before inflating", async () => {
+  const good = zip.buildZip([
+    { path: "animator.ron", bytes: bytesOf(V1_DOCUMENT) },
+    { path: "parts/body.png", bytes: PNG_BYTES },
+  ]);
+  await rejectWith(io.openProjectZip(new Blob([good.subarray(0, 40)])), "zip_corrupt");
+  await rejectWith(io.openProjectZip(new Blob([new Uint8Array([1, 2, 3, 4])])), "zip_corrupt");
+
+  const noEocd = good.slice();
+  noEocd[noEocd.length - 22] = 0;
+  await rejectWith(io.openProjectZip(new Blob([noEocd])), "zip_corrupt", /end-of-central-directory/);
+
+  // A declared size far above any legitimate payload is refused from the index,
+  // before a single byte is inflated.
+  const lying = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT), usize: 0x7fffff00, csize: 4 },
+  ]);
+  await rejectWith(
+    io.openProjectZip(new Blob([lying]), {
+      limits: { maxDocumentBytes: 1024, maxTextureBytes: 1024 },
+    }),
+    "limit_exceeded",
+  );
+});
+
+test("rejects a declared central directory outside the archive", async () => {
+  const archive = craftZip([{ name: "animator.ron", payload: bytesOf(V1_DOCUMENT) }], {
+    eocdCentralOffset: 10_000,
+  });
+  await rejectWith(io.openProjectZip(new Blob([archive])), "zip_corrupt");
+});
+
+test("bounds the number of archive entries", async () => {
+  const entries = [{ name: "animator.ron", payload: bytesOf(V1_DOCUMENT) }];
+  for (let index = 0; index < 10; index += 1)
+    entries.push({ name: `parts/${index}.png`, payload: PNG_BYTES });
+  const archive = zip.buildZip(
+    entries.map((entry) => ({ path: entry.name, bytes: entry.payload })),
+  );
+  await rejectWith(
+    io.openProjectZip(new Blob([archive]), { limits: { maxEntries: 4 } }),
+    "limit_exceeded",
+  );
+});
+
+test("an inflated payload larger than declared is rejected, not silently truncated", async () => {
+  // A real ZIP whose stored sizes lie about the decompressed length.
+  const declared = bytesOf("short");
+  const deflated = zip.buildZip([{ path: "x.bin", bytes: new Uint8Array(4096).fill(3) }]);
+  const entry = zip.readZipIndex(deflated, io.DEFAULT_LIMITS).entries[0];
+  const payload = deflated.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
+  const archive = craftZip([
+    {
+      name: "animator.ron",
+      payload,
+      method: 8,
+      csize: payload.length,
+      usize: declared.length,
+      crc: crc32Of(declared),
+    },
+  ]);
+  const source = await io.openProjectZip(new Blob([archive]));
+  await rejectWith(source.readDocument(), "zip_corrupt", /declared size/);
+});
+
+test("stored entries must have matching compressed and uncompressed sizes", async () => {
+  const archive = craftZip([
+    { name: "animator.ron", payload: bytesOf(V1_DOCUMENT), usize: 5 },
+  ]);
+  const source = await io.openProjectZip(new Blob([archive]));
+  await rejectWith(source.readDocument(), "zip_corrupt");
+});
+
+test("a ZIP that inflates beyond the total bound is refused", async () => {
+  const archive = zip.buildZip([
+    { path: "animator.ron", bytes: bytesOf(V1_DOCUMENT) },
+    { path: "art/big.bin", bytes: new Uint8Array(4096) },
+  ]);
+  await rejectWith(
+    io.openProjectZip(new Blob([archive]), { limits: { maxTotalBytes: 1024 } }),
+    "limit_exceeded",
+  );
+});
+
+test("isPortableIoError recognises this module's failures only", () => {
+  assert.equal(io.isPortableIoError(new io.PortableIoError("read_failed", "x")), true);
+  assert.equal(io.isPortableIoError(new Error("x")), false);
+});

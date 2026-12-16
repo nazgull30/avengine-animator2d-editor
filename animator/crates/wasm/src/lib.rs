@@ -1,0 +1,1147 @@
+//! WASM/JS JSON adapter over the animator document store and runtime sampler.
+//!
+//! Every mutation goes through the one Rust [`DocumentStore`]; this crate only
+//! translates JS strings into the existing JSON envelopes and serializes
+//! runtime samples. Failures are structured envelopes whose `revision` is the
+//! unchanged authoritative store revision. See `README.md` in this crate for
+//! the JS API and browser build command.
+
+use avengine_animator_document::{
+    CommandError, DocumentStore, ErrorCode, FailureResponse, SuccessResponse,
+};
+use std::collections::BTreeMap;
+
+use avengine_animator_runtime::{
+    AngleModifierPreset, BreathingRequest, ContactWindow, CrossfadeRequest, CubicEasing,
+    DiscreteTrackPolicy, EventBatch, JointAngleLimit, MixError, MixLayer,
+    MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
+    MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
+    ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
+    TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
+    diagnose_motion, generate_breathing_clip, generate_walk_cycle_clip, mix, required_schema_version,
+    retarget_clip, sample, sample_angle_modifier, start_events,
+};
+use avengine_animator_schema::{
+    AnimDocument, AttachmentId, Clip, ClipId, ContractError, MaskId, NodeId, PoseId, SkinId,
+    SlotId, ValidationError, Vec2,
+};
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
+
+/// Maximum integer exactly representable by a JS `number`.
+const MAX_JS_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+#[derive(Serialize)]
+struct LoadSuccess {
+    ok: bool,
+    revision: u64,
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    code: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct FailureBody {
+    ok: bool,
+    revision: u64,
+    error: ErrorBody,
+}
+
+#[derive(Serialize)]
+struct ExportSuccess {
+    ok: bool,
+    revision: u64,
+    format: &'static str,
+    document: String,
+}
+
+#[derive(Serialize)]
+struct SampleSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    sample: &'a Sample,
+}
+
+#[derive(Serialize)]
+struct DetailedFailure {
+    ok: bool,
+    revision: u64,
+    error: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SampleAngleJsonRequest {
+    sample: SampleRequest,
+    preset: AngleModifierPreset,
+    angle_deg: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartEventsRequest {
+    clip: ClipId,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvanceEventsRequest {
+    clip: ClipId,
+    from_s: f64,
+    to_s: f64,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct PlaybackSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    batch: &'a EventBatch,
+}
+
+/// Optional runtime motion issue thresholds. The members are exactly the
+/// runtime [`MotionIssueThresholds`] names; every limit is opt-in and an
+/// absent `thresholds` object keeps the pre-existing measurement-only report.
+/// Every limit except `ground_y_units` must be non-negative; `ground_y_units`
+/// is a signed world Y floor in rig units, verified by the runtime.
+/// Unknown members are rejected so a misspelled limit cannot be silently
+/// ignored.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct MotionThresholdArgs {
+    #[serde(default)]
+    joint_break_units: Option<f64>,
+    #[serde(default)]
+    loop_gap_units: Option<f64>,
+    #[serde(default)]
+    loop_velocity_units_per_s: Option<f64>,
+    #[serde(default)]
+    speed_units_per_s: Option<f64>,
+    #[serde(default)]
+    rotation_rad_per_s: Option<f64>,
+    #[serde(default)]
+    ground_y_units: Option<f64>,
+    #[serde(default)]
+    ground_nodes: Vec<NodeId>,
+}
+
+impl From<MotionThresholdArgs> for MotionIssueThresholds {
+    fn from(args: MotionThresholdArgs) -> Self {
+        Self {
+            joint_break_units: args.joint_break_units,
+            loop_gap_units: args.loop_gap_units,
+            loop_velocity_units_per_s: args.loop_velocity_units_per_s,
+            speed_units_per_s: args.speed_units_per_s,
+            rotation_rad_per_s: args.rotation_rad_per_s,
+            ground_y_units: args.ground_y_units,
+            ground_nodes: args.ground_nodes,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnoseMotionRequest {
+    clip: ClipId,
+    #[serde(default)]
+    pose: Option<PoseId>,
+    skin: SkinId,
+    sample_count: u32,
+    #[serde(default)]
+    contact_windows: Vec<ContactWindow>,
+    #[serde(default)]
+    joint_limits: Vec<JointAngleLimit>,
+    #[serde(default)]
+    thresholds: MotionThresholdArgs,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct MotionDiagnosticsSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    report: &'a MotionDiagnosticsReport,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MixJsonRequest {
+    #[serde(default)]
+    pose: Option<PoseId>,
+    skin: SkinId,
+    layers: Vec<MixLayer>,
+    discrete_policy: DiscreteTrackPolicy,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrossfadeJsonRequest {
+    from_clip: ClipId,
+    from_time_s: f64,
+    to_clip: ClipId,
+    to_time_s: f64,
+    blend: f64,
+    #[serde(default)]
+    mask: Option<MaskId>,
+    #[serde(default)]
+    pose: Option<PoseId>,
+    skin: SkinId,
+    discrete_policy: DiscreteTrackPolicy,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct MixSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    sample: &'a Sample,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum RetargetSourceFormat {
+    Json,
+    Ron,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetargetJsonRequest {
+    source: String,
+    source_format: RetargetSourceFormat,
+    source_clip: ClipId,
+    target_clip: ClipId,
+    node_map: BTreeMap<NodeId, NodeId>,
+    translation_scale: Vec2,
+    #[serde(default)]
+    slot_map: BTreeMap<SlotId, SlotId>,
+    #[serde(default)]
+    attachment_map: BTreeMap<AttachmentId, AttachmentId>,
+    #[serde(default)]
+    mask_map: BTreeMap<MaskId, MaskId>,
+    #[serde(default = "default_speed")]
+    speed: f64,
+    #[serde(default = "default_amplitude")]
+    amplitude: f64,
+    #[serde(default)]
+    mirror: bool,
+    #[serde(default)]
+    included_nodes: Option<Vec<NodeId>>,
+    #[serde(default)]
+    target_stack: Option<TargetStack>,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+fn default_speed() -> f64 {
+    1.0
+}
+
+fn default_amplitude() -> f64 {
+    1.0
+}
+
+#[derive(Serialize)]
+struct RetargetSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    clip: &'a Clip,
+    /// Minimum document `schema_version` the target must declare after
+    /// inserting `clip`. It is the target's own version unless the clip carries
+    /// influence tracks (the `suppress` target-stack mode), which are schema v2
+    /// content. A scratch document staged for preview must use this value.
+    schema_version: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreathingJsonRequest {
+    clip: ClipId,
+    #[serde(default)]
+    name: String,
+    torso: NodeId,
+    duration_s: f64,
+    torso_translation_units: Vec2,
+    torso_rotation_rad: f64,
+    easing: CubicEasing,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WalkCycleJsonRequest {
+    clip: ClipId,
+    #[serde(default)]
+    name: String,
+    bindings: WalkCycleBindings,
+    duration_s: f64,
+    leg_swing_rad: f64,
+    arm_swing_rad: f64,
+    torso_bob_units: Vec2,
+    phases: WalkCyclePhases,
+    easing: CubicEasing,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct ProceduralSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    clip: &'a Clip,
+}
+
+/// JS-facing handle around at most one Rust [`DocumentStore`].
+///
+/// Construct with `new Animator()`, then load a validated document with
+/// `loadJson` or `loadRon`. Every method returns a JSON string envelope.
+#[wasm_bindgen(js_name = Animator)]
+pub struct AnimatorWasm {
+    store: Option<DocumentStore>,
+}
+
+impl Default for AnimatorWasm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[wasm_bindgen(js_class = Animator)]
+impl AnimatorWasm {
+    /// Create an unloaded handle. Load a document before sampling or editing.
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self { store: None }
+    }
+
+    /// Whether a validated document is currently loaded.
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Current authoritative revision, or `0` while unloaded.
+    #[must_use]
+    pub fn revision(&self) -> f64 {
+        self.store
+            .as_ref()
+            .map_or(0.0, |store| store.revision() as f64)
+    }
+
+    /// Parse and validate a JSON document, replacing the loaded store on
+    /// success. A failed load leaves the existing store and revision untouched.
+    pub fn load_json(&mut self, input: &str) -> String {
+        self.load(AnimDocument::from_json(input))
+    }
+
+    /// Parse and validate a RON document, replacing the loaded store on
+    /// success. A failed load leaves the existing store and revision untouched.
+    pub fn load_ron(&mut self, input: &str) -> String {
+        self.load(AnimDocument::from_ron(input))
+    }
+
+    /// Return `{ ok, revision, document }` for the current validated document.
+    pub fn snapshot_json(&self) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        store.snapshot_json()
+    }
+
+    /// Apply `{ base_revision, command }` JSON through the shared store.
+    pub fn apply_command_json(&mut self, request_json: &str) -> String {
+        let Some(store) = &mut self.store else {
+            return not_loaded_json();
+        };
+        store.apply_json(request_json)
+    }
+
+    /// Undo the last accepted mutation if `base_revision` matches.
+    pub fn undo(&mut self, base_revision: f64) -> String {
+        self.history_op(base_revision, |store, revision| store.undo(revision))
+    }
+
+    /// Redo the last undone mutation if `base_revision` matches.
+    pub fn redo(&mut self, base_revision: f64) -> String {
+        self.history_op(base_revision, |store, revision| store.redo(revision))
+    }
+
+    /// Sample the current document with a `SampleRequest` JSON object.
+    ///
+    /// Success returns `{ ok, revision, sample }`; failures carry the unchanged
+    /// store revision and a `sample_error` code with the runtime error `kind`.
+    pub fn sample_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: SampleRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        match sample(store.document(), &request) {
+            Ok(result) => serde_json::to_string(&SampleSuccess {
+                ok: true,
+                revision,
+                sample: &result,
+            })
+            .expect("sample envelope serializes"),
+            Err(error) => {
+                let mut body = serde_json::to_value(&error).expect("sample error serializes");
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("code".into(), "sample_error".into());
+                    object.insert("message".into(), error.to_string().into());
+                }
+                serde_json::to_string(&DetailedFailure {
+                    ok: false,
+                    revision,
+                    error: body,
+                })
+                .expect("sample failure envelope serializes")
+            }
+        }
+    }
+
+    /// Sample the current document and apply one standalone additive pose-angle
+    /// modifier preset with a `{ sample, preset, angle_deg }` JSON request.
+    ///
+    /// `sample` is an ordinary [`SampleRequest`], `preset` is a standalone
+    /// `{ version: 1, clip, joints: [{ node, weight, min_deg, max_deg }] }`
+    /// object and `angle_deg` is the one caller angle driving every listed
+    /// joint. Read-only: the store, revision and history are unchanged.
+    ///
+    /// Success returns the `sample_json` envelope `{ ok, revision, sample }`;
+    /// failures carry the unchanged revision and a `sample_angle_error` code
+    /// with the modifier or sampler error `kind` and fields.
+    pub fn sample_angle_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: SampleAngleJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        match sample_angle_modifier(
+            store.document(),
+            &request.sample,
+            &request.preset,
+            request.angle_deg,
+        ) {
+            Ok(sample) => serde_json::to_string(&SampleSuccess {
+                ok: true,
+                revision,
+                sample: &sample,
+            })
+            .expect("sample_angle envelope serializes"),
+            Err(error) => sample_angle_failure_json(revision, &error),
+        }
+    }
+
+    /// Emit playback start events for a `{ clip, base_revision? }` JSON
+    /// request. Read-only: the store, revision and history are unchanged.
+    /// Success returns `{ ok, revision, batch }`; runtime failures return a
+    /// `playback_error` envelope with the runtime error `kind`.
+    pub fn start_events_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: StartEventsRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        match start_events(store.document(), &request.clip) {
+            Ok(batch) => serde_json::to_string(&PlaybackSuccess {
+                ok: true,
+                revision,
+                batch: &batch,
+            })
+            .expect("playback start envelope serializes"),
+            Err(error) => playback_failure_json(revision, &error),
+        }
+    }
+
+    /// Emit playback events over `(from_s, to_s]` for a `{ clip, from_s, to_s,
+    /// base_revision? }` JSON request. Read-only: the store, revision and
+    /// history are unchanged. Success returns `{ ok, revision, batch }`;
+    /// runtime failures return a `playback_error` envelope with the runtime
+    /// error `kind`.
+    pub fn advance_events_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: AdvanceEventsRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        match advance_events(
+            store.document(),
+            &request.clip,
+            request.from_s,
+            request.to_s,
+        ) {
+            Ok(batch) => serde_json::to_string(&PlaybackSuccess {
+                ok: true,
+                revision,
+                batch: &batch,
+            })
+            .expect("playback advance envelope serializes"),
+            Err(error) => playback_failure_json(revision, &error),
+        }
+    }
+
+    /// Diagnose motion for one clip with a `{ clip, pose?, skin, sample_count,
+    /// contact_windows?, joint_limits?, thresholds?, base_revision? }` JSON
+    /// request. Read-only: the store, revision and history are unchanged.
+    /// Success returns `{ ok, revision, report }`; the report always carries a
+    /// bounded `issues` list and a `truncated` flag, both empty/false unless a
+    /// threshold or an explicit contact tolerance applies. Runtime failures
+    /// return a `motion_error` envelope with the runtime error `kind` and
+    /// fields.
+    pub fn diagnose_motion_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: DiagnoseMotionRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = RuntimeMotionRequest {
+            clip: request.clip,
+            pose: request.pose,
+            skin: request.skin,
+            sample_count: request.sample_count,
+            contact_windows: request.contact_windows,
+            joint_limits: request.joint_limits,
+            thresholds: request.thresholds.into(),
+        };
+        match diagnose_motion(store.document(), &runtime_request) {
+            Ok(report) => serde_json::to_string(&MotionDiagnosticsSuccess {
+                ok: true,
+                revision,
+                report: &report,
+            })
+            .expect("motion diagnostics envelope serializes"),
+            Err(error) => motion_failure_json(revision, &error),
+        }
+    }
+
+    /// Compose ordered clip layers with a `{ pose?, skin, layers,
+    /// discrete_policy, base_revision? }` JSON request. Read-only: the store,
+    /// revision and history are unchanged. Success returns
+    /// `{ ok, revision, sample }`; runtime failures return a `mix_error`
+    /// envelope with the runtime error `kind` and fields.
+    pub fn mix_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: MixJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = RuntimeMixRequest {
+            pose: request.pose,
+            skin: request.skin,
+            layers: request.layers,
+            discrete_policy: request.discrete_policy,
+        };
+        match mix(store.document(), &runtime_request) {
+            Ok(sample) => serde_json::to_string(&MixSuccess {
+                ok: true,
+                revision,
+                sample: &sample,
+            })
+            .expect("mix envelope serializes"),
+            Err(error) => mix_failure_json(revision, &error),
+        }
+    }
+
+    /// Crossfade two clips with a `{ from_clip, from_time_s, to_clip,
+    /// to_time_s, blend, mask?, pose?, skin, discrete_policy, base_revision? }`
+    /// JSON request. Read-only: the store, revision and history are unchanged.
+    /// Success returns `{ ok, revision, sample }`; runtime failures return a
+    /// `mix_error` envelope with the runtime error `kind` and fields.
+    pub fn crossfade_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: CrossfadeJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = CrossfadeRequest {
+            from_clip: request.from_clip,
+            from_time_s: request.from_time_s,
+            to_clip: request.to_clip,
+            to_time_s: request.to_time_s,
+            blend: request.blend,
+            mask: request.mask,
+            pose: request.pose,
+            skin: request.skin,
+            discrete_policy: request.discrete_policy,
+        };
+        match crossfade(store.document(), &runtime_request) {
+            Ok(sample) => serde_json::to_string(&MixSuccess {
+                ok: true,
+                revision,
+                sample: &sample,
+            })
+            .expect("crossfade envelope serializes"),
+            Err(error) => mix_failure_json(revision, &error),
+        }
+    }
+
+    /// Retarget one clip from external RON/JSON source content onto the
+    /// current session document. Read-only preview: the store, revision and
+    /// history are unchanged; the returned clip is an editable typed value.
+    /// Success returns `{ ok, revision, clip }`; runtime failures return a
+    /// `retarget_error` envelope with the runtime error `kind` and fields.
+    pub fn retarget_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: RetargetJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let source = match request.source_format {
+            RetargetSourceFormat::Json => AnimDocument::from_json(&request.source),
+            RetargetSourceFormat::Ron => AnimDocument::from_ron(&request.source),
+        };
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => {
+                return retarget_failure_json(
+                    revision,
+                    &RetargetError::InvalidSourceDocument {
+                        message: error.to_string(),
+                    },
+                );
+            }
+        };
+        let runtime_request = RetargetRequest {
+            source_clip: request.source_clip,
+            target_clip: request.target_clip,
+            node_map: request.node_map,
+            translation_scale: request.translation_scale,
+            slot_map: request.slot_map,
+            attachment_map: request.attachment_map,
+            mask_map: request.mask_map,
+            speed: request.speed,
+            amplitude: request.amplitude,
+            mirror: request.mirror,
+            included_nodes: request.included_nodes,
+            target_stack: request.target_stack,
+        };
+        match retarget_clip(&source, store.document(), &runtime_request) {
+            Ok(clip) => serde_json::to_string(&RetargetSuccess {
+                ok: true,
+                revision,
+                schema_version: required_schema_version(store.document(), &clip),
+                clip: &clip,
+            })
+            .expect("retarget envelope serializes"),
+            Err(error) => retarget_failure_json(revision, &error),
+        }
+    }
+
+    /// Generate an editable breathing clip for the current session document
+    /// from `{ clip, name?, torso, duration_s, torso_translation_units,
+    /// torso_rotation_rad, easing, base_revision? }`. Read-only preview: the
+    /// store, revision and history are unchanged; the returned clip is an
+    /// editable typed value. Success returns `{ ok, revision, clip }`; runtime
+    /// failures return a `procedural_error` envelope with the runtime error
+    /// `kind` and fields.
+    pub fn generate_breathing_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: BreathingJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = BreathingRequest {
+            clip: request.clip,
+            name: request.name,
+            torso: request.torso,
+            duration_s: request.duration_s,
+            torso_translation_units: request.torso_translation_units,
+            torso_rotation_rad: request.torso_rotation_rad,
+            easing: request.easing,
+        };
+        match generate_breathing_clip(store.document(), &runtime_request) {
+            Ok(clip) => serde_json::to_string(&ProceduralSuccess {
+                ok: true,
+                revision,
+                clip: &clip,
+            })
+            .expect("breathing generation envelope serializes"),
+            Err(error) => procedural_failure_json(revision, &error),
+        }
+    }
+
+    /// Generate an editable walk-cycle clip for the current session document
+    /// from `{ clip, name?, bindings, duration_s, leg_swing_rad,
+    /// arm_swing_rad, torso_bob_units, phases, easing, base_revision? }`.
+    /// Read-only preview: the store, revision and history are unchanged; the
+    /// returned clip is an editable typed value. Success returns
+    /// `{ ok, revision, clip }`; runtime failures return a `procedural_error`
+    /// envelope with the runtime error `kind` and fields.
+    pub fn generate_walk_cycle_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: WalkCycleJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = WalkCycleRequest {
+            clip: request.clip,
+            name: request.name,
+            bindings: request.bindings,
+            duration_s: request.duration_s,
+            leg_swing_rad: request.leg_swing_rad,
+            arm_swing_rad: request.arm_swing_rad,
+            torso_bob_units: request.torso_bob_units,
+            phases: request.phases,
+            easing: request.easing,
+        };
+        match generate_walk_cycle_clip(store.document(), &runtime_request) {
+            Ok(clip) => serde_json::to_string(&ProceduralSuccess {
+                ok: true,
+                revision,
+                clip: &clip,
+            })
+            .expect("walk cycle generation envelope serializes"),
+            Err(error) => procedural_failure_json(revision, &error),
+        }
+    }
+
+    /// Export the current document as pretty-printed JSON in an envelope:
+    /// `{ ok, revision, format: "json", document: "<json text>" }`.
+    pub fn export_json(&self) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        match store.document().to_json() {
+            Ok(document) => export_success(store.revision(), "json", document),
+            Err(error) => contract_serialize_failure(store.revision(), error),
+        }
+    }
+
+    /// Export the current document as pretty-printed RON in an envelope:
+    /// `{ ok, revision, format: "ron", document: "<ron text>" }`.
+    pub fn export_ron(&self) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        match store.document().to_ron() {
+            Ok(document) => export_success(store.revision(), "ron", document),
+            Err(error) => contract_serialize_failure(store.revision(), error),
+        }
+    }
+
+    fn load(&mut self, parsed: Result<AnimDocument, ContractError>) -> String {
+        match parsed.and_then(|document| {
+            DocumentStore::new(document).map_err(|error| ContractError::Validation(error))
+        }) {
+            Ok(store) => {
+                self.store = Some(store);
+                serde_json::to_string(&LoadSuccess {
+                    ok: true,
+                    revision: 0,
+                })
+                .expect("load envelope serializes")
+            }
+            Err(error) => {
+                let revision = self.store.as_ref().map_or(0, DocumentStore::revision);
+                let (code, variant) = contract_error_code(&error);
+                serde_json::to_string(&FailureBody {
+                    ok: false,
+                    revision,
+                    error: ErrorBody {
+                        code,
+                        message: error.to_string(),
+                        variant,
+                    },
+                })
+                .expect("load failure envelope serializes")
+            }
+        }
+    }
+
+    fn history_op(
+        &mut self,
+        base_revision: f64,
+        operation: impl FnOnce(&mut DocumentStore, u64) -> Result<u64, CommandError>,
+    ) -> String {
+        let Some(store) = &mut self.store else {
+            return not_loaded_json();
+        };
+        let base_revision = match js_revision(base_revision) {
+            Ok(revision) => revision,
+            Err(error) => {
+                return serde_json::to_string(&FailureResponse {
+                    ok: false,
+                    revision: store.revision(),
+                    error,
+                })
+                .expect("failure envelope serializes");
+            }
+        };
+        match operation(store, base_revision) {
+            Ok(revision) => serde_json::to_string(&SuccessResponse { ok: true, revision })
+                .expect("success envelope serializes"),
+            Err(error) => serde_json::to_string(&FailureResponse {
+                ok: false,
+                revision: store.revision(),
+                error,
+            })
+            .expect("failure envelope serializes"),
+        }
+    }
+}
+
+fn check_read_revision(revision: u64, base_revision: f64) -> Result<(), String> {
+    let expected = js_revision(base_revision).map_err(|error| {
+        serde_json::to_string(&FailureResponse {
+            ok: false,
+            revision,
+            error,
+        })
+        .expect("failure envelope serializes")
+    })?;
+    if expected == revision {
+        return Ok(());
+    }
+    let error = CommandError {
+        code: ErrorCode::StaleRevision,
+        message: format!("base_revision {expected} does not match current revision {revision}"),
+        expected: Some(expected),
+        actual: Some(revision),
+        variant: None,
+    };
+    Err(serde_json::to_string(&FailureResponse {
+        ok: false,
+        revision,
+        error,
+    })
+    .expect("failure envelope serializes"))
+}
+
+fn playback_failure_json(revision: u64, error: &PlaybackError) -> String {
+    let mut body = serde_json::to_value(error).expect("playback error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "playback_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("playback failure envelope serializes")
+}
+
+fn mix_failure_json(revision: u64, error: &MixError) -> String {
+    let mut body = serde_json::to_value(error).expect("mix error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "mix_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("mix failure envelope serializes")
+}
+
+fn sample_angle_failure_json(revision: u64, error: &SampleAngleError) -> String {
+    let mut body = serde_json::to_value(error).expect("angle modifier error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "sample_angle_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("sample_angle failure envelope serializes")
+}
+
+fn retarget_failure_json(revision: u64, error: &RetargetError) -> String {
+    let mut body = serde_json::to_value(error).expect("retarget error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "retarget_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("retarget failure envelope serializes")
+}
+
+fn procedural_failure_json(revision: u64, error: &ProceduralError) -> String {
+    let mut body = serde_json::to_value(error).expect("procedural error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "procedural_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("procedural failure envelope serializes")
+}
+
+fn motion_failure_json(revision: u64, error: &MotionDiagnosticsError) -> String {
+    let mut body = serde_json::to_value(error).expect("motion error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "motion_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("motion failure envelope serializes")
+}
+
+fn js_revision(value: f64) -> Result<u64, CommandError> {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_JS_SAFE_INTEGER {
+        return Err(CommandError {
+            code: ErrorCode::InvalidArgument,
+            message: "base_revision must be a non-negative safe integer".to_owned(),
+            expected: None,
+            actual: None,
+            variant: None,
+        });
+    }
+    Ok(value as u64)
+}
+
+fn not_loaded_json() -> String {
+    serde_json::to_string(&FailureResponse {
+        ok: false,
+        revision: 0,
+        error: CommandError {
+            code: ErrorCode::NotLoaded,
+            message: "no document is loaded".to_owned(),
+            expected: None,
+            actual: None,
+            variant: None,
+        },
+    })
+    .expect("not_loaded envelope serializes")
+}
+
+fn failure_json(
+    revision: u64,
+    code: ErrorCode,
+    message: String,
+    variant: Option<&'static str>,
+) -> String {
+    serde_json::to_string(&FailureResponse {
+        ok: false,
+        revision,
+        error: CommandError {
+            code,
+            message,
+            expected: None,
+            actual: None,
+            variant: variant.map(str::to_owned),
+        },
+    })
+    .expect("failure envelope serializes")
+}
+
+fn export_success(revision: u64, format: &'static str, document: String) -> String {
+    serde_json::to_string(&ExportSuccess {
+        ok: true,
+        revision,
+        format,
+        document,
+    })
+    .expect("export envelope serializes")
+}
+
+fn contract_serialize_failure(revision: u64, error: ContractError) -> String {
+    failure_json(
+        revision,
+        ErrorCode::InvalidDocument,
+        error.to_string(),
+        Some("Serialization"),
+    )
+}
+
+fn validation_variant(error: &ValidationError) -> &'static str {
+    match error {
+        ValidationError::UnsupportedVersion { .. } => "UnsupportedVersion",
+        ValidationError::InvalidId { .. } => "InvalidId",
+        ValidationError::DuplicateId { .. } => "DuplicateId",
+        ValidationError::InvalidNumber { .. } => "InvalidNumber",
+        ValidationError::InvalidValue { .. } => "InvalidValue",
+        ValidationError::UnknownReference { .. } => "UnknownReference",
+        ValidationError::DuplicateReference { .. } => "DuplicateReference",
+        ValidationError::EmptySkeleton => "EmptySkeleton",
+        ValidationError::MultipleRoots { .. } => "MultipleRoots",
+        ValidationError::SelfParent { .. } => "SelfParent",
+        ValidationError::HierarchyCycle { .. } => "HierarchyCycle",
+        ValidationError::EmptyCollection { .. } => "EmptyCollection",
+        ValidationError::InvalidKeys { .. } => "InvalidKeys",
+        ValidationError::VersionRestricted { .. } => "VersionRestricted",
+    }
+}
+
+fn contract_error_code(error: &ContractError) -> (&'static str, Option<&'static str>) {
+    match error {
+        ContractError::RonParse(_) | ContractError::JsonParse(_) => ("parse_error", None),
+        ContractError::Validation(ValidationError::UnsupportedVersion { .. }) => {
+            ("unsupported_schema_version", Some("UnsupportedVersion"))
+        }
+        ContractError::Validation(validation) => {
+            ("invalid_document", Some(validation_variant(validation)))
+        }
+        ContractError::RonSerialize(_) | ContractError::JsonSerialize(_) => {
+            ("invalid_document", Some("Serialization"))
+        }
+    }
+}

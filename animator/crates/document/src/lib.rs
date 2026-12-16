@@ -1,0 +1,1167 @@
+//! Atomic revisioned document store for animator schema documents.
+//!
+//! Every accepted mutation is applied to a staged clone of the document,
+//! validated with the schema crate, and only then committed with the next
+//! revision. Commands are FIFO per store; readers observe a whole revision.
+//! See [`DocumentStore`] and the JSON envelope helpers [`DocumentStore::apply_json`].
+//!
+//! Documents start at schema v1. A command that introduces a v2 modifier-stack
+//! construct upgrades `schema_version` to v2 inside the same revision; nothing
+//! downgrades a document, and undo restores the previous version byte for byte.
+
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+
+use avengine_animator_runtime::{SampleError, SampleRequest};
+use avengine_animator_schema::{
+    AnimDocument, Clip, ClipId, Constraint, ConstraintId, ConstraintKind, DEFAULT_BLEND,
+    InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, SCHEMA_VERSION_V2, ScalarKey,
+    Transform2d, ValidationError, Vec2, Vec2Key,
+};
+use serde::{Deserialize, Serialize};
+
+/// Default number of undo states retained by a store.
+pub const DEFAULT_HISTORY_LIMIT: usize = 64;
+
+/// Smallest `fps` accepted by [`Command::BakeModifiers`].
+pub const MIN_BAKE_FPS: u32 = 1;
+
+/// Largest `fps` accepted by [`Command::BakeModifiers`].
+pub const MAX_BAKE_FPS: u32 = 120;
+
+/// Upper bound on the `1 / fps` intervals a single bake may sample.
+pub const MAX_BAKE_FRAMES: usize = 12_000;
+
+/// Upper bound on `frames * skeleton nodes` locals a single bake may solve.
+pub const MAX_BAKE_NODE_SAMPLES: usize = 120_000;
+
+/// Stable wire error codes for command failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    StaleRevision,
+    InvalidArgument,
+    UnknownId,
+    InvalidDocument,
+    ParseError,
+    UnsupportedSchemaVersion,
+    NotLoaded,
+}
+
+/// Transform channel addressed by keyframe commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformChannel {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+/// Keyframe value: scalar for rotation, vector for translation and scale.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeyValue {
+    Scalar(f64),
+    Vec2(Vec2),
+}
+
+/// Wire command payload. JSON and RON use the internally tagged `type` field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    /// Replace the complete validated document (also accepts schema edits that
+    /// do not yet have a typed command).
+    ReplaceDocument { document: AnimDocument },
+    /// Insert or replace one keyframe at an exact `time_s`.
+    SetKeyframe {
+        clip: ClipId,
+        node: NodeId,
+        channel: TransformChannel,
+        time_s: f64,
+        value: KeyValue,
+        #[serde(default)]
+        interpolation: Interpolation,
+    },
+    /// Move one keyframe to another time, preserving value and interpolation.
+    MoveKeyframe {
+        clip: ClipId,
+        node: NodeId,
+        channel: TransformChannel,
+        from_time_s: f64,
+        to_time_s: f64,
+    },
+    /// Remove the keyframe at an exact `time_s`.
+    RemoveKeyframe {
+        clip: ClipId,
+        node: NodeId,
+        channel: TransformChannel,
+        time_s: f64,
+    },
+    /// Append one modifier-stack constraint with a host-supplied stable id.
+    ///
+    /// Evaluation order is the `constraints` array order. A v2 `kind` upgrades
+    /// a v1 document to schema v2 in the same revision.
+    AddConstraint {
+        id: ConstraintId,
+        #[serde(default)]
+        name: String,
+        enabled: bool,
+        #[serde(default = "default_blend")]
+        blend: f64,
+        kind: ConstraintKind,
+    },
+    /// Patch supplied fields of an existing constraint
+    /// (`name`, `enabled`, `blend`, `kind`); omitted fields are untouched.
+    UpdateConstraint {
+        id: ConstraintId,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        blend: Option<f64>,
+        #[serde(default)]
+        kind: Option<ConstraintKind>,
+    },
+    /// Move one constraint by `direction` (`-1` earlier, `1` later) in
+    /// evaluation order. Moving off either end is `invalid_argument`.
+    MoveConstraint { id: ConstraintId, direction: i32 },
+    /// Delete a constraint and every clip influence track that references it.
+    DeleteConstraint { id: ConstraintId },
+    /// Upsert one influence key for a constraint in a clip, creating the
+    /// clip's influence track when absent.
+    SetInfluenceKey {
+        clip: ClipId,
+        constraint: ConstraintId,
+        time_s: f64,
+        value: f64,
+        #[serde(default)]
+        interpolation: Interpolation,
+    },
+    /// Remove one influence key; the influence track is pruned once its last
+    /// key is gone, because the schema rejects empty tracks.
+    RemoveInfluenceKey {
+        clip: ClipId,
+        constraint: ConstraintId,
+        time_s: f64,
+    },
+    /// Replace one clip's transform tracks with ordinary local transform keys
+    /// solved by the runtime sampler on integer `fps` frames, then neutralise
+    /// the modifier stack for that clip only.
+    ///
+    /// `fps` is a required integer in [`MIN_BAKE_FPS`]`..=`[`MAX_BAKE_FPS`].
+    /// The bake samples every skeleton node at `0, 1/fps, ...` plus the exact
+    /// `duration_s` endpoint, writes translation, rotation and scale keys with
+    /// `linear` interpolation, clears the clip mask (the baked tracks cover
+    /// every node), keeps attachments, draw order, events and the clip header
+    /// untouched, and gives every stack entry a constant `0` influence track on
+    /// this clip so the solved pose is never re-modified. This introduces
+    /// per-clip influence tracks, so it upgrades a v1 document to schema v2.
+    BakeModifiers { clip: ClipId, fps: u32 },
+    /// Apply commands in order as one atomic revision.
+    Batch { commands: Vec<Command> },
+}
+
+fn default_blend() -> f64 {
+    DEFAULT_BLEND
+}
+
+/// Command failure carried by Rust results and the JSON failure envelope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommandError {
+    pub code: ErrorCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+impl CommandError {
+    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            expected: None,
+            actual: None,
+            variant: None,
+        }
+    }
+
+    fn stale(expected: u64, actual: u64) -> Self {
+        Self {
+            code: ErrorCode::StaleRevision,
+            message: format!("base_revision {expected} does not match current revision {actual}"),
+            expected: Some(expected),
+            actual: Some(actual),
+            variant: None,
+        }
+    }
+
+    fn invalid_argument(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidArgument, message)
+    }
+
+    fn unknown_id(kind: &str, id: impl fmt::Display) -> Self {
+        Self::new(ErrorCode::UnknownId, format!("unknown {kind} {id}"))
+    }
+
+    fn parse(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ParseError, message)
+    }
+
+    fn from_validation(error: ValidationError) -> Self {
+        let variant = validation_variant(&error).to_owned();
+        let code = if matches!(error, ValidationError::UnsupportedVersion { .. }) {
+            ErrorCode::UnsupportedSchemaVersion
+        } else {
+            ErrorCode::InvalidDocument
+        };
+        Self {
+            code,
+            message: format!("{variant}: {error}"),
+            expected: None,
+            actual: None,
+            variant: Some(variant),
+        }
+    }
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+fn validation_variant(error: &ValidationError) -> &'static str {
+    match error {
+        ValidationError::UnsupportedVersion { .. } => "UnsupportedVersion",
+        ValidationError::InvalidId { .. } => "InvalidId",
+        ValidationError::DuplicateId { .. } => "DuplicateId",
+        ValidationError::InvalidNumber { .. } => "InvalidNumber",
+        ValidationError::InvalidValue { .. } => "InvalidValue",
+        ValidationError::UnknownReference { .. } => "UnknownReference",
+        ValidationError::DuplicateReference { .. } => "DuplicateReference",
+        ValidationError::EmptySkeleton => "EmptySkeleton",
+        ValidationError::MultipleRoots { .. } => "MultipleRoots",
+        ValidationError::SelfParent { .. } => "SelfParent",
+        ValidationError::HierarchyCycle { .. } => "HierarchyCycle",
+        ValidationError::EmptyCollection { .. } => "EmptyCollection",
+        ValidationError::InvalidKeys { .. } => "InvalidKeys",
+        ValidationError::VersionRestricted { .. } => "VersionRestricted",
+    }
+}
+
+/// Request envelope `{ base_revision, command }`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyRequest {
+    pub base_revision: u64,
+    pub command: Command,
+}
+
+/// Successful response envelope `{ ok: true, revision }`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuccessResponse {
+    pub ok: bool,
+    pub revision: u64,
+}
+
+/// Failure response envelope `{ ok: false, revision, error }`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureResponse {
+    pub ok: bool,
+    pub revision: u64,
+    pub error: CommandError,
+}
+
+/// Untagged response envelope used by [`DocumentStore::apply_request_json`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ApplyResponse {
+    Success(SuccessResponse),
+    Failure(FailureResponse),
+}
+
+/// Immutable view of a document and the revision it belongs to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub document: AnimDocument,
+}
+
+/// Notification delivered after a commit; carries the new revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeEvent {
+    pub revision: u64,
+}
+
+type Listener = Rc<dyn Fn(&ChangeEvent)>;
+
+/// Handle returned by [`DocumentStore::subscribe`]. Dropping it unsubscribes.
+pub struct Subscription {
+    listeners: Rc<RefCell<Vec<(u64, Listener)>>>,
+    id: u64,
+}
+
+impl Subscription {
+    /// Explicitly unsubscribe before the handle is dropped.
+    pub fn unsubscribe(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.listeners.borrow_mut().retain(|(id, _)| *id != self.id);
+    }
+}
+
+/// Atomic, revisioned animator document store.
+pub struct DocumentStore {
+    document: AnimDocument,
+    revision: u64,
+    undo_stack: Vec<AnimDocument>,
+    redo_stack: Vec<AnimDocument>,
+    history_limit: usize,
+    listeners: Rc<RefCell<Vec<(u64, Listener)>>>,
+    next_subscription: u64,
+}
+
+impl fmt::Debug for DocumentStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DocumentStore")
+            .field("revision", &self.revision)
+            .field("history_limit", &self.history_limit)
+            .field("undo_depth", &self.undo_stack.len())
+            .field("redo_depth", &self.redo_stack.len())
+            .finish()
+    }
+}
+
+impl DocumentStore {
+    /// Create a store at revision `0` from a validated document.
+    pub fn new(document: AnimDocument) -> Result<Self, ValidationError> {
+        document.validate()?;
+        Ok(Self {
+            document,
+            revision: 0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            history_limit: DEFAULT_HISTORY_LIMIT,
+            listeners: Rc::new(RefCell::new(Vec::new())),
+            next_subscription: 1,
+        })
+    }
+
+    /// Create a store with a bounded undo/redo depth of `history_limit`.
+    pub fn with_history_limit(
+        document: AnimDocument,
+        history_limit: usize,
+    ) -> Result<Self, ValidationError> {
+        let mut store = Self::new(document)?;
+        store.history_limit = history_limit;
+        Ok(store)
+    }
+
+    /// Current authoritative revision.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Borrow the current validated document.
+    #[must_use]
+    pub fn document(&self) -> &AnimDocument {
+        &self.document
+    }
+
+    /// Clone a consistent `{ revision, document }` snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            revision: self.revision,
+            document: self.document.clone(),
+        }
+    }
+
+    /// Subscribe to post-commit notifications. Dropping the handle unsubscribes.
+    pub fn subscribe<F>(&mut self, listener: F) -> Subscription
+    where
+        F: Fn(&ChangeEvent) + 'static,
+    {
+        let id = self.next_subscription;
+        self.next_subscription += 1;
+        self.listeners.borrow_mut().push((id, Rc::new(listener)));
+        Subscription {
+            listeners: Rc::clone(&self.listeners),
+            id,
+        }
+    }
+
+    /// Apply one command if `base_revision` matches the current revision.
+    ///
+    /// The command is staged, validated and committed atomically. On any error
+    /// the document, revision and history are unchanged. A command that needs
+    /// the v2 modifier-stack extensions upgrades a v1 document to schema v2
+    /// inside the same revision.
+    pub fn apply(&mut self, base_revision: u64, command: Command) -> Result<u64, CommandError> {
+        if base_revision != self.revision {
+            return Err(CommandError::stale(base_revision, self.revision));
+        }
+        let requires_v2 = command_requires_v2(&command);
+        let mut staged = self.document.clone();
+        apply_command(&mut staged, command)?;
+        if requires_v2 && staged.schema_version < SCHEMA_VERSION_V2 {
+            staged.schema_version = SCHEMA_VERSION_V2;
+        }
+        staged.validate().map_err(CommandError::from_validation)?;
+        self.commit(staged);
+        Ok(self.revision)
+    }
+
+    /// Undo the last accepted mutation, incrementing the revision.
+    pub fn undo(&mut self, base_revision: u64) -> Result<u64, CommandError> {
+        if base_revision != self.revision {
+            return Err(CommandError::stale(base_revision, self.revision));
+        }
+        let Some(previous) = self.undo_stack.pop() else {
+            return Err(CommandError::invalid_argument("nothing to undo"));
+        };
+        let current = std::mem::replace(&mut self.document, previous);
+        self.redo_stack.push(current);
+        trim_history(&mut self.redo_stack, self.history_limit);
+        self.revision += 1;
+        self.notify();
+        Ok(self.revision)
+    }
+
+    /// Redo the last undone mutation, incrementing the revision.
+    pub fn redo(&mut self, base_revision: u64) -> Result<u64, CommandError> {
+        if base_revision != self.revision {
+            return Err(CommandError::stale(base_revision, self.revision));
+        }
+        let Some(next) = self.redo_stack.pop() else {
+            return Err(CommandError::invalid_argument("nothing to redo"));
+        };
+        let current = std::mem::replace(&mut self.document, next);
+        self.undo_stack.push(current);
+        trim_history(&mut self.undo_stack, self.history_limit);
+        self.revision += 1;
+        self.notify();
+        Ok(self.revision)
+    }
+
+    /// Parse `{ base_revision, command }` JSON and apply it, returning the
+    /// exact success/failure envelope.
+    pub fn apply_request_json(&mut self, request_json: &str) -> ApplyResponse {
+        let request: ApplyRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return ApplyResponse::Failure(FailureResponse {
+                    ok: false,
+                    revision: self.revision,
+                    error: CommandError::parse(format!("parse request: {error}")),
+                });
+            }
+        };
+        match self.apply(request.base_revision, request.command) {
+            Ok(revision) => ApplyResponse::Success(SuccessResponse { ok: true, revision }),
+            Err(error) => ApplyResponse::Failure(FailureResponse {
+                ok: false,
+                revision: self.revision,
+                error,
+            }),
+        }
+    }
+
+    /// JSON string form of [`DocumentStore::apply_request_json`].
+    pub fn apply_json(&mut self, request_json: &str) -> String {
+        let response = self.apply_request_json(request_json);
+        serde_json::to_string(&response).expect("response envelope serializes")
+    }
+
+    fn commit(&mut self, staged: AnimDocument) {
+        let previous = std::mem::replace(&mut self.document, staged);
+        self.undo_stack.push(previous);
+        trim_history(&mut self.undo_stack, self.history_limit);
+        self.redo_stack.clear();
+        self.revision += 1;
+        self.notify();
+    }
+
+    /// Convenience JSON snapshot envelope `{ ok, revision, document }`.
+    pub fn snapshot_json(&self) -> String {
+        #[derive(Serialize)]
+        struct SnapshotJson<'a> {
+            ok: bool,
+            revision: u64,
+            document: &'a AnimDocument,
+        }
+        serde_json::to_string(&SnapshotJson {
+            ok: true,
+            revision: self.revision,
+            document: &self.document,
+        })
+        .expect("snapshot serializes")
+    }
+
+    fn notify(&self) {
+        let listeners: Vec<Listener> = self
+            .listeners
+            .borrow()
+            .iter()
+            .map(|(_, listener)| Rc::clone(listener))
+            .collect();
+        let event = ChangeEvent {
+            revision: self.revision,
+        };
+        for listener in listeners {
+            listener(&event);
+        }
+    }
+}
+
+fn trim_history(stack: &mut Vec<AnimDocument>, limit: usize) {
+    if limit == 0 {
+        stack.clear();
+    } else if stack.len() > limit {
+        let overflow = stack.len() - limit;
+        stack.drain(..overflow);
+    }
+}
+
+fn check_finite_time(name: &str, value: f64) -> Result<(), CommandError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_argument(format!(
+            "{name} must be finite"
+        )))
+    }
+}
+
+fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), CommandError> {
+    match command {
+        Command::ReplaceDocument {
+            document: replacement,
+        } => {
+            *document = replacement;
+            Ok(())
+        }
+        Command::SetKeyframe {
+            clip,
+            node,
+            channel,
+            time_s,
+            value,
+            interpolation,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            check_node_exists(document, &node)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_or_create_track(clip, &node);
+            match (channel, value) {
+                (TransformChannel::Rotation, KeyValue::Scalar(value)) => {
+                    let key = ScalarKey {
+                        time_s,
+                        value,
+                        interpolation,
+                    };
+                    upsert_scalar_key(&mut track.rotation, key);
+                }
+                (TransformChannel::Translation, KeyValue::Vec2(value)) => {
+                    let key = Vec2Key {
+                        time_s,
+                        value,
+                        interpolation,
+                    };
+                    upsert_vec2_key(&mut track.translation, key);
+                }
+                (TransformChannel::Scale, KeyValue::Vec2(value)) => {
+                    let key = Vec2Key {
+                        time_s,
+                        value,
+                        interpolation,
+                    };
+                    upsert_vec2_key(&mut track.scale, key);
+                }
+                (TransformChannel::Rotation, KeyValue::Vec2(_)) => {
+                    return Err(CommandError::invalid_argument(
+                        "rotation keyframes require a scalar value",
+                    ));
+                }
+                (TransformChannel::Translation | TransformChannel::Scale, KeyValue::Scalar(_)) => {
+                    return Err(CommandError::invalid_argument(
+                        "translation and scale keyframes require a {x, y} value",
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Command::MoveKeyframe {
+            clip,
+            node,
+            channel,
+            from_time_s,
+            to_time_s,
+        } => {
+            check_finite_time("from_time_s", from_time_s)?;
+            check_finite_time("to_time_s", to_time_s)?;
+            check_node_exists(document, &node)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_track_mut(clip, &node)?;
+            match channel {
+                TransformChannel::Rotation => {
+                    move_scalar_key(&mut track.rotation, from_time_s, to_time_s)
+                }
+                TransformChannel::Translation => {
+                    move_vec2_key(&mut track.translation, from_time_s, to_time_s)
+                }
+                TransformChannel::Scale => move_vec2_key(&mut track.scale, from_time_s, to_time_s),
+            }
+        }
+        Command::RemoveKeyframe {
+            clip,
+            node,
+            channel,
+            time_s,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            check_node_exists(document, &node)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_track_mut(clip, &node)?;
+            match channel {
+                TransformChannel::Rotation => remove_scalar_key(&mut track.rotation, time_s),
+                TransformChannel::Translation => remove_vec2_key(&mut track.translation, time_s),
+                TransformChannel::Scale => remove_vec2_key(&mut track.scale, time_s),
+            }
+        }
+        Command::AddConstraint {
+            id,
+            name,
+            enabled,
+            blend,
+            kind,
+        } => {
+            document.constraints.push(Constraint {
+                id,
+                name,
+                enabled,
+                blend,
+                kind,
+            });
+            Ok(())
+        }
+        Command::UpdateConstraint {
+            id,
+            name,
+            enabled,
+            blend,
+            kind,
+        } => {
+            let constraint = find_constraint_mut(document, &id)?;
+            if let Some(name) = name {
+                constraint.name = name;
+            }
+            if let Some(enabled) = enabled {
+                constraint.enabled = enabled;
+            }
+            if let Some(blend) = blend {
+                constraint.blend = blend;
+            }
+            if let Some(kind) = kind {
+                constraint.kind = kind;
+            }
+            Ok(())
+        }
+        Command::MoveConstraint { id, direction } => {
+            if direction != -1 && direction != 1 {
+                return Err(CommandError::invalid_argument(
+                    "move_constraint direction must be -1 or 1",
+                ));
+            }
+            let index = find_constraint_index(document, &id)?;
+            let target = index as isize + direction as isize;
+            if target < 0 || target >= document.constraints.len() as isize {
+                return Err(CommandError::invalid_argument(format!(
+                    "constraint {} is already at the {} position",
+                    id.as_str(),
+                    if direction < 0 { "first" } else { "last" }
+                )));
+            }
+            document.constraints.swap(index, target as usize);
+            Ok(())
+        }
+        Command::DeleteConstraint { id } => {
+            let index = find_constraint_index(document, &id)?;
+            document.constraints.remove(index);
+            for clip in &mut document.clips {
+                clip.influence_tracks.retain(|track| track.constraint != id);
+            }
+            Ok(())
+        }
+        Command::SetInfluenceKey {
+            clip,
+            constraint,
+            time_s,
+            value,
+            interpolation,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            check_constraint_exists(document, &constraint)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_or_create_influence_track(clip, &constraint);
+            let key = ScalarKey {
+                time_s,
+                value,
+                interpolation,
+            };
+            upsert_scalar_key(&mut track.keys, key);
+            Ok(())
+        }
+        Command::RemoveInfluenceKey {
+            clip,
+            constraint,
+            time_s,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let index = clip
+                .influence_tracks
+                .iter()
+                .position(|track| track.constraint == constraint)
+                .ok_or_else(|| {
+                    CommandError::unknown_id("influence track for constraint", constraint.as_str())
+                })?;
+            remove_scalar_key_labeled(
+                &mut clip.influence_tracks[index].keys,
+                time_s,
+                "influence keyframe at time",
+            )?;
+            if clip.influence_tracks[index].keys.is_empty() {
+                clip.influence_tracks.remove(index);
+            }
+            Ok(())
+        }
+        Command::Batch { commands } => {
+            for command in commands {
+                apply_command(document, command)?;
+            }
+            Ok(())
+        }
+        Command::BakeModifiers { clip, fps } => bake_modifiers(document, &clip, fps),
+    }
+}
+
+/// Whether a command introduces content that only schema v2 may carry.
+///
+/// `replace_document` is excluded on purpose: a replacement document declares
+/// its own version, so a v1 replacement carrying v2 content must fail
+/// validation instead of being silently upgraded.
+fn command_requires_v2(command: &Command) -> bool {
+    match command {
+        Command::AddConstraint { kind, .. }
+        | Command::UpdateConstraint {
+            kind: Some(kind), ..
+        } => constraint_kind_requires_v2(kind),
+        Command::SetInfluenceKey { .. } => true,
+        // Baking writes per-clip influence tracks. A v1 document cannot carry
+        // them, so the bake upgrades the document in the same revision.
+        Command::BakeModifiers { .. } => true,
+        Command::Batch { commands } => commands.iter().any(command_requires_v2),
+        _ => false,
+    }
+}
+
+fn constraint_kind_requires_v2(kind: &ConstraintKind) -> bool {
+    matches!(
+        kind,
+        ConstraintKind::LookAt { .. }
+            | ConstraintKind::RotationLimit { .. }
+            | ConstraintKind::SpringBone { .. }
+            | ConstraintKind::FootLock { .. }
+            | ConstraintKind::TwoBoneIk { .. }
+            | ConstraintKind::CopyTransform { .. }
+    )
+}
+
+fn bake_modifiers(
+    document: &mut AnimDocument,
+    clip_id: &ClipId,
+    fps: u32,
+) -> Result<(), CommandError> {
+    if !(MIN_BAKE_FPS..=MAX_BAKE_FPS).contains(&fps) {
+        return Err(CommandError::invalid_argument(format!(
+            "bake fps must be an integer within {MIN_BAKE_FPS}..={MAX_BAKE_FPS}"
+        )));
+    }
+    let clip_index = document
+        .clips
+        .iter()
+        .position(|clip| &clip.id == clip_id)
+        .ok_or_else(|| CommandError::unknown_id("clip", clip_id.as_str()))?;
+    if document.constraints.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "bake_modifiers requires at least one modifier-stack entry",
+        ));
+    }
+    let node_count = document.skeleton.nodes.len();
+    let times = bake_times(document.clips[clip_index].duration_s, fps)?;
+    // Budget the solved samples (and therefore the three keys per sample)
+    // before any allocation or sampling work.
+    times
+        .len()
+        .checked_mul(node_count)
+        .filter(|samples| *samples <= MAX_BAKE_NODE_SAMPLES)
+        .ok_or_else(|| {
+            CommandError::invalid_argument(format!(
+                "bake would solve {} frames x {node_count} nodes, above the {MAX_BAKE_NODE_SAMPLES} sample budget",
+                times.len()
+            ))
+        })?;
+
+    let skin = document.default_skin.clone();
+    let mut solved: Vec<(f64, Vec<Transform2d>)> = Vec::with_capacity(times.len());
+    for time_s in &times {
+        let request = SampleRequest {
+            clip: Some(clip_id.clone()),
+            pose: None,
+            skin: skin.clone(),
+            time_s: *time_s,
+        };
+        let sample =
+            avengine_animator_runtime::sample(document, &request).map_err(bake_sample_error)?;
+        if sample.nodes.len() != node_count {
+            return Err(CommandError::invalid_argument(
+                "sampled node count does not match the document skeleton",
+            ));
+        }
+        solved.push((
+            *time_s,
+            sample.nodes.into_iter().map(|node| node.local).collect(),
+        ));
+    }
+
+    let tracks = bake_transform_tracks(document, &solved);
+    let influence_tracks = bake_zero_influence_tracks(document);
+    let clip: &mut Clip = &mut document.clips[clip_index];
+    clip.transform_tracks = tracks;
+    clip.mask = None;
+    clip.influence_tracks = influence_tracks;
+    Ok(())
+}
+
+/// Sample times of one bake in ascending order.
+///
+/// Frame `i` is `i / fps`. The final entry is the exact `duration_s` endpoint
+/// so a non-looping clip reaches its last pose and a looping clip repeats its
+/// frame-0 pose at the seam. Frame counts are budgeted before any allocation.
+fn bake_times(duration_s: f64, fps: u32) -> Result<Vec<f64>, CommandError> {
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        return Err(CommandError::invalid_argument(
+            "bake clip duration_s must be finite and greater than zero",
+        ));
+    }
+    let span = duration_s * f64::from(fps);
+    if !span.is_finite() {
+        return Err(CommandError::invalid_argument(
+            "bake frame count is not finite",
+        ));
+    }
+    let intervals = span.ceil();
+    if intervals > MAX_BAKE_FRAMES as f64 {
+        return Err(CommandError::invalid_argument(format!(
+            "bake would need {intervals} frames, above the {MAX_BAKE_FRAMES} frame budget"
+        )));
+    }
+    let intervals = intervals as usize;
+    let mut times: Vec<f64> = Vec::with_capacity(intervals + 1);
+    for index in 0..=intervals {
+        let time_s = (index as f64 / f64::from(fps)).min(duration_s);
+        if times.last().is_none_or(|last| time_s > *last) {
+            times.push(time_s);
+        }
+    }
+    if let Some(last) = times.last_mut() {
+        if *last < duration_s {
+            *last = duration_s;
+        }
+    }
+    Ok(times)
+}
+
+/// One ordinary local-transform track per skeleton node, keyed at every solved
+/// time. Rotation uses `linear` like the other channels, so the baked clip is an
+/// exact reproduction at the sample times and a plain interpolation between
+/// them.
+fn bake_transform_tracks(
+    document: &AnimDocument,
+    solved: &[(f64, Vec<Transform2d>)],
+) -> Vec<NodeTransformTrack> {
+    let mut tracks = Vec::with_capacity(document.skeleton.nodes.len());
+    for (node_index, node) in document.skeleton.nodes.iter().enumerate() {
+        let mut track = NodeTransformTrack {
+            node: node.id.clone(),
+            translation: Vec::with_capacity(solved.len()),
+            rotation: Vec::with_capacity(solved.len()),
+            scale: Vec::with_capacity(solved.len()),
+        };
+        for (time_s, locals) in solved {
+            let local = locals[node_index];
+            track.translation.push(Vec2Key {
+                time_s: *time_s,
+                value: local.translation,
+                interpolation: Interpolation::Linear,
+            });
+            track.rotation.push(ScalarKey {
+                time_s: *time_s,
+                value: local.rotation_rad,
+                interpolation: Interpolation::Linear,
+            });
+            track.scale.push(Vec2Key {
+                time_s: *time_s,
+                value: local.scale,
+                interpolation: Interpolation::Linear,
+            });
+        }
+        tracks.push(track);
+    }
+    tracks
+}
+
+/// Constant `0` influence for every stack entry on the baked clip only.
+///
+/// The solved pose is already baked into local keys, so a keyed `0` replaces
+/// each constraint's constant `blend` for this clip (the runtime skips a `0`
+/// influence exactly) without touching any other clip's influence tracks.
+fn bake_zero_influence_tracks(document: &AnimDocument) -> Vec<InfluenceTrack> {
+    document
+        .constraints
+        .iter()
+        .map(|constraint| InfluenceTrack {
+            constraint: constraint.id.clone(),
+            keys: vec![ScalarKey {
+                time_s: 0.0,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            }],
+        })
+        .collect()
+}
+
+fn bake_sample_error(error: SampleError) -> CommandError {
+    CommandError::invalid_argument(format!("bake sampling failed: {error}"))
+}
+
+fn check_constraint_exists(
+    document: &AnimDocument,
+    constraint: &ConstraintId,
+) -> Result<(), CommandError> {
+    if document
+        .constraints
+        .iter()
+        .any(|entry| &entry.id == constraint)
+    {
+        Ok(())
+    } else {
+        Err(CommandError::unknown_id("constraint", constraint.as_str()))
+    }
+}
+
+fn find_constraint_index(
+    document: &AnimDocument,
+    constraint: &ConstraintId,
+) -> Result<usize, CommandError> {
+    document
+        .constraints
+        .iter()
+        .position(|entry| &entry.id == constraint)
+        .ok_or_else(|| CommandError::unknown_id("constraint", constraint.as_str()))
+}
+
+fn find_constraint_mut<'a>(
+    document: &'a mut AnimDocument,
+    constraint: &ConstraintId,
+) -> Result<&'a mut Constraint, CommandError> {
+    document
+        .constraints
+        .iter_mut()
+        .find(|entry| &entry.id == constraint)
+        .ok_or_else(|| CommandError::unknown_id("constraint", constraint.as_str()))
+}
+
+fn find_or_create_influence_track<'a>(
+    clip: &'a mut Clip,
+    constraint: &ConstraintId,
+) -> &'a mut InfluenceTrack {
+    if let Some(index) = clip
+        .influence_tracks
+        .iter()
+        .position(|track| &track.constraint == constraint)
+    {
+        return &mut clip.influence_tracks[index];
+    }
+    clip.influence_tracks.push(InfluenceTrack {
+        constraint: constraint.clone(),
+        keys: Vec::new(),
+    });
+    clip.influence_tracks
+        .last_mut()
+        .expect("influence track was just pushed")
+}
+
+fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Result<(), CommandError> {
+    if document
+        .skeleton
+        .nodes
+        .iter()
+        .any(|entry| &entry.id == node)
+    {
+        Ok(())
+    } else {
+        Err(CommandError::unknown_id("node", node.as_str()))
+    }
+}
+
+fn find_clip_mut<'a>(
+    document: &'a mut AnimDocument,
+    clip: &ClipId,
+) -> Result<&'a mut avengine_animator_schema::Clip, CommandError> {
+    document
+        .clips
+        .iter_mut()
+        .find(|entry| &entry.id == clip)
+        .ok_or_else(|| CommandError::unknown_id("clip", clip.as_str()))
+}
+
+fn find_or_create_track<'a>(
+    clip: &'a mut avengine_animator_schema::Clip,
+    node: &NodeId,
+) -> &'a mut NodeTransformTrack {
+    if let Some(index) = clip
+        .transform_tracks
+        .iter()
+        .position(|track| &track.node == node)
+    {
+        return &mut clip.transform_tracks[index];
+    }
+    clip.transform_tracks.push(NodeTransformTrack {
+        node: node.clone(),
+        translation: Vec::new(),
+        rotation: Vec::new(),
+        scale: Vec::new(),
+    });
+    clip.transform_tracks
+        .last_mut()
+        .expect("track was just pushed")
+}
+
+fn find_track_mut<'a>(
+    clip: &'a mut avengine_animator_schema::Clip,
+    node: &NodeId,
+) -> Result<&'a mut NodeTransformTrack, CommandError> {
+    clip.transform_tracks
+        .iter_mut()
+        .find(|track| &track.node == node)
+        .ok_or_else(|| CommandError::unknown_id("transform track for node", node.as_str()))
+}
+
+fn upsert_scalar_key(keys: &mut Vec<ScalarKey>, key: ScalarKey) {
+    if let Some(existing) = keys.iter_mut().find(|entry| entry.time_s == key.time_s) {
+        *existing = key;
+    } else {
+        keys.push(key);
+        keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
+}
+
+fn upsert_vec2_key(keys: &mut Vec<Vec2Key>, key: Vec2Key) {
+    if let Some(existing) = keys.iter_mut().find(|entry| entry.time_s == key.time_s) {
+        *existing = key;
+    } else {
+        keys.push(key);
+        keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
+}
+
+fn frame_time(time_s: f64) -> String {
+    format!("{time_s:?}")
+}
+
+fn move_scalar_key(
+    keys: &mut Vec<ScalarKey>,
+    from_time_s: f64,
+    to_time_s: f64,
+) -> Result<(), CommandError> {
+    let index = keys
+        .iter()
+        .position(|key| key.time_s == from_time_s)
+        .ok_or_else(|| {
+            CommandError::unknown_id("rotation keyframe at time", frame_time(from_time_s))
+        })?;
+    if from_time_s != to_time_s && keys.iter().any(|key| key.time_s == to_time_s) {
+        return Err(CommandError::invalid_argument(format!(
+            "rotation keyframe already exists at time {to_time_s}"
+        )));
+    }
+    keys[index].time_s = to_time_s;
+    keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    Ok(())
+}
+
+fn move_vec2_key(
+    keys: &mut Vec<Vec2Key>,
+    from_time_s: f64,
+    to_time_s: f64,
+) -> Result<(), CommandError> {
+    let index = keys
+        .iter()
+        .position(|key| key.time_s == from_time_s)
+        .ok_or_else(|| {
+            CommandError::unknown_id("transform keyframe at time", frame_time(from_time_s))
+        })?;
+    if from_time_s != to_time_s && keys.iter().any(|key| key.time_s == to_time_s) {
+        return Err(CommandError::invalid_argument(format!(
+            "transform keyframe already exists at time {to_time_s}"
+        )));
+    }
+    keys[index].time_s = to_time_s;
+    keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    Ok(())
+}
+
+fn remove_scalar_key(keys: &mut Vec<ScalarKey>, time_s: f64) -> Result<(), CommandError> {
+    remove_scalar_key_labeled(keys, time_s, "rotation keyframe at time")
+}
+
+fn remove_scalar_key_labeled(
+    keys: &mut Vec<ScalarKey>,
+    time_s: f64,
+    kind: &str,
+) -> Result<(), CommandError> {
+    let index = keys
+        .iter()
+        .position(|key| key.time_s == time_s)
+        .ok_or_else(|| CommandError::unknown_id(kind, frame_time(time_s)))?;
+    keys.remove(index);
+    Ok(())
+}
+
+fn remove_vec2_key(keys: &mut Vec<Vec2Key>, time_s: f64) -> Result<(), CommandError> {
+    let index = keys
+        .iter()
+        .position(|key| key.time_s == time_s)
+        .ok_or_else(|| {
+            CommandError::unknown_id("transform keyframe at time", frame_time(time_s))
+        })?;
+    keys.remove(index);
+    Ok(())
+}

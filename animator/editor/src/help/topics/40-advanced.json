@@ -1,0 +1,340 @@
+[
+  {
+    "id": "slot-keys",
+    "title": "Slot keys and draw order",
+    "summary": "Keying an attachment from another skin and animating draw order, with the hold rules and read only cases.",
+    "sections": [
+      {
+        "title": "Key an attachment",
+        "steps": [
+          "In **Animate**, select a joint that owns slots.",
+          "Scroll to **Slot keys** in the inspector.",
+          "Choose a slot and choose an attachment that exists in the active skin, or choose **Hide**.",
+          "Press **Key** to insert at the playhead, or **Change** to replace the value at the same instant."
+        ],
+        "paragraphs": [
+          "**Key** and **Change** are the same action on an empty or occupied time, and the label tells you which one you are about to do. Each one is a single undo step.",
+          "An attachment identifier that is missing from another skin will not draw there. The engine hides that slot in that skin rather than substituting artwork."
+        ]
+      },
+      {
+        "title": "Animate draw order",
+        "paragraphs": [
+          "The same panel keys a signed integer draw order. Larger orders draw in front within a layer, so animating the number is how you push a part behind a sibling without changing layers.",
+          "Draw order keys are discrete. They switch at their time and never interpolate, and an attachment key behaves the same way."
+        ]
+      },
+      {
+        "title": "Holds and defaults",
+        "paragraphs": [
+          "A keyed value holds until the next key on that channel. Before the first key the setup default applies, so a clip that keys only the second half of a timeline still starts from the artwork you assigned in **Setup**.",
+          "Click a list entry to seek to its exact time, including times between frames, and use its trash button to delete it."
+        ]
+      },
+      {
+        "title": "Read only cases",
+        "paragraphs": [
+          "Locked layers and slots excluded by a layer mask or the clip mask are read only here. Unlock the layer, or widen the mask, before trying to key the slot.",
+          "Slot keys are clip data. They survive renames of the slot and they keep resolving by identifier rather than by position in a list."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "layers-and-masks",
+    "title": "Layers and masks",
+    "summary": "Ordering and locking layers, building explicit masks, and the deletion rules that keep references valid.",
+    "sections": [
+      {
+        "title": "Open the manager",
+        "paragraphs": [
+          "**Layers and masks** opens beside **Redo** in the viewport toolbar. Layers draw back to front, so the first layer in the list is behind everything and the last is in front.",
+          "Select a layer to rename it, change its order, hide it, lock it or assign a mask. Hiding a layer removes its slots from the render without changing any key."
+        ]
+      },
+      {
+        "title": "Build a mask",
+        "steps": [
+          "Press **New mask** and select explicit joints and slots.",
+          "Press **Invert membership** to select the complement of the current selection instead.",
+          "Name the mask and save before switching to another item.",
+          "Assign the mask to a layer, and to a clip where the clip should be restricted."
+        ],
+        "paragraphs": [
+          "A layer mask filters which slots render on that layer. A clip mask filters joint transforms outside **Setup**, which is why a mask that works in one place can look wrong in the other.",
+          "Masks are explicit. Nothing is inferred from names, so a mask that lists no joints and no slots selects nothing rather than everything."
+        ]
+      },
+      {
+        "title": "Deletion and editing rules",
+        "paragraphs": [
+          "Move a layer's slots to another layer in **Setup** before deleting the layer. Unlock a layer before changing the mask membership of its slots.",
+          "Choose **No mask** on every referencing layer and clip before deleting a mask, and clear **No extra mask** where the mixer applies one. A referenced mask cannot be deleted.",
+          "Each successful action is one undo step, and a new revision resets unsaved drafts. Escape closes the manager."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Create a mask that selects only the head and one arm.",
+          "Assign it to a new layer and move those slots to that layer in **Setup**.",
+          "Assign the same mask to a duplicate clip and confirm that only the selected joints animate.",
+          "Clear the mask from the layer, the clip, then delete the mask."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "onion-skin-and-trails",
+    "title": "Onion skin and motion trails",
+    "summary": "Two read only overlays for judging spacing and arcs, and the frames and boundaries they respect.",
+    "sections": [
+      {
+        "title": "Onion skin",
+        "paragraphs": [
+          "**Onion skin** draws ghost poses from up to four frames away so you can compare silhouettes across a fast move. It is the quickest way to see that a rotation is collapsing the pose or that spacing is uneven.",
+          "Blue ghosts are past frames and pink ghosts are future frames."
+        ]
+      },
+      {
+        "title": "Motion trail",
+        "paragraphs": [
+          "**Motion trail** traces the selected joint's solved world position for up to ten frames in each direction. It shows the arc the joint actually travels, after constraints, rather than the authored curve in **Graph**.",
+          "Use it when a limb swings through the body or when a solved chain produces a path that the authored keys do not explain."
+        ]
+      },
+      {
+        "title": "Shared rules and limits",
+        "paragraphs": [
+          "Both overlays start off, both follow the transport **Loop** switch, and both stop at the boundary of a non-looping clip. Neither is visible outside **Animate**.",
+          "Neither overlay changes the project. Turning them on is a view decision, so no undo step is created and no saved file changes."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "generated-loops",
+    "title": "Generate breathing and walk loops",
+    "summary": "Two procedural clip generators with explicit joint bindings, their settings, isolated previews and the limits of what they author.",
+    "sections": [
+      {
+        "title": "Open the generator",
+        "paragraphs": [
+          "In **Animate**, choose **Generate clip** beside the clip selector, or use the same button in an empty clip library. The dialog offers **Breathing** and **Walk cycle**.",
+          "Breathing binds one torso joint. Walk cycle binds four distinct limb joints and optionally a torso. Every menu lists joint names together with their identifiers, and no joint is ever inferred."
+        ]
+      },
+      {
+        "title": "Settings",
+        "image": "breathing.png",
+        "caption": "For a breathing loop on Orbit, choose Chest as the torso and set Y lift to control the rise.",
+        "paragraphs": [
+          "Set the clip name, the duration in seconds, the tilt or swing in degrees, the lift in local rig units and the easing. Duration must be between five hundredths of a second and one hour.",
+          "Walk phases wrap at one hundred percent, and the arm offset is relative to each leg, so fifty percent gives a counter swing. Without a torso binding the walk has no bob, and asking for bob without a torso is rejected.",
+          "Only channels with a non zero amplitude are keyed. A zero swing therefore contributes no track rather than a flat one."
+        ]
+      },
+      {
+        "title": "Preview and insert",
+        "steps": [
+          "Press **Preview motion** to play the generated keys in an isolated session.",
+          "Pause or scrub to inspect the result at specific times.",
+          "Change a field if needed, then press **Preview motion** again for a fresh preview.",
+          "Press **Insert clip** to add the loop, or **Cancel** or Escape to discard it."
+        ],
+        "paragraphs": [
+          "The preview never touches the open project. **Insert clip** adds the editable loop as one undoable edit and selects it, and one undo removes it again.",
+          "Every generated channel has a key at the start and at the end with identical values, so the loop seam matches in value. With the default smooth easing the seam also matches in velocity."
+        ]
+      },
+      {
+        "title": "What the generators do not do",
+        "paragraphs": [
+          "They author local motion only. There is no foot locking, no locomotion, no root translation, no scale animation and no events or masks, and the result will slide on the ground if the pose implies a planted foot.",
+          "Add your own constraints or clips afterwards when a loop needs contact. The generated keys are ordinary data, so editing or deleting them is normal clip work."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "On the demo rig, generate a breathing loop with the chest as the torso and a duration of about two seconds.",
+          "Preview it, insert it, then open **Graph** and inspect the ease on the chest rotation channel.",
+          "Delete that clip and generate a walk cycle with both thighs and both upper arms bound, plus the pelvis for bob.",
+          "Insert it and use **Motion trail** on a foot joint to see how far the foot travels."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "transfer-clip",
+    "title": "Transfer a clip from another project",
+    "summary": "Copying animated work onto a different rig, with explicit joint mapping, translation factors and discrete track mapping.",
+    "sections": [
+      {
+        "title": "Choose a source and a clip",
+        "steps": [
+          "In **Animate**, press **Transfer clip** beside **Clip settings**. On an empty rig the same button sits beside **New clip**.",
+          "Choose an external `.ron` or `.json` project as the source.",
+          "Choose the source clip.",
+          "Give the copy a unique identifier. The authored name is kept."
+        ],
+        "paragraphs": [
+          "The open project stays the target. Exact identifier matches are preselected so a same named rig maps with almost no work, and everything else is yours to confirm."
+        ]
+      },
+      {
+        "title": "Map joints and scale translation",
+        "paragraphs": [
+          "Map animated joints and their parents one to one while preserving hierarchy. A mapping that breaks a parent relationship is rejected, and clearing an unrelated match is safer than leaving a wrong one.",
+          "Each mapped node must exist in both projects and each target node may be used once. A source track for an unmapped node is reported rather than quietly dropped.",
+          "Set the X and Y translation factors for the rest relative motion, not for the target rest position. Rotation is copied as a rest relative delta in raw radians, so a mismatched angle convention is not silently corrected.",
+          "A zero source rest scale on a keyed scale channel is rejected, because the ratio would be undefined."
+        ]
+      },
+      {
+        "title": "Slots, attachments and masks",
+        "paragraphs": [
+          "Expand **Slots**, **Attachments** or **Masks** to map discrete tracks and equivalent mask membership. Attachment and draw order tracks need explicit slot entries, and attachment keys need explicit attachment entries.",
+          "A source clip mask is kept only when the target project has an equivalent mask with the same inversion and identical mapped membership. Otherwise the mismatch is reported rather than removed.",
+          "No rig, artwork or constraints are copied. Disable active constraints in both projects before transferring, and for the source save the disabled project and choose that file."
+        ]
+      },
+      {
+        "title": "Preview and insert",
+        "paragraphs": [
+          "**Preview transfer** samples the target rig in an isolated session. Scrub the time slider, edit the mapping, or cancel without changing history.",
+          "**Insert clip** selects the editable copy in one undoable revision. Changing the project, the revision or the selection dismisses stale previews, so a preview always describes the mapping currently on screen."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "clip-mixer",
+    "title": "Preview clip mixer",
+    "summary": "Blending a second clip over the primary timeline in Preview, with four modes and no writes to the document.",
+    "sections": [
+      {
+        "title": "Set up two clips",
+        "image": "mixer.png",
+        "caption": "With Wave as the second clip, a 50% crossfade gives both clips equal weight.",
+        "steps": [
+          "Open **Preview** and choose the primary clip in the transport.",
+          "Choose a distinct clip in the **Second clip** field of the mixer.",
+          "Set a signed offset in seconds and a blend weight.",
+          "Scrub or play the primary timeline and watch the composite."
+        ],
+        "paragraphs": [
+          "The second sample uses the primary time plus the offset. Each clip loops or clamps according to its own authored settings, so a looping second clip and a one shot primary can disagree near the end without any error."
+        ]
+      },
+      {
+        "title": "The four modes",
+        "paragraphs": [
+          "**Crossfade** blends both clips and applies the optional mask to both. **Override** and **Additive** keep the primary at full weight and apply the weight and mask only to the second clip. Additive uses the delta from the base pose, so it adds movement rather than replacing it.",
+          "Discrete tracks such as attachments and draw order use the topmost active layer rather than blending, because a discrete value cannot be averaged meaningfully."
+        ]
+      },
+      {
+        "title": "What is not written",
+        "paragraphs": [
+          "Choose **Off** to return to the primary clip alone. Leaving **Preview** or opening another project clears the mix entirely.",
+          "The mixer never writes keys, history or export data. It is a preview instrument, and nothing you blend there appears in a saved project."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Blend the Idle clip over the start of Jump with a small crossfade and find the offset that removes the pop.",
+          "Switch to Additive and confirm the second clip now adds movement instead of replacing it.",
+          "Apply a mask that excludes the legs and observe which part of the mix disappears.",
+          "Set the mixer to Off and save the project to confirm no mix data was written."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "motion-analysis",
+    "title": "Motion analysis",
+    "summary": "Reading peak velocity, acceleration, loop gaps, contact slide and local angle limits from sampled motion.",
+    "sections": [
+      {
+        "title": "Run an analysis",
+        "steps": [
+          "Open **Animate** or **Graph** and press **Analyze**. Playback pauses.",
+          "Read the per joint peaks, or change **Samples** and press **Run analysis** to refresh.",
+          "Select a peak speed or acceleration row to select that joint and seek its exact time, including between frames."
+        ],
+        "paragraphs": [
+          "The grid accepts between three and four thousand ninety six samples, or up to four thousand ninety four when two exact contact boundaries are also needed. More samples give finer peaks and cost more time."
+        ]
+      },
+      {
+        "title": "Loop gaps",
+        "paragraphs": [
+          "For a looping clip the report compares the authored start and end transforms for every joint, giving translation in rig units, rotation in degrees and scale differences. Selecting a gap seeks the end of the clip.",
+          "The stage still wraps a looping clip during playback, so a gap is evidence of a broken seam rather than a change to how the clip plays. Fix the keys, not the analysis.",
+          "The transport **Loop** switch does not change authored looping and therefore does not change the gap report."
+        ]
+      },
+      {
+        "title": "Contacts and angle limits",
+        "paragraphs": [
+          "Select a joint and enable **Contact slide** to check an explicit interval in seconds against a threshold in rig units. Sliding is measured from the joint's world origin at the start of the interval, so a foot that should stay planted can be measured directly.",
+          "Enable **Local rotation limits** to check raw local angles in degrees against an inclusive range. These are authored local angles, not wrapped world angles.",
+          "Select either result to visit its worst time. Ties use the earliest time, which keeps repeated runs stable."
+        ]
+      },
+      {
+        "title": "Limits of the report",
+        "paragraphs": [
+          "Results are sampled, not continuous guarantees. A spike between grid samples can be missed, and a very short clip can need fewer samples than a long one to reach the same density.",
+          "Analysis adds no edits and no history. Changing the project, the revision, the clip or the skin clears the panel, so a stale report can never describe motion that no longer exists."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "mcp-bridge",
+    "title": "Connect a local MCP server",
+    "summary": "Opting in to the loopback automation bridge, what it can do to your project, and the safety limits around the secret.",
+    "sections": [
+      {
+        "title": "What the connection is",
+        "paragraphs": [
+          "An external local server can drive the editor through a loopback bridge. You start that server yourself in bridge mode with the exact editor origin, a loopback port and a fresh random secret, then tell the editor the same port and secret.",
+          "This is strictly opt in. The editor is fully usable while disconnected, and nothing is shared until you connect."
+        ]
+      },
+      {
+        "title": "Connect and disconnect",
+        "steps": [
+          "Press **MCP** in the toolbar to open the local panel.",
+          "Enter the same port and secret the server was started with.",
+          "Press **Connect**. The status line reports Connecting, then Connected.",
+          "Press **MCP** to open the local panel and press **Disconnect** there to stop sharing without closing the project."
+        ],
+        "paragraphs": [
+          "The editor connects only to the loopback address, clears the masked secret field on submission or dismissal and never saves the secret. A small dot on the button indicates a connected peer.",
+          "A wrong port, a wrong secret or a mismatched origin fails the handshake and reports that the port, origin and secret should be checked. Nothing falls back to a private store."
+        ]
+      },
+      {
+        "title": "What the server can do",
+        "paragraphs": [
+          "A connected server acts on the editor's current session, revision and undo history. It can open a project, inspect and export the document, sample motion, analyse motion, apply commands, undo and redo, generate a breathing or walk cycle loop, and request a preview image.",
+          "Remote edits pause playback and discard uncommitted inspector drafts, so a field you are still typing can be lost. Incoming opens ask before discarding unsaved changes, and cancelling preserves the project and its history. A replacement starts at revision zero with fresh selection and image bindings.",
+          "The preview tool renders offscreen and includes locally bound images. It accepts up to twelve times and can include the skeleton overlay, and it never seeks the playhead, changes the selection or adds history.",
+          "Opening a local project while connected shares that project with the server. Disconnect before opening private work."
+        ]
+      },
+      {
+        "title": "Safety and limits",
+        "paragraphs": [
+          "Only grant access to a trusted server. A connected server can read, export and change the active project, and it inherits the same undo history you do.",
+          "The secret must be at least sixteen bytes without control characters and is sent once during the handshake. A missing or wrong secret leaves the connection closed, and a disconnect makes further tool calls fail instead of moving edits somewhere else.",
+          "Automation changes are ordinary revisions, so a remote edit is visible in **Undo** and is reversible like any edit you make yourself."
+        ]
+      }
+    ]
+  }
+]

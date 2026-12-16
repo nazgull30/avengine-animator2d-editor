@@ -1,0 +1,17 @@
+export {
+  BRIDGE_PROTOCOL,
+  BrowserMcpBridgeClient,
+  TOOL_NAMES,
+  bridgeWebSocketUrl,
+  connectBrowserMcpBridge,
+  summarizeDocument,
+  type BridgeChangeEvent,
+  type BridgeConnectionStatus,
+  type BridgeEnvelope,
+  type BridgeOpenRequest,
+  type BridgePreviewRequest,
+  type BridgeSummary,
+  type BridgeToolName,
+  type BridgeToolResult,
+  type BrowserMcpBridgeOptions,
+} from "./client";

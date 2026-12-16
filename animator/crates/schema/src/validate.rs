@@ -1,0 +1,1481 @@
+//! Whole-document validation for schema v1.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use crate::document::{
+    AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
+    FootLockWindow, Interpolation, Layer, Mask, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+};
+use crate::geometry::{Transform2d, Vec2};
+use crate::id::{NodeId, is_valid_id};
+use crate::{
+    MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2,
+    SUPPORTED_SCHEMA_VERSIONS,
+};
+
+/// One full turn in radians; a rotation limit may not span more than this.
+const TAU: f64 = std::f64::consts::TAU;
+
+/// Named validation failure. Messages are stable enough for tests and tools;
+/// the variant is the machine-readable contract.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ValidationError {
+    UnsupportedVersion {
+        found: u32,
+        supported: u32,
+    },
+    InvalidId {
+        kind: &'static str,
+        id: String,
+    },
+    DuplicateId {
+        kind: &'static str,
+        id: String,
+    },
+    InvalidNumber {
+        path: String,
+    },
+    InvalidValue {
+        path: String,
+        message: String,
+    },
+    UnknownReference {
+        kind: &'static str,
+        from: String,
+        target: String,
+    },
+    DuplicateReference {
+        kind: &'static str,
+        path: String,
+        target: String,
+    },
+    EmptySkeleton,
+    MultipleRoots {
+        roots: Vec<String>,
+    },
+    SelfParent {
+        node: String,
+    },
+    HierarchyCycle {
+        node: String,
+    },
+    EmptyCollection {
+        path: String,
+    },
+    InvalidKeys {
+        path: String,
+        message: String,
+    },
+    /// A construct that only a newer schema version may carry appeared in a
+    /// document declaring an older version.
+    VersionRestricted {
+        path: String,
+        feature: &'static str,
+        minimum_version: u32,
+        found_version: u32,
+    },
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion { found, supported } => {
+                write!(
+                    f,
+                    "unsupported schema_version {found}; supported versions are {}..={supported}",
+                    SUPPORTED_SCHEMA_VERSIONS[0]
+                )
+            }
+            Self::InvalidId { kind, id } => write!(f, "invalid {kind} id {id:?}"),
+            Self::DuplicateId { kind, id } => write!(f, "duplicate {kind} id {id:?}"),
+            Self::InvalidNumber { path } => write!(f, "non-finite or invalid number at {path}"),
+            Self::InvalidValue { path, message } => write!(f, "{path}: {message}"),
+            Self::UnknownReference { kind, from, target } => {
+                write!(f, "{from}: unknown {kind} reference {target:?}")
+            }
+            Self::DuplicateReference { kind, path, target } => {
+                write!(f, "{path}: duplicate {kind} reference {target:?}")
+            }
+            Self::EmptySkeleton => write!(f, "skeleton must contain at least one node"),
+            Self::MultipleRoots { roots } => {
+                write!(f, "skeleton must have exactly one root; found {roots:?}")
+            }
+            Self::SelfParent { node } => write!(f, "node {node:?} cannot parent itself"),
+            Self::HierarchyCycle { node } => {
+                write!(f, "skeleton hierarchy contains a cycle at node {node:?}")
+            }
+            Self::EmptyCollection { path } => write!(f, "{path} must not be empty"),
+            Self::InvalidKeys { path, message } => write!(f, "{path}: {message}"),
+            Self::VersionRestricted {
+                path,
+                feature,
+                minimum_version,
+                found_version,
+            } => write!(
+                f,
+                "{path}: {feature} requires schema_version {minimum_version} or newer (document declares {found_version})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ValidationError {}
+
+fn check_id(kind: &'static str, id: &str) -> Result<(), ValidationError> {
+    if is_valid_id(id) {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidId {
+            kind,
+            id: id.to_owned(),
+        })
+    }
+}
+
+fn check_unique(
+    kind: &'static str,
+    seen: &mut HashSet<String>,
+    id: &str,
+) -> Result<(), ValidationError> {
+    if seen.insert(id.to_owned()) {
+        Ok(())
+    } else {
+        Err(ValidationError::DuplicateId {
+            kind,
+            id: id.to_owned(),
+        })
+    }
+}
+
+fn check_finite(path: &str, value: f64) -> Result<(), ValidationError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidNumber {
+            path: path.to_owned(),
+        })
+    }
+}
+
+fn check_vec2(path: &str, value: Vec2) -> Result<(), ValidationError> {
+    check_finite(&format!("{path}.x"), value.x)?;
+    check_finite(&format!("{path}.y"), value.y)
+}
+
+fn check_positive_vec2(path: &str, value: Vec2) -> Result<(), ValidationError> {
+    check_vec2(path, value)?;
+    if value.x > 0.0 && value.y > 0.0 {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "components must be greater than zero".to_owned(),
+        })
+    }
+}
+
+fn check_transform(path: &str, value: Transform2d) -> Result<(), ValidationError> {
+    check_vec2(&format!("{path}.translation"), value.translation)?;
+    check_finite(&format!("{path}.rotation_rad"), value.rotation_rad)?;
+    check_vec2(&format!("{path}.scale"), value.scale)
+}
+
+fn check_reference(
+    kind: &'static str,
+    from: &str,
+    target: &str,
+    exists: bool,
+) -> Result<(), ValidationError> {
+    if exists {
+        Ok(())
+    } else {
+        Err(ValidationError::UnknownReference {
+            kind,
+            from: from.to_owned(),
+            target: target.to_owned(),
+        })
+    }
+}
+
+/// Reject a construct the declared schema version does not allow.
+fn require_version(
+    found_version: u32,
+    path: &str,
+    feature: &'static str,
+) -> Result<(), ValidationError> {
+    if found_version >= SCHEMA_VERSION_V2 {
+        Ok(())
+    } else {
+        Err(ValidationError::VersionRestricted {
+            path: path.to_owned(),
+            feature,
+            minimum_version: SCHEMA_VERSION_V2,
+            found_version,
+        })
+    }
+}
+
+fn check_unit_coefficient(path: &str, value: f64) -> Result<(), ValidationError> {
+    check_finite(path, value)?;
+    if (0.0..=1.0).contains(&value) {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: "coefficient must be within 0..=1".to_owned(),
+        })
+    }
+}
+
+/// Validate the optional top-level `textures` map: image `AssetId` keys to
+/// canonical relative PNG/WebP paths.
+///
+/// The schema is declarative here: it never reads, decodes or probes the
+/// referenced file, and an image attachment may reference an asset that has no
+/// entry (old documents and not-yet-bound art). Entries are independent; a
+/// document may map any subset of its image assets.
+fn validate_textures(doc: &AnimDocument) -> Result<(), ValidationError> {
+    for (asset, path) in &doc.textures {
+        check_id("asset", asset.as_str())?;
+        validate_texture_path(&format!("textures.{}", asset.as_str()), path)?;
+    }
+    Ok(())
+}
+
+/// Validate one texture reference path.
+///
+/// The accepted form is a canonical forward-slash relative path to a PNG or
+/// WebP file, resolved against the document root. Absolute paths, backslashes,
+/// empty and dot segments, drive/`:` characters, control characters, query or
+/// fragment markers and percent-encoded escapes are rejected so a consumer can
+/// resolve the path without normalisation and stay inside its asset root.
+fn validate_texture_path(path_field: &str, value: &str) -> Result<(), ValidationError> {
+    let invalid = |message: &str| ValidationError::InvalidValue {
+        path: path_field.to_owned(),
+        message: message.to_owned(),
+    };
+    if value.is_empty() {
+        return Err(invalid("texture path must not be empty"));
+    }
+    for ch in value.chars() {
+        if ch.is_control() {
+            return Err(invalid("texture path must not contain control characters"));
+        }
+        if ch == '\\' {
+            return Err(invalid("texture path must use forward slashes"));
+        }
+        if ch == ':' {
+            return Err(invalid("texture path must not contain a colon"));
+        }
+        if ch == '%' {
+            return Err(invalid("texture path must not contain encoded escapes"));
+        }
+        if ch == '?' || ch == '#' {
+            return Err(invalid(
+                "texture path must not contain a query or fragment",
+            ));
+        }
+    }
+    if value.starts_with('/') || value.starts_with('~') {
+        return Err(invalid("texture path must be relative"));
+    }
+    let mut segments = value.split('/').peekable();
+    let mut last = "";
+    for segment in segments.by_ref() {
+        if segment.is_empty() {
+            return Err(invalid("texture path must not contain an empty segment"));
+        }
+        if segment == "." || segment == ".." {
+            return Err(invalid("texture path must not contain dot segments"));
+        }
+        last = segment;
+    }
+    let (stem, extension) = match last.rsplit_once('.') {
+        Some((stem, extension)) => (stem, extension),
+        None => {
+            return Err(invalid(
+                "texture path must end in .png or .webp",
+            ));
+        }
+    };
+    if stem.is_empty() {
+        return Err(invalid("texture path must name a file"));
+    }
+    if extension != "png" && extension != "webp" {
+        return Err(invalid("texture path must end in .png or .webp"));
+    }
+    Ok(())
+}
+
+fn validate_units(doc: &AnimDocument) -> Result<(), ValidationError> {
+    check_finite("units.pixels_per_unit", doc.units.pixels_per_unit)?;
+    if doc.units.pixels_per_unit > 0.0 {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidValue {
+            path: "units.pixels_per_unit".to_owned(),
+            message: "must be greater than zero".to_owned(),
+        })
+    }
+}
+
+fn validate_skeleton(doc: &AnimDocument) -> Result<HashMap<&str, usize>, ValidationError> {
+    if doc.skeleton.nodes.is_empty() {
+        return Err(ValidationError::EmptySkeleton);
+    }
+
+    let mut seen = HashSet::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for (i, node) in doc.skeleton.nodes.iter().enumerate() {
+        check_id("node", node.id.as_str())?;
+        check_unique("node", &mut seen, node.id.as_str())?;
+        index.insert(node.id.as_str(), i);
+
+        let path = format!("skeleton.nodes[{i}]");
+        check_transform(&format!("{path}.rest"), node.rest)?;
+        check_transform(&format!("{path}.local"), node.local)?;
+        if let Some(length) = node.length {
+            check_finite(&format!("{path}.length"), length)?;
+            if !(length > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.length"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+        }
+    }
+
+    for (i, node) in doc.skeleton.nodes.iter().enumerate() {
+        let Some(parent) = &node.parent else {
+            continue;
+        };
+        if parent == &node.id {
+            return Err(ValidationError::SelfParent {
+                node: node.id.0.clone(),
+            });
+        }
+        check_reference(
+            "node parent",
+            &format!("skeleton.nodes[{i}].parent"),
+            parent.as_str(),
+            index.contains_key(parent.as_str()),
+        )?;
+    }
+
+    for node in &doc.skeleton.nodes {
+        let mut visited = HashSet::new();
+        let mut cursor = Some(node.id.as_str());
+        while let Some(current) = cursor {
+            if !visited.insert(current) {
+                return Err(ValidationError::HierarchyCycle {
+                    node: current.to_owned(),
+                });
+            }
+            let parent = &doc.skeleton.nodes[index[current]].parent;
+            cursor = parent.as_ref().map(NodeId::as_str);
+        }
+    }
+
+    let roots: Vec<String> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .filter(|node| node.parent.is_none())
+        .map(|node| node.id.0.clone())
+        .collect();
+    if roots.len() != 1 {
+        return Err(ValidationError::MultipleRoots { roots });
+    }
+
+    Ok(index)
+}
+
+fn validate_layers_masks<'a>(
+    doc: &'a AnimDocument,
+    node_ids: &HashSet<&str>,
+) -> Result<(HashSet<&'a str>, HashSet<&'a str>), ValidationError> {
+    let mut layer_seen = HashSet::new();
+    let mut layer_ids = HashSet::new();
+    for layer in &doc.layers {
+        check_id("layer", layer.id.as_str())?;
+        check_unique("layer", &mut layer_seen, layer.id.as_str())?;
+        layer_ids.insert(layer.id.as_str());
+    }
+
+    let mut mask_seen = HashSet::new();
+    let mut mask_ids = HashSet::new();
+    for (i, mask) in doc.masks.iter().enumerate() {
+        validate_mask(mask, i, node_ids, &mut mask_seen)?;
+        mask_ids.insert(mask.id.as_str());
+    }
+
+    for (i, layer) in doc.layers.iter().enumerate() {
+        validate_layer(layer, i, &mask_ids)?;
+    }
+
+    Ok((layer_ids, mask_ids))
+}
+
+fn validate_mask<'a>(
+    mask: &'a Mask,
+    i: usize,
+    node_ids: &HashSet<&str>,
+    seen: &mut HashSet<String>,
+) -> Result<(), ValidationError> {
+    let path = format!("masks[{i}]");
+    check_id("mask", mask.id.as_str())?;
+    check_unique("mask", seen, mask.id.as_str())?;
+
+    let mut node_seen = HashSet::new();
+    for (j, node) in mask.nodes.iter().enumerate() {
+        let item_path = format!("{path}.nodes[{j}]");
+        check_reference(
+            "node",
+            &item_path,
+            node.as_str(),
+            node_ids.contains(node.as_str()),
+        )?;
+        if !node_seen.insert(node.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: item_path,
+                target: node.0.clone(),
+            });
+        }
+    }
+
+    let mut slot_seen = HashSet::new();
+    for (j, slot) in mask.slots.iter().enumerate() {
+        let item_path = format!("{path}.slots[{j}]");
+        if !slot_seen.insert(slot.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "slot",
+                path: item_path,
+                target: slot.0.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_layer(
+    layer: &Layer,
+    i: usize,
+    mask_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    let path = format!("layers[{i}]");
+    if let Some(mask) = &layer.mask {
+        check_reference(
+            "mask",
+            &format!("{path}.mask"),
+            mask.as_str(),
+            mask_ids.contains(mask.as_str()),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_slots<'a>(
+    doc: &'a AnimDocument,
+    node_ids: &HashSet<&str>,
+    layer_ids: &HashSet<&str>,
+) -> Result<(HashSet<&'a str>, HashSet<String>), ValidationError> {
+    let mut seen = HashSet::new();
+    let mut slot_ids = HashSet::new();
+    for (i, slot) in doc.slots.iter().enumerate() {
+        validate_slot_shape(slot, i, node_ids, layer_ids, &mut seen)?;
+        slot_ids.insert(slot.id.as_str());
+    }
+    Ok((slot_ids, seen))
+}
+
+fn validate_slot_shape<'a>(
+    slot: &'a Slot,
+    i: usize,
+    node_ids: &HashSet<&str>,
+    layer_ids: &HashSet<&str>,
+    seen: &mut HashSet<String>,
+) -> Result<(), ValidationError> {
+    let path = format!("slots[{i}]");
+    check_id("slot", slot.id.as_str())?;
+    check_unique("slot", seen, slot.id.as_str())?;
+    check_reference(
+        "node",
+        &format!("{path}.bone"),
+        slot.bone.as_str(),
+        node_ids.contains(slot.bone.as_str()),
+    )?;
+    check_reference(
+        "layer",
+        &format!("{path}.layer"),
+        slot.layer.as_str(),
+        layer_ids.contains(slot.layer.as_str()),
+    )?;
+    Ok(())
+}
+
+fn validate_attachment(attachment: &Attachment, path: &str) -> Result<(), ValidationError> {
+    check_id("attachment", attachment.id.as_str())?;
+    if !attachment.pivot.is_finite() {
+        return Err(ValidationError::InvalidNumber {
+            path: path.to_owned(),
+        });
+    }
+    check_finite(&format!("{path}.pivot.offset.x"), attachment.pivot.offset.x)?;
+    check_finite(&format!("{path}.pivot.offset.y"), attachment.pivot.offset.y)?;
+    check_finite(
+        &format!("{path}.pivot.rotation_rad"),
+        attachment.pivot.rotation_rad,
+    )?;
+
+    match &attachment.kind {
+        AttachmentKind::Rect { size } => {
+            check_positive_vec2(&format!("{path}.kind.size"), *size)?;
+        }
+        AttachmentKind::Circle { radius } => {
+            check_finite(&format!("{path}.kind.radius"), *radius)?;
+            if !(*radius > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.radius"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+        }
+        AttachmentKind::Polygon { points } => {
+            if points.len() < 3 {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.points"),
+                    message: "polygon needs at least three points".to_owned(),
+                });
+            }
+            for (i, point) in points.iter().enumerate() {
+                check_vec2(&format!("{path}.kind.points[{i}]"), *point)?;
+            }
+        }
+        AttachmentKind::Image {
+            asset,
+            region,
+            size,
+        } => {
+            check_id("asset", asset.as_str())?;
+            check_positive_vec2(&format!("{path}.kind.size"), *size)?;
+            if let Some([_, _, width, height]) = region {
+                if *width == 0 || *height == 0 {
+                    return Err(ValidationError::InvalidValue {
+                        path: format!("{path}.kind.region"),
+                        message: "region width and height must be greater than zero".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct SkinSummary {
+    attachment_slots: HashMap<String, String>,
+    default_skin_attachments: HashSet<(String, String)>,
+}
+
+fn validate_skins(
+    doc: &AnimDocument,
+    slot_ids: &HashSet<&str>,
+) -> Result<SkinSummary, ValidationError> {
+    let mut skin_seen = HashSet::new();
+    let mut skin_ids = HashSet::new();
+    let mut attachment_ids = HashSet::new();
+    let mut attachment_slots: HashMap<String, String> = HashMap::new();
+    let mut default_skin_attachments: HashSet<(String, String)> = HashSet::new();
+
+    for (i, skin) in doc.skins.iter().enumerate() {
+        validate_skin_header(skin, i, &mut skin_seen, &mut skin_ids)?;
+
+        let mut slot_seen = HashSet::new();
+        for (j, slot_skin) in skin.slots.iter().enumerate() {
+            let path = format!("skins[{i}].slots[{j}]");
+            check_reference(
+                "slot",
+                &format!("{path}.slot"),
+                slot_skin.slot.as_str(),
+                slot_ids.contains(slot_skin.slot.as_str()),
+            )?;
+            if !slot_seen.insert(slot_skin.slot.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "slot",
+                    path: path.clone(),
+                    target: slot_skin.slot.0.clone(),
+                });
+            }
+            for (k, attachment) in slot_skin.attachments.iter().enumerate() {
+                let item_path = format!("{path}.attachments[{k}]");
+                validate_attachment(attachment, &item_path)?;
+                check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
+                attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
+                if skin.id == doc.default_skin {
+                    default_skin_attachments
+                        .insert((slot_skin.slot.0.clone(), attachment.id.0.clone()));
+                }
+            }
+        }
+    }
+
+    check_reference(
+        "skin",
+        "default_skin",
+        doc.default_skin.as_str(),
+        skin_ids.contains(doc.default_skin.as_str()),
+    )?;
+
+    Ok(SkinSummary {
+        attachment_slots,
+        default_skin_attachments,
+    })
+}
+
+fn validate_skin_header<'a>(
+    skin: &'a Skin,
+    i: usize,
+    seen: &mut HashSet<String>,
+    ids: &mut HashSet<&'a str>,
+) -> Result<(), ValidationError> {
+    let _ = i;
+    check_id("skin", skin.id.as_str())?;
+    check_unique("skin", seen, skin.id.as_str())?;
+    ids.insert(skin.id.as_str());
+    Ok(())
+}
+
+fn validate_slot_defaults(
+    doc: &AnimDocument,
+    summary: &SkinSummary,
+) -> Result<(), ValidationError> {
+    for (i, slot) in doc.slots.iter().enumerate() {
+        let Some(default_attachment) = &slot.default_attachment else {
+            continue;
+        };
+        let path = format!("slots[{i}].default_attachment");
+        let owner = summary.attachment_slots.get(default_attachment.as_str());
+        if owner != Some(&slot.id.0) {
+            return Err(ValidationError::UnknownReference {
+                kind: "attachment of this slot",
+                from: path,
+                target: default_attachment.0.clone(),
+            });
+        }
+        if !summary
+            .default_skin_attachments
+            .contains(&(slot.id.0.clone(), default_attachment.0.clone()))
+        {
+            return Err(ValidationError::UnknownReference {
+                kind: "default-skin attachment",
+                from: path,
+                target: default_attachment.0.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_constraints(
+    doc: &AnimDocument,
+    version: u32,
+    node_ids: &HashSet<&str>,
+    parents: &HashMap<&str, Option<&str>>,
+    max_clip_duration: Option<f64>,
+) -> Result<HashSet<String>, ValidationError> {
+    let mut seen = HashSet::new();
+    for (i, constraint) in doc.constraints.iter().enumerate() {
+        validate_constraint(
+            constraint,
+            i,
+            version,
+            node_ids,
+            parents,
+            max_clip_duration,
+            &mut seen,
+        )?;
+    }
+    Ok(seen)
+}
+
+fn validate_constraint<'a>(
+    constraint: &'a Constraint,
+    i: usize,
+    version: u32,
+    node_ids: &HashSet<&str>,
+    parents: &HashMap<&str, Option<&str>>,
+    max_clip_duration: Option<f64>,
+    seen: &mut HashSet<String>,
+) -> Result<(), ValidationError> {
+    let path = format!("constraints[{i}]");
+    check_id("constraint", constraint.id.as_str())?;
+    check_unique("constraint", seen, constraint.id.as_str())?;
+    check_finite(&format!("{path}.blend"), constraint.blend)?;
+    if !(0.0..=1.0).contains(&constraint.blend) {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.blend"),
+            message: "must be within 0..=1".to_owned(),
+        });
+    }
+
+    match &constraint.kind {
+        ConstraintKind::Ik {
+            chain,
+            target,
+            iterations,
+            tolerance,
+            pole,
+        } => {
+            if chain.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{path}.kind.chain"),
+                });
+            }
+            if *iterations == 0 || *iterations > 1024 {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.iterations"),
+                    message: "must be within 1..=1024".to_owned(),
+                });
+            }
+            check_finite(&format!("{path}.kind.tolerance"), *tolerance)?;
+            if !(*tolerance > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.tolerance"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+            if let Some(pole) = pole {
+                check_vec2(&format!("{path}.kind.pole"), *pole)?;
+            }
+            let mut chain_seen = HashSet::new();
+            for (j, node) in chain.iter().enumerate() {
+                let item_path = format!("{path}.kind.chain[{j}]");
+                check_reference(
+                    "node",
+                    &item_path,
+                    node.as_str(),
+                    node_ids.contains(node.as_str()),
+                )?;
+                if !chain_seen.insert(node.as_str()) {
+                    return Err(ValidationError::DuplicateReference {
+                        kind: "node",
+                        path: item_path,
+                        target: node.0.clone(),
+                    });
+                }
+            }
+            check_reference(
+                "node",
+                &format!("{path}.kind.target"),
+                target.as_str(),
+                node_ids.contains(target.as_str()),
+            )?;
+        }
+        ConstraintKind::Transform {
+            node,
+            target,
+            offset,
+            ..
+        } => {
+            check_reference(
+                "node",
+                &format!("{path}.kind.node"),
+                node.as_str(),
+                node_ids.contains(node.as_str()),
+            )?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.target"),
+                target.as_str(),
+                node_ids.contains(target.as_str()),
+            )?;
+            if node == target {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.target"),
+                    message: "transform constraint cannot target itself".to_owned(),
+                });
+            }
+            check_transform(&format!("{path}.kind.offset"), *offset)?;
+        }
+        ConstraintKind::LookAt {
+            node,
+            target,
+            offset_rad,
+            max_angle_rad,
+        } => {
+            require_version(version, &format!("{path}.kind"), "look_at constraint")?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.node"),
+                node.as_str(),
+                node_ids.contains(node.as_str()),
+            )?;
+            check_vec2(&format!("{path}.kind.target"), *target)?;
+            check_finite(&format!("{path}.kind.offset_rad"), *offset_rad)?;
+            if let Some(max_angle_rad) = max_angle_rad {
+                check_finite(&format!("{path}.kind.max_angle_rad"), *max_angle_rad)?;
+                if !(*max_angle_rad > 0.0) {
+                    return Err(ValidationError::InvalidValue {
+                        path: format!("{path}.kind.max_angle_rad"),
+                        message: "must be greater than zero".to_owned(),
+                    });
+                }
+            }
+        }
+        ConstraintKind::RotationLimit {
+            node,
+            min_rad,
+            max_rad,
+        } => {
+            require_version(version, &format!("{path}.kind"), "rotation_limit constraint")?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.node"),
+                node.as_str(),
+                node_ids.contains(node.as_str()),
+            )?;
+            check_finite(&format!("{path}.kind.min_rad"), *min_rad)?;
+            check_finite(&format!("{path}.kind.max_rad"), *max_rad)?;
+            if min_rad > max_rad {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.min_rad"),
+                    message: "must not be greater than max_rad".to_owned(),
+                });
+            }
+            if max_rad - min_rad > TAU {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.max_rad"),
+                    message: "rotation limit range must not exceed one full turn".to_owned(),
+                });
+            }
+        }
+        ConstraintKind::SpringBone {
+            node,
+            stiffness,
+            damping,
+            gravity,
+            max_offset,
+            history,
+        } => {
+            require_version(version, &format!("{path}.kind"), "spring_bone constraint")?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.node"),
+                node.as_str(),
+                node_ids.contains(node.as_str()),
+            )?;
+            check_finite(&format!("{path}.kind.stiffness"), *stiffness)?;
+            if !(*stiffness >= 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.stiffness"),
+                    message: "must not be negative".to_owned(),
+                });
+            }
+            check_finite(&format!("{path}.kind.damping"), *damping)?;
+            if !(0.0..=1.0).contains(damping) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.damping"),
+                    message: "must be within 0..=1".to_owned(),
+                });
+            }
+            check_vec2(&format!("{path}.kind.gravity"), *gravity)?;
+            check_finite(&format!("{path}.kind.max_offset"), *max_offset)?;
+            if !(*max_offset > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.max_offset"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+            validate_spring_history(&format!("{path}.kind.history"), history)?;
+        }
+        ConstraintKind::FootLock {
+            node,
+            anchor,
+            windows,
+        } => {
+            require_version(version, &format!("{path}.kind"), "foot_lock constraint")?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.node"),
+                node.as_str(),
+                node_ids.contains(node.as_str()),
+            )?;
+            check_vec2(&format!("{path}.kind.anchor"), *anchor)?;
+            if windows.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{path}.kind.windows"),
+                });
+            }
+            let mut previous_end: Option<f64> = None;
+            for (j, window) in windows.iter().enumerate() {
+                let window_path = format!("{path}.kind.windows[{j}]");
+                validate_foot_lock_window(window, &window_path, max_clip_duration, previous_end)?;
+                previous_end = Some(window.end_s);
+            }
+        }
+        ConstraintKind::TwoBoneIk {
+            root,
+            mid,
+            tip,
+            target,
+            pole,
+        } => {
+            require_version(version, &format!("{path}.kind"), "two_bone_ik constraint")?;
+            for (field, node) in [("root", root), ("mid", mid), ("tip", tip), ("target", target)] {
+                check_reference(
+                    "node",
+                    &format!("{path}.kind.{field}"),
+                    node.as_str(),
+                    node_ids.contains(node.as_str()),
+                )?;
+            }
+            if root == mid || mid == tip || root == tip {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind"),
+                    message: "two_bone_ik root, mid and tip must be distinct nodes".to_owned(),
+                });
+            }
+            if target == root || target == mid || target == tip {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.target"),
+                    message: "two_bone_ik target must not be part of the solved chain".to_owned(),
+                });
+            }
+            let mid_parent = parents.get(mid.as_str()).copied().flatten();
+            if mid_parent != Some(root.as_str()) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.mid"),
+                    message: "two_bone_ik mid must be the direct child of root".to_owned(),
+                });
+            }
+            let tip_parent = parents.get(tip.as_str()).copied().flatten();
+            if tip_parent != Some(mid.as_str()) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.tip"),
+                    message: "two_bone_ik tip must be the direct child of mid".to_owned(),
+                });
+            }
+            if let Some(pole) = pole {
+                check_vec2(&format!("{path}.kind.pole"), *pole)?;
+            }
+        }
+        ConstraintKind::CopyTransform {
+            source,
+            target,
+            coefficients,
+        } => {
+            require_version(version, &format!("{path}.kind"), "copy_transform constraint")?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.source"),
+                source.as_str(),
+                node_ids.contains(source.as_str()),
+            )?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.target"),
+                target.as_str(),
+                node_ids.contains(target.as_str()),
+            )?;
+            if source == target {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.target"),
+                    message: "copy_transform source and target must differ".to_owned(),
+                });
+            }
+            validate_copy_coefficients(coefficients, &format!("{path}.kind.coefficients"))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_copy_coefficients(
+    coefficients: &CopyCoefficients,
+    path: &str,
+) -> Result<(), ValidationError> {
+    check_unit_coefficient(&format!("{path}.translation_x"), coefficients.translation_x)?;
+    check_unit_coefficient(&format!("{path}.translation_y"), coefficients.translation_y)?;
+    check_unit_coefficient(&format!("{path}.rotation"), coefficients.rotation)?;
+    check_unit_coefficient(&format!("{path}.scale_x"), coefficients.scale_x)?;
+    check_unit_coefficient(&format!("{path}.scale_y"), coefficients.scale_y)
+}
+
+fn validate_spring_history(path: &str, history: &SpringHistory) -> Result<(), ValidationError> {
+    if !(MIN_SPRING_HISTORY_CAPACITY..=MAX_SPRING_HISTORY_CAPACITY).contains(&history.capacity) {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.capacity"),
+            message: format!(
+                "must be within {MIN_SPRING_HISTORY_CAPACITY}..={MAX_SPRING_HISTORY_CAPACITY}"
+            ),
+        });
+    }
+    if history.samples.len() > history.capacity as usize {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.samples"),
+            message: format!(
+                "holds {} samples but capacity is {}",
+                history.samples.len(),
+                history.capacity
+            ),
+        });
+    }
+    let mut previous: Option<f64> = None;
+    for (i, sample) in history.samples.iter().enumerate() {
+        let sample_path = format!("{path}.samples[{i}]");
+        check_finite(&format!("{sample_path}.time_s"), sample.time_s)?;
+        if sample.time_s < 0.0 {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{sample_path}.time_s"),
+                message: "must not be negative".to_owned(),
+            });
+        }
+        if let Some(prev) = previous
+            && sample.time_s <= prev
+        {
+            return Err(ValidationError::InvalidKeys {
+                path: sample_path,
+                message: "sample times must be strictly increasing".to_owned(),
+            });
+        }
+        previous = Some(sample.time_s);
+        check_vec2(&format!("{sample_path}.offset"), sample.offset)?;
+        check_vec2(&format!("{sample_path}.velocity"), sample.velocity)?;
+    }
+    Ok(())
+}
+
+fn validate_foot_lock_window(
+    window: &FootLockWindow,
+    path: &str,
+    max_clip_duration: Option<f64>,
+    previous_end: Option<f64>,
+) -> Result<(), ValidationError> {
+    check_finite(&format!("{path}.start_s"), window.start_s)?;
+    check_finite(&format!("{path}.end_s"), window.end_s)?;
+    if window.start_s < 0.0 {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.start_s"),
+            message: "must not be negative".to_owned(),
+        });
+    }
+    if !(window.start_s < window.end_s) {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.end_s"),
+            message: "must be greater than start_s".to_owned(),
+        });
+    }
+    if let Some(previous_end) = previous_end
+        && window.start_s < previous_end
+    {
+        return Err(ValidationError::InvalidKeys {
+            path: format!("{path}.start_s"),
+            message: "windows must be ordered and must not overlap".to_owned(),
+        });
+    }
+    if let Some(max_clip_duration) = max_clip_duration
+        && window.end_s > max_clip_duration
+    {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.end_s"),
+            message: format!(
+                "must be within the longest clip duration_s ({max_clip_duration})"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn validate_time(time_s: f64, path: &str, duration_s: f64) -> Result<(), ValidationError> {
+    check_finite(&format!("{path}.time_s"), time_s)?;
+    if time_s < 0.0 || time_s > duration_s {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.time_s"),
+            message: format!("must be within 0..={duration_s}"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_interpolation(path: &str, interpolation: Interpolation) -> Result<(), ValidationError> {
+    if let Interpolation::CubicBezier { control1, control2 } = interpolation {
+        check_vec2(&format!("{path}.control1"), control1)?;
+        check_vec2(&format!("{path}.control2"), control2)?;
+        if !(0.0..=1.0).contains(&control1.x) || !(0.0..=1.0).contains(&control2.x) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.control1.x/control2.x"),
+                message: "cubic Bezier control x coordinates must be within 0..=1".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_vec2_keys(
+    keys: &[Vec2Key],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    let mut previous: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(prev) = previous {
+            if key.time_s <= prev {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous = Some(key.time_s);
+        check_vec2(&format!("{key_path}.value"), key.value)?;
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+    }
+    Ok(())
+}
+
+fn validate_scalar_keys(
+    keys: &[ScalarKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    let mut previous: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(prev) = previous {
+            if key.time_s <= prev {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous = Some(key.time_s);
+        check_finite(&format!("{key_path}.value"), key.value)?;
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+    }
+    Ok(())
+}
+
+fn validate_influence_keys(
+    keys: &[ScalarKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    validate_scalar_keys(keys, path, duration_s)?;
+    for (i, key) in keys.iter().enumerate() {
+        if !(0.0..=1.0).contains(&key.value) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}[{i}].value"),
+                message: "influence values must be within 0..=1".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_clips(
+    doc: &AnimDocument,
+    version: u32,
+    node_ids: &HashSet<&str>,
+    slot_ids: &HashSet<&str>,
+    mask_ids: &HashSet<&str>,
+    attachment_ids: &HashSet<&str>,
+    constraint_ids: &HashSet<String>,
+) -> Result<(), ValidationError> {
+    let mut clip_seen = HashSet::new();
+    for (i, clip) in doc.clips.iter().enumerate() {
+        validate_clip_shape(clip, i, &mut clip_seen)?;
+        let path = format!("clips[{i}]");
+        check_finite(&format!("{path}.duration_s"), clip.duration_s)?;
+        if !(clip.duration_s > 0.0) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.duration_s"),
+                message: "must be greater than zero".to_owned(),
+            });
+        }
+        if let Some(mask) = &clip.mask {
+            check_reference(
+                "mask",
+                &format!("{path}.mask"),
+                mask.as_str(),
+                mask_ids.contains(mask.as_str()),
+            )?;
+        }
+
+        let mut track_nodes = HashSet::new();
+        for (j, track) in clip.transform_tracks.iter().enumerate() {
+            let track_path = format!("{path}.transform_tracks[{j}]");
+            check_reference(
+                "node",
+                &format!("{track_path}.node"),
+                track.node.as_str(),
+                node_ids.contains(track.node.as_str()),
+            )?;
+            if !track_nodes.insert(track.node.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "node",
+                    path: track_path,
+                    target: track.node.0.clone(),
+                });
+            }
+            validate_vec2_keys(
+                &track.translation,
+                &format!("{track_path}.translation"),
+                clip.duration_s,
+            )?;
+            validate_scalar_keys(
+                &track.rotation,
+                &format!("{track_path}.rotation"),
+                clip.duration_s,
+            )?;
+            validate_vec2_keys(
+                &track.scale,
+                &format!("{track_path}.scale"),
+                clip.duration_s,
+            )?;
+        }
+
+        let mut attachment_slots = HashSet::new();
+        for (j, track) in clip.attachment_tracks.iter().enumerate() {
+            let track_path = format!("{path}.attachment_tracks[{j}]");
+            check_reference(
+                "slot",
+                &format!("{track_path}.slot"),
+                track.slot.as_str(),
+                slot_ids.contains(track.slot.as_str()),
+            )?;
+            if !attachment_slots.insert(track.slot.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "slot",
+                    path: track_path,
+                    target: track.slot.0.clone(),
+                });
+            }
+            let mut previous: Option<f64> = None;
+            for (k, key) in track.keys.iter().enumerate() {
+                let key_path = format!("{track_path}.keys[{k}]");
+                validate_time(key.time_s, &key_path, clip.duration_s)?;
+                if let Some(prev) = previous {
+                    if key.time_s <= prev {
+                        return Err(ValidationError::InvalidKeys {
+                            path: key_path,
+                            message: "key times must be strictly increasing".to_owned(),
+                        });
+                    }
+                }
+                previous = Some(key.time_s);
+                if let Some(attachment) = &key.attachment {
+                    check_reference(
+                        "attachment",
+                        &format!("{key_path}.attachment"),
+                        attachment.as_str(),
+                        attachment_ids.contains(attachment.as_str()),
+                    )?;
+                }
+            }
+        }
+
+        let mut draw_order_slots = HashSet::new();
+        for (j, track) in clip.draw_order_tracks.iter().enumerate() {
+            let track_path = format!("{path}.draw_order_tracks[{j}]");
+            check_reference(
+                "slot",
+                &format!("{track_path}.slot"),
+                track.slot.as_str(),
+                slot_ids.contains(track.slot.as_str()),
+            )?;
+            if !draw_order_slots.insert(track.slot.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "slot",
+                    path: track_path,
+                    target: track.slot.0.clone(),
+                });
+            }
+            let mut previous: Option<f64> = None;
+            for (k, key) in track.keys.iter().enumerate() {
+                let key_path = format!("{track_path}.keys[{k}]");
+                validate_time(key.time_s, &key_path, clip.duration_s)?;
+                if let Some(prev) = previous {
+                    if key.time_s <= prev {
+                        return Err(ValidationError::InvalidKeys {
+                            path: key_path,
+                            message: "key times must be strictly increasing".to_owned(),
+                        });
+                    }
+                }
+                previous = Some(key.time_s);
+            }
+        }
+
+        let mut influence_constraints = HashSet::new();
+        for (j, track) in clip.influence_tracks.iter().enumerate() {
+            let track_path = format!("{path}.influence_tracks[{j}]");
+            require_version(version, &track_path, "clip influence_tracks")?;
+            check_reference(
+                "constraint",
+                &format!("{track_path}.constraint"),
+                track.constraint.as_str(),
+                constraint_ids.contains(track.constraint.as_str()),
+            )?;
+            if !influence_constraints.insert(track.constraint.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "constraint",
+                    path: track_path,
+                    target: track.constraint.0.clone(),
+                });
+            }
+            if track.keys.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.keys"),
+                });
+            }
+            validate_influence_keys(
+                &track.keys,
+                &format!("{track_path}.keys"),
+                clip.duration_s,
+            )?;
+        }
+
+        for (j, event) in clip.events.iter().enumerate() {
+            let event_path = format!("{path}.events[{j}]");
+            check_id("event", event.id.as_str())?;
+            validate_time(event.time_s, &event_path, clip.duration_s)?;
+            if clip.looping && event.time_s >= clip.duration_s {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{event_path}.time_s"),
+                    message: format!(
+                        "looping clip events must be before duration_s ({})",
+                        clip.duration_s
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_clip_shape<'a>(
+    clip: &'a Clip,
+    _i: usize,
+    seen: &mut HashSet<String>,
+) -> Result<(), ValidationError> {
+    check_id("clip", clip.id.as_str())?;
+    check_unique("clip", seen, clip.id.as_str())
+}
+
+fn validate_poses(doc: &AnimDocument, node_ids: &HashSet<&str>) -> Result<(), ValidationError> {
+    let mut seen = HashSet::new();
+    for (i, pose) in doc.poses.iter().enumerate() {
+        validate_pose(pose, i, node_ids, &mut seen)?;
+    }
+    Ok(())
+}
+
+fn validate_pose<'a>(
+    pose: &'a Pose,
+    i: usize,
+    node_ids: &HashSet<&str>,
+    seen: &mut HashSet<String>,
+) -> Result<(), ValidationError> {
+    let path = format!("poses[{i}]");
+    check_id("pose", pose.id.as_str())?;
+    check_unique("pose", seen, pose.id.as_str())?;
+    let mut node_seen = HashSet::new();
+    for (j, entry) in pose.nodes.iter().enumerate() {
+        let item_path = format!("{path}.nodes[{j}]");
+        check_reference(
+            "node",
+            &format!("{item_path}.node"),
+            entry.node.as_str(),
+            node_ids.contains(entry.node.as_str()),
+        )?;
+        if !node_seen.insert(entry.node.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: item_path,
+                target: entry.node.0.clone(),
+            });
+        }
+        check_transform(&format!("{item_path}.transform"), entry.transform)?;
+    }
+    Ok(())
+}
+
+/// Validate a complete animator document.
+///
+/// Every version in [`SUPPORTED_SCHEMA_VERSIONS`] is accepted; constructs that
+/// only a newer version may carry are rejected when the document declares an
+/// older one.
+pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
+    if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
+        return Err(ValidationError::UnsupportedVersion {
+            found: doc.schema_version,
+            supported: SCHEMA_VERSION_V2,
+        });
+    }
+    let version = doc.schema_version;
+    validate_units(doc)?;
+    validate_textures(doc)?;
+    let node_index = validate_skeleton(doc)?;
+    let node_ids: HashSet<&str> = node_index.keys().copied().collect();
+
+    let (layer_ids, mask_ids) = validate_layers_masks(doc, &node_ids)?;
+    let (slot_ids, _slot_seen) = validate_slots(doc, &node_ids, &layer_ids)?;
+
+    // Mask slot references are checked after slot ids are known.
+    for (i, mask) in doc.masks.iter().enumerate() {
+        for (j, slot) in mask.slots.iter().enumerate() {
+            check_reference(
+                "slot",
+                &format!("masks[{i}].slots[{j}]"),
+                slot.as_str(),
+                slot_ids.contains(slot.as_str()),
+            )?;
+        }
+    }
+
+    let summary = validate_skins(doc, &slot_ids)?;
+    validate_slot_defaults(doc, &summary)?;
+    let attachment_ids: HashSet<&str> = summary
+        .attachment_slots
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    let parents: HashMap<&str, Option<&str>> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.parent.as_ref().map(NodeId::as_str)))
+        .collect();
+    let max_clip_duration = doc
+        .clips
+        .iter()
+        .map(|clip| clip.duration_s)
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .reduce(f64::max);
+
+    validate_constraints(
+        doc,
+        version,
+        &node_ids,
+        &parents,
+        max_clip_duration,
+    )
+    .and_then(|constraint_ids| {
+        validate_clips(
+            doc,
+            version,
+            &node_ids,
+            &slot_ids,
+            &mask_ids,
+            &attachment_ids,
+            &constraint_ids,
+        )
+    })?;
+    validate_poses(doc, &node_ids)?;
+    Ok(())
+}

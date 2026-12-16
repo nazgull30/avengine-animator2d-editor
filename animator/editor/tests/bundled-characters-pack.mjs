@@ -1,0 +1,424 @@
+// Optional character packs: synthetic presence and absence, in Node only.
+//
+//   node --test tests/bundled-characters-pack.mjs
+//
+// The pack provider is transpiled to a temporary ESM copy and imported directly;
+// no browser, no captures, no network and no shipped example tree. Every
+// lookup below is driven by a synthetic table, so both the "art is present" and
+// "art is absent" cases are asserted without reading anything from disk under
+// `examples/`.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const require = createRequire(import.meta.url);
+const ts = require("typescript");
+
+const editorRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const MODULES = [
+  ["portable/errors", "src/portable/errors.ts"],
+  ["portable/path", "src/portable/path.ts"],
+  ["examples/characterPacks", "src/examples/characterPacks.ts"],
+];
+
+function transpile(source, fileName) {
+  const { outputText } = ts.transpileModule(source, {
+    fileName,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+    },
+  });
+  return outputText
+    .replace(/from "(\.\.?\/[A-Za-z/]+)"/g, 'from "$1.mjs"')
+    .replace(/from "\.\/([A-Za-z]+)"/g, 'from "./$1.mjs"');
+}
+
+const outDir = await mkdtemp(join(tmpdir(), "character-packs-"));
+for (const [name, file] of MODULES) {
+  const target = join(outDir, `${name}.mjs`);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, transpile(await readFile(join(editorRoot, file), "utf8"), file), "utf8");
+}
+const packs = await import(pathToFileURL(join(outDir, "examples/characterPacks.mjs")).href);
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const WEBP = new Uint8Array([
+  0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 4, 5, 6,
+]);
+
+const RIG_ROOT = "../../../../examples";
+
+/** A synthetic glob record pair, shaped exactly like Vite's own output. */
+function table(rigs, parts = {}) {
+  const documents = {};
+  for (const rig of rigs) documents[`${RIG_ROOT}/${rig}/animator.ron`] = async () => `${rig}-doc`;
+  const partLoaders = {};
+  for (const [rig, paths] of Object.entries(parts))
+    for (const [path, marker] of Object.entries(paths))
+      partLoaders[`${RIG_ROOT}/${rig}/${path}`] = async () => `url://${marker}`;
+  return packs.rigTableFrom(documents, partLoaders);
+}
+
+function documentOf(skinIds, textures, assets) {
+  return {
+    name: "rig",
+    textures,
+    skins: skinIds.map((id) => ({
+      id,
+      slots: [
+        {
+          attachments: [
+            ...assets.map((asset) => ({ kind: { kind: "image", asset } })),
+            { kind: { kind: "mesh" } },
+            { kind: { kind: "image" } },
+          ],
+        },
+      ],
+    })),
+  };
+}
+
+/** Records every `load` so a binding can be asserted without a real registry. */
+function sink() {
+  const loaded = [];
+  return {
+    loaded,
+    async load(id, file) {
+      loaded.push([id, file.name, file.type, (await file.arrayBuffer()).byteLength]);
+      return true;
+    },
+  };
+}
+
+const ORBIT = { body: "parts/body.webp", head: "parts/head.webp" };
+
+function orbitPack(read) {
+  const rigTable = table(["orbit"], {
+    orbit: { "parts/body.webp": "body", "parts/head.webp": "head" },
+  });
+  return packs.createBundledPack(rigTable, {
+    read: async (url) => {
+      read?.push(url);
+      return new Blob([url.endsWith("head") ? PNG : WEBP]);
+    },
+  });
+}
+
+test("an absent example tree yields an empty table, not a failure", async () => {
+  const empty = packs.rigTableFrom({}, {});
+  assert.deepEqual(Object.keys(empty), []);
+  const pack = packs.createBundledPack(empty);
+  assert.deepEqual(pack.characters, []);
+  assert.equal(pack.single, undefined);
+  assert.equal(await pack.documentText("orbit"), undefined);
+  assert.equal(await pack.partFile("orbit", "parts/body.webp"), undefined);
+  assert.equal(await pack.partFile("orbit", "../../../etc/passwd"), undefined);
+});
+
+test("a document opens without art and reports its ids as unbound", async () => {
+  const pack = packs.createBundledPack(packs.rigTableFrom({}, {}));
+  const store = sink();
+  const result = await packs.bindPackCharacter(store, pack, {
+    document: documentOf(["orbit"], ORBIT, ["body", "head"]),
+  });
+  assert.deepEqual(result.bound, []);
+  assert.deepEqual(result.unbound, ["body", "head"]);
+  assert.deepEqual(store.loaded, []);
+});
+
+test("strict binding of an absent pack fails instead of silently degrading", async () => {
+  const pack = packs.createBundledPack(packs.rigTableFrom({}, {}));
+  await assert.rejects(
+    packs.bindPackCharacter(sink(), pack, {
+      document: documentOf(["orbit"], ORBIT, ["body"]),
+      strict: true,
+    }),
+    (error) =>
+      error.name === "CharacterPackError" &&
+      error.code === "texture_missing" &&
+      /parts\/body\.webp/.test(error.message),
+  );
+});
+
+test("a present pack lists its rigs and binds only declared ids", async () => {
+  const urls = [];
+  const pack = orbitPack(urls);
+  assert.deepEqual(pack.characters, ["orbit"]);
+  assert.equal(await pack.documentText("orbit"), "orbit-doc");
+  assert.equal(await pack.documentText("second"), undefined);
+  assert.equal(await pack.documentText(".."), undefined);
+
+  const store = sink();
+  const result = await packs.bindPackCharacter(store, pack, {
+    character: "orbit",
+    document: documentOf(["orbit"], ORBIT, ["head", "custom_piece", "body", "head"]),
+  });
+  assert.deepEqual(result.bound, ["head", "body"]);
+  assert.deepEqual(result.unbound, ["custom_piece"]);
+  assert.deepEqual(store.loaded.map(([id]) => id), ["head", "body"]);
+  assert.deepEqual(urls, ["url://head", "url://body"]);
+  // Bytes are the approved ones, untouched, with a real file name and type.
+  assert.deepEqual(store.loaded[0], ["head", "head.webp", "image/webp", PNG.byteLength]);
+});
+
+test("the rig's own textures map decides which file an id reads", async () => {
+  const pack = orbitPack();
+  const moved = { head: "parts/body.webp", body: "parts/head.webp" };
+  const store = sink();
+  const result = await packs.bindPackCharacter(store, pack, {
+    document: documentOf(["orbit"], moved, ["head"]),
+  });
+  assert.deepEqual(result.bound, ["head"]);
+  // `head` now reads body.webp, so the WebP payload arrives under the head id.
+  assert.equal(store.loaded[0][3], WEBP.byteLength);
+});
+
+test("no cross-skin binding: pack, character and document must agree", async () => {
+  const pack = orbitPack();
+  const other = packs.createBundledPack(
+    table(["second"], { second: { "parts/body.webp": "s" } }),
+  );
+  await assert.rejects(
+    packs.bindPackCharacter(sink(), pack, {
+      character: "second",
+      document: documentOf(["orbit"], ORBIT, ["body"]),
+    }),
+    (error) => error.name === "CharacterPackError" && error.code === "pack_mismatch",
+  );
+  await assert.rejects(
+    packs.bindPackCharacter(sink(), other, {
+      document: documentOf(["orbit"], ORBIT, ["body"]),
+    }),
+    (error) => error.name === "CharacterPackError" && error.code === "pack_mismatch",
+  );
+  await assert.rejects(
+    packs.bindPackCharacter(sink(), orbitPack(), {
+      document: documentOf(["orbit", "second"], ORBIT, ["body"]),
+    }),
+    (error) => error.name === "CharacterPackError" && error.code === "character_ambiguous",
+  );
+  // A pack with no rigs cannot contradict anything: it binds nothing and
+  // reports the document's ids as unbound, which is the missing-art case.
+  assert.deepEqual(
+    await packs.bindPackCharacter(sink(), packs.createBundledPack(packs.rigTableFrom({}, {})), {
+      character: "orbit",
+      document: documentOf(["orbit"], ORBIT, ["body"]),
+    }),
+    { bound: [], unbound: ["body"] },
+  );
+});
+
+test("a part that is absent from an otherwise present pack stays unbound", async () => {
+  const rigTable = table(["orbit"], { orbit: { "parts/body.webp": "body" } });
+  const pack = packs.createBundledPack(rigTable, {
+    read: async () => new Blob([WEBP]),
+  });
+  const result = await packs.bindPackCharacter(sink(), pack, {
+    document: documentOf(["orbit"], ORBIT, ["body", "head"]),
+  });
+  assert.deepEqual(result.bound, ["body"]);
+  assert.deepEqual(result.unbound, ["head"]);
+});
+
+test("a superseded or refused registry entry is reported as unbound", async () => {
+  const images = { async load() { return false; } };
+  const result = await packs.bindPackCharacter(images, orbitPack(), {
+    document: documentOf(["orbit"], ORBIT, ["body"]),
+  });
+  assert.deepEqual(result.bound, []);
+  assert.deepEqual(result.unbound, ["body"]);
+});
+
+test("a part whose own read fails names the asset id and publishes nothing for it", async () => {
+  const images = sink();
+  const pack = packs.createBundledPack(
+    table(["orbit"], {
+      orbit: { "parts/body.webp": "body", "parts/head.webp": "head" },
+    }),
+    {
+      read: async (url) => {
+        if (url.includes("head")) throw new TypeError("Failed to fetch");
+        return new Blob([WEBP]);
+      },
+    },
+  );
+  await assert.rejects(
+    packs.bindPackCharacter(images, pack, {
+      character: "orbit",
+      document: documentOf(["orbit"], ORBIT, ["body", "head"]),
+    }),
+    (error) =>
+      error.name === "CharacterPackError" &&
+      error.code === "texture_missing" &&
+      error.message.includes('"head"') &&
+      error.message.includes("parts/head.webp") &&
+      error.cause instanceof TypeError,
+  );
+  // Atomic for the failing id: ids bound before it stay, it publishes nothing.
+  assert.deepEqual(
+    images.loaded.map(([id]) => id),
+    ["body"],
+  );
+});
+
+test("absolute, traversal, encoded and malformed part paths are rejected", () => {
+  for (const value of [
+    "/etc/passwd.png",
+    "../parts/body.png",
+    "parts/../../body.png",
+    "parts\\body.png",
+    "parts//body.png",
+    "parts/./body.png",
+    "./body.png",
+    "parts/body.png?x=1",
+    "parts/body.png#frag",
+    "parts/%2e%2e/body.png",
+    "parts/body:1.png",
+    "parts/body\u0000.png",
+    "parts/body\u001f.png",
+    "parts/body.gif",
+    "parts/body",
+    "",
+    "   ",
+    "parts/ body.png",
+    `parts/${"a".repeat(600)}.png`,
+  ]) {
+    assert.throws(
+      () => packs.texturePath(value),
+      (error) => error.name === "PortableIoError",
+      `expected ${JSON.stringify(value)} to be rejected`,
+    );
+  }
+  for (const value of ["body.png", "parts/body.png", "art/arms/forearm.L.webp", "Völkchen/körper.png"])
+    assert.equal(packs.texturePath(value), value);
+});
+
+test("a non-textures part path never reads a file", async () => {
+  const urls = [];
+  const pack = orbitPack(urls);
+  for (const value of ["../parts/body.webp", "/parts/body.webp", "parts/body.js"])
+    await assert.rejects(pack.partFile("orbit", value), (error) => error.name === "PortableIoError");
+  assert.deepEqual(urls, []);
+});
+
+test("rigTableFrom keeps only nameable rigs and canonical part paths", () => {
+  const documents = {
+    [`${RIG_ROOT}/orbit/animator.ron`]: async () => "h",
+    [`${RIG_ROOT}/..bad/animator.ron`]: async () => "b",
+    [`${RIG_ROOT}/spare/../animator.ron`]: async () => "s",
+  };
+  const parts = {
+    [`${RIG_ROOT}/orbit/parts/body.webp`]: async () => "u1",
+    [`${RIG_ROOT}/orbit/parts/sub/arm.png`]: async () => "u2",
+    [`${RIG_ROOT}/orbit/parts/bad:name.png`]: async () => "u3",
+    [`${RIG_ROOT}/spare/parts/body.png`]: async () => "u4",
+    [`${RIG_ROOT}/unknown/parts/body.png`]: async () => "u5",
+  };
+  const folded = packs.rigTableFrom(documents, parts);
+  assert.deepEqual(Object.keys(folded), ["orbit"]);
+  assert.deepEqual(Object.keys(folded.orbit.parts), ["parts/body.webp", "parts/sub/arm.png"]);
+});
+
+test("character ids cannot escape their rig directory", () => {
+  for (const value of ["../orbit", "orbit/parts", "", " . ", "", "a b", "orbit\u0000"])
+    assert.throws(() => packs.assertCharacterId(value), (error) => error.name === "PortableIoError");
+  for (const value of ["orbit", "spare", "left_arm", "rig.2", "rig-2"])
+    assert.equal(packs.assertCharacterId(value), value);
+});
+
+test("a directory or ZIP source keeps the original bytes", async () => {
+  const files = [
+    { path: "animator.ron", size: 12 },
+    { path: "parts/body.webp", size: WEBP.byteLength },
+  ];
+  const source = {
+    files,
+    async readFile(path) {
+      if (path === "animator.ron") return new TextEncoder().encode('(name: "orbit")');
+      if (path === "parts/body.webp") return WEBP;
+      const error = new Error(`missing ${path}`);
+      error.name = "NotFoundError";
+      throw error;
+    },
+  };
+  const pack = packs.createSourcePack(source, { id: "zip-of-orbit" });
+  assert.equal(pack.single, undefined);
+  assert.equal(await pack.documentText("orbit"), '(name: "orbit")');
+  const file = await pack.partFile("orbit", "parts/body.webp");
+  assert.ok(file instanceof File);
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), WEBP);
+  assert.equal(await pack.partFile("orbit", "parts/head.webp"), undefined);
+  await assert.rejects(pack.partFile("orbit", "../../etc/x.png"), (error) => error.name === "PortableIoError");
+
+  const bound = packs.createSourcePack(source, { id: "zip-of-orbit", character: "orbit" });
+  assert.deepEqual(bound.characters, ["orbit"]);
+  assert.equal(await bound.documentText("second"), undefined);
+  assert.equal(await bound.partFile("second", "parts/body.webp"), undefined);
+});
+
+test("packFiles exposes exactly the declared parts for a save", async () => {
+  const pack = orbitPack();
+  const document = documentOf(["orbit"], ORBIT, ["head", "body"]);
+  const files = await packs.packFiles(pack, "orbit", document);
+  assert.deepEqual(files.paths, ["parts/head.webp", "parts/body.webp"]);
+  assert.deepEqual(new Uint8Array(await files.readFile("parts/body.webp")), WEBP);
+  await assert.rejects(files.readFile("parts/unknown.webp"), (error) => error.name === "PortableIoError");
+  await assert.rejects(packs.packFiles(pack, "../orbit", document), (error) => error.name === "PortableIoError");
+});
+
+test("document helpers ignore non-image attachments and keep first-use order", () => {
+  const document = documentOf(["orbit"], ORBIT, ["head", "body", "head"]);
+  assert.deepEqual(packs.documentImageIds(document), ["head", "body"]);
+  assert.equal(packs.packCharacterOfDocument(document), "orbit");
+  assert.equal(packs.packCharacterOfDocument({ skins: [] }), undefined);
+  assert.equal(packs.packCharacterOfDocument(undefined), undefined);
+  assert.equal(packs.packCharacterOfDocument({ skins: [{ id: "a" }, { id: 7 }] }), "a");
+});
+
+test("the textures map itself is validated as a whole", async () => {
+  const pack = orbitPack();
+  for (const textures of [
+    { body: "../body.webp" },
+    { body: "/body.webp" },
+    { body: "parts\\body.webp" },
+    { body: "body.webp?x" },
+    { body: "body.gif" },
+    { body: "parts/body.webp", head: "parts/body.webp" },
+    { body: "Body.webp", head: "body.webp" },
+    { "bad id": "body.webp" },
+    [],
+  ])
+    await assert.rejects(
+      packs.bindPackCharacter(sink(), pack, {
+        document: documentOf(["orbit"], textures, ["body"]),
+      }),
+      (error) => error.name === "PortableIoError",
+      `expected ${JSON.stringify(textures)} to be rejected`,
+    );
+  // An absent map is not an error: the document simply declares no art.
+  assert.deepEqual(
+    await packs.bindPackCharacter(sink(), pack, {
+      document: { skins: [{ id: "orbit", slots: [] }], textures: null },
+    }),
+    { bound: [], unbound: [] },
+  );
+});
+
+test("an already-aborted signal refuses to bind anything", async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("cancelled"));
+  await assert.rejects(
+    packs.bindPackCharacter(sink(), orbitPack(), {
+      document: documentOf(["orbit"], ORBIT, ["body"]),
+      signal: controller.signal,
+    }),
+    /cancelled/,
+  );
+});

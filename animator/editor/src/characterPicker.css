@@ -1,0 +1,46 @@
+.characterPicker {
+  position: relative;
+}
+.characterPicker > button {
+  color: var(--mint);
+  white-space: nowrap;
+}
+.characterPicker [role="menu"] {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 168px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid #454956;
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 10px 24px #0006;
+}
+.characterPicker [role="menuitem"] {
+  justify-content: flex-start;
+  width: 100%;
+  border-color: transparent;
+  background: none;
+}
+.characterPicker [role="menuitem"]:is(:hover, :focus-visible) {
+  color: var(--mint);
+  background: #29423f;
+}
+@media (max-width: 1400px) {
+  header:has(.characterPicker) > nav {
+    position: static;
+    transform: none;
+  }
+}
+@media (max-width: 1180px) {
+  header:has(.characterPicker) .project button {
+    padding-inline: 6px;
+    white-space: nowrap;
+  }
+  header:has(.characterPicker) .project button svg:not(.lucide-chevron-down) {
+    display: none;
+  }
+}

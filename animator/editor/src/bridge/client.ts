@@ -1,0 +1,1445 @@
+// Nonvisual browser MCP client over one caller-owned AnimatorSession.
+//
+// This module owns only the loopback WebSocket transport and the compact MCP
+// tool envelopes. All document validation, edits, history, sampling and export
+// stay inside the caller's WASM-backed AnimatorSession; no second store is
+// created here.
+
+import {
+  SessionError,
+  type AnimDocument,
+  type AnimatorSession,
+  type BreathingRequest,
+  type Command,
+  type GeneratedClipResult,
+  type MotionDiagnosticsRequest,
+  type MotionDiagnosticsResult,
+  type MotionDiagnosticsReport,
+  type Sample,
+  type SampleRequest,
+  type WalkCycleRequest,
+  type WireError,
+} from "../session";
+import type { VideoOptions } from "../video/exportVideo";
+import {
+  VideoJobTable,
+  executeVideoTool,
+  videoFailure,
+  videoToolResult,
+} from "./video";
+
+export const BRIDGE_PROTOCOL = "avengine-animator-mcp-bridge-v1";
+
+export const TOOL_NAMES = [
+  "animator_open",
+  "animator_inspect",
+  "animator_apply",
+  "animator_undo",
+  "animator_redo",
+  "animator_sample",
+  "animator_analyze",
+  "animator_export",
+  "animator_generate",
+  "animator_preview",
+  "animator_export_video",
+] as const;
+
+export type BridgeToolName = (typeof TOOL_NAMES)[number];
+
+export type BridgeEnvelope =
+  | { ok: true; revision: number; [key: string]: unknown }
+  | { ok: false; revision: number; error: WireError };
+
+export type BridgeToolResult = {
+  content: (
+    | { type: "text"; text: string }
+    | { type: "image"; data: string; mimeType: "image/png" }
+  )[];
+  isError: boolean;
+};
+
+export type BridgePreviewRequest = {
+  clip?: string;
+  skin?: string;
+  times_s: number[];
+  cell_width: number;
+  cell_height: number;
+  columns: number;
+  bones: boolean;
+};
+
+/**
+ * Bridge-only video export adapter. The caller binds the active editor (session
+ * and image assets) and runs the editor's own `exportVideo`; the bridge only
+ * validates the options, transfers the finished bytes and enforces the caps.
+ */
+export type BridgeVideoExport = (
+  options: VideoOptions,
+  signal: AbortSignal,
+  progress: (fraction: number) => void,
+) => Promise<Blob>;
+
+export type BridgeSummary = {
+  schema_version: number;
+  name: string;
+  pixels_per_unit: number;
+  default_skin: string;
+  node_count: number;
+  slot_count: number;
+  skin_count: number;
+  clip_count: number;
+  pose_count: number;
+  layer_count: number;
+  mask_count: number;
+  constraint_count: number;
+  node_ids: string[];
+  clip_ids: string[];
+};
+
+export type BridgeOpenRequest = {
+  content: string;
+  format: "json" | "ron";
+  session: AnimatorSession;
+};
+
+export type BridgeChangeEvent =
+  | { type: "open"; revision: number; format: "json" | "ron" }
+  | { type: "apply"; revision: number }
+  | { type: "undo"; revision: number }
+  | { type: "redo"; revision: number };
+
+export type BridgeConnectionStatus =
+  | { state: "idle" }
+  | { state: "connecting" }
+  | { state: "authenticating" }
+  | { state: "connected" }
+  | { state: "disconnected"; code: number; reason: string }
+  | { state: "closed"; code: number; reason: string }
+  | { state: "error"; message: string; code?: number };
+
+export type BrowserMcpBridgeOptions = {
+  /** Explicit loopback port; the client always connects to 127.0.0.1. */
+  port: number;
+  /** Per-session random secret held in memory until the auth frame is sent. */
+  secret: string;
+  /** Returns the caller's active session; the client never creates one. */
+  getSession: () => AnimatorSession | null;
+  /** Called after a successful MCP-driven open, apply, undo or redo. */
+  onChange?: (event: BridgeChangeEvent) => void;
+  /** Called on transport state transitions (never includes the secret). */
+  onConnectionStatus?: (status: BridgeConnectionStatus) => void;
+  /**
+   * Approval callback for replacing an already loaded document.
+   * Returning false (or omitting the callback) rejects the open and preserves
+   * the current document and revision.
+   */
+  guardOpen?: (request: BridgeOpenRequest) => boolean | Promise<boolean>;
+  /**
+   * Optional bridge-only preview renderer. It receives a validated request with
+   * defaults resolved and resolves to one raw base64 PNG string.
+   */
+  onPreview?: (request: BridgePreviewRequest) => Promise<string>;
+  /**
+   * Optional bridge-only video exporter for `animator_export_video`. Omitting it
+   * makes that tool fail without touching the document or the encoder stack.
+   */
+  onVideoExport?: BridgeVideoExport;
+  /** Idle timeout for one video transfer job; defaults to 60 s. */
+  videoIdleTimeoutMs?: number;
+  /** Test seam; defaults to the browser WebSocket constructor. */
+  createWebSocket?: (url: string) => WebSocket;
+};
+
+const MIN_SECRET_BYTES = 16;
+const MAX_PORT = 65535;
+const MAX_BRIDGE_MESSAGE_BYTES = 8 * 1024 * 1024;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  const actual = Object.keys(value);
+  return (
+    actual.length === keys.length &&
+    keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  );
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function validatePort(port: unknown): number {
+  if (
+    typeof port !== "number" ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > MAX_PORT
+  ) {
+    throw Error(
+      `Animator bridge port must be an explicit integer 1..${MAX_PORT}`,
+    );
+  }
+  return port;
+}
+
+function validateSecret(secret: unknown): string {
+  if (typeof secret !== "string") {
+    throw Error("Animator bridge secret must be a string");
+  }
+  const bytes = new TextEncoder().encode(secret).length;
+  if (bytes < MIN_SECRET_BYTES) {
+    throw Error(
+      `Animator bridge secret must be at least ${MIN_SECRET_BYTES} bytes`,
+    );
+  }
+  for (let i = 0; i < secret.length; i += 1) {
+    const code = secret.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw Error("Animator bridge secret contains control characters");
+    }
+  }
+  return secret;
+}
+
+export function bridgeWebSocketUrl(port: number): string {
+  return `ws://127.0.0.1:${validatePort(port)}/mcp`;
+}
+
+export function summarizeDocument(document: AnimDocument): BridgeSummary {
+  return {
+    schema_version: document.schema_version,
+    name: document.name,
+    pixels_per_unit: document.units.pixels_per_unit,
+    default_skin: document.default_skin,
+    node_count: document.skeleton.nodes.length,
+    slot_count: document.slots.length,
+    skin_count: document.skins.length,
+    clip_count: document.clips.length,
+    pose_count: document.poses.length,
+    layer_count: document.layers.length,
+    mask_count: document.masks.length,
+    constraint_count: document.constraints.length,
+    node_ids: document.skeleton.nodes.map((node) => node.id),
+    clip_ids: document.clips.map((clip) => clip.id),
+  };
+}
+
+function failure(
+  revision: number,
+  code: string,
+  message: string,
+  extra: Partial<WireError> = {},
+): BridgeEnvelope {
+  const error: WireError = { code, message, ...extra };
+  return { ok: false, revision, error };
+}
+
+function failureFromError(error: unknown, fallbackRevision: number): BridgeEnvelope {
+  if (error instanceof SessionError) {
+    const extra: Partial<WireError> = {
+      expected: error.expected,
+      actual: error.actual,
+      variant: error.variant,
+      kind: error.kind,
+      field: error.field,
+    };
+    for (const key of [
+      "clip",
+      "skin",
+      "pose",
+      "node",
+      "reason",
+      "role",
+      "first",
+      "second",
+      "parameter",
+      "sample_count",
+      "min_samples",
+      "max_samples",
+      "duration_s",
+      "required_samples",
+      "window_index",
+      "limit_index",
+      "value",
+      "min",
+      "max",
+    ] as const) {
+      if (error[key] !== undefined) extra[key] = error[key];
+    }
+    if (error.sampling !== undefined) extra.error = error.sampling;
+    return failure(error.revision, error.code, error.message, extra);
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return failure(fallbackRevision, "invalid_argument", message);
+}
+
+function summarizeMotion(report: MotionDiagnosticsReport) {
+  let velocityPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
+  let accelerationPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
+  let maxLoopGap: {
+    node: MotionDiagnosticsReport["nodes"][number];
+    gap: NonNullable<MotionDiagnosticsReport["nodes"][number]["loop_gap"]>;
+  } | null = null;
+  for (const node of report.nodes) {
+    if (
+      velocityPeak === null ||
+      node.velocity_peak_units_per_s > velocityPeak.velocity_peak_units_per_s
+    ) {
+      velocityPeak = node;
+    }
+    if (
+      accelerationPeak === null ||
+      node.acceleration_peak_units_per_s2 >
+        accelerationPeak.acceleration_peak_units_per_s2
+    ) {
+      accelerationPeak = node;
+    }
+    if (
+      node.loop_gap !== null &&
+      (maxLoopGap === null ||
+        node.loop_gap.world_translation_units >
+          maxLoopGap.gap.world_translation_units)
+    ) {
+      maxLoopGap = { node, gap: node.loop_gap };
+    }
+  }
+  let maxContactSlide: MotionDiagnosticsReport["contacts"][number] | null = null;
+  for (const contact of report.contacts) {
+    if (
+      maxContactSlide === null ||
+      contact.max_slide_units > maxContactSlide.max_slide_units
+    ) {
+      maxContactSlide = contact;
+    }
+  }
+  let maxJointDeviation: MotionDiagnosticsReport["joint_limits"][number] | null = null;
+  for (const limit of report.joint_limits) {
+    if (
+      maxJointDeviation === null ||
+      limit.max_deviation_rad > maxJointDeviation.max_deviation_rad
+    ) {
+      maxJointDeviation = limit;
+    }
+  }
+  return {
+    clip: report.clip,
+    looping: report.looping,
+    duration_s: report.duration_s,
+    sample_count: report.sample_count,
+    sample_dt_s: report.sample_dt_s,
+    samples_evaluated: report.samples_evaluated,
+    node_count: report.nodes.length,
+    velocity_peak: velocityPeak
+      ? {
+          node: velocityPeak.node,
+          units_per_s: velocityPeak.velocity_peak_units_per_s,
+          time_s: velocityPeak.velocity_peak_time_s,
+        }
+      : null,
+    acceleration_peak: accelerationPeak
+      ? {
+          node: accelerationPeak.node,
+          units_per_s2: accelerationPeak.acceleration_peak_units_per_s2,
+          time_s: accelerationPeak.acceleration_peak_time_s,
+        }
+      : null,
+    loop_gap_count: report.nodes.filter((node) => node.loop_gap !== null).length,
+    max_loop_gap: maxLoopGap
+      ? {
+          node: maxLoopGap.node.node,
+          world_translation_units: maxLoopGap.gap.world_translation_units,
+          world_rotation_rad: maxLoopGap.gap.world_rotation_rad,
+          world_scale: maxLoopGap.gap.world_scale,
+        }
+      : null,
+    contact_count: report.contacts.length,
+    contact_exceeded_count: report.contacts.filter(
+      (contact) => contact.exceeds_tolerance === true,
+    ).length,
+    max_contact_slide: maxContactSlide
+      ? {
+          node: maxContactSlide.node,
+          window_index: maxContactSlide.window_index,
+          max_slide_units: maxContactSlide.max_slide_units,
+          exceeds_tolerance: maxContactSlide.exceeds_tolerance,
+        }
+      : null,
+    joint_limit_count: report.joint_limits.length,
+    joint_limit_violated_count: report.joint_limits.filter(
+      (limit) => limit.violated,
+    ).length,
+    max_joint_deviation: maxJointDeviation
+      ? {
+          node: maxJointDeviation.node,
+          max_deviation_rad: maxJointDeviation.max_deviation_rad,
+          violated: maxJointDeviation.violated,
+        }
+      : null,
+    issue_count: report.issues.length,
+    issue_error_count: report.issues.filter(
+      (issue) => issue.severity === "error",
+    ).length,
+    issue_warning_count: report.issues.filter(
+      (issue) => issue.severity === "warning",
+    ).length,
+    issues_truncated: report.truncated,
+  };
+}
+
+function parseArgsFailure(revision: number, message: string): BridgeEnvelope {
+  return failure(revision, "parse_error", `parse arguments: ${message}`);
+}
+
+function currentRevision(session: AnimatorSession | null): number {
+  if (!session) return 0;
+  try {
+    return session.revision;
+  } catch (error) {
+    return error instanceof SessionError ? error.revision : 0;
+  }
+}
+
+function isLoaded(session: AnimatorSession): boolean {
+  return session.loaded;
+}
+
+function successText(envelope: BridgeEnvelope): BridgeToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(envelope) }],
+    isError: !envelope.ok,
+  };
+}
+
+type ToolEnvironment = {
+  getSession: () => AnimatorSession | null;
+  onChange?: (event: BridgeChangeEvent) => void;
+  guardOpen?: (request: BridgeOpenRequest) => boolean | Promise<boolean>;
+  onPreview?: (request: BridgePreviewRequest) => Promise<string>;
+  video: VideoJobTable | null;
+};
+
+function notifyChange(env: ToolEnvironment, event: BridgeChangeEvent): void {
+  try {
+    env.onChange?.(event);
+  } catch {
+    // A caller refresh callback must not break the MCP wire response.
+  }
+}
+
+async function executeTool(
+  env: ToolEnvironment,
+  name: Exclude<BridgeToolName, "animator_preview" | "animator_export_video">,
+  args: Record<string, unknown>,
+): Promise<BridgeEnvelope> {
+  let session: AnimatorSession | null;
+  try {
+    session = env.getSession();
+  } catch (error) {
+    return failureFromError(error, 0);
+  }
+  if (!session) {
+    return failure(0, "not_loaded", "no active animator session");
+  }
+
+  try {
+    switch (name) {
+      case "animator_open":
+        return await toolOpen(env, session, args);
+      case "animator_inspect":
+        return toolInspect(session, args);
+      case "animator_apply":
+        return toolApply(env, session, args);
+      case "animator_undo":
+        return toolHistory(env, session, args, "undo");
+      case "animator_redo":
+        return toolHistory(env, session, args, "redo");
+      case "animator_sample":
+        return toolSample(session, args);
+      case "animator_analyze":
+        return toolAnalyze(session, args);
+      case "animator_export":
+        return toolExport(session, args);
+      case "animator_generate":
+        return toolGenerate(env, session, args);
+    }
+  } catch (error) {
+    return failureFromError(error, currentRevision(session));
+  }
+}
+
+type PreviewArgsResult =
+  | { ok: true; request: BridgePreviewRequest }
+  | { ok: false; message: string };
+
+function parsePreviewArgs(args: Record<string, unknown>): PreviewArgsResult {
+  for (const key of Object.keys(args)) {
+    if (
+      key !== "clip" &&
+      key !== "skin" &&
+      key !== "times_s" &&
+      key !== "cell_width" &&
+      key !== "cell_height" &&
+      key !== "columns" &&
+      key !== "bones"
+    ) {
+      return { ok: false, message: `unknown field ${key}` };
+    }
+  }
+  if (args.clip !== undefined && typeof args.clip !== "string") {
+    return { ok: false, message: "clip must be a string" };
+  }
+  if (args.skin !== undefined && typeof args.skin !== "string") {
+    return { ok: false, message: "skin must be a string" };
+  }
+  if (
+    !Array.isArray(args.times_s) ||
+    args.times_s.length < 1 ||
+    args.times_s.length > 12
+  ) {
+    return { ok: false, message: "times_s must contain 1 to 12 times" };
+  }
+  const times: number[] = [];
+  for (const time of args.times_s) {
+    if (
+      typeof time !== "number" ||
+      !Number.isFinite(time) ||
+      time < 0
+    ) {
+      return {
+        ok: false,
+        message: "times_s must contain finite nonnegative numbers",
+      };
+    }
+    times.push(time);
+  }
+  const readCell = (key: "cell_width" | "cell_height"): number | string => {
+    const value = args[key];
+    if (value === undefined) return 256;
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 64 ||
+      value > 512
+    ) {
+      return `${key} must be an integer 64..512`;
+    }
+    return value;
+  };
+  const cellWidth = readCell("cell_width");
+  if (typeof cellWidth === "string") return { ok: false, message: cellWidth };
+  const cellHeight = readCell("cell_height");
+  if (typeof cellHeight === "string") return { ok: false, message: cellHeight };
+  let columns = Math.min(4, times.length);
+  if (args.columns !== undefined) {
+    if (
+      typeof args.columns !== "number" ||
+      !Number.isInteger(args.columns) ||
+      args.columns < 1 ||
+      args.columns > 6
+    ) {
+      return { ok: false, message: "columns must be an integer 1..6" };
+    }
+    columns = args.columns;
+  }
+  if (args.bones !== undefined && typeof args.bones !== "boolean") {
+    return { ok: false, message: "bones must be a boolean" };
+  }
+  const bones = args.bones === undefined ? false : args.bones;
+  const clip = args.clip as string | undefined;
+  const skin = args.skin as string | undefined;
+  const request: BridgePreviewRequest = {
+    ...(clip !== undefined ? { clip } : {}),
+    ...(skin !== undefined ? { skin } : {}),
+    times_s: times,
+    cell_width: cellWidth,
+    cell_height: cellHeight,
+    columns,
+    bones,
+  };
+  return { ok: true, request };
+}
+
+function isValidPngBase64(value: string): boolean {
+  return (
+    value.length >= 12 &&
+    value.length % 4 === 0 &&
+    value.startsWith("iVBORw0KGg") &&
+    /^[A-Za-z0-9+/]*={0,2}$/.test(value)
+  );
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+function resultRevision(result: BridgeToolResult): number {
+  const first = result.content[0];
+  if (!first || first.type !== "text") return 0;
+  try {
+    const envelope = JSON.parse(first.text) as { revision?: unknown };
+    return typeof envelope.revision === "number" &&
+      Number.isInteger(envelope.revision) &&
+      envelope.revision >= 0
+      ? envelope.revision
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function executePreview(
+  env: ToolEnvironment,
+  args: Record<string, unknown>,
+): Promise<BridgeToolResult> {
+  let session: AnimatorSession | null;
+  try {
+    session = env.getSession();
+  } catch (error) {
+    return successText(failureFromError(error, 0));
+  }
+  if (!session) {
+    return successText(failure(0, "not_loaded", "no active animator session"));
+  }
+  let revision: number;
+  try {
+    if (!isLoaded(session)) {
+      return successText(failure(0, "not_loaded", "no document is loaded"));
+    }
+    revision = currentRevision(session);
+  } catch (error) {
+    return successText(failureFromError(error, 0));
+  }
+  const parsed = parsePreviewArgs(args);
+  if (!parsed.ok) {
+    return successText(
+      failure(
+        revision,
+        "parse_error",
+        `parse arguments: ${parsed.message}`,
+      ),
+    );
+  }
+  if (!env.onPreview) {
+    return successText(
+      failure(
+        revision,
+        "invalid_argument",
+        "preview rejected: no onPreview callback",
+      ),
+    );
+  }
+  let png: string;
+  try {
+    png = await env.onPreview(parsed.request);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return successText(
+      failure(revision, "invalid_argument", `preview failed: ${message}`),
+    );
+  }
+  if (typeof png !== "string" || !isValidPngBase64(png)) {
+    return successText(
+      failure(
+        revision,
+        "invalid_argument",
+        "preview returned invalid PNG base64",
+      ),
+    );
+  }
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok: true,
+          revision,
+          times_s: parsed.request.times_s,
+        }),
+      },
+      { type: "image", data: png, mimeType: "image/png" },
+    ],
+    isError: false,
+  };
+}
+
+async function toolOpen(
+  env: ToolEnvironment,
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): Promise<BridgeEnvelope> {
+  const revision = currentRevision(session);
+  if (!hasExactKeys(args, ["content"])) {
+    return parseArgsFailure(revision, "unknown or missing open arguments");
+  }
+  if (typeof args.content !== "string") {
+    return parseArgsFailure(revision, "content must be a string");
+  }
+  const content = args.content;
+  const trimmed = content.trimStart();
+  if (trimmed.length === 0) {
+    return failure(revision, "parse_error", "document content is empty");
+  }
+  const format: "json" | "ron" = trimmed.startsWith("{") ? "json" : "ron";
+
+  if (isLoaded(session)) {
+    if (!env.guardOpen) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "open rejected: no approval callback for replacing the loaded document",
+      );
+    }
+    let approved = false;
+    try {
+      approved = await env.guardOpen({ content, format, session });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return failure(
+        revision,
+        "invalid_argument",
+        `open rejected: approval callback failed: ${message}`,
+      );
+    }
+    if (!approved) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "open rejected: replacement would discard unapproved changes",
+      );
+    }
+  }
+
+  try {
+    const loadedRevision =
+      format === "json"
+        ? session.loadJson(content)
+        : session.loadRon(content);
+    const snapshot = session.snapshot();
+    const summary = summarizeDocument(snapshot.document);
+    notifyChange(env, { type: "open", revision: loadedRevision, format });
+    return {
+      ok: true,
+      revision: loadedRevision,
+      format,
+      summary,
+    };
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+}
+
+function toolInspect(
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (key !== "mode") return parseArgsFailure(revision, `unknown field ${key}`);
+  }
+  const mode = args.mode === undefined ? "summary" : args.mode;
+  if (mode !== "summary" && mode !== "snapshot") {
+    return parseArgsFailure(revision, "mode must be summary or snapshot");
+  }
+  const snapshot = session.snapshot();
+  if (mode === "snapshot") {
+    return {
+      ok: true,
+      revision: snapshot.revision,
+      document: snapshot.document,
+    };
+  }
+  return {
+    ok: true,
+    revision: snapshot.revision,
+    summary: summarizeDocument(snapshot.document),
+  };
+}
+
+function toolApply(
+  env: ToolEnvironment,
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (key !== "base_revision" && key !== "command" && key !== "commands") {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
+  }
+  if (!isNonNegativeInteger(args.base_revision)) {
+    return parseArgsFailure(revision, "base_revision must be an integer >= 0");
+  }
+  const baseRevision = args.base_revision;
+  const command = args.command === null ? undefined : args.command;
+  const commands = args.commands === null ? undefined : args.commands;
+
+  if (command !== undefined && commands !== undefined) {
+    return failure(
+      revision,
+      "invalid_argument",
+      "provide either command or commands, not both",
+    );
+  }
+  if (command === undefined && commands === undefined) {
+    return failure(revision, "invalid_argument", "command or commands is required");
+  }
+
+  let nextRevision: number;
+  try {
+    if (command !== undefined) {
+      if (!isRecord(command)) {
+        return parseArgsFailure(revision, "command must be an object");
+      }
+      nextRevision = session.apply(baseRevision, command as unknown as Command);
+    } else {
+      if (!Array.isArray(commands) || !commands.every((item) => isRecord(item))) {
+        return parseArgsFailure(revision, "commands must be an array of objects");
+      }
+      nextRevision = session.batch(baseRevision, commands as unknown as Command[]);
+    }
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+  notifyChange(env, { type: "apply", revision: nextRevision });
+  return { ok: true, revision: nextRevision };
+}
+
+function toolHistory(
+  env: ToolEnvironment,
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+  action: "undo" | "redo",
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  if (!hasExactKeys(args, ["base_revision"])) {
+    return parseArgsFailure(revision, "base_revision is required");
+  }
+  if (!isNonNegativeInteger(args.base_revision)) {
+    return parseArgsFailure(revision, "base_revision must be an integer >= 0");
+  }
+  let nextRevision: number;
+  try {
+    nextRevision =
+      action === "undo"
+        ? session.undo(args.base_revision)
+        : session.redo(args.base_revision);
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+  notifyChange(env, { type: action, revision: nextRevision });
+  return { ok: true, revision: nextRevision };
+}
+
+function toolSample(
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (
+      key !== "clip" &&
+      key !== "pose" &&
+      key !== "skin" &&
+      key !== "time_s" &&
+      key !== "nodes"
+    ) {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
+  }
+  if (typeof args.skin !== "string") {
+    return parseArgsFailure(revision, "skin must be a string");
+  }
+  if (typeof args.time_s !== "number" || !Number.isFinite(args.time_s)) {
+    return parseArgsFailure(revision, "time_s must be a finite number");
+  }
+  if (
+    args.clip !== undefined &&
+    args.clip !== null &&
+    typeof args.clip !== "string"
+  ) {
+    return parseArgsFailure(revision, "clip must be a string or null");
+  }
+  if (
+    args.pose !== undefined &&
+    args.pose !== null &&
+    typeof args.pose !== "string"
+  ) {
+    return parseArgsFailure(revision, "pose must be a string or null");
+  }
+  let filter: string[] | null = null;
+  if (args.nodes !== undefined && args.nodes !== null) {
+    if (
+      !Array.isArray(args.nodes) ||
+      !args.nodes.every((node) => typeof node === "string")
+    ) {
+      return parseArgsFailure(revision, "nodes must be an array of strings or null");
+    }
+    filter = args.nodes as string[];
+  }
+  const request: SampleRequest = {
+    clip: (args.clip as string | null | undefined) ?? null,
+    pose: (args.pose as string | null | undefined) ?? null,
+    skin: args.skin,
+    time_s: args.time_s,
+  };
+  let sample: Sample;
+  try {
+    sample = session.sample(request);
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+  if (filter !== null) {
+    const available = new Set(sample.nodes.map((node) => node.id));
+    for (const node of filter) {
+      if (!available.has(node)) {
+        return failure(revision, "unknown_id", `unknown node ${node}`);
+      }
+    }
+    const selected = new Set(filter);
+    sample = {
+      ...sample,
+      nodes: sample.nodes.filter((node) => selected.has(node.id)),
+    };
+  }
+  return { ok: true, revision, sample };
+}
+
+function toolAnalyze(
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (
+      key !== "clip" &&
+      key !== "pose" &&
+      key !== "skin" &&
+      key !== "sample_count" &&
+      key !== "contact_windows" &&
+      key !== "joint_limits" &&
+      key !== "thresholds" &&
+      key !== "base_revision" &&
+      key !== "mode"
+    ) {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
+  }
+  const mode = args.mode === undefined ? "summary" : args.mode;
+  if (mode !== "summary" && mode !== "full") {
+    return parseArgsFailure(revision, "mode must be summary or full");
+  }
+  if (
+    args.base_revision !== undefined &&
+    args.base_revision !== null &&
+    typeof args.base_revision !== "number"
+  ) {
+    return parseArgsFailure(revision, "base_revision must be a number");
+  }
+  const request: Record<string, unknown> = {};
+  for (const key of [
+    "clip",
+    "pose",
+    "skin",
+    "sample_count",
+    "contact_windows",
+    "joint_limits",
+    "thresholds",
+  ] as const) {
+    if (Object.prototype.hasOwnProperty.call(args, key)) {
+      request[key] = args[key];
+    }
+  }
+  if (args.base_revision !== undefined && args.base_revision !== null) {
+    request.base_revision = args.base_revision;
+  }
+  let result: MotionDiagnosticsResult;
+  try {
+    result = session.diagnoseMotion(
+      request as unknown as MotionDiagnosticsRequest,
+    );
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+  if (mode === "full") {
+    return { ok: true, revision: result.revision, report: result.report };
+  }
+  return {
+    ok: true,
+    revision: result.revision,
+    summary: summarizeMotion(result.report),
+  };
+}
+
+function toolExport(
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (key !== "format") return parseArgsFailure(revision, `unknown field ${key}`);
+  }
+  const format = args.format === undefined ? "json" : args.format;
+  if (format !== "json" && format !== "ron") {
+    return parseArgsFailure(revision, "format must be json or ron");
+  }
+  try {
+    const result =
+      format === "ron" ? session.exportRon() : session.exportJson();
+    return {
+      ok: true,
+      revision: result.revision,
+      format: result.format,
+      document: result.document,
+    };
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+}
+
+type GenerateKind = "breathing" | "walk_cycle";
+
+function generateSummary(
+  kind: GenerateKind,
+  clip: GeneratedClipResult["clip"],
+  revision: number,
+): BridgeEnvelope {
+  const nodeIds = clip.transform_tracks.map((track) => track.node);
+  return {
+    ok: true,
+    revision,
+    clip: clip.id,
+    kind,
+    name: clip.name,
+    duration_s: clip.duration_s,
+    looping: clip.looping,
+    node_ids: nodeIds,
+    track_count: clip.transform_tracks.length,
+    key_count: clip.transform_tracks.reduce(
+      (total, track) =>
+        total +
+        track.translation.length +
+        track.rotation.length +
+        track.scale.length,
+      0,
+    ),
+  };
+}
+
+function toolGenerate(
+  env: ToolEnvironment,
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (key !== "base_revision" && key !== "kind" && key !== "request") {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
+  }
+  if (!isNonNegativeInteger(args.base_revision)) {
+    return parseArgsFailure(revision, "base_revision must be an integer >= 0");
+  }
+  const baseRevision = args.base_revision;
+  const kind = args.kind;
+  if (kind !== "breathing" && kind !== "walk_cycle") {
+    return parseArgsFailure(revision, "kind must be breathing or walk_cycle");
+  }
+  if (!isRecord(args.request)) {
+    return parseArgsFailure(revision, "request must be an object");
+  }
+  const request = args.request;
+  if (Object.prototype.hasOwnProperty.call(request, "base_revision")) {
+    return parseArgsFailure(
+      revision,
+      "request must not contain base_revision; use the tool base_revision",
+    );
+  }
+  if (baseRevision !== revision) {
+    return failure(
+      revision,
+      "stale_revision",
+      `base_revision ${baseRevision} does not match current revision ${revision}`,
+      { expected: baseRevision, actual: revision },
+    );
+  }
+
+  let generated: GeneratedClipResult;
+  try {
+    generated =
+      kind === "breathing"
+        ? session.generateBreathing(request as unknown as BreathingRequest)
+        : session.generateWalkCycle(request as unknown as WalkCycleRequest);
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+
+  let nextRevision: number;
+  try {
+    const snapshot = session.snapshot();
+    const next: AnimDocument = {
+      ...snapshot.document,
+      clips: [...snapshot.document.clips, generated.clip],
+    };
+    nextRevision = session.apply(baseRevision, {
+      type: "replace_document",
+      document: next,
+    });
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+  notifyChange(env, { type: "apply", revision: nextRevision });
+  return generateSummary(kind, generated.clip, nextRevision);
+}
+
+/** Browser-side peer for the opt-in `avengine-animator-mcp-bridge-v1` wire. */
+export class BrowserMcpBridgeClient {
+  private readonly port: number;
+  private secret: string | null;
+  private readonly env: ToolEnvironment;
+  private readonly onConnectionStatus?: (
+    status: BridgeConnectionStatus,
+  ) => void;
+  private readonly createWebSocket: (url: string) => WebSocket;
+  private socket: WebSocket | null = null;
+  private state: BridgeConnectionStatus = { state: "idle" };
+  private connected = false;
+  private userClosed = false;
+  private protocolError: string | null = null;
+  private work: Promise<void> = Promise.resolve();
+  private connectResolve: (() => void) | null = null;
+  private connectReject: ((error: Error) => void) | null = null;
+  private connectPromise: Promise<void> | null = null;
+  private closeResolve: (() => void) | null = null;
+  private closePromise: Promise<void> | null = null;
+
+  private readonly video: VideoJobTable | null;
+
+  constructor(options: BrowserMcpBridgeOptions) {
+    this.port = validatePort(options.port);
+    this.secret = validateSecret(options.secret);
+    this.env = {
+      getSession: options.getSession,
+      onChange: options.onChange,
+      guardOpen: options.guardOpen,
+      onPreview: options.onPreview,
+      video: options.onVideoExport
+        ? new VideoJobTable({
+            run: options.onVideoExport,
+            live: options.getSession,
+            ...(options.videoIdleTimeoutMs !== undefined
+              ? { idleTimeoutMs: options.videoIdleTimeoutMs }
+              : {}),
+          })
+        : null,
+    };
+    this.video = this.env.video;
+    this.onConnectionStatus = options.onConnectionStatus;
+    this.createWebSocket =
+      options.createWebSocket ??
+      ((url: string) => new WebSocket(url));
+  }
+
+  get status(): BridgeConnectionStatus {
+    return this.state;
+  }
+
+  get url(): string {
+    return bridgeWebSocketUrl(this.port);
+  }
+
+  private setStatus(status: BridgeConnectionStatus): void {
+    this.state = status;
+    try {
+      this.onConnectionStatus?.(status);
+    } catch {
+      // Status observers are passive; keep the transport robust.
+    }
+  }
+
+  private failConnect(message: string): void {
+    const reject = this.connectReject;
+    this.connectResolve = null;
+    this.connectReject = null;
+    if (reject) reject(Error(message));
+  }
+
+  /** Open the loopback WebSocket and complete bridge authentication. */
+  connect(): Promise<void> {
+    if (this.connectPromise) return this.connectPromise;
+    if (this.state.state !== "idle") {
+      return Promise.reject(Error("bridge client can only connect once"));
+    }
+    const url = bridgeWebSocketUrl(this.port);
+    this.setStatus({ state: "connecting" });
+    this.connectPromise = new Promise<void>((resolve, reject) => {
+      this.connectResolve = resolve;
+      this.connectReject = reject;
+    });
+
+    let socket: WebSocket;
+    try {
+      socket = this.createWebSocket(url);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setStatus({ state: "error", message: "WebSocket connect failed" });
+      this.failConnect(`WebSocket connect failed: ${message}`);
+      return this.connectPromise;
+    }
+    this.socket = socket;
+
+    socket.onopen = () => {
+      if (this.userClosed) {
+        socket.close(1000, "client closing");
+        return;
+      }
+      this.setStatus({ state: "authenticating" });
+      const secret = this.secret;
+      if (secret === null) {
+        this.failConnect("bridge secret was already cleared");
+        socket.close(1008, "unauthorized");
+        return;
+      }
+      try {
+        socket.send(
+          JSON.stringify({
+            type: "bridge_auth",
+            protocol: BRIDGE_PROTOCOL,
+            secret,
+          }),
+        );
+      } catch {
+        this.failConnect("bridge authentication send failed");
+        socket.close(1002, "send failed");
+        return;
+      } finally {
+        this.secret = null;
+      }
+    };
+
+    socket.onmessage = (event: MessageEvent) => {
+      this.handleMessage(event.data);
+    };
+
+    socket.onerror = () => {
+      if (!this.connected) {
+        this.failConnect("bridge WebSocket error before authentication");
+      }
+    };
+
+    socket.onclose = (event: CloseEvent) => {
+      this.socket = null;
+      this.connected = false;
+      // A lost session cannot finish or hand over bytes: cancel and free them.
+      this.video?.dispose();
+      const code = event.code;
+      const reason = event.reason;
+      if (this.userClosed) {
+        this.setStatus({ state: "closed", code, reason });
+      } else if (this.protocolError !== null) {
+        this.setStatus({
+          state: "error",
+          message: this.protocolError,
+          code,
+        });
+      } else if (this.state.state === "connected") {
+        this.setStatus({ state: "disconnected", code, reason });
+      } else {
+        this.failConnect(
+          `bridge connection closed before authentication (code ${code})`,
+        );
+        this.setStatus({
+          state: "error",
+          message: `WebSocket closed before authentication (code ${code})`,
+          code,
+        });
+      }
+      const resolve = this.closeResolve;
+      this.closeResolve = null;
+      if (resolve) resolve();
+    };
+
+    return this.connectPromise;
+  }
+
+  private handleMessage(data: unknown): void {
+    const socket = this.socket;
+    if (!socket) return;
+    if (typeof data !== "string") {
+      this.failProtocol("binary frame is not supported");
+      return;
+    }
+    let message: unknown;
+    try {
+      message = JSON.parse(data);
+    } catch {
+      this.failProtocol("malformed JSON message");
+      return;
+    }
+    if (!isRecord(message)) {
+      this.failProtocol("message must be a JSON object");
+      return;
+    }
+    if (!this.connected) {
+      if (
+        !hasExactKeys(message, ["type", "protocol"]) ||
+        message.type !== "bridge_auth_ok" ||
+        message.protocol !== BRIDGE_PROTOCOL
+      ) {
+        this.failProtocol("invalid bridge authentication acknowledgement");
+        return;
+      }
+      this.connected = true;
+      const resolve = this.connectResolve;
+      this.connectResolve = null;
+      this.connectReject = null;
+      this.setStatus({ state: "connected" });
+      if (resolve) resolve();
+      return;
+    }
+
+    if (
+      !hasExactKeys(message, ["type", "id", "name", "arguments"]) ||
+      message.type !== "tool_request" ||
+      typeof message.id !== "string" ||
+      message.id.length === 0 ||
+      typeof message.name !== "string" ||
+      !(TOOL_NAMES as readonly string[]).includes(message.name) ||
+      !isRecord(message.arguments)
+    ) {
+      this.failProtocol("invalid tool request message");
+      return;
+    }
+    const id = message.id;
+    const name = message.name as BridgeToolName;
+    const args = message.arguments;
+    this.work = this.work.then(
+      () => this.runRequest(id, name, args),
+      () => this.runRequest(id, name, args),
+    );
+  }
+
+  private async runRequest(
+    id: string,
+    name: BridgeToolName,
+    args: Record<string, unknown>,
+  ): Promise<void> {
+    let result: BridgeToolResult;
+    if (name === "animator_preview") {
+      result = await executePreview(this.env, args);
+      const message = JSON.stringify({ type: "tool_result", id, result });
+      if (utf8ByteLength(message) > MAX_BRIDGE_MESSAGE_BYTES) {
+        result = successText(
+          failure(
+            resultRevision(result),
+            "invalid_argument",
+            "preview result exceeds bridge message limit",
+          ),
+        );
+      }
+    } else if (name === "animator_export_video") {
+      // One bounded validation/transfer step per call; the encode itself runs
+      // as a browser-side job and never blocks this tool response. Successes are
+      // the exact `{id,state,...}` objects the Rust bridge accepts, failures are
+      // exactly `{ok:false,error:{code,message}}`; this tool never carries a
+      // revision.
+      result = videoToolResult(await executeVideoTool(this.env, args));
+      const message = JSON.stringify({ type: "tool_result", id, result });
+      if (utf8ByteLength(message) > MAX_BRIDGE_MESSAGE_BYTES) {
+        result = videoToolResult(
+          videoFailure(
+            "invalid_argument",
+            "video result exceeds bridge message limit",
+          ),
+        );
+      }
+    } else {
+      const envelope = await executeTool(this.env, name, args);
+      result = successText(envelope);
+    }
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(
+        JSON.stringify({
+          type: "tool_result",
+          id,
+          result,
+        }),
+      );
+    } catch {
+      // A closed transport drops the response; the peer reports unavailable.
+    }
+  }
+
+  private failProtocol(message: string): void {
+    this.protocolError = message;
+    const socket = this.socket;
+    if (!socket) return;
+    if (!this.connected) {
+      this.failConnect(`bridge protocol error: ${message}`);
+    }
+    try {
+      socket.close(1002, "protocol error");
+    } catch {
+      // Socket may already be closed.
+    }
+  }
+
+  /**
+   * Gracefully close the peer. Clean server EOF may also have closed it first.
+   */
+  close(code = 1000, reason = "client closing"): Promise<void> {
+    this.userClosed = true;
+    this.video?.dispose();
+    if (this.closePromise) return this.closePromise;
+    const socket = this.socket;
+    if (!socket || socket.readyState === WebSocket.CLOSED) {
+      this.closePromise = Promise.resolve();
+      return this.closePromise;
+    }
+    this.closePromise = new Promise<void>((resolve) => {
+      this.closeResolve = resolve;
+      try {
+        socket.close(code, reason);
+      } catch {
+        this.closeResolve = null;
+        resolve();
+      }
+    });
+    return this.closePromise;
+  }
+}
+
+export async function connectBrowserMcpBridge(
+  options: BrowserMcpBridgeOptions,
+): Promise<BrowserMcpBridgeClient> {
+  const client = new BrowserMcpBridgeClient(options);
+  await client.connect();
+  return client;
+}

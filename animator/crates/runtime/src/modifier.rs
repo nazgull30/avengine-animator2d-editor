@@ -1,0 +1,1114 @@
+//! Ordered modifier solvers for the schema v2 constraint kinds.
+//!
+//! The sampler applies constraints in document order exactly once, after the
+//! pose, the clip transform tracks, the additive angle offsets and (for layered
+//! mixing) all layer weights are combined. This module holds the deterministic
+//! per-entry solvers for `look_at`, `rotation_limit`, `copy_transform`,
+//! `two_bone_ik`, `foot_lock` and `spring_bone`. Every kind that schema v2
+//! defines now has a solver, so no entry is skipped silently.
+//!
+//! Every solver returns the candidate local transform of the node(s) it owns
+//! and never touches other locals or the document. The caller blends every
+//! candidate from the matching pre-constraint local by the sampled influence,
+//! so zero influence is an exact no-op and partial influence is a componentwise
+//! local interpolation on the same fields as the v1 `ik`/`transform` blends.
+//!
+//! Conventions shared with the v1 solvers:
+//!
+//! - parent space is `inverse(parent_world)`, so rotated, translated and
+//!   non-uniformly scaled parent hierarchies are handled exactly;
+//! - rotations stay raw counter-clockwise radians and are placed on the nearest
+//!   `2*pi`-equivalent branch to the incoming local before blending, so direct
+//!   and partial influence never flip by a full turn;
+//! - degenerate geometry (singular parent matrix, non-finite decomposition or a
+//!   zero-length aim direction) leaves the node unchanged instead of producing
+//!   NaN. Document validation already rejects unknown node references.
+//!
+//! `spring_bone` is the one solver that reads a signal other than the current
+//! pose: it replays a bounded, fixed-step window of the *unconstrained* animated
+//! pose through the node (see [`SpringDrive`]). That replay is a pure function
+//! of the document and the sampled time, so random access, repeated evaluation
+//! and reverse seeking stay bit-identical, and the constraint stack is never
+//! re-entered from inside a solver.
+
+use std::collections::HashMap;
+
+use avengine_animator_schema::{
+    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId,
+    SpringHistory, Transform2d, Vec2,
+};
+
+use super::{
+    Affine2, SampleError, affine_inverse, apply_transform_tracks, copy_ratio, decompose_world,
+    forward_worlds, normalize_time, world_origin, wrap_angle,
+};
+
+/// Resolved document context shared by the modifier solvers of one constraint
+/// pass: the document (for parents) and its node id index.
+pub(crate) struct SolveContext<'a> {
+    document: &'a AnimDocument,
+    node_index: &'a HashMap<&'a str, usize>,
+}
+
+impl<'a> SolveContext<'a> {
+    pub(crate) fn new(document: &'a AnimDocument, node_index: &'a HashMap<&'a str, usize>) -> Self {
+        Self {
+            document,
+            node_index,
+        }
+    }
+
+    pub(crate) fn index(
+        &self,
+        constraint: &ConstraintId,
+        field: &str,
+        node: &NodeId,
+    ) -> Result<usize, SampleError> {
+        self.node_index
+            .get(node.as_str())
+            .copied()
+            .ok_or_else(|| SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("unknown {field} node {node:?}"),
+            })
+    }
+
+    pub(crate) fn parent_world(&self, worlds: &[Affine2], index: usize) -> Affine2 {
+        match &self.document.skeleton.nodes[index].parent {
+            Some(parent) => {
+                worlds[*self
+                    .node_index
+                    .get(parent.as_str())
+                    .expect("validated document parent must exist")]
+            }
+            None => Affine2::IDENTITY,
+        }
+    }
+}
+
+/// Aim one node's local `+X` axis at a document-space point.
+///
+/// The aim direction is resolved in the node's parent space, so the parent
+/// rotation, translation and scale are all removed before solving. The solved
+/// local rotation is `atan2(direction) + offset_rad` on the nearest
+/// `2*pi`-equivalent branch to the incoming local; when `max_angle_rad` is
+/// present the magnitude of that local rotation is clamped into
+/// `-max_angle_rad..=max_angle_rad`. A zero-length or non-finite aim direction
+/// (the node origin already sits on the target) leaves the node unchanged.
+pub(crate) fn solve_look_at(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    node: &NodeId,
+    target: Vec2,
+    offset_rad: f64,
+    max_angle_rad: Option<f64>,
+) -> Result<(usize, Transform2d), SampleError> {
+    let index = context.index(constraint, "look_at", node)?;
+    let pre = locals[index];
+    let unchanged = (index, pre);
+
+    if !target.x.is_finite() || !target.y.is_finite() {
+        return Ok(unchanged);
+    }
+    let parent_world = context.parent_world(worlds, index);
+    let Some(inverse_parent) = affine_inverse(parent_world) else {
+        return Ok(unchanged);
+    };
+    let local_target = inverse_parent.transform_point(target);
+    let direction = Vec2::new(
+        local_target.x - pre.translation.x,
+        local_target.y - pre.translation.y,
+    );
+    if !direction.x.is_finite()
+        || !direction.y.is_finite()
+        || (direction.x == 0.0 && direction.y == 0.0)
+    {
+        return Ok(unchanged);
+    }
+    let solved = direction.y.atan2(direction.x) + offset_rad;
+    if !solved.is_finite() {
+        return Ok(unchanged);
+    }
+    let mut rotation_rad = nearest_equivalent(solved, pre.rotation_rad);
+    if let Some(max_angle_rad) = max_angle_rad {
+        rotation_rad = clamp_rotation_magnitude(rotation_rad, max_angle_rad);
+    }
+    if !rotation_rad.is_finite() {
+        return Ok(unchanged);
+    }
+    Ok((
+        index,
+        Transform2d {
+            rotation_rad,
+            ..pre
+        },
+    ))
+}
+
+/// Clamp one node's local rotation into `min_rad..=max_rad`.
+///
+/// Validation bounds the range to at most one full turn. A local rotation that
+/// already has a `2*pi`-equivalent inside the range is kept bit-identical, so
+/// wrapping through `+-pi` and raw multi-turn values are both handled without a
+/// branch flip. A rotation outside every allowed equivalent is clamped to the
+/// range endpoint reachable with the smaller angular change and then placed on
+/// the nearest `2*pi`-equivalent branch to the incoming local.
+pub(crate) fn solve_rotation_limit(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    node: &NodeId,
+    min_rad: f64,
+    max_rad: f64,
+) -> Result<(usize, Transform2d), SampleError> {
+    let index = context.index(constraint, "rotation_limit", node)?;
+    let pre = locals[index];
+    let span = max_rad - min_rad;
+    if !span.is_finite() || span >= std::f64::consts::TAU {
+        return Ok((index, pre));
+    }
+    let rotation_rad = clamp_local_rotation(pre.rotation_rad, min_rad, max_rad);
+    if !rotation_rad.is_finite() {
+        return Ok((index, pre));
+    }
+    Ok((
+        index,
+        Transform2d {
+            rotation_rad,
+            ..pre
+        },
+    ))
+}
+
+/// Copy `source` transform channels onto `target`, each scaled by its
+/// coefficient in `0..=1`.
+///
+/// Channels use the same world conventions as the v1 `transform` constraint:
+/// `translation` copies the source world origin into the target's parent space,
+/// `rotation` copies the source world rotation minus the target parent's world
+/// rotation, and `scale` copies the source world scale divided by the target
+/// parent's world scale. Each channel coefficient is an independent weight
+/// between the incoming local value (`0`, untouched) and the fully copied value
+/// (`1`, exact copy). A singular parent world leaves the dependent channels
+/// untouched; non-finite results keep the incoming local value for that
+/// channel.
+pub(crate) fn solve_copy_transform(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    source: &NodeId,
+    target: &NodeId,
+    coefficients: &CopyCoefficients,
+) -> Result<(usize, Transform2d), SampleError> {
+    let source_index = context.index(constraint, "copy_transform source", source)?;
+    let target_index = context.index(constraint, "copy_transform target", target)?;
+    if source_index == target_index {
+        return Err(SampleError::InvalidConstraint {
+            constraint: constraint.clone(),
+            reason: "copy_transform source and target must differ".to_owned(),
+        });
+    }
+    let pre = locals[target_index];
+    let mut candidate = pre;
+    let source_world = worlds[source_index];
+    let parent_world = context.parent_world(worlds, target_index);
+
+    if coefficients.translation_x != 0.0 || coefficients.translation_y != 0.0 {
+        if let Some(inverse_parent) = affine_inverse(parent_world) {
+            let copied = inverse_parent.transform_point(world_origin(source_world));
+            let x = mix(pre.translation.x, copied.x, coefficients.translation_x);
+            let y = mix(pre.translation.y, copied.y, coefficients.translation_y);
+            if x.is_finite() && y.is_finite() {
+                candidate.translation = Vec2::new(x, y);
+            }
+        }
+    }
+
+    if coefficients.rotation != 0.0 {
+        let source_rotation = decompose_world(source_world).rotation_rad;
+        let parent_rotation = decompose_world(parent_world).rotation_rad;
+        let copied = nearest_equivalent(source_rotation - parent_rotation, pre.rotation_rad);
+        let rotation_rad = mix(pre.rotation_rad, copied, coefficients.rotation);
+        if rotation_rad.is_finite() {
+            candidate.rotation_rad = rotation_rad;
+        }
+    }
+
+    if coefficients.scale_x != 0.0 || coefficients.scale_y != 0.0 {
+        let source_scale = decompose_world(source_world).scale;
+        let parent_scale = decompose_world(parent_world).scale;
+        let copied = Vec2::new(
+            copy_ratio(source_scale.x, parent_scale.x),
+            copy_ratio(source_scale.y, parent_scale.y),
+        );
+        let x = mix(pre.scale.x, copied.x, coefficients.scale_x);
+        let y = mix(pre.scale.y, copied.y, coefficients.scale_y);
+        if x.is_finite() && y.is_finite() {
+            candidate.scale = Vec2::new(x, y);
+        }
+    }
+
+    Ok((target_index, candidate))
+}
+
+/// Solve a two-bone chain `root -> mid -> tip` toward the `target` node.
+///
+/// Only `root` and `mid` rotate; `tip` keeps its local transform, so every
+/// local translation and scale in the chain is preserved exactly and no link is
+/// ever stretched. The end effector is the tip bone end
+/// `world(tip) * (length.unwrap_or(0), 0)`, the same convention as the v1 `ik`
+/// chain end.
+///
+/// In root-parent space the first link runs from the root origin to the mid
+/// origin (`root_scale * |mid.translation|`, direction `root rotation +
+/// atan2(mid.translation)`) and the second link runs from the mid origin to the
+/// tip bone end (`root_scale * mid_scale * |tip end offset|`, direction `root
+/// rotation + mid rotation + atan2(tip end offset)`). Inside the reachable
+/// annulus the solve is exact; outside it the chain extends or folds as tightly
+/// as the two links allow. The elbow branch follows the document-space `pole`
+/// side of the root-target line when one is present, otherwise the incoming
+/// elbow side is preserved with a deterministic positive-side tie. Solved
+/// rotations are placed on the nearest `2*pi`-equivalent branch to the incoming
+/// locals. Singular parents, non-uniform root/mid scales and degenerate link
+/// lengths leave the chain unchanged instead of producing NaN.
+pub(crate) fn solve_two_bone_ik(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    root: &NodeId,
+    mid: &NodeId,
+    tip: &NodeId,
+    target: &NodeId,
+    pole: Option<Vec2>,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    let root_index = context.index(constraint, "two_bone_ik root", root)?;
+    let mid_index = context.index(constraint, "two_bone_ik mid", mid)?;
+    let tip_index = context.index(constraint, "two_bone_ik tip", tip)?;
+    let target_index = context.index(constraint, "two_bone_ik target", target)?;
+    if target_index == root_index || target_index == mid_index || target_index == tip_index {
+        return Err(SampleError::InvalidConstraint {
+            constraint: constraint.clone(),
+            reason: "two_bone_ik target must not be part of the solved chain".to_owned(),
+        });
+    }
+    for (child_index, parent) in [(mid_index, root), (tip_index, mid)] {
+        let actual = context.document.skeleton.nodes[child_index].parent.as_ref();
+        if actual != Some(parent) {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!(
+                    "two_bone_ik chain must be contiguous parent-to-child root-to-tip; {:?} is not a child of {parent:?}",
+                    context.document.skeleton.nodes[child_index].id
+                ),
+            });
+        }
+    }
+
+    let root_local = locals[root_index];
+    let mid_local = locals[mid_index];
+    let tip_local = locals[tip_index];
+    let Some(inverse_parent) = affine_inverse(context.parent_world(worlds, root_index)) else {
+        return Ok(Vec::new());
+    };
+    let (root_scale, mid_scale) = match (
+        uniform_positive_scale(root_local.scale),
+        uniform_positive_scale(mid_local.scale),
+    ) {
+        (Some(root_scale), Some(mid_scale)) => (root_scale, mid_scale),
+        _ => return Ok(Vec::new()),
+    };
+
+    let tip_length = context.document.skeleton.nodes[tip_index]
+        .length
+        .unwrap_or(0.0);
+    // Tip bone end relative to the mid origin, in mid space.
+    let tip_end_offset =
+        Affine2::from_transform(tip_local).transform_point(Vec2::new(tip_length, 0.0));
+    let first_length = root_scale * mid_local.translation.x.hypot(mid_local.translation.y);
+    let second_length = root_scale * mid_scale * tip_end_offset.x.hypot(tip_end_offset.y);
+
+    let target_point = inverse_parent.transform_point(world_origin(worlds[target_index]));
+    let origin = root_local.translation;
+    let current_elbow = Affine2::from_transform(root_local).transform_point(mid_local.translation);
+    let pole_local = pole.map(|pole| inverse_parent.transform_point(pole));
+    let Some((root_rotation, mid_rotation)) = solve_two_link_rotations(
+        origin,
+        target_point,
+        first_length,
+        second_length,
+        mid_local.translation.y.atan2(mid_local.translation.x),
+        tip_end_offset.y.atan2(tip_end_offset.x),
+        current_elbow,
+        pole_local,
+        root_local.rotation_rad,
+        mid_local.rotation_rad,
+    ) else {
+        return Ok(Vec::new());
+    };
+
+    Ok(vec![
+        (
+            root_index,
+            Transform2d {
+                rotation_rad: root_rotation,
+                ..root_local
+            },
+        ),
+        (
+            mid_index,
+            Transform2d {
+                rotation_rad: mid_rotation,
+                ..mid_local
+            },
+        ),
+    ])
+}
+
+/// Pin the `node` world origin to a document-space `anchor` during the
+/// clip-local `windows` that contain `time_s`.
+///
+/// Windows are half-open `start_s..end_s`, so an anchor is held from its start
+/// up to but not including its end. Where the foot already has two ancestors
+/// the pin is solved analytically as a two-link chain: the grandparent and the
+/// parent rotate while the foot keeps its local transform, so the fixed
+/// grandparent-to-parent and parent-to-foot lengths are preserved exactly and
+/// the foot origin lands on the anchor without stretching. A foot whose parent
+/// has no parent rotates that single parent so the foot origin points at the
+/// anchor at its fixed radius (the closest reachable point on that ray).
+/// Unreachable anchors extend or fold the links as far as the lengths allow,
+/// and a root foot or degenerate geometry leaves the pose unchanged. Callers
+/// resolve the window time from the sampled clip; without a clip this solver is
+/// never dispatched.
+pub(crate) fn solve_foot_lock(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    node: &NodeId,
+    anchor: Vec2,
+    windows: &[FootLockWindow],
+    time_s: f64,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    let foot_index = context.index(constraint, "foot_lock", node)?;
+    if !anchor.x.is_finite() || !anchor.y.is_finite() || !time_s.is_finite() {
+        return Ok(Vec::new());
+    }
+    let inside_window = windows
+        .iter()
+        .any(|window| time_s >= window.start_s && time_s < window.end_s);
+    if !inside_window {
+        return Ok(Vec::new());
+    }
+
+    let Some(parent_id) = context.document.skeleton.nodes[foot_index].parent.clone() else {
+        return Ok(Vec::new());
+    };
+    let Some(parent_index) = context.node_index.get(parent_id.as_str()).copied() else {
+        return Ok(Vec::new());
+    };
+    let grandparent_index = context.document.skeleton.nodes[parent_index]
+        .parent
+        .as_ref()
+        .and_then(|grandparent| context.node_index.get(grandparent.as_str()).copied());
+
+    let foot_local = locals[foot_index];
+    let parent_local = locals[parent_index];
+    let Some(inverse_grandparent_parent) =
+        affine_inverse(context.parent_world(worlds, grandparent_index.unwrap_or(parent_index)))
+    else {
+        return Ok(Vec::new());
+    };
+    let anchor_local = inverse_grandparent_parent.transform_point(anchor);
+    let offset_angle = foot_local.translation.y.atan2(foot_local.translation.x);
+
+    let Some(grandparent_index) = grandparent_index else {
+        // One articulated link: point the parent at the anchor, fixed radius.
+        let Some(parent_scale) = uniform_positive_scale(parent_local.scale) else {
+            return Ok(Vec::new());
+        };
+        let length = parent_scale * foot_local.translation.x.hypot(foot_local.translation.y);
+        if !length.is_finite() || length <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let origin = parent_local.translation;
+        let direction = Vec2::new(anchor_local.x - origin.x, anchor_local.y - origin.y);
+        if !direction.x.is_finite() || !direction.y.is_finite() {
+            return Ok(Vec::new());
+        }
+        let target_angle = direction.y.atan2(direction.x);
+        let rotation_rad =
+            nearest_equivalent(target_angle - offset_angle, parent_local.rotation_rad);
+        if !rotation_rad.is_finite() {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![(
+            parent_index,
+            Transform2d {
+                rotation_rad,
+                ..parent_local
+            },
+        )]);
+    };
+
+    let grandparent_local = locals[grandparent_index];
+    let (Some(grandparent_scale), Some(parent_scale)) = (
+        uniform_positive_scale(grandparent_local.scale),
+        uniform_positive_scale(parent_local.scale),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let first_length =
+        grandparent_scale * parent_local.translation.x.hypot(parent_local.translation.y);
+    let second_length =
+        grandparent_scale * parent_scale * foot_local.translation.x.hypot(foot_local.translation.y);
+    let origin = grandparent_local.translation;
+    let current_elbow =
+        Affine2::from_transform(grandparent_local).transform_point(parent_local.translation);
+    let Some((grandparent_rotation, parent_rotation)) = solve_two_link_rotations(
+        origin,
+        anchor_local,
+        first_length,
+        second_length,
+        parent_local.translation.y.atan2(parent_local.translation.x),
+        offset_angle,
+        current_elbow,
+        None,
+        grandparent_local.rotation_rad,
+        parent_local.rotation_rad,
+    ) else {
+        return Ok(Vec::new());
+    };
+
+    Ok(vec![
+        (
+            grandparent_index,
+            Transform2d {
+                rotation_rad: grandparent_rotation,
+                ..grandparent_local
+            },
+        ),
+        (
+            parent_index,
+            Transform2d {
+                rotation_rad: parent_rotation,
+                ..parent_local
+            },
+        ),
+    ])
+}
+
+/// Fixed integration step of the spring replay, in seconds.
+const SPRING_STEP_S: f64 = 1.0 / 60.0;
+
+/// Upper bound on the integrator angular frequency `sqrt(stiffness)`.
+///
+/// Semi-implicit Euler is stable while `omega * dt < 2`. With the fixed 1/60 s
+/// step this bound keeps `omega * dt <= 0.5`, so an arbitrarily large authored
+/// `stiffness` cannot make the replay oscillate or diverge.
+const SPRING_MAX_OMEGA: f64 = 30.0;
+
+/// Frequency floor used only by the velocity bound, so a free (`stiffness =
+/// 0`) spring under gravity still has a finite speed limit.
+const SPRING_MIN_OMEGA: f64 = 1.0;
+
+/// Velocity bound factor: `|velocity| <= 4 * omega * max_offset`.
+const SPRING_RATE_FACTOR: f64 = 4.0;
+
+/// Longest ancestor walk used to resolve a chain link, in nodes.
+///
+/// The walk is a hard bound, not an authored limit: a document whose nearest
+/// ancestor `spring_bone` node is deeper than this treats the entry as
+/// standalone, and a malformed cyclic parent chain cannot loop here.
+pub(crate) const SPRING_CHAIN_MAX_WALK: usize = 64;
+
+/// Maximum number of solved chain tracks one constraint pass retains.
+///
+/// Only nodes that are the nearest `spring_bone` ancestor of a later entry are
+/// retained, so a document with a few chains keeps a few tracks; the cap keeps
+/// a pathological document with hundreds of springs on one pass bounded.
+pub(crate) const SPRING_CHAIN_MAX_TRACKS: usize = 64;
+
+/// Maximum number of replay points retained across all chain tracks of one
+/// pass. A retained track costs `history.capacity + 1` points (`<= 257`).
+pub(crate) const SPRING_CHAIN_MAX_POINTS: usize = 8192;
+
+/// One replay instant of a solved spring, in world space.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SpringPoint {
+    pub(crate) time_s: f64,
+    /// `solved - animated target` world displacement at `time_s`.
+    pub(crate) delta: Vec2,
+}
+
+/// Bounded world-displacement history of one solved `spring_bone` entry.
+///
+/// A downstream chain entry replays against this signal instead of the bare
+/// animated pose, so an earlier spring's movement reaches its children while
+/// each entry still performs exactly one bounded replay. The record holds the
+/// entry's own replay instants (origin plus `capacity` steps) and nothing else,
+/// so it is bounded by the schema `1..=256` capacity limit. No track re-enters
+/// `apply_constraints` and no track observes a later entry, so a chain cannot
+/// recurse or grow exponentially.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SpringTrack {
+    points: Vec<SpringPoint>,
+}
+
+impl SpringTrack {
+    /// World displacement at `time_s`, linearly interpolated between the
+    /// recorded instants and clamped to the recorded range.
+    pub(crate) fn delta_at(&self, time_s: f64) -> Vec2 {
+        let first = match self.points.first() {
+            Some(first) => *first,
+            None => return Vec2::new(0.0, 0.0),
+        };
+        if !time_s.is_finite() || time_s <= first.time_s {
+            return first.delta;
+        }
+        let last = self.points[self.points.len() - 1];
+        if time_s >= last.time_s {
+            return last.delta;
+        }
+        let upper = self.points.partition_point(|point| point.time_s <= time_s);
+        if upper == 0 || upper >= self.points.len() {
+            return last.delta;
+        }
+        let (before, after) = (self.points[upper - 1], self.points[upper]);
+        let span = after.time_s - before.time_s;
+        if !span.is_finite() || span <= 0.0 {
+            return after.delta;
+        }
+        let mix = (time_s - before.time_s) / span;
+        Vec2::new(
+            before.delta.x + (after.delta.x - before.delta.x) * mix,
+            before.delta.y + (after.delta.y - before.delta.y) * mix,
+        )
+    }
+
+    /// Number of retained replay instants.
+    pub(crate) fn point_count(&self) -> usize {
+        self.points.len()
+    }
+
+    /// Scale the recorded motion by the applied influence and replace the last
+    /// instant with the displacement the stack actually applied, so a partially
+    /// blended entry feeds exactly its own share to the chain.
+    pub(crate) fn applied(mut self, weight: f64, applied_world: Vec2) -> Self {
+        if weight.is_finite() && weight < 1.0 {
+            for point in &mut self.points {
+                point.delta = Vec2::new(point.delta.x * weight, point.delta.y * weight);
+            }
+        }
+        if let Some(last) = self.points.last_mut() {
+            last.delta = applied_world;
+        }
+        self
+    }
+}
+
+/// Downstream side of a chain link: the earlier entry's recorded displacement
+/// plus the node indices that inherit it.
+///
+/// A spring only adds translation to its node's local transform, so the node's
+/// linear part is unchanged and every descendant's world origin moves by the
+/// same world vector. Applying the recorded delta to those world origins is
+/// therefore exact and needs no second forward pass.
+pub(crate) struct SpringFeed<'a> {
+    track: &'a SpringTrack,
+    affected: &'a [usize],
+}
+
+impl<'a> SpringFeed<'a> {
+    pub(crate) fn new(track: &'a SpringTrack, affected: &'a [usize]) -> Self {
+        Self { track, affected }
+    }
+}
+
+/// Result of one `spring_bone` solve.
+///
+/// `transform` is the candidate local transform and `track` is the bounded world
+/// displacement record a downstream chain entry can replay against. Both are
+/// derived from the same single replay; `track` is empty when the entry kept the
+/// incoming local (invalid parameters or a non-finite intermediate).
+pub(crate) struct SpringSolution {
+    pub(crate) index: usize,
+    pub(crate) transform: Transform2d,
+    pub(crate) track: SpringTrack,
+}
+
+impl SpringSolution {
+    fn unchanged(index: usize, pre: Transform2d) -> Self {
+        Self {
+            index,
+            transform: pre,
+            track: SpringTrack::default(),
+        }
+    }
+}
+
+/// The unconstrained animated pose a `spring_bone` entry is driven by.
+///
+/// `base` is the sampled pose *before* the constraint pass — node defaults, the
+/// named pose and the caller's additive angle offsets — and `clip`/`clip_mask`
+/// re-apply the clip transform overlay at an arbitrary time, so the drive keeps
+/// the parent motion the node actually inherits. It never re-enters the
+/// constraint stack: a spring cannot recurse into itself and cannot observe a
+/// later entry.
+///
+/// Without a clip the drive is the constant animated pose, which is also what a
+/// layered `mix` supplies (it has no single clip time). The replay then settles
+/// on the spring's static equilibrium, so no-clip sampling is still real
+/// secondary motion and still free of hidden state.
+///
+/// A *downstream* chain entry adds an earlier spring's recorded world
+/// displacement ([`SpringFeed`]) on top of that pose. The feed is a finished
+/// recording from an earlier entry of the same pass, never a re-entry into
+/// `apply_constraints`, so the chain is coupled without recursion and every
+/// entry still costs exactly one bounded replay.
+pub(crate) struct SpringDrive<'a> {
+    document: &'a AnimDocument,
+    clip: Option<&'a Clip>,
+    clip_mask: Option<&'a Mask>,
+    base: &'a [Transform2d],
+    /// Earlier spring of the same chain, when this entry is a downstream link.
+    feed: Option<SpringFeed<'a>>,
+}
+
+impl<'a> SpringDrive<'a> {
+    pub(crate) fn new(
+        document: &'a AnimDocument,
+        clip: Option<&'a Clip>,
+        clip_mask: Option<&'a Mask>,
+        base: &'a [Transform2d],
+    ) -> Self {
+        Self {
+            document,
+            clip,
+            clip_mask,
+            base,
+            feed: None,
+        }
+    }
+
+    /// Drive this entry from an earlier spring of the same chain.
+    pub(crate) fn with_feed(mut self, feed: Option<SpringFeed<'a>>) -> Self {
+        self.feed = feed;
+        self
+    }
+
+    /// Forward kinematics of the unconstrained animated pose at `time_s`.
+    fn worlds_at(&self, time_s: f64, buffer: &mut Vec<Transform2d>) -> Vec<Affine2> {
+        buffer.clear();
+        buffer.extend_from_slice(self.base);
+        if let Some(clip) = self.clip {
+            let phase = normalize_time(Some(clip), time_s);
+            apply_transform_tracks(clip, self.clip_mask, self.document, phase, buffer);
+        }
+        let mut worlds = forward_worlds(self.document, buffer);
+        if let Some(feed) = &self.feed {
+            let delta = feed.track.delta_at(time_s);
+            if delta.x.is_finite() && delta.y.is_finite() && (delta.x != 0.0 || delta.y != 0.0) {
+                for &index in feed.affected {
+                    if let Some(world) = worlds.get_mut(index) {
+                        world.tx += delta.x;
+                        world.ty += delta.y;
+                    }
+                }
+            }
+        }
+        worlds
+    }
+}
+
+/// Secondary spring motion of one node.
+///
+/// The solver integrates a damped point mass whose rest position is the node's
+/// *unconstrained* animated world origin, so both the node's own animation and
+/// every inherited parent transform drive it. `stiffness` is `omega^2` and
+/// `damping` is the damping ratio `0..=1`, which maps to a coefficient
+/// `2 * damping * omega`; `gravity` is a document-space acceleration.
+///
+/// The replay is bounded and fixed-step: exactly `history.capacity` steps of
+/// [`SPRING_STEP_S`] ending at `time_s`, seeded by the authored
+/// [`SpringHistory`] sample in effect at the window origin (zero offset and
+/// velocity when `history.samples` is empty or older than the window). The
+/// result is therefore a pure function of the document and `time_s`: the same
+/// time yields the same offset however often, in whatever order and at whatever
+/// seek direction it is sampled.
+///
+/// `max_offset` bounds the displacement in the node's parent space. The mass is
+/// held on that sphere and its outward radial velocity is removed, so the node
+/// cannot be pulled away from its parent beyond the authored limit (no
+/// stretch), and the velocity is rate-limited so extreme stiffness, gravity or
+/// time values stay finite instead of diverging.
+///
+/// The solved offset is added to the node's *current* local translation, so an
+/// earlier entry in the stack is honoured and only translation changes: the
+/// node keeps its animated rotation and scale.
+///
+/// The returned [`SpringSolution`] also carries the mass's world displacement at
+/// every replay instant, which is what a downstream chain entry consumes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_spring_bone(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    node: &NodeId,
+    stiffness: f64,
+    damping: f64,
+    gravity: Vec2,
+    max_offset: f64,
+    history: &SpringHistory,
+    time_s: f64,
+    drive: &SpringDrive<'_>,
+) -> Result<SpringSolution, SampleError> {
+    let index = context.index(constraint, "spring_bone", node)?;
+    let pre = locals[index];
+    let unchanged = SpringSolution::unchanged(index, pre);
+
+    // Document validation already enforces this shape; a hand-built document
+    // that skips it keeps the incoming local instead of producing NaN.
+    if !stiffness.is_finite()
+        || !damping.is_finite()
+        || !gravity.x.is_finite()
+        || !gravity.y.is_finite()
+        || !max_offset.is_finite()
+        || !time_s.is_finite()
+        || stiffness < 0.0
+        || !(0.0..=1.0).contains(&damping)
+        || !(max_offset > 0.0)
+    {
+        return Ok(unchanged);
+    }
+
+    let parent_world = context.parent_world(worlds, index);
+    let Some(inverse_parent) = affine_inverse(parent_world) else {
+        return Ok(unchanged);
+    };
+    // `sqrt(|det|)` is the uniform scale factor of the parent's linear part, so
+    // the world-space bound corresponds to `max_offset` in parent space.
+    let parent_scale = (parent_world.m11 * parent_world.m22 - parent_world.m12 * parent_world.m21)
+        .abs()
+        .sqrt();
+    if !parent_scale.is_finite() || parent_scale <= 0.0 {
+        return Ok(unchanged);
+    }
+    let limit = max_offset * parent_scale;
+
+    let steps = history.capacity.max(1) as usize;
+    let dt = SPRING_STEP_S;
+    let origin_t = time_s - steps as f64 * dt;
+    let (seed_offset, seed_velocity) = spring_seed(history, origin_t);
+
+    let mut buffer: Vec<Transform2d> = Vec::with_capacity(locals.len());
+    let origin_worlds = drive.worlds_at(origin_t, &mut buffer);
+    let origin_parent = context.parent_world(&origin_worlds, index);
+    let origin_target = world_origin(origin_worlds[index]);
+    let seed_world = transform_direction(origin_parent, seed_offset);
+    let mut position = Vec2::new(
+        origin_target.x + seed_world.x,
+        origin_target.y + seed_world.y,
+    );
+    let mut velocity = transform_direction(origin_parent, seed_velocity);
+    if !position.x.is_finite()
+        || !position.y.is_finite()
+        || !velocity.x.is_finite()
+        || !velocity.y.is_finite()
+    {
+        return Ok(unchanged);
+    }
+    clamp_to_limit(&mut position, &mut velocity, origin_target, limit);
+    let mut points: Vec<SpringPoint> = Vec::with_capacity(steps + 1);
+    points.push(SpringPoint {
+        time_s: origin_t,
+        delta: Vec2::new(position.x - origin_target.x, position.y - origin_target.y),
+    });
+
+    let omega = stiffness.sqrt().min(SPRING_MAX_OMEGA);
+    let spring_constant = omega * omega;
+    let damping_coefficient = 2.0 * damping * omega;
+    let max_speed = SPRING_RATE_FACTOR * omega.max(SPRING_MIN_OMEGA) * limit;
+
+    let mut target = origin_target;
+    for step in 1..=steps {
+        let step_t = origin_t + step as f64 * dt;
+        let step_worlds = drive.worlds_at(step_t, &mut buffer);
+        target = world_origin(step_worlds[index]);
+        if !target.x.is_finite() || !target.y.is_finite() {
+            return Ok(unchanged);
+        }
+
+        // Semi-implicit Euler: velocity first, then position with the new
+        // velocity. Stable for the bounded `omega * dt` above and monotone for
+        // any `damping` in `0..=1`.
+        let acceleration = Vec2::new(
+            spring_constant * (target.x - position.x) + gravity.x
+                - damping_coefficient * velocity.x,
+            spring_constant * (target.y - position.y) + gravity.y
+                - damping_coefficient * velocity.y,
+        );
+        velocity = Vec2::new(
+            velocity.x + acceleration.x * dt,
+            velocity.y + acceleration.y * dt,
+        );
+        let speed = velocity.x.hypot(velocity.y);
+        if !speed.is_finite() {
+            return Ok(unchanged);
+        }
+        if speed > max_speed {
+            let scale = max_speed / speed;
+            velocity = Vec2::new(velocity.x * scale, velocity.y * scale);
+        }
+        position = Vec2::new(position.x + velocity.x * dt, position.y + velocity.y * dt);
+        clamp_to_limit(&mut position, &mut velocity, target, limit);
+        if !position.x.is_finite() || !position.y.is_finite() {
+            return Ok(unchanged);
+        }
+        points.push(SpringPoint {
+            time_s: step_t,
+            delta: Vec2::new(position.x - target.x, position.y - target.y),
+        });
+    }
+
+    // Final lag relative to the animated target at the sampled time, expressed
+    // in the node's parent space and bounded by the authored `max_offset`.
+    let offset_world = Vec2::new(position.x - target.x, position.y - target.y);
+    let mut offset_local = transform_direction(inverse_parent, offset_world);
+    if !offset_local.x.is_finite() || !offset_local.y.is_finite() {
+        return Ok(unchanged);
+    }
+    let distance = offset_local.x.hypot(offset_local.y);
+    if distance > max_offset {
+        let scale = max_offset / distance;
+        offset_local = Vec2::new(offset_local.x * scale, offset_local.y * scale);
+    }
+    Ok(SpringSolution {
+        index,
+        transform: Transform2d {
+            translation: Vec2::new(
+                pre.translation.x + offset_local.x,
+                pre.translation.y + offset_local.y,
+            ),
+            ..pre
+        },
+        track: SpringTrack { points },
+    })
+}
+
+/// Authored spring state in effect at `origin_t`.
+///
+/// `history.samples` is a strictly increasing, validated trace, so the latest
+/// entry at or before the replay origin is the state the retained buffer still
+/// describes. An empty or fully older history seeds a rest spring, which is what
+/// makes the replay independent of any live playback state.
+fn spring_seed(history: &SpringHistory, origin_t: f64) -> (Vec2, Vec2) {
+    let mut offset = Vec2::new(0.0, 0.0);
+    let mut velocity = Vec2::new(0.0, 0.0);
+    for sample in &history.samples {
+        if sample.time_s > origin_t {
+            break;
+        }
+        offset = sample.offset;
+        velocity = sample.velocity;
+    }
+    (offset, velocity)
+}
+
+/// Hold the mass within `limit` of `target`, removing outward radial velocity so
+/// the constraint neither stretches the parent link nor jitters on the boundary.
+fn clamp_to_limit(position: &mut Vec2, velocity: &mut Vec2, target: Vec2, limit: f64) {
+    let offset = Vec2::new(position.x - target.x, position.y - target.y);
+    let distance = offset.x.hypot(offset.y);
+    if !distance.is_finite() || distance <= limit || distance == 0.0 {
+        return;
+    }
+    let normal = Vec2::new(offset.x / distance, offset.y / distance);
+    *position = Vec2::new(target.x + normal.x * limit, target.y + normal.y * limit);
+    let radial = velocity.x * normal.x + velocity.y * normal.y;
+    if radial > 0.0 {
+        *velocity = Vec2::new(
+            velocity.x - normal.x * radial,
+            velocity.y - normal.y * radial,
+        );
+    }
+}
+
+/// Apply an affine matrix's linear part to a direction, ignoring translation.
+pub(crate) fn transform_direction(matrix: Affine2, direction: Vec2) -> Vec2 {
+    Vec2::new(
+        matrix.m11 * direction.x + matrix.m12 * direction.y,
+        matrix.m21 * direction.x + matrix.m22 * direction.y,
+    )
+}
+
+/// Analytic two-link solve shared by `two_bone_ik` and `foot_lock`.
+///
+/// `origin`, `target` and `current_elbow` are in the base joint's parent space;
+/// `first_length`/`second_length` are the two fixed link lengths, and the link
+/// directions are `base rotation + first_offset_angle` and `base rotation + mid
+/// rotation + second_offset_angle`. Returns the solved `(base, mid)` local
+/// rotations, or `None` for non-finite or degenerate input so the caller keeps
+/// the incoming pose. Outside the reachable annulus the chain extends fully
+/// toward the target or folds as tightly as the two links allow.
+#[allow(clippy::too_many_arguments)]
+fn solve_two_link_rotations(
+    origin: Vec2,
+    target: Vec2,
+    first_length: f64,
+    second_length: f64,
+    first_offset_angle: f64,
+    second_offset_angle: f64,
+    current_elbow: Vec2,
+    pole: Option<Vec2>,
+    incoming_base_rotation: f64,
+    incoming_mid_rotation: f64,
+) -> Option<(f64, f64)> {
+    let finite = [
+        origin.x,
+        origin.y,
+        target.x,
+        target.y,
+        first_length,
+        second_length,
+        first_offset_angle,
+        second_offset_angle,
+        current_elbow.x,
+        current_elbow.y,
+        incoming_base_rotation,
+        incoming_mid_rotation,
+    ]
+    .iter()
+    .all(|value| value.is_finite());
+    if !finite || first_length <= 0.0 || second_length <= 0.0 {
+        return None;
+    }
+
+    let delta = Vec2::new(target.x - origin.x, target.y - origin.y);
+    let distance = delta.x.hypot(delta.y);
+    if !distance.is_finite() {
+        return None;
+    }
+    let target_angle = delta.y.atan2(delta.x);
+    let min_reach = (first_length - second_length).abs();
+    let max_reach = first_length + second_length;
+    let (first_angle, second_angle) = if distance >= max_reach {
+        (target_angle, target_angle)
+    } else if distance <= min_reach {
+        if first_length >= second_length {
+            (target_angle, target_angle + std::f64::consts::PI)
+        } else {
+            (target_angle + std::f64::consts::PI, target_angle)
+        }
+    } else {
+        let cosine = ((first_length * first_length + distance * distance
+            - second_length * second_length)
+            / (2.0 * first_length * distance))
+            .clamp(-1.0, 1.0);
+        let gamma = cosine.acos();
+        if !gamma.is_finite() {
+            return None;
+        }
+        let side = two_link_bend_side(delta, origin, current_elbow, pole);
+        let first_angle = target_angle + side * gamma;
+        let elbow = Vec2::new(
+            origin.x + first_length * first_angle.cos(),
+            origin.y + first_length * first_angle.sin(),
+        );
+        let second_vector = Vec2::new(target.x - elbow.x, target.y - elbow.y);
+        (first_angle, second_vector.y.atan2(second_vector.x))
+    };
+    if !first_angle.is_finite() || !second_angle.is_finite() {
+        return None;
+    }
+
+    let base_rotation =
+        nearest_equivalent(first_angle - first_offset_angle, incoming_base_rotation);
+    let mid_rotation = nearest_equivalent(
+        second_angle - base_rotation - second_offset_angle,
+        incoming_mid_rotation,
+    );
+    if !base_rotation.is_finite() || !mid_rotation.is_finite() {
+        return None;
+    }
+    Some((base_rotation, mid_rotation))
+}
+
+/// Pick the elbow branch: the document-space pole side of the base-target line
+/// when a pole off that line exists, otherwise the incoming elbow side, and
+/// finally the deterministic positive side.
+fn two_link_bend_side(delta: Vec2, origin: Vec2, current_elbow: Vec2, pole: Option<Vec2>) -> f64 {
+    if let Some(pole) = pole {
+        let pole_relative = Vec2::new(pole.x - origin.x, pole.y - origin.y);
+        let pole_cross = delta.x * pole_relative.y - delta.y * pole_relative.x;
+        if pole_cross.is_finite() && pole_cross != 0.0 {
+            return if pole_cross > 0.0 { 1.0 } else { -1.0 };
+        }
+    }
+    let elbow_relative = Vec2::new(current_elbow.x - origin.x, current_elbow.y - origin.y);
+    let current_cross = delta.x * elbow_relative.y - delta.y * elbow_relative.x;
+    if current_cross.is_finite() && current_cross != 0.0 {
+        if current_cross > 0.0 { 1.0 } else { -1.0 }
+    } else {
+        1.0
+    }
+}
+
+/// Positive uniform scale, or `None` when the two axes differ or are not
+/// strictly positive and finite. The analytic solve needs it because rotating a
+/// non-uniformly scaled joint does not preserve a single link length.
+fn uniform_positive_scale(scale: Vec2) -> Option<f64> {
+    if !scale.x.is_finite()
+        || !scale.y.is_finite()
+        || scale.x <= 0.0
+        || scale.y <= 0.0
+        || (scale.x - scale.y).abs() > 1e-12 * scale.x.abs().max(scale.y.abs()).max(1.0)
+    {
+        return None;
+    }
+    Some(scale.x)
+}
+
+/// Place `angle` on the `2*pi`-equivalent branch closest to `reference`.
+fn nearest_equivalent(angle: f64, reference: f64) -> f64 {
+    reference + wrap_angle(angle - reference)
+}
+
+/// Clamp the magnitude of one raw local rotation into `+-max_angle_rad`.
+fn clamp_rotation_magnitude(rotation_rad: f64, max_angle_rad: f64) -> f64 {
+    let max_angle_rad = max_angle_rad.abs();
+    let wrapped = wrap_angle(rotation_rad);
+    if wrapped.abs() <= max_angle_rad {
+        return rotation_rad;
+    }
+    rotation_rad + (wrapped.signum() * max_angle_rad - wrapped)
+}
+
+/// Clamp a raw local rotation into `min_rad..=max_rad` with wrap handling.
+fn clamp_local_rotation(rotation_rad: f64, min_rad: f64, max_rad: f64) -> f64 {
+    let full_turn = std::f64::consts::TAU;
+    let span = max_rad - min_rad;
+    let relative = (rotation_rad - min_rad).rem_euclid(full_turn);
+    if relative <= span {
+        // Already inside an allowed equivalent; keep the exact raw value.
+        return rotation_rad;
+    }
+    // Outside: clamp to whichever endpoint is a smaller angular change away.
+    // `above` is `rotation_rad` itself in unwrapped terms, so the distance down
+    // to `max_rad` is `relative - span` and the distance forward through the
+    // turn to `min_rad` is `full_turn - relative`.
+    let upward = relative - span;
+    let downward = full_turn - relative;
+    let bound = if upward <= downward { max_rad } else { min_rad };
+    nearest_equivalent(bound, rotation_rad)
+}
+
+/// Linear blend of one channel value between `from` (`weight == 0`) and `to`
+/// (`weight == 1`).
+fn mix(from: f64, to: f64, weight: f64) -> f64 {
+    from + (to - from) * weight
+}

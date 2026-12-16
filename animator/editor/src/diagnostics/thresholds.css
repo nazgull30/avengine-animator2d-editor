@@ -1,0 +1,17 @@
+.motionThresholds { font-size: 12px; }
+.motionThresholds summary { cursor: pointer; color: var(--mint); }
+.motionThresholds p { color: var(--muted); margin: 8px 0 4px; }
+.motionThresholds label { display: block; overflow-wrap: anywhere; }
+.motionThresholds > label { margin-top: 6px; }
+.motionThresholds [role=group] {
+  max-height: 108px;
+  overflow: auto;
+  padding: 4px 7px;
+  background: #171a20;
+  border-radius: 4px;
+}
+.motionBody form:has(.motionThresholds[open]) button[type=submit] {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+}

@@ -1,0 +1,199 @@
+[
+  {
+    "id": "start-here",
+    "title": "Start here",
+    "summary": "What loads when you start, the four modes, how to open Help, and a first pass through playback, scrubbing and one edit.",
+    "sections": [
+      {
+        "title": "What loads first",
+        "image": "orbit.png",
+        "caption": "Orbit opens in Animate. Find the joint tree on the left, the Inspector on the right and the Wave timeline below the stage.",
+        "paragraphs": [
+          "The editor opens the Orbit demo straight into **Animate**, with the Wave greeting clip already selected and the rig standing at its base pose. **Play** is one press away, so the fastest way to see what the editor does is to play the clip you were given.",
+          "**Animate** is where clips are edited, and it is where you land on every project you open. **Setup** is not the starting place. It is the mode you enter after **New**, when a rig has to be built before anything can be animated."
+        ]
+      },
+      {
+        "title": "Open Help",
+        "image": "help-button.png",
+        "caption": "The question mark next to Save JSON opens Help.",
+        "paragraphs": [
+          "Click the question mark next to **Save JSON** or press F1 in the editor when no other dialog is open.",
+          "Choose a chapter on the left. On the right, use the section buttons under the chapter summary to jump to a step. You can also search for a word in a chapter title or a step.",
+          "Opening Help pauses playback and leaves the playhead where it stopped. Escape closes the guide and returns you to the editor. While the guide is open, the playback and step keys belong to the guide, so the clip cannot move behind your back."
+        ]
+      },
+      {
+        "title": "Play, pause, scrub and step",
+        "steps": [
+          "Press **Play**, or press Space, and watch the Wave clip run.",
+          "Press **Pause**, or Space again, before you scrub.",
+          "Drag the ruler to move the playhead to the moment you want.",
+          "Press the right or left arrow key to step a single frame."
+        ],
+        "paragraphs": [
+          "Pause first. Scrubbing the timeline stops playback and jumps to the new time, and so does stepping a frame, so an accidental drag while the clip is running ends the run where you dragged. The clock beside the transport reads seconds and frames at 24 frames per second, and the small frame readout shows the playhead as a single number.",
+          "The ruler, the joint tracks and the event lane all scrub. Clicking an existing key seeks to its exact time instead, including times that fall between two frames."
+        ]
+      },
+      {
+        "title": "Make one change",
+        "steps": [
+          "Select the chest joint in the hierarchy beside the canvas.",
+          "Find the Rotation field in the inspector.",
+          "Type a small angle, such as 10, and press Enter.",
+          "Press **Undo** in the toolbar, or Control with Z, to remove the change."
+        ],
+        "paragraphs": [
+          "That one edit was a key at the current playhead time. Everything you do in **Animate** works this way, so a mistake is always one undo away and you never have to be careful about experimenting."
+        ]
+      },
+      {
+        "title": "Setup builds, Animate animates",
+        "paragraphs": [
+          "**New** starts an unsaved project in **Setup** with one root joint, one layer, a default skin and no clips. **Setup** shows the base pose with no clip on top, which is why playback and key editing are absent there.",
+          "**Animate** adds the selected clip on top of that base pose. **Graph** plots one channel of one joint over time. **Preview** hides the editing overlays and can mix a second clip.",
+          "Switching modes never changes the project, so you can move between them freely to look at the same pose from a different angle."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Press **Play** and watch Wave once, then pause it and scrub to about one second.",
+          "Select the head joint, open **Graph**, and find the rotation channel.",
+          "Click the nearest diamond to jump to that key's exact time.",
+          "Return to **Animate**, press F1 to look up the graph chapter, then press Escape and press **Fit** to reframe the rig."
+        ],
+        "tips": [
+          "Do not save yet. Open, save and image rebinding have their own chapters, and reloading the page always brings back the default Orbit project."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "interface-overview",
+    "title": "Interface overview",
+    "summary": "The toolbar, hierarchy and inspector panels, the stage, the timeline and the view controls that frame your work.",
+    "sections": [
+      {
+        "title": "Toolbar and project buttons",
+        "paragraphs": [
+          "The top toolbar holds the project buttons and the view controls. **New** and **Open** replace the workspace, **Save RON** and **Save JSON** download the current project, and **Undo** and **Redo** walk the edit history. The mode switch sits beside them.",
+          "The right side of the toolbar holds the skin selector, the hand tool for panning, **Zoom out** and **Zoom in** around a readout of the current zoom percentage, **Fit**, the **Show grid** toggle, the **Show skeleton** toggle, **Onion skin**, **Motion trail**, the **Help** button and the **MCP** button."
+        ]
+      },
+      {
+        "title": "Panels and dividers",
+        "paragraphs": [
+          "The hierarchy panel lists joints, and in **Animate** it also hosts the poses section. The canvas shows the stage, the skeleton overlay and the selected joint handles. The inspector panel holds the local transform fields and, depending on the mode, the joint, slot, skin, constraint and slot key editors. The timeline sits below the canvas with the frame ruler, channel diamonds, the events lane and the playback controls.",
+          "Drag a panel divider to resize a panel. Panel sizes are interface state, not project data, and they do not appear in saved files or in undo history."
+        ]
+      },
+      {
+        "title": "Camera and framing",
+        "steps": [
+          "Scroll the wheel over the canvas, or use **Zoom in** and **Zoom out**, to change zoom.",
+          "Hold Alt and drag, or pick the hand tool, to pan.",
+          "Press **Fit** to frame the visible attachments and every joint of the rig."
+        ],
+        "paragraphs": [
+          "A project opens fitted, except that the Orbit demo keeps its original framing when that framing already fits. Playback, edits and skin changes leave the camera alone, so a working zoom survives a long session.",
+          "At one hundred percent zoom a single stage unit spans the project's pixel scale in interface pixels. Fitting changes only the view, never a project transform."
+        ]
+      },
+      {
+        "title": "Inspector fields",
+        "paragraphs": [
+          "Numeric fields accept typing and commit on Enter or when focus leaves the field. Escape cancels the pending value. Fields that show a sampled or solved value are read only and are labelled accordingly, so you can always tell an authored number from one the editor computed for the pose on screen."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "open-new-project",
+    "title": "New and open a project",
+    "summary": "How New and Open replace the workspace, which guards protect unsaved edits, and what resets when a project loads.",
+    "sections": [
+      {
+        "title": "New project",
+        "paragraphs": [
+          "**New** starts an unsaved project in **Setup** with a single root joint, one base layer, a default skin and no clips. It is a complete project, so you can add joints, slots and clips immediately, but it has no artwork and no animation yet.",
+          "New resets local image bindings. If images were bound, even to an otherwise clean project, the editor asks before discarding them."
+        ]
+      },
+      {
+        "title": "Open a file",
+        "steps": [
+          "Press **Open**. The system file picker accepts files with the extensions `.ron` and `.json`.",
+          "Pick a project file and wait for the read to finish. The button shows **Opening…** while the file is being loaded.",
+          "Confirm the discard prompt if the current project has unsaved edits. Cancelling keeps the current project and its history."
+        ],
+        "paragraphs": [
+          "Open checks the candidate project before replacing the workspace. A malformed file, an unknown format version or an invalid project reports an error and leaves the current project and its undo history intact.",
+          "Because the check happens before the swap, a project that opens successfully is already drawable and playable, and it opens in **Animate** at frame zero."
+        ]
+      },
+      {
+        "title": "Orbit example",
+        "paragraphs": [
+          "Orbit is a robot with two clips on the same rig: **Wave** and **Reach**. You can play both without opening any local files.",
+          "To start again, save your work, open the Orbit chapter in Help and choose **Open Orbit example**. This opens a fresh copy, not your last edit."
+        ]
+      },
+      {
+        "title": "What resets on an open",
+        "paragraphs": [
+          "A successful open starts at frame zero with fresh undo history, no selection carry-over and no image bindings. The missing image count appears in the binding panel when the project references images, and clicking it opens the binding controls.",
+          "Opening a project while the connection panel shows a connected local server shares that project with the server. Read the MCP chapter before doing that with private work."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "save-and-rebind-images",
+    "title": "Save and rebind images",
+    "summary": "Downloads in both formats, what the unsaved indicator compares, and why image files must be rebound after every open.",
+    "sections": [
+      {
+        "title": "Save RON and Save JSON",
+        "steps": [
+          "Press **Save RON** or **Save JSON** to download the current project.",
+          "Check your download folder for the file the browser saved.",
+          "Reopen the downloaded file with **Open** to confirm it loads."
+        ],
+        "paragraphs": [
+          "Both buttons export the current project only. Undo history, selection, camera, panel sizes, preview settings and image bindings are not part of the download, and the original file is never overwritten.",
+          "The two formats describe the same project with the same field names, so both can be reopened interchangeably."
+        ]
+      },
+      {
+        "title": "The unsaved indicator",
+        "paragraphs": [
+          "The unsaved indicator compares the current project against the last file you opened or downloaded. Undo and redo are ordinary edits, so returning to the saved state clears the indicator even though you changed things along the way.",
+          "Unsaved edits produce a confirmation prompt when New or Open would replace the project, and the browser adds its own warning when you leave or reload the page."
+        ]
+      },
+      {
+        "title": "Rebind images after opening",
+        "steps": [
+          "Open **Setup** and find the image binding panel.",
+          "Click a binding button, or drop a PNG or WebP file onto it.",
+          "Repeat for each image the project lists.",
+          "Check that the stage now draws the bound artwork instead of the flat placeholder rectangle."
+        ],
+        "paragraphs": [
+          "Saved projects store image identifiers and never image bytes, so every project needs its local files again after an open or a reload. Bindings live outside the project, are not recorded in undo history and are never written to the download.",
+          "Two attachments that share one image identifier share a single binding. Binding a new file for that identifier updates every attachment that uses it.",
+          "A failed decode or an unsupported file leaves the previous binding in place, so a mistaken drop never destroys working artwork."
+        ]
+      },
+      {
+        "title": "Limits and recovery",
+        "paragraphs": [
+          "The browser cannot confirm that a download finished, and it cannot confirm that a file landed in the place you expected. Treat a save as complete only after you can see the file.",
+          "Reloading the page discards the workspace and loads the default Orbit project again. Save first if the current work matters."
+        ]
+      }
+    ]
+  }
+]

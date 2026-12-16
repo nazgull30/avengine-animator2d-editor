@@ -1,0 +1,97 @@
+import { authorInterpolation } from "../autoKey";
+import type { StageSample } from "../sampleStage";
+import type { Command } from "../session/commands";
+import { createBackendAnimator } from "../session/runtime";
+import { AnimatorSession } from "../session/session";
+import type { Clip, Snapshot, Vec2 } from "../session/types";
+
+export type Posing = {
+  session: AnimatorSession;
+  snapshot: Snapshot;
+  clip: Clip;
+  skin: string;
+  time_s: number;
+  autoKey: boolean;
+  mutate: (action: () => void) => void;
+};
+
+export type Handle = {
+  kind: "joint" | "target" | "pole";
+  id: string;
+  label: string;
+  point: Vec2;
+  link?: Vec2;
+  blocked?: string;
+  proposed?: boolean;
+  command: (point: Vec2) => Command;
+};
+
+export function handles(p: Posing, sample: StageSample, selected: string, scale: number) {
+  const { clip, time_s, autoKey, snapshot: { document: doc } } = p;
+  const worlds = new Map(sample.nodes.map(n => [n.id, n.world]));
+  const nodes = new Map(doc.skeleton.nodes.map(n => [n.id, n]));
+  const mask = doc.masks.find(m => m.id === clip.mask);
+  const point = (id: string) => {
+    const w = worlds.get(id)!;
+    return { x: w.tx, y: w.ty };
+  };
+  function translation(id: string, target?: string): Handle {
+    const node = nodes.get(id)!;
+    const parent = node.parent === null ? undefined : worlds.get(node.parent);
+    const { m11: a, m12: b, m21: c, m22: d, tx, ty } = parent ??
+      { m11: 1, m12: 0, m21: 0, m22: 1, tx: 0, ty: 0 };
+    const det = a * d - b * c;
+    const keys = clip.transform_tracks.find(t => t.node === id)?.translation;
+    const interpolation = authorInterpolation(autoKey, time_s, keys);
+    const blocked = !Number.isFinite(det) || Math.abs(det) <= Number.EPSILON * Math.max(1, a*a+b*b+c*c+d*d)
+      ? "Cannot move through a singular parent"
+      : mask && mask.nodes.includes(id) === mask.invert ? "Joint excluded by clip mask"
+      : !interpolation ? "Enable Auto Key or key Position first" : undefined;
+    return {
+      id, point: point(id), kind: target ? "target" : "joint", blocked,
+      label: target ? `IK target · ${target}` : `Move ${node.name}`,
+      command(world) {
+        // Invert the full solved parent (including shear and reflected axes).
+        const x = world.x - tx, y = world.y - ty;
+        return {
+          type: "set_keyframe", clip: clip.id, node: id, channel: "translation", time_s,
+          value: { x: (d*x - b*y) / det, y: (a*y - c*x) / det }, interpolation: interpolation!,
+        };
+      },
+    };
+  }
+  const result: Handle[] = [];
+  if (worlds.has(selected)) result.push(translation(selected));
+  const targets = new Set<string>();
+  for (const { id, kind, enabled, name } of doc.constraints) {
+    if (!enabled || (kind.kind !== "ik" && kind.kind !== "two_bone_ik")) continue;
+    const chain = kind.kind === "ik" ? kind.chain : [kind.root, kind.mid, kind.tip];
+    if (!targets.has(kind.target)) {
+      result.push({ ...translation(kind.target, name || id), link: point(chain[chain.length - 1]) });
+      targets.add(kind.target);
+    }
+    const link = point(chain[1] ?? chain[0]);
+    // Poles are static document-space parameters, never translation keys. A
+    // hollow proposal for a missing pole is materialized only after a drag.
+    result.push({
+      id, kind: "pole", proposed: !kind.pole, label: `${kind.pole ? "Move" : "Add"} IK pole · ${name || id} (all clips)`,
+      link, point: kind.pole ?? { x: link.x - 42 / scale, y: link.y + 42 / scale },
+      command: pole => ({ type: "update_constraint", id, kind: { ...kind, pole } }),
+    });
+  }
+  return result;
+}
+
+// The runtime is initialized by the live session. Sample each candidate from
+// the same baseline, never by applying and undoing on the editor's store.
+export function previewGesture(p: Posing) {
+  const baseline = JSON.stringify(p.snapshot.document);
+  const scratch = new AnimatorSession(createBackendAnimator());
+  return {
+    sample(command: Command) {
+      scratch.apply(scratch.loadJson(baseline), command);
+      return scratch.sample({ clip: p.clip.id, skin: p.skin, pose: null, time_s: p.time_s });
+    },
+    dispose: () => scratch.dispose(),
+  };
+}
