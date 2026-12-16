@@ -672,6 +672,14 @@ All constraint math is deterministic and platform independent.
     diverge. Nothing is cached between calls: the offset is a pure function of
     the document and the time (and of the clip phase for a looping clip), so
     random access, repeated evaluation and reverse seeking are identical.
+  - **Loop seam with different endpoint poses.** The replay stays a pure
+    function of the requested time when the looping clip's start and end poses
+    differ, so a direct seek and sequential playback agree bit for bit at the
+    same `f64` and `duration_s` wraps exactly to time zero. Only representational
+    rounding separates the two sides: `rem_euclid` of a time recomputed through
+    a whole-period shift can move a replay instant by one ulp across the
+    authored seam, and the lag is then legitimately measured against the target
+    on the other side of that seam. Continuity is never forced.
   - **Authored history.** The seed is the latest `history.samples` entry at or
     before the window origin, taken as that sample's `offset` and `velocity`
     transformed into world space through the parent's linear part. An empty
@@ -1424,8 +1432,10 @@ bit-identical, a disabled /
 zero-influence / later-ordered link leaving its child standalone, unrelated
 branches neither feeding nor disturbing each other, chained purity under
 forward/reverse/shuffled seeks and a looping period, a chained stack staying
-finite and inside each `max_offset` at extreme parameters, and chained sampling
-cost staying proportional to the spring count rather than recursive), two-bone
+finite and inside each `max_offset` at extreme parameters, chained sampling
+cost staying proportional to the spring count rather than recursive, and a
+discontinuous looping seam whose same-frame seeks stay bit-identical while
+adjacent representable times keep their authored jump), two-bone
 IK reach from a
 rest and from a rotated/scaled parent, pole-side and preserved-incoming-bend
 selection, out-of-reach extension and too-close folding without length change,
