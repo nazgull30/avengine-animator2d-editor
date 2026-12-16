@@ -11,6 +11,7 @@
 
 pub mod auto_weights;
 pub mod image_mesh;
+pub mod mesh_deform_edit;
 pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
@@ -267,6 +268,59 @@ pub enum Command {
         attachment: AttachmentId,
         #[serde(default)]
         locks: Vec<avengine_animator_schema::MeshBoneWeightLock>,
+    },
+    /// Upsert a sparse mesh deformation key at an exact `time_s`.
+    ///
+    /// `offsets` lists only the vertices this write touches and may be empty
+    /// or unsorted; one vertex may appear only once per payload. Each entry
+    /// must be finite and name a vertex of the addressed mesh attachment.
+    /// Only those vertices are written into the key at `time_s`: every other
+    /// vertex keeps its authored offset, every other key keeps its exact time
+    /// and easing, and keys stay sorted by time. Supplying `interpolation`
+    /// replaces that key's easing; omitting it keeps an existing key's easing
+    /// and uses the schema default for a new key.
+    ///
+    /// A zero offset removes that vertex's sparse entry, because an absent
+    /// vertex is the same authored state as a zero offset. A key with no
+    /// remaining offsets is a valid all-zero key, so an empty `offsets` on a
+    /// missing time creates that state instead of an empty track.
+    ///
+    /// The first write for an attachment creates the clip's track and captures
+    /// its [`avengine_animator_schema::MeshGeometryBinding`] from the current
+    /// attachment geometry, which later validation compares exactly. Mesh
+    /// deformation tracks need schema v2, so this upgrades a v1 document in the
+    /// same revision.
+    SetMeshDeformKey {
+        clip: ClipId,
+        attachment: AttachmentId,
+        time_s: f64,
+        #[serde(default)]
+        offsets: Vec<avengine_animator_schema::MeshVertexOffset>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Interpolation>,
+    },
+    /// Move one mesh deformation key to another time, preserving its sparse
+    /// offsets and easing exactly.
+    ///
+    /// A missing key or track is `unknown_id`. Moving onto a time that already
+    /// has a key is `invalid_argument`, so a move never replaces authored
+    /// state; moving to the same time is a no-op success.
+    MoveMeshDeformKey {
+        clip: ClipId,
+        attachment: AttachmentId,
+        from_time_s: f64,
+        to_time_s: f64,
+    },
+    /// Remove the mesh deformation key at an exact `time_s`.
+    ///
+    /// A missing key or track is `unknown_id`. Removing the last key of a track
+    /// prunes the whole track, because the schema rejects empty tracks; the
+    /// next write for that attachment creates a fresh track and geometry
+    /// binding.
+    RemoveMeshDeformKey {
+        clip: ClipId,
+        attachment: AttachmentId,
+        time_s: f64,
     },
     /// Replace one image attachment with a textured mesh attachment traced from
     /// caller-provided bounded alpha coverage.
@@ -665,7 +719,7 @@ fn trim_history(stack: &mut Vec<AnimDocument>, limit: usize) {
     }
 }
 
-fn check_finite_time(name: &str, value: f64) -> Result<(), CommandError> {
+pub(crate) fn check_finite_time(name: &str, value: f64) -> Result<(), CommandError> {
     if value.is_finite() {
         Ok(())
     } else {
@@ -953,6 +1007,37 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             attachment,
             locks,
         } => crate::mesh_weight_edit::set_weight_locks(document, &slot, &attachment, &locks),
+        Command::SetMeshDeformKey {
+            clip,
+            attachment,
+            time_s,
+            offsets,
+            interpolation,
+        } => crate::mesh_deform_edit::set_mesh_deform_key(
+            document,
+            &clip,
+            &attachment,
+            time_s,
+            &offsets,
+            interpolation,
+        ),
+        Command::MoveMeshDeformKey {
+            clip,
+            attachment,
+            from_time_s,
+            to_time_s,
+        } => crate::mesh_deform_edit::move_mesh_deform_key(
+            document,
+            &clip,
+            &attachment,
+            from_time_s,
+            to_time_s,
+        ),
+        Command::RemoveMeshDeformKey {
+            clip,
+            attachment,
+            time_s,
+        } => crate::mesh_deform_edit::remove_mesh_deform_key(document, &clip, &attachment, time_s),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command)?;
@@ -998,6 +1083,10 @@ fn command_requires_v2(command: &Command) -> bool {
         Command::BakeModifiers { .. } => true,
         // The mesh attachment kind requires schema v2.
         Command::ConvertImageAttachmentToMesh { .. } => true,
+        // Mesh deformation tracks are a v2 clip extension.
+        Command::SetMeshDeformKey { .. }
+        | Command::MoveMeshDeformKey { .. }
+        | Command::RemoveMeshDeformKey { .. } => true,
         Command::Batch { commands } => commands.iter().any(command_requires_v2),
         _ => false,
     }
@@ -1314,7 +1403,7 @@ fn upsert_vec2_key(keys: &mut Vec<Vec2Key>, key: Vec2Key) {
     }
 }
 
-fn frame_time(time_s: f64) -> String {
+pub(crate) fn frame_time(time_s: f64) -> String {
     format!("{time_s:?}")
 }
 
