@@ -1,0 +1,855 @@
+// Isolated acceptance for the loopback bridge: one ephemeral listener, one
+// simulated browser peer, no browser, no editor session and no live service.
+//
+// Run with: node --test animator/mcp/tests/bridge-simulated-peer.mjs
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  BRIDGE_PROTOCOL,
+  BridgeError,
+  bridgeConfigFromEnv,
+  validateLocalOrigin,
+} from "../bridge-protocol.mjs";
+import { createBridge } from "../bridge.mjs";
+import {
+  Peer,
+  TEST_ACCEPT,
+  TEST_ORIGIN,
+  TEST_SECRET,
+  clientFrame,
+  previewResult,
+} from "./bridge-peer.mjs";
+
+const VIDEO_ID = "0123456789abcdef0123456789abcdef";
+const OTHER_ID = "fedcba9876543210fedcba9876543210";
+
+/** Start one bridge on an ephemeral loopback port. */
+async function startBridge(t, overrides = {}) {
+  const lines = [];
+  const bridge = await createBridge({
+    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
+    timeouts: { handshakeMs: 1_000, authMs: 1_000, toolMs: 500, writeMs: 1_000 },
+    stderr: (line) => lines.push(line),
+    ...overrides,
+  });
+  t.after(async () => {
+    await bridge.close();
+  });
+  return { bridge, lines };
+}
+
+/** Open a peer, upgrade and authenticate. */
+async function authenticatedPeer(bridge, options = {}) {
+  const peer = await Peer.connect(bridge.port);
+  peer.upgrade(options.upgrade);
+  assert.equal(await peer.readHttpStatus(), 101);
+  peer.authenticate(options.auth);
+  const acknowledged = await peer.nextJson();
+  assert.deepEqual(acknowledged, { type: "bridge_auth_ok", protocol: BRIDGE_PROTOCOL });
+  return peer;
+}
+
+function closeCode(closed) {
+  return closed === null ? null : closed.code;
+}
+
+function closeReason(closed) {
+  return closed === null ? null : closed.reason;
+}
+
+test("bridge configuration follows the reference rules", () => {
+  assert.equal(bridgeConfigFromEnv({}), null);
+  assert.equal(bridgeConfigFromEnv({ AVENGINE_ANIMATOR_MCP_BRIDGE: "" }), null);
+  assert.equal(bridgeConfigFromEnv({ AVENGINE_ANIMATOR_MCP_BRIDGE: "0" }), null);
+  assert.throws(
+    () => bridgeConfigFromEnv({ AVENGINE_ANIMATOR_MCP_BRIDGE: "yes" }),
+    /must be 1 to enable WebSocket bridge mode/,
+  );
+  assert.throws(
+    () => bridgeConfigFromEnv({ AVENGINE_ANIMATOR_MCP_BRIDGE: "1" }),
+    /AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN is required/,
+  );
+  assert.throws(
+    () =>
+      bridgeConfigFromEnv({
+        AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
+        AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: TEST_ORIGIN,
+      }),
+    /AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET is required/,
+  );
+  assert.throws(
+    () =>
+      bridgeConfigFromEnv({
+        AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
+        AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: TEST_ORIGIN,
+        AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: "short",
+      }),
+    /must be at least 16 bytes/,
+  );
+  assert.throws(
+    () =>
+      bridgeConfigFromEnv({
+        AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
+        AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: TEST_ORIGIN,
+        AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: "0123456789abcde\u0001",
+      }),
+    /contains control characters/,
+  );
+  for (const port of ["abc", "-1", "70000", "5 5"]) {
+    assert.throws(
+      () =>
+        bridgeConfigFromEnv({
+          AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
+          AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: TEST_ORIGIN,
+          AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: TEST_SECRET,
+          AVENGINE_ANIMATOR_MCP_BRIDGE_PORT: port,
+        }),
+      /AVENGINE_ANIMATOR_MCP_BRIDGE_PORT must be 0\.\.=65535/,
+      port,
+    );
+  }
+  assert.deepEqual(
+    bridgeConfigFromEnv({
+      AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
+      AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: "https://[::1]:8443",
+      AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: TEST_SECRET,
+      AVENGINE_ANIMATOR_MCP_BRIDGE_PORT: "5173",
+    }),
+    { origin: "https://[::1]:8443", secret: TEST_SECRET, port: 5173 },
+  );
+});
+
+test("local origins are exact and loopback only", () => {
+  for (const origin of [
+    "http://localhost:5173",
+    "http://127.0.0.1:4173",
+    "https://[::1]:8443",
+    "http://localhost",
+  ]) {
+    assert.doesNotThrow(() => validateLocalOrigin(origin), origin);
+  }
+  for (const origin of [
+    "http://example.com",
+    "http://localhost:5173/path",
+    "ws://localhost:5173",
+    "http://user@localhost:5173",
+    "http://localhost:bad",
+    "",
+  ]) {
+    assert.throws(() => validateLocalOrigin(origin), undefined, origin);
+  }
+});
+
+test("createBridge refuses to start without the opt-in environment", async () => {
+  await assert.rejects(
+    createBridge({ env: {} }),
+    (error) => error.code === "bridge_disabled",
+  );
+});
+
+test("discovery line reports only the bound loopback port", async (t) => {
+  const { bridge, lines } = await startBridge(t);
+  assert.equal(lines.length, 1);
+  assert.equal(
+    lines[0],
+    `avengine-animator-mcp: bridge listening on ws://127.0.0.1:${bridge.port}/mcp`,
+  );
+  assert.ok(!lines[0].includes(TEST_SECRET));
+  assert.ok(!lines[0].includes(TEST_ORIGIN));
+  assert.ok(bridge.port > 0);
+});
+
+test("a generic tool request is forwarded and correlated", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_open", { content: "{ }", format: "ron" });
+  const request = await peer.nextJson();
+  assert.deepEqual(request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_open",
+    arguments: { content: "{ }", format: "ron" },
+  });
+  const result = {
+    content: [{ type: "text", text: JSON.stringify({ ok: true, revision: 0 }) }],
+    isError: false,
+  };
+  peer.sendText({ type: "tool_result", id: "1", result });
+  assert.deepEqual(await pending, result);
+
+  const second = bridge.call("animator_inspect", { mode: "summary" });
+  const secondRequest = await peer.nextJson();
+  assert.equal(secondRequest.id, "2");
+  peer.sendText({
+    type: "tool_result",
+    id: "2",
+    result: {
+      content: [{ type: "text", text: JSON.stringify({ ok: false }) }],
+      isError: true,
+    },
+  });
+  assert.equal((await second).isError, true);
+});
+
+test("no peer and lost peers are errors, never a local fallback", async (t) => {
+  const { bridge } = await startBridge(t);
+  await assert.rejects(bridge.call("animator_inspect", {}), (error) => {
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.kind, "unavailable");
+    assert.equal(error.message, "bridge unavailable: no browser peer connected");
+    assert.equal(error.rpcCode, -32603);
+    return true;
+  });
+
+  const peer = await authenticatedPeer(bridge);
+  peer.destroy();
+  await bridge.close();
+  await assert.rejects(bridge.call("animator_inspect", {}), (error) => {
+    assert.equal(error.kind, "shutdown");
+    assert.equal(error.message, "bridge unavailable: server is shutting down");
+    return true;
+  });
+});
+
+test("an authenticated peer disconnect fails a pending request", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", { mode: "summary" });
+  await peer.nextJson();
+  peer.destroy();
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.kind, "disconnected");
+    assert.equal(error.message, "bridge unavailable: browser peer disconnected");
+    return true;
+  });
+});
+
+test("only one tool request may be pending", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const first = bridge.call("animator_inspect", {});
+  await peer.nextJson();
+  await assert.rejects(bridge.call("animator_inspect", {}), (error) => {
+    assert.equal(error.kind, "protocol");
+    assert.equal(error.message, "bridge protocol error: only one tool request may be pending");
+    return true;
+  });
+  peer.sendText({
+    type: "tool_result",
+    id: "1",
+    result: { content: [{ type: "text", text: "{}" }], isError: false },
+  });
+  assert.equal((await first).isError, false);
+});
+
+test("a missing tool result times out and clears the pending slot", async (t) => {
+  const { bridge } = await startBridge(t, {
+    timeouts: { handshakeMs: 1_000, authMs: 1_000, toolMs: 150, writeMs: 1_000 },
+  });
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", {});
+  await peer.nextJson();
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.kind, "timeout");
+    assert.equal(error.message, "bridge timeout: no tool result within 30s");
+    return true;
+  });
+  // The connection is still usable after a timeout.
+  const next = bridge.call("animator_inspect", {});
+  const request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: { content: [{ type: "text", text: "{}" }], isError: false },
+  });
+  assert.equal((await next).isError, false);
+});
+
+test("preview results are validated including echoed times and PNG bytes", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const times = [0, 0.25, 1];
+  const pending = bridge.call("animator_preview", {
+    clip: "walk",
+    times_s: times,
+    cell_width: 128,
+    columns: 3,
+  });
+  const request = await peer.nextJson();
+  assert.equal(request.name, "animator_preview");
+  peer.sendText({ type: "tool_result", id: request.id, result: previewResult(times) });
+  const result = await pending;
+  assert.equal(result.content.length, 2);
+  assert.equal(result.content[1].mimeType, "image/png");
+
+  // A wrongly echoed time list is a protocol violation.
+  const bad = bridge.call("animator_preview", { times_s: [0, 1] });
+  const badRequest = await peer.nextJson();
+  peer.sendText({ type: "tool_result", id: badRequest.id, result: previewResult([0]) });
+  await assert.rejects(bad, (error) => {
+    assert.equal(error.kind, "protocol");
+    assert.equal(error.message, "bridge protocol error: invalid tool result");
+    return true;
+  });
+  assert.equal(closeCode(await peer.waitClosed()), 1002);
+  assert.equal(closeReason(await peer.waitClosed()), "invalid tool result");
+});
+
+test("preview failures keep the single-text error shape", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_preview", { times_s: [0] });
+  const request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: false,
+            revision: 4,
+            error: { code: "invalid_argument", message: "times_s out of range" },
+          }),
+        },
+      ],
+      isError: true,
+    },
+  });
+  const result = await pending;
+  assert.equal(result.isError, true);
+});
+
+test("export video transfers keep offset, length and lifecycle bounds", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const size = 100;
+  const sha256 = "a".repeat(64);
+
+  const begin = bridge.call("animator_export_video", {
+    action: "begin",
+    options: {
+      clip: "walk",
+      skin: "default",
+      format: "webm",
+      preset: "standard",
+      background: "#20242c",
+      repeats: 1,
+    },
+  });
+  let request = await peer.nextJson();
+  assert.equal(request.name, "animator_export_video");
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ id: VIDEO_ID, state: "running", progress: 0 }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  await begin;
+
+  const status = bridge.call("animator_export_video", { action: "status", id: VIDEO_ID });
+  request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            id: VIDEO_ID,
+            state: "ready",
+            size,
+            sha256,
+            mime: "video/webm",
+          }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  await status;
+
+  const chunk = bridge.call("animator_export_video", {
+    action: "chunk",
+    id: VIDEO_ID,
+    offset: 0,
+  });
+  request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            id: VIDEO_ID,
+            state: "chunk",
+            offset: 0,
+            data: Buffer.alloc(size).toString("base64"),
+          }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  await chunk;
+
+  const end = bridge.call("animator_export_video", { action: "end", id: VIDEO_ID });
+  request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        { type: "text", text: JSON.stringify({ state: "ended", id: VIDEO_ID }) },
+      ],
+      isError: false,
+    },
+  });
+  await end;
+
+  // A short chunk is refused: the declared size is enforced, not trusted.
+  const shortChunk = bridge.call("animator_export_video", {
+    action: "chunk",
+    id: VIDEO_ID,
+    offset: 0,
+  });
+  request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            id: VIDEO_ID,
+            state: "chunk",
+            offset: 0,
+            data: Buffer.alloc(1).toString("base64"),
+          }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  await assert.rejects(shortChunk, (error) => error.kind === "protocol");
+});
+
+test("video results are refused when the request was not valid", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  // maxBytes above the file bound is an invalid request, so a success text for
+  // it can never be accepted.
+  const pending = bridge.call("animator_export_video", {
+    action: "begin",
+    options: {
+      clip: "walk",
+      skin: "default",
+      format: "gif",
+      preset: "compact",
+      background: "transparent",
+      repeats: 1,
+      maxBytes: 67_108_865,
+    },
+  });
+  const request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ id: DRAW_ID(), state: "running", progress: 0 }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  await assert.rejects(pending, (error) => error.kind === "protocol");
+});
+
+function DRAW_ID() {
+  return "11111111111111111111111111111111";
+}
+
+test("a wrong or unrelated tool result id fails the protocol", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", {});
+  await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: OTHER_ID,
+    result: { content: [{ type: "text", text: "{}" }], isError: false },
+  });
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.message, "bridge protocol error: unexpected tool result id");
+    return true;
+  });
+  const closed = await peer.waitClosed();
+  assert.equal(closeCode(closed), 1002);
+  assert.equal(closeReason(closed), "unexpected tool result id");
+});
+
+test("malformed tool results are refused", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", {});
+  await peer.nextJson();
+  peer.sendText({ type: "tool_result", id: "1", result: { content: [] } });
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.message, "bridge protocol error: invalid tool result");
+    return true;
+  });
+  assert.equal(closeReason(await peer.waitClosed()), "invalid tool result");
+});
+
+test("unknown fields on a tool result message are refused", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", {});
+  await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: "1",
+    extra: true,
+    result: { content: [{ type: "text", text: "{}" }], isError: false },
+  });
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.message, "bridge protocol error: invalid tool result message");
+    return true;
+  });
+  assert.equal(closeCode(await peer.waitClosed()), 1002);
+});
+
+test("the upgrade refuses a wrong origin, path or version", async (t) => {
+  const { bridge } = await startBridge(t);
+  for (const upgrade of [
+    { origin: "http://127.0.0.1:4174" },
+    { origin: null },
+    { path: "/other" },
+    { origin: "http://localhost:4173" },
+    { upgrade: "h2c" },
+    { version: "8" },
+  ]) {
+    const peer = await Peer.connect(bridge.port);
+    peer.upgrade(upgrade);
+    const status = await peer.readHttpStatus();
+    assert.ok(status !== 101, JSON.stringify(upgrade));
+    assert.ok(status === 400 || status === 403, `${status} for ${JSON.stringify(upgrade)}`);
+    peer.destroy();
+  }
+});
+
+test("the upgrade accepts the exact origin and the accept key", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await Peer.connect(bridge.port);
+  peer.upgrade();
+  assert.equal(await peer.readHttpStatus(), 101);
+  assert.equal(TEST_ACCEPT, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+  peer.destroy();
+});
+
+test("authentication refuses a wrong secret, protocol or extra field", async (t) => {
+  const { bridge } = await startBridge(t);
+  const cases = [
+    { secret: "ffffffffffffffffffffffffffffffff" },
+    { protocol: "avengine-animator-mcp-bridge-v2" },
+    { secret: TEST_SECRET.slice(0, 31) },
+    { type: "bridge_auth ", replace: true },
+  ];
+  for (const overrides of cases) {
+    const peer = await Peer.connect(bridge.port);
+    peer.upgrade();
+    assert.equal(await peer.readHttpStatus(), 101);
+    peer.authenticate(overrides);
+    const closed = await peer.waitClosed();
+    assert.equal(closeCode(closed), 1008, JSON.stringify(overrides));
+    assert.equal(closeReason(closed), "unauthorized");
+    peer.destroy();
+  }
+
+  const extra = await Peer.connect(bridge.port);
+  extra.upgrade();
+  assert.equal(await extra.readHttpStatus(), 101);
+  extra.sendText({ type: "bridge_auth", protocol: BRIDGE_PROTOCOL, secret: TEST_SECRET, x: 1 });
+  const extraClosed = await extra.waitClosed();
+  assert.equal(closeCode(extraClosed), 1008);
+  extra.destroy();
+});
+
+test("frame protocol violations close with the reference codes", async (t) => {
+  const scenarios = [
+    { label: "unmasked", write: (peer) => peer.write(clientFrame(0x1, "{}", { masked: false })), code: 1002, reason: "protocol error" },
+    { label: "binary", write: (peer) => peer.write(clientFrame(0x2, Buffer.from([1, 2, 3]))), code: 1003, reason: "text required" },
+    { label: "invalid utf-8", write: (peer) => peer.write(clientFrame(0x1, Buffer.from([0xff, 0xfe]))), code: 1002, reason: "invalid utf-8" },
+    { label: "unexpected continuation", write: (peer) => peer.write(clientFrame(0x0, Buffer.from("{}"))), code: 1002, reason: "protocol error" },
+  ];
+  for (const scenario of scenarios) {
+    const { bridge } = await startBridge(t);
+    const peer = await authenticatedPeer(bridge);
+    scenario.write(peer);
+    const closed = await peer.waitClosed();
+    assert.equal(closeCode(closed), scenario.code, scenario.label);
+    assert.equal(closeReason(closed), scenario.reason, scenario.label);
+    peer.destroy();
+  }
+});
+
+test("only one peer is accepted; the listener stops after it authenticates", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const second = await Peer.connect(bridge.port).then(
+    (connected) => connected,
+    () => null,
+  );
+  if (second !== null) {
+    // A connection that slipped into the backlog is dropped without a session.
+    const closed = await second.waitClosed();
+    assert.equal(closeCode(closed), null);
+    second.destroy();
+  }
+  assert.equal(closeCode(peer.closed), null);
+  peer.destroy();
+});
+
+test("close shuts the peer down and settles pending work", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", {});
+  await peer.nextJson();
+  const rejected = assert.rejects(pending, (error) => error.kind === "shutdown");
+  await bridge.close();
+  const closed = await peer.waitClosed();
+  assert.equal(closeCode(closed), 1000);
+  assert.equal(closeReason(closed), "shutdown");
+  await rejected;
+  await assert.rejects(bridge.call("animator_inspect", {}), (error) => error.kind === "shutdown");
+});
+
+test("oversized outbound requests are refused before any write", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const huge = "x".repeat(8 * 1024 * 1024 + 1);
+  await assert.rejects(
+    bridge.call("animator_apply", { content: huge }),
+    (error) => {
+      assert.equal(error.kind, "message_too_large");
+      assert.equal(error.message, "bridge error: message exceeds 8388608 bytes");
+      return true;
+    },
+  );
+  // Nothing was written and the slot stayed free.
+  const pending = bridge.call("animator_inspect", {});
+  const request = await peer.nextJson();
+  assert.equal(request.id, "2");
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: { content: [{ type: "text", text: "{}" }], isError: false },
+  });
+  await pending;
+});
+
+/** Valid preview PNG base64 of roughly `bytes` raw length. */
+function largePngBase64(bytes) {
+  const prefix = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const filler = Buffer.alloc(Math.max(0, bytes - prefix.length), 0x41);
+  return Buffer.concat([prefix, filler]).toString("base64");
+}
+
+test("browser replies above 64 KiB use 64-bit framing and split packets", async (t) => {
+  const { bridge } = await startBridge(t, {
+    timeouts: { handshakeMs: 1_000, authMs: 1_000, toolMs: 5_000, writeMs: 5_000 },
+  });
+  const peer = await authenticatedPeer(bridge);
+
+  // A generic text result far above the 16-bit frame length.
+  const text = "x".repeat(300 * 1024);
+  const pending = bridge.call("animator_sample", { mode: "snapshot" });
+  const request = await peer.nextJson();
+  const result = { content: [{ type: "text", text }], isError: false };
+  const frame = clientFrame(0x1, Buffer.from(JSON.stringify({
+    type: "tool_result",
+    id: request.id,
+    result,
+  }), "utf8"));
+  assert.ok(frame.length > 65_535, `frame ${frame.length}`);
+  assert.equal(frame[1] & 0x7f, 127);
+  peer.writeSplit(frame, 7_000);
+  const accepted = await pending;
+  assert.equal(accepted.content[0].text.length, text.length);
+
+  // A 12-cell composite preview: the result frame exceeds 64 KiB and must keep
+  // its echoed times and image intact.
+  // The same request shape the editor sends for a 12-cell wave sheet
+  // (4 columns x 240 px by 3 rows x 200 px = 960x600).
+  const times = Array.from({ length: 12 }, (_, index) => index / 6);
+  const previewPending = bridge.call("animator_preview", {
+    clip: "wave",
+    skin: "orbit",
+    times_s: times,
+    columns: 4,
+    cell_width: 240,
+    cell_height: 200,
+  });
+  const previewRequest = await peer.nextJson();
+  const previewFrame = clientFrame(0x1, Buffer.from(JSON.stringify({
+    type: "tool_result",
+    id: previewRequest.id,
+    result: {
+      content: [
+        { type: "text", text: JSON.stringify({ ok: true, revision: 7, times_s: times }) },
+        { type: "image", data: largePngBase64(96 * 1024), mimeType: "image/png" },
+      ],
+      isError: false,
+    },
+  }), "utf8"));
+  assert.ok(previewFrame.length > 65_535, `preview frame ${previewFrame.length}`);
+  peer.writeSplit(previewFrame, 1_000);
+  const preview = await previewPending;
+  assert.equal(preview.content[1].mimeType, "image/png");
+  assert.equal(preview.content[0].text.includes('"times_s"'), true);
+});
+
+test("a fragmented browser reply is reassembled up to the message bound", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_inspect", { mode: "snapshot" });
+  const request = await peer.nextJson();
+  const payload = Buffer.from(JSON.stringify({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [{ type: "text", text: "y".repeat(200 * 1024) }],
+      isError: false,
+    },
+  }), "utf8");
+  const half = Math.floor(payload.length / 2);
+  peer.write(clientFrame(0x1, payload.subarray(0, half), { fin: false }));
+  peer.writeSplit(clientFrame(0x0, payload.subarray(half), { fin: true }), 5_000);
+  const accepted = await pending;
+  assert.equal(accepted.content[0].text.length, 200 * 1024);
+});
+
+test("a message above the 8 MiB bound closes with 1009", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  peer.write(clientFrame(0x1, Buffer.alloc(8 * 1024 * 1024 + 1, 0x20)));
+  const closed = await peer.waitClosed();
+  assert.equal(closeCode(closed), 1009);
+  assert.equal(closeReason(closed), "message too large");
+});
+
+test("video chunk envelopes up to the chunk bound are accepted", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const id = "22222222222222222222222222222222";
+  const size = 393_216;
+  const sha256 = "b".repeat(64);
+  const begin = bridge.call("animator_export_video", {
+    action: "begin",
+    options: {
+      clip: "wave",
+      skin: "default",
+      format: "mp4",
+      preset: "high",
+      background: "#101010",
+      repeats: 1,
+    },
+  });
+  let request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [{ type: "text", text: JSON.stringify({ id, state: "running", progress: 0.5 }) }],
+      isError: false,
+    },
+  });
+  await begin;
+
+  const status = bridge.call("animator_export_video", { action: "status", id });
+  request = await peer.nextJson();
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ id, state: "ready", size, sha256, mime: "video/mp4" }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  await status;
+
+  const chunk = bridge.call("animator_export_video", { action: "chunk", id, offset: 0 });
+  request = await peer.nextJson();
+  const chunkFrame = clientFrame(0x1, Buffer.from(JSON.stringify({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            id,
+            state: "chunk",
+            offset: 0,
+            data: Buffer.alloc(size).toString("base64"),
+          }),
+        },
+      ],
+      isError: false,
+    },
+  }), "utf8"));
+  assert.ok(chunkFrame.length > 500_000, `chunk frame ${chunkFrame.length}`);
+  peer.writeSplit(chunkFrame, 16_384);
+  await chunk;
+});
+
+test("no diagnostic ever contains the bridge secret", async (t) => {
+  const lines = [];
+  const bridge = await createBridge({
+    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
+    timeouts: { handshakeMs: 1_000, authMs: 1_000, toolMs: 400, writeMs: 1_000 },
+    stderr: (line) => lines.push(line),
+  });
+  t.after(async () => {
+    await bridge.close();
+  });
+  const peer = await Peer.connect(bridge.port);
+  peer.upgrade();
+  assert.equal(await peer.readHttpStatus(), 101);
+  peer.authenticate({ secret: "ffffffffffffffffffffffffffffffff" });
+  await peer.waitClosed();
+  peer.destroy();
+  const failed = await Peer.connect(bridge.port);
+  failed.destroy();
+  assert.ok(lines.length >= 1);
+  for (const line of lines) {
+    assert.ok(!line.includes(TEST_SECRET), line);
+    assert.ok(!line.includes("ffffffffffffffffffffffffffffffff"), line);
+  }
+  assert.equal(
+    lines[0],
+    `avengine-animator-mcp: bridge listening on ws://127.0.0.1:${bridge.port}/mcp`,
+  );
+});

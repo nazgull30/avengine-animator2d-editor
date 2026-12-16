@@ -1,7 +1,7 @@
 # Animator browser MCP bridge client
 
 Nonvisual browser-side peer for the opt-in `avengine-animator-mcp-bridge-v1`
-wire documented in [`../../../crates/mcp/README.md`](../../../crates/mcp/README.md).
+wire documented in [`../../../mcp/README.md`](../../../mcp/README.md).
 It connects one browser page to the stdio MCP server's loopback listener and
 executes incoming `tool_request` messages against the caller's existing
 [`AnimatorSession`](../session/README.md). The client owns no document store,
@@ -27,8 +27,9 @@ new page load. Leaving the page releases the lock; a cached page resumes only
 if connection was enabled.
 
 With built `dist/`, Playwright and an isolated checkout (no existing launcher),
-run `AVENGINE_ANIMATOR_MCP_BIN=/path/to/binary node tests/managed.mjs` from
-`animator/editor/`. Set `CHROMIUM_PATH` if needed. This starts the real launcher
+run `node tests/managed.mjs` from `animator/editor/`; it starts the bundled Node
+bridge by default, and `AVENGINE_ANIMATOR_MCP_BIN` replaces it with an external
+bridge binary. Set `CHROMIUM_PATH` if needed. This starts the real launcher
 and checks CLI inspection, two-tab exclusion, recovery after socket loss and a
 failed bootstrap, edit/undo continuity, manual disconnect and fresh credentials.
 
@@ -177,13 +178,14 @@ reported as `disconnected` with its close code.
 
 ## Browser check
 
-The nonvisual harness drives the real stdio MCP binary and real Chromium WASM
-through Vite. It uses no images or screenshots. Build the WASM package first per
-[`../../../crates/wasm/README.md`](../../../crates/wasm/README.md), then run from
-`animator/editor` with Playwright and Chromium supplied externally:
+The nonvisual harness drives the real stdio MCP server and real Chromium WASM
+through Vite. It uses no images or screenshots. The bundled Node server needs
+only the committed WASM package at
+[`../../../crates/wasm/pkg`](../../../crates/wasm/README.md), so no Cargo build is
+required; then run from `animator/editor` with Playwright and Chromium supplied
+externally:
 
 ```sh
-AVENGINE_ANIMATOR_MCP_BIN="${CARGO_TARGET_DIR:?}/debug/avengine-animator-mcp" \
 AVENGINE_ANIMATOR_MCP_BRIDGE_TEST_PORT=47431 \
 AVENGINE_ANIMATOR_BRIDGE_LOG_DIR=<log-dir> \
 NODE_PATH=<playwright-node-modules> \
@@ -192,7 +194,9 @@ node tests/bridge.mjs
 ```
 
 Set `AVENGINE_ANIMATOR_MCP_BRIDGE_TEST_PORT` to an isolated loopback port (or
-omit it to let the harness select a free port). The harness uses a fresh Vite
+omit it to let the harness select a free port), and `AVENGINE_ANIMATOR_MCP_BIN`
+to run the same harness against an external custom bridge binary instead of
+`animator/mcp/server.mjs`. The harness uses a fresh Vite
 origin, a random in-memory secret, asserts no secret appears in raw logs and
 writes sanitized stdio logs to the log directory. It exercises a browser edit
 visible through MCP, an MCP edit visible in the browser, undo/redo, stale
@@ -208,7 +212,7 @@ with WebSocket close `1000`, then closes Chromium, Vite and both MCP processes.
 The harness uses synthetic base64 PNG placeholders and text assertions only; it
 never decodes, renders or inspects pixels.
 
-The focused `tests/bridge-issues.mjs` harness reuses the same real stdio binary,
+The focused `tests/bridge-issues.mjs` harness reuses the same real stdio server,
 WebSocket bridge and Chromium WASM path on its own ephemeral loopback ports and
 isolated Vite build directory. It covers issue threshold forwarding, the full
 `issues`/`truncated` report, the four summary issue counts, measurement-only
@@ -217,7 +221,6 @@ standalone mode, and the guarantee that summary, full and rejected calls leave
 the browser document, revision and history untouched.
 
 ```sh
-AVENGINE_ANIMATOR_MCP_BIN="${CARGO_TARGET_DIR:?}/debug/avengine-animator-mcp" \
 AVENGINE_ANIMATOR_BRIDGE_LOG_DIR=<log-dir> \
 AVENGINE_ANIMATOR_BRIDGE_DATA_DIR=<isolated vite dir> \
 NODE_PATH=<playwright-node-modules> \
@@ -225,7 +228,7 @@ CHROMIUM_PATH=<chromium-headless-shell> \
 node tests/bridge-issues.mjs
 ```
 
-It starts the same binary twice, once standalone stdio and once in bridge mode,
+It starts the same server twice, once standalone stdio and once in bridge mode,
 and compares the `animator_analyze` envelopes of both. Numbers may differ only
 inside float noise between the WASM and native builds; codes, kinds, structured
 fields and ordering must match. Failure envelopes are compared as structured

@@ -1,1 +1,10 @@
-/pkg/
+# `wasm-bindgen` output. The five reviewed artifacts below are committed so a
+# clean clone can run the Node-only editor and the browser acceptance script
+# without a Rust toolchain; see README.md. Every other file the generator
+# writes stays local and is rebuilt from source.
+/pkg/*
+!/pkg/avengine_animator_wasm.d.ts
+!/pkg/avengine_animator_wasm.js
+!/pkg/avengine_animator_wasm_bg.wasm
+!/pkg/avengine_animator_wasm_bg.wasm.d.ts
+!/pkg/package.json

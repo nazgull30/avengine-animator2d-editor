@@ -1,6 +1,6 @@
 // Focused connected-editor bridge check for runtime motion issues.
 //
-// Drives the real stdio MCP binary in both modes: standalone stdio (private
+// Drives the bundled MCP server in both modes: standalone stdio (private
 // store) and the loopback WebSocket bridge whose authoritative store lives in
 // the browser WASM session. Both processes receive the same `animator_analyze`
 // arguments, so the envelopes can be compared for exact parity. Text and JSON
@@ -9,7 +9,6 @@
 // Run from `animator/editor` with the generated WASM package and a Chromium
 // headless shell available:
 //
-//   AVENGINE_ANIMATOR_MCP_BIN=<path>/avengine-animator-mcp \
 //   AVENGINE_ANIMATOR_BRIDGE_LOG_DIR=<log-dir> \
 //   AVENGINE_ANIMATOR_BRIDGE_DATA_DIR=<isolated vite dir> \
 //   NODE_PATH=<playwright node_modules> CHROMIUM_PATH=<headless shell> \
@@ -17,7 +16,7 @@
 
 import { createServer } from "vite";
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
+import { spawnServer } from "./mcp-process.mjs";
 import { randomBytes } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
@@ -34,7 +33,6 @@ const logDir =
 const dataDir =
   process.env.AVENGINE_ANIMATOR_BRIDGE_DATA_DIR ?? join(logDir, "vite");
 const pkgDir = resolve(editorRoot, "../crates/wasm/pkg");
-const mcpBinary = process.env.AVENGINE_ANIMATOR_MCP_BIN ?? null;
 
 const SUMMARY_KEYS = [
   "acceleration_peak",
@@ -117,7 +115,7 @@ let stdioMcp;
 let failure = null;
 let secrets = [];
 
-function startMcp({ binary, bridge }) {
+function startMcp({ bridge }) {
   const stdout = [];
   const stderr = [];
   let stdoutText = "";
@@ -127,7 +125,7 @@ function startMcp({ binary, bridge }) {
   const stderrWaiters = [];
   let nextId = 1;
 
-  const child = spawn(binary, [], {
+  const child = spawnServer({
     env: bridge
       ? {
           ...process.env,
@@ -339,10 +337,9 @@ function compareParity(label, bridgeEnvelope, stdioEnvelope) {
   );
 }
 
-// The bridge computes its summary in the browser JS session while standalone
-// mode builds it in Rust, and WASM float results can differ from the native
-// binary in the last unit of precision. Structure, keys, codes, kinds and
-// ordering must be exact; numeric values may only differ by float noise.
+// Compare browser and standalone summaries, including external overrides.
+// Structure, keys, codes, kinds and ordering must be exact; numeric values
+// may only differ by float noise.
 function firstDifference(left, right, path) {
   if (typeof left === "number" && typeof right === "number") {
     if (Number.isFinite(left) && Number.isFinite(right)) {
@@ -501,10 +498,6 @@ const ERROR_CASES = [
 ];
 
 try {
-  if (!mcpBinary) {
-    throw Error("Set AVENGINE_ANIMATOR_MCP_BIN to the real stdio MCP binary");
-  }
-  await access(mcpBinary);
   await access(join(pkgDir, "avengine_animator_wasm.js"));
   await access(join(pkgDir, "avengine_animator_wasm_bg.wasm"));
   if (!process.env.CHROMIUM_PATH) {
@@ -539,7 +532,6 @@ try {
   const origin = `http://127.0.0.1:${servedPort}`;
 
   bridgeMcp = startMcp({
-    binary: mcpBinary,
     bridge: { port: bridgePort, origin, secret },
   });
   const discovery = await bridgeMcp.waitStderr(
@@ -551,7 +543,7 @@ try {
   );
   pass(`MCP bridge listening on isolated port ${bridgePort} with origin ${origin}`);
 
-  stdioMcp = startMcp({ binary: mcpBinary, bridge: null });
+  stdioMcp = startMcp({ bridge: null });
 
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,

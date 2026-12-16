@@ -1,0 +1,288 @@
+//! Advertised tool surface for the Node stdio server.
+//!
+//! `tools.json` is the single copy of the eleven `tools/list` definitions, with
+//! the two bridge-only tools last. These checks keep it structurally valid, keep
+//! the shared `$defs` reference block resolvable and bounded, and — when
+//! `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary — keep it byte-for-byte
+//! identical to what the previous server advertised. The binary comparison is
+//! parity evidence only: no runtime code imports or spawns it.
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { createSession, BRIDGE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES } from '../protocol.mjs';
+
+const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
+const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
+const FIXTURE = join(fileURLToPath(new URL('.', import.meta.url)), 'protocol-fixture.mjs');
+
+function bridgeSecret() {
+  return 'nodestdio-parity-secret-0123456789';
+}
+
+function askBinary(args, env) {
+  const bin = process.env.AVENGINE_ANIMATOR_MCP_BIN;
+  const requests = args.map((line) => (typeof line === 'string' ? line : JSON.stringify(line))).join('\n') + '\n';
+  const result = spawnSync(bin, [], { input: requests, encoding: 'utf8', env, timeout: 60_000 });
+  assert.equal(result.status, 0, `binary exited non-zero: ${result.stderr}`);
+  return parseLines(result.stdout);
+}
+
+function parseLines(text) {
+  return text
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line));
+}
+
+/** Run the same request script through the Node server with a stub owner. */
+function askNode(lines, env = {}) {
+  const result = spawnSync(process.execPath, [FIXTURE, 'default'], {
+    input: lines.map((line) => (typeof line === 'string' ? line : JSON.stringify(line))).join('\n') + '\n',
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: { ...process.env, AVENGINE_ANIMATOR_MCP_BRIDGE: '', ...env },
+  });
+  assert.equal(result.status, 0, `node server exited non-zero: ${result.stderr}`);
+  assert.equal(result.stderr, '');
+  return parseLines(result.stdout);
+}
+
+function binaryOrSkip(t) {
+  const bin = process.env.AVENGINE_ANIMATOR_MCP_BIN;
+  if (!bin) {
+    t.skip('AVENGINE_ANIMATOR_MCP_BIN is not set');
+    return null;
+  }
+  return bin;
+}
+
+function initializeRequest(id) {
+  return {
+    jsonrpc: '2.0',
+    id,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'nodestdio', version: '1' } },
+  };
+}
+
+test('declares eleven tools with the two bridge-only entries last', () => {
+  assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
+  assert.equal(tools.length, 11);
+  const names = tools.map((tool) => tool.name);
+  assert.deepEqual(names, [...STANDALONE_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.equal(new Set(names).size, names.length, 'tool names must be unique');
+  for (const name of names) {
+    assert.match(name, /^[a-z][a-z0-9_]{0,63}$/);
+  }
+});
+
+test('every tool has a description and a closed object input schema', () => {
+  for (const tool of tools) {
+    assert.deepEqual(Object.keys(tool), ['name', 'description', 'inputSchema'], tool.name);
+    assert.equal(typeof tool.description, 'string');
+    assert.ok(tool.description.length > 20, `${tool.name} description is too thin`);
+    assert.equal(tool.inputSchema.type, 'object', tool.name);
+    if (Array.isArray(tool.inputSchema.oneOf)) {
+      assert.ok(tool.inputSchema.oneOf.length > 0, tool.name);
+    } else {
+      assert.equal(typeof tool.inputSchema.properties, 'object', tool.name);
+      assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+    }
+  }
+});
+
+test('every $ref resolves inside the same tool input schema', () => {
+  const visit = (value, defs, toolName, refs) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry, defs, toolName, refs);
+      return;
+    }
+    if (value === null || typeof value !== 'object') return;
+    if (typeof value.$ref === 'string') {
+      assert.ok(value.$ref.startsWith('#/$defs/'), `${toolName} has a non-local $ref`);
+      const key = value.$ref.slice('#/$defs/'.length);
+      assert.ok(Object.hasOwn(defs, key), `${toolName} references missing $defs.${key}`);
+      refs.push(key);
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === '$ref') continue;
+      visit(entry, defs, toolName, refs);
+    }
+  };
+
+  let total = 0;
+  for (const tool of tools) {
+    const defs = tool.inputSchema.$defs ?? {};
+    const refs = [];
+    visit(tool.inputSchema, defs, tool.name, refs);
+    assert.ok(!Object.hasOwn(tool.inputSchema, '$ref'), `${tool.name} inputSchema cannot be a bare $ref`);
+    if (Object.keys(defs).length > 0) {
+      for (const key of Object.keys(defs)) {
+        assert.ok(refs.includes(key), `${tool.name} defines unused $defs.${key}`);
+      }
+    }
+    total += refs.length;
+  }
+  assert.ok(total > 0, 'at least one tool must share a $defs definition');
+});
+
+test('animator_apply advertises the document command and constraint shapes', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  assert.deepEqual(Object.keys(defs), ['command', 'constraint_kind', 'interpolation', 'transform2d', 'vec2']);
+  assert.deepEqual(apply.inputSchema.properties.command, { $ref: '#/$defs/command' });
+  assert.deepEqual(apply.inputSchema.properties.commands.items, { $ref: '#/$defs/command' });
+  assert.deepEqual(apply.inputSchema.required, ['base_revision']);
+  assert.deepEqual(apply.inputSchema.anyOf, [
+    { required: ['command'] },
+    { required: ['commands'] },
+  ]);
+
+  const tags = defs.command.oneOf.map((variant) => variant.properties.type.const);
+  assert.deepEqual(tags, [
+    'replace_document',
+    'set_keyframe',
+    'move_keyframe',
+    'remove_keyframe',
+    'add_constraint',
+    'update_constraint',
+    'move_constraint',
+    'delete_constraint',
+    'set_influence_key',
+    'remove_influence_key',
+    'bake_modifiers',
+    'batch',
+  ]);
+  for (const variant of defs.command.oneOf) {
+    assert.equal(variant.type, 'object', 'command variants must be objects');
+    assert.equal(variant.additionalProperties, false, 'command variants must be closed');
+    assert.ok(variant.required.includes('type'), 'every command variant requires type');
+  }
+
+  const kinds = defs.constraint_kind.oneOf.map((variant) => variant.properties.kind.const);
+  assert.deepEqual(kinds, [
+    'ik',
+    'transform',
+    'look_at',
+    'rotation_limit',
+    'spring_bone',
+    'foot_lock',
+    'two_bone_ik',
+    'copy_transform',
+  ]);
+  assert.equal(new Set(kinds).size, kinds.length);
+});
+
+test('the advertised list stays inside its size budget', () => {
+  const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
+  const bridge = JSON.stringify(tools);
+  assert.ok(standalone.length < 17 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  assert.ok(bridge.length < 20 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+});
+
+test('session tool names follow the mode and reject the hidden bridge tools', async () => {
+  const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
+  const standalone = createSession({ tools, call, bridge: false });
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES]);
+  const bridge = createSession({ tools, call, bridge: true });
+  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+
+  for (const name of BRIDGE_ONLY_TOOL_NAMES) {
+    const response = await standalone.handleLine(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name, arguments: { times_s: [0] } },
+      }),
+    );
+    const parsed = JSON.parse(response);
+    assert.equal(parsed.error.code, -32602);
+    assert.equal(parsed.error.message, `Unknown tool: ${name}`);
+  }
+});
+
+test('content items keep the MCP tool result shape', async () => {
+  const image = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+  const session = createSession({
+    tools,
+    bridge: true,
+    call: async () => ({
+      content: [{ type: 'text', text: '{"ok":true}' }, image],
+    }),
+  });
+  const parsed = JSON.parse(
+    await session.handleLine(
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'animator_preview', arguments: {} } }),
+    ),
+  );
+  assert.deepEqual(Object.keys(parsed.result), ['content', 'isError']);
+  assert.equal(parsed.result.isError, false);
+  assert.deepEqual(parsed.result.content[1], image);
+  for (const item of parsed.result.content) {
+    const [field, kind] = KEYS[item.type];
+    assert.equal(typeof item[field], kind);
+  }
+});
+
+test('tools/list matches the previous server binary exactly', (t) => {
+  if (binaryOrSkip(t) === null) return;
+  const standalone = askBinary([initializeRequest(1), { jsonrpc: '2.0', id: 2, method: 'tools/list' }], process.env);
+  assert.equal(standalone.length, 2);
+  assert.deepEqual(standalone[0].result.serverInfo, { name: 'avengine-animator-mcp', version: '0.1.0' });
+  assert.deepEqual(standalone[1].result.tools, tools.slice(0, STANDALONE_TOOL_NAMES.length));
+
+  const bridge = askBinary([initializeRequest(1), { jsonrpc: '2.0', id: 2, method: 'tools/list' }], {
+    ...process.env,
+    AVENGINE_ANIMATOR_MCP_BRIDGE: '1',
+    AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: 'http://127.0.0.1:5173',
+    AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: bridgeSecret(),
+  });
+  assert.equal(bridge.length, 2);
+  assert.deepEqual(bridge[1].result.tools, tools);
+});
+
+test('protocol responses match the previous server binary for the same script', (t) => {
+  if (binaryOrSkip(t) === null) return;
+  // A malformed line is a raw string: the runtime's JSON parser words the
+  // message differently, so only the code and `id: null` are compared for it.
+  const malformed = '{not valid json';
+  const script = [
+    initializeRequest(1),
+    { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+    { jsonrpc: '2.0', id: 2, method: 'ping' },
+    { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+    { jsonrpc: '2.0', id: 4, method: 'does/not/exist' },
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'animator_missing', arguments: {} } },
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'animator_preview', arguments: {} } },
+    { jsonrpc: '2.0', id: 7, method: 'initialize', params: [] },
+  ];
+
+  const mine = askNode([...script, malformed]);
+  const theirs = askBinary([...script, malformed], process.env);
+
+  // The notification is silent, so the replies are the requests plus the
+  // malformed line, both servers in the same order.
+  let reply = 0;
+  for (const message of script) {
+    if (typeof message === 'object' && !Object.hasOwn(message, 'id')) continue;
+    assert.deepEqual(mine[reply], theirs[reply], `reply ${reply + 1} differs`);
+    reply += 1;
+  }
+  assert.equal(mine.length, reply + 1);
+  assert.equal(theirs.length, reply + 1);
+  for (const [label, message] of [
+    ['node', mine.at(-1)],
+    ['binary', theirs.at(-1)],
+  ]) {
+    assert.equal(message.jsonrpc, '2.0', label);
+    assert.equal(message.id, null, label);
+    assert.equal(message.error.code, -32700, label);
+    assert.equal(typeof message.error.message, 'string', label);
+  }
+});

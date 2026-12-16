@@ -1,25 +1,24 @@
-// Run from editor/ in an isolated checkout with built dist and a real MCP binary.
+// Run from editor/ in an isolated checkout with built dist and the bundled MCP server.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { resolvePaths } from "../../launcher/build.mjs";
 import { promisify } from "node:util";
 import { startAnimator } from "../../launcher/server.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const mcpBin = process.env.AVENGINE_ANIMATOR_MCP_BIN;
-assert(mcpBin, "Set AVENGINE_ANIMATOR_MCP_BIN");
+const { editorDist, mcpServer, mcpBin } = resolvePaths();
 const inspect = async () => {
   const { stdout } = await promisify(execFile)(
     process.execPath,
     ["../launcher/call.mjs", "animator_inspect", "{}"],
-    { timeout: 10000 },
+    { timeout: 10000, env: { ...process.env, AVENGINE_ANIMATOR_LAUNCHER_SOCKET: launcher.ipcSocket } },
   );
   const body = JSON.parse(stdout);
   assert.equal(body.ok, true);
   return body;
 };
-const launcher = await startAnimator({ distDir: resolve("dist"), mcpBin });
+const launcher = await startAnimator({ distDir: editorDist, mcpServer, mcpBin });
 let browser;
 try {
   browser = await chromium.launch({

@@ -1,0 +1,409 @@
+// Result validation for the loopback bridge. Every browser `tool_result` is
+// checked against the request it answers before it reaches the MCP session, so
+// a malformed or mismatched result fails the protocol instead of reaching a
+// caller. Ported from the reference transport; the checks are intentionally
+// exact and never lenient.
+
+import {
+  MAX_VIDEO_CHUNK_BYTES,
+  MAX_VIDEO_EXPORT_BYTES,
+} from "./bridge-protocol.mjs";
+
+/** @returns {boolean} true for `{content: [{type:"text", text}], isError}` */
+export function validToolResult(result) {
+  if (!isObject(result)) return false;
+  const content = result.content;
+  if (!Array.isArray(content)) return false;
+  if (typeof result.isError !== "boolean") return false;
+  return content.every(
+    (item) =>
+      isObject(item) &&
+      typeof item.type === "string" &&
+      typeof item.text === "string",
+  );
+}
+
+/**
+ * Validated `animator_preview` call facts.
+ * @param {unknown} arguments_
+ * @returns {{times_s: number[]}|null}
+ */
+export function previewTimesIfValid(arguments_) {
+  if (!isObject(arguments_)) return null;
+  const allowed = new Set([
+    "clip",
+    "skin",
+    "times_s",
+    "cell_width",
+    "cell_height",
+    "columns",
+    "bones",
+  ]);
+  for (const key of Object.keys(arguments_)) {
+    if (!allowed.has(key)) return null;
+  }
+  if (arguments_.clip !== undefined && typeof arguments_.clip !== "string") return null;
+  if (arguments_.skin !== undefined && typeof arguments_.skin !== "string") return null;
+  const times = arguments_.times_s;
+  if (!Array.isArray(times) || times.length === 0 || times.length > 12) return null;
+  const parsed = [];
+  for (const value of times) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+    parsed.push(value);
+  }
+  for (const key of ["cell_width", "cell_height"]) {
+    const value = arguments_[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isInteger(value)) return null;
+    if (value < 64 || value > 512) return null;
+  }
+  const columns = arguments_.columns;
+  if (columns !== undefined) {
+    if (typeof columns !== "number" || !Number.isInteger(columns)) return null;
+    if (columns < 1 || columns > 6) return null;
+  }
+  if (arguments_.bones !== undefined && typeof arguments_.bones !== "boolean") return null;
+  return { times_s: parsed };
+}
+
+/**
+ * Validated `animator_export_video` call shape.
+ * @param {unknown} arguments_
+ * @returns {null|{call: {kind:"begin"}|{kind:"status", id:string}|{kind:"chunk", id:string, offset:number}|{kind:"end", id:string}}}
+ */
+export function videoExportCallIfValid(arguments_) {
+  if (!isObject(arguments_)) return null;
+  const action = arguments_.action;
+  if (typeof action !== "string") return null;
+  const keys = Object.keys(arguments_);
+  if (action === "begin") {
+    if (keys.length !== 2 || !("options" in arguments_)) return null;
+    if (videoOptionsIfValid(arguments_.options) === null) return null;
+    return { call: { kind: "begin" } };
+  }
+  if (action === "status") {
+    if (keys.length !== 2) return null;
+    const id = videoId(arguments_.id);
+    if (id === null) return null;
+    return { call: { kind: "status", id } };
+  }
+  if (action === "chunk") {
+    if (keys.length !== 3) return null;
+    const id = videoId(arguments_.id);
+    if (id === null) return null;
+    const offset = arguments_.offset;
+    if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) return null;
+    if (offset >= MAX_VIDEO_EXPORT_BYTES) return null;
+    return { call: { kind: "chunk", id, offset } };
+  }
+  if (action === "end") {
+    if (keys.length !== 2) return null;
+    const id = videoId(arguments_.id);
+    if (id === null) return null;
+    return { call: { kind: "end", id } };
+  }
+  return null;
+}
+
+/**
+ * Validate one explicit `VideoOptions` object. Every option except the optional
+ * `maxBytes` must be present; no other field is accepted.
+ * @returns {{ok: true}|null}
+ */
+export function videoOptionsIfValid(options) {
+  if (!isObject(options)) return null;
+  const allowed = new Set([
+    "clip",
+    "skin",
+    "format",
+    "preset",
+    "background",
+    "repeats",
+    "maxBytes",
+  ]);
+  for (const key of Object.keys(options)) {
+    if (!allowed.has(key)) return null;
+  }
+  for (const key of ["clip", "skin"]) {
+    const value = options[key];
+    if (value === undefined) return null;
+    if (value === null) continue;
+    if (typeof value !== "string" || value === "") return null;
+  }
+  const format = options.format;
+  if (format !== "mp4" && format !== "webm" && format !== "gif") return null;
+  const preset = options.preset;
+  if (preset !== "compact" && preset !== "standard" && preset !== "high") return null;
+  const background = options.background;
+  if (typeof background !== "string") return null;
+  if (background === "transparent") {
+    if (format === "mp4") return null;
+  } else if (!videoHexColorIfValid(background)) {
+    return null;
+  }
+  const repeats = options.repeats;
+  if (typeof repeats !== "number" || !Number.isInteger(repeats)) return null;
+  if (repeats < 1 || repeats > 10) return null;
+  const maxBytes = options.maxBytes;
+  if (maxBytes !== undefined) {
+    if (typeof maxBytes !== "number" || !Number.isInteger(maxBytes)) return null;
+    if (maxBytes < 1 || maxBytes > MAX_VIDEO_EXPORT_BYTES) return null;
+  }
+  return { ok: true };
+}
+
+function videoHexColorIfValid(value) {
+  return /^#[0-9a-fA-F]{6}$/.test(value);
+}
+
+/** @returns {string|null} a 32 character lowercase hex transfer id */
+export function videoId(value) {
+  if (typeof value !== "string") return null;
+  if (!/^[0-9a-f]{32}$/.test(value)) return null;
+  return value;
+}
+
+/**
+ * Success text for one preview result, including the echoed `times_s`.
+ * @param {string} text
+ * @param {number[]|null} expected
+ */
+export function validPreviewSuccessText(text, expected) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isObject(value)) return false;
+  if (Object.keys(value).length !== 3) return false;
+  if (!("ok" in value) || !("revision" in value) || !("times_s" in value)) return false;
+  if (value.ok !== true) return false;
+  if (!isU64(value.revision)) return false;
+  if (!Array.isArray(value.times_s)) return false;
+  if (value.times_s.length === 0 || value.times_s.length > 12) return false;
+  const parsed = [];
+  for (const time of value.times_s) {
+    if (typeof time !== "number" || !Number.isFinite(time) || time < 0) return false;
+    parsed.push(time);
+  }
+  if (expected === null) return false;
+  return sameNumbers(parsed, expected);
+}
+
+function sameNumbers(left, right) {
+  if (left.length !== right.length) return false;
+  return left.every((value, index) => Object.is(value, right[index]));
+}
+
+/** Failure text for one preview result. */
+export function validPreviewFailureText(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isObject(value)) return false;
+  if (Object.keys(value).length !== 3) return false;
+  if (!("ok" in value) || !("revision" in value) || !("error" in value)) return false;
+  if (value.ok !== false) return false;
+  if (!isU64(value.revision)) return false;
+  const error = value.error;
+  if (!isObject(error)) return false;
+  if (typeof error.code !== "string" || error.code === "") return false;
+  return typeof error.message === "string";
+}
+
+/** A `{type:"text", text}` content item with no other fields. */
+export function previewTextItem(item) {
+  if (!isObject(item)) return null;
+  if (Object.keys(item).length !== 2) return null;
+  if (item.type !== "text") return null;
+  return typeof item.text === "string" ? item.text : null;
+}
+
+/** A `{type:"image", data, mimeType:"image/png"}` content item. */
+export function validPreviewImageItem(item) {
+  if (!isObject(item)) return null;
+  if (Object.keys(item).length !== 3) return false;
+  if (item.type !== "image") return false;
+  if (item.mimeType !== "image/png") return false;
+  return typeof item.data === "string" && validPngBase64(item.data);
+}
+
+/** Canonical padded base64 carrying a PNG signature prefix. */
+export function validPngBase64(data) {
+  if (data.length < 12 || !data.startsWith("iVBORw0KGg")) return false;
+  const bytes = Buffer.from(data, "latin1");
+  if (bytes.length % 4 !== 0) return false;
+  const last = bytes.length - 1;
+  let padding = 0;
+  for (let index = 0; index < bytes.length; index += 1) {
+    const byte = bytes[index];
+    if (byte === 0x3d) {
+      padding += 1;
+      if (index < last - 1) return false;
+      if (index === last - 1 && bytes[last] !== 0x3d) return false;
+    } else {
+      if (padding > 0) return false;
+      const isAlpha = (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a);
+      const isDigit = byte >= 0x30 && byte <= 0x39;
+      if (!(isAlpha || isDigit || byte === 0x2b || byte === 0x2f)) return false;
+    }
+  }
+  return padding <= 2;
+}
+
+/**
+ * Full preview result: two content items on success (text plus image), one
+ * failure text on error.
+ * @param {number[]|null} expected
+ * @param {unknown} result
+ */
+export function validPreviewToolResult(expected, result) {
+  if (!isObject(result)) return false;
+  if (Object.keys(result).length !== 2) return false;
+  if (!("content" in result) || !("isError" in result)) return false;
+  if (!Array.isArray(result.content)) return false;
+  if (typeof result.isError !== "boolean") return false;
+  if (result.isError) {
+    if (result.content.length !== 1) return false;
+    const text = previewTextItem(result.content[0]);
+    return text !== null && validPreviewFailureText(text);
+  }
+  if (result.content.length !== 2) return false;
+  let text = null;
+  let image = null;
+  for (const item of result.content) {
+    if (!isObject(item)) return false;
+    if (item.type === "text") {
+      if (text !== null) return false;
+      const value = previewTextItem(item);
+      if (value === null) return false;
+      text = value;
+    } else if (item.type === "image") {
+      if (image !== null) return false;
+      image = item;
+    } else {
+      return false;
+    }
+  }
+  if (text === null || image === null) return false;
+  return validPreviewSuccessText(text, expected) && validPreviewImageItem(image) === true;
+}
+
+/** Failure text for one video export result. */
+export function validVideoFailureText(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isObject(value)) return false;
+  if (Object.keys(value).length !== 2) return false;
+  if (!("ok" in value) || !("error" in value)) return false;
+  if (value.ok !== false) return false;
+  const error = value.error;
+  if (!isObject(error)) return false;
+  const code = error.code;
+  if (typeof code !== "string") return false;
+  if (code === "" || code.length > 64) return false;
+  if (!/^[a-z0-9_]+$/.test(code)) return false;
+  return typeof error.message === "string" && error.message !== "";
+}
+
+/** Running state text; returns the transfer id when it matches `expectedId`. */
+export function validVideoRunningText(value, expectedId) {
+  if (!isObject(value)) return null;
+  if (Object.keys(value).length !== 3) return null;
+  if (!("id" in value) || !("state" in value) || !("progress" in value)) return null;
+  const id = videoId(value.id);
+  if (id === null) return null;
+  if (expectedId !== null && expectedId !== undefined && expectedId !== id) return null;
+  if (value.state !== "running") return null;
+  const progress = value.progress;
+  if (typeof progress !== "number" || !Number.isFinite(progress)) return null;
+  if (progress < 0 || progress > 1) return null;
+  return id;
+}
+
+/** Ready state text; returns the declared byte size. */
+export function validVideoReadyText(value, expectedId) {
+  if (!isObject(value)) return null;
+  if (Object.keys(value).length !== 5) return null;
+  for (const key of ["id", "state", "size", "sha256", "mime"]) {
+    if (!(key in value)) return null;
+  }
+  if (videoId(value.id) !== expectedId) return null;
+  if (value.state !== "ready") return null;
+  const size = value.size;
+  if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) return null;
+  if (size > MAX_VIDEO_EXPORT_BYTES) return null;
+  const sha256 = value.sha256;
+  if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return null;
+  if (!["video/mp4", "video/webm", "image/gif"].includes(value.mime)) return null;
+  return size;
+}
+
+/** Chunk text: echoed id, offset and the exact expected raw length. */
+export function validVideoChunkText(value, expectedId, offset, size) {
+  if (!isObject(value)) return false;
+  if (Object.keys(value).length !== 4) return false;
+  for (const key of ["id", "state", "offset", "data"]) {
+    if (!(key in value)) return false;
+  }
+  if (videoId(value.id) !== expectedId) return false;
+  if (value.state !== "chunk") return false;
+  if (value.offset !== offset) return false;
+  if (typeof value.data !== "string") return false;
+  const raw = standardBase64Length(value.data);
+  if (raw === null) return false;
+  return raw === Math.min(size - offset, MAX_VIDEO_CHUNK_BYTES);
+}
+
+/** Ended state text. */
+export function validVideoEndedText(value, expectedId) {
+  if (!isObject(value)) return false;
+  return (
+    Object.keys(value).length === 2 &&
+    value.state === "ended" &&
+    videoId(value.id) === expectedId
+  );
+}
+
+/** Decoded byte length of canonical padded base64, without decoding. */
+export function standardBase64Length(data) {
+  const bytes = Buffer.from(data, "latin1");
+  if (bytes.length === 0 || bytes.length % 4 !== 0) return null;
+  const last = bytes.length - 1;
+  let padding = 0;
+  for (let index = 0; index < bytes.length; index += 1) {
+    const byte = bytes[index];
+    if (byte === 0x3d) {
+      padding += 1;
+      if (padding > 2 || index < last - 1) return null;
+      if (index === last - 1 && bytes[last] !== 0x3d) return null;
+    } else {
+      if (padding > 0) return null;
+      const isAlpha = (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a);
+      const isDigit = byte >= 0x30 && byte <= 0x39;
+      if (!(isAlpha || isDigit || byte === 0x2b || byte === 0x2f)) return null;
+    }
+  }
+  return (bytes.length / 4) * 3 - padding;
+}
+
+export function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isU64(value) {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    Number.isSafeInteger(value)
+  );
+}

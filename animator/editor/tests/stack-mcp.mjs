@@ -7,23 +7,20 @@
 // `set_influence_key`, `remove_influence_key` and `bake_modifiers`.
 //
 // Usage:
-//   AVENGINE_ANIMATOR_MCP_BIN=<path to avengine-animator-mcp> \
-//     node animator/editor/tests/stack-mcp.mjs
+//   node animator/editor/tests/stack-mcp.mjs
 //
 // Node built-ins only. The fixture is the tracked schema v1 rig, so the run also
 // proves the v1 -> v2 upgrade that influence keys and baking require, and it
 // compares runtime solved poses before and after a bake.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnServer } from "./mcp-process.mjs";
 import { readFile } from "node:fs/promises";
 
-const bin = process.env.AVENGINE_ANIMATOR_MCP_BIN;
-assert.ok(bin, "set AVENGINE_ANIMATOR_MCP_BIN to the built avengine-animator-mcp");
 const fixture = new URL("../../crates/schema/tests/fixtures/rig_v1.json", import.meta.url);
 const rig = await readFile(fixture, "utf8");
 
-const child = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
+const child = spawnServer({ stdio: ["pipe", "pipe", "pipe"] });
 const stderr = [];
 child.stderr.on("data", chunk => stderr.push(chunk.toString()));
 let buffer = "";

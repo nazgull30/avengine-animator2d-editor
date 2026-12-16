@@ -10,6 +10,7 @@
     "build:pages": "npm --prefix animator/editor run build -- --mode pages --base ./ && node -e \"require('node:fs').writeFileSync('animator/editor/dist/.nojekyll', '')\"",
     "animator": "node animator/launcher/start.mjs",
     "animator:call": "node animator/launcher/call.mjs",
+    "mcp": "node animator/mcp/server.mjs",
     "animator:test": "node --test animator/launcher/start.test.mjs",
     "test:animator-launcher": "node --test animator/launcher/server.test.mjs",
     "test:animator-export": "node --test animator/launcher/export.test.mjs",

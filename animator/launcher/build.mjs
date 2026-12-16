@@ -1,18 +1,16 @@
 #!/usr/bin/env node
-// Sequentially build the three animator launch artifacts the launcher serves:
-// the locked MCP binary, the WASM package and the editor production bundle.
+// Sequentially build the animator launch artifacts the launcher serves: the
+// Node bridge dependencies and the editor production bundle.
 //
-// Every Cargo step goes through the existing guarded build entry points
-// (scripts/with-build-slot.sh for the binary, crates/wasm/build.sh for the
-// package), an assigned external CARGO_TARGET_DIR and a finite watchdog. The
-// module never creates a worktree-local `target/` and never rebuilds an
-// artifact that is already newer than its inputs. The editor bundle also
-// embeds the example projects under `examples/`, so a recorded manifest of those
-// sources, not their own mtimes, decides a rebuild.
+// The launch path is Node-only. Planning touches `npm` only: no Cargo, no Rust
+// toolchain and no worktree-local `target/`, because the WebAssembly package the
+// editor bundles is supplied prebuilt at `animator/crates/wasm/pkg` and the MCP
+// bridge is the bundled ESM server at `animator/mcp/server.mjs`. A missing
+// WebAssembly package is reported with the command that restores it instead of
+// being rebuilt here.
 //
-// The Rust toolchain comes from the project-root `rust-toolchain.toml` and the
-// crate registry is left to the caller's environment: no step here requires an
-// offline cache, and no step here wraps Cargo in an output filter.
+// The editor bundle embeds the example projects under `examples/`, so a recorded
+// manifest of those sources, not their own mtimes, decides a rebuild.
 //
 // This file is a library plus an optional CLI (`node animator/launcher/build.mjs`).
 
@@ -25,43 +23,17 @@ const LAUNCHER_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(LAUNCHER_DIR, "..", "..");
 export const ANIMATOR_DIR = path.join(REPO_ROOT, "animator");
 
-/** Finite watchdogs. The WASM step also carries its own 600 s Cargo alarm. */
+/** Finite watchdogs for the two install/build steps. */
 export const TIMEOUTS_MS = {
-  mcp: 600_000,
-  wasm: 900_000,
   npmCi: 900_000,
   editor: 900_000,
 };
 
-const SLOT_ACQUIRE_TIMEOUT_S = 1200;
-
-/** Source sets whose newest modification marks each artifact as stale. */
+/**
+ * Source sets whose newest modification marks each artifact as stale. The
+ * editor set is animator-relative, like the external example inputs.
+ */
 export const INPUTS = {
-  mcp: [
-    "Cargo.toml",
-    "Cargo.lock",
-    "crates/schema/Cargo.toml",
-    "crates/schema/src",
-    "crates/runtime/Cargo.toml",
-    "crates/runtime/src",
-    "crates/document/Cargo.toml",
-    "crates/document/src",
-    "crates/mcp/Cargo.toml",
-    "crates/mcp/src",
-  ],
-  wasm: [
-    "Cargo.toml",
-    "Cargo.lock",
-    "crates/schema/Cargo.toml",
-    "crates/schema/src",
-    "crates/runtime/Cargo.toml",
-    "crates/runtime/src",
-    "crates/document/Cargo.toml",
-    "crates/document/src",
-    "crates/wasm/Cargo.toml",
-    "crates/wasm/src",
-    "crates/wasm/build.sh",
-  ],
   editor: [
     "editor/index.html",
     "editor/package.json",
@@ -104,44 +76,46 @@ export const EDITOR_INPUTS_STAMP_VERSION = 1;
 const SCAN_SKIP_DIRS = new Set(["node_modules", "target", "dist", "pkg", ".git", "runs"]);
 
 /**
- * Resolve every path the launcher uses. Defaults are project-relative and
- * external to any Cargo workspace target: `runs/animator/target` and
- * `runs/build-slots`, both gitignored, matching the documented shared
- * `AVENGINE_BUILD_SLOTS` default.
+ * Resolve every path the launcher uses. Defaults are project-relative and hold
+ * for a checkout and for an unpacked portable ZIP alike: the same
+ * `animator/...` layout, a prebuilt editor `dist` and installed `node_modules`.
+ *
+ * `mcpServer` is the bundled Node bridge entry point and is what the launcher
+ * starts by default. `mcpBin` only carries an external custom bridge binary
+ * override (`AVENGINE_ANIMATOR_MCP_BIN`), used by test clients and by an
+ * operator who supplies their own bridge; it is null when unset.
  */
 export function resolvePaths({ root = REPO_ROOT, env = process.env } = {}) {
   const animatorDir = path.join(root, "animator");
-  const targetDir = env.CARGO_TARGET_DIR || path.join(root, "runs", "animator", "target");
+  const mcpDir = path.join(animatorDir, "mcp");
   return {
     root,
     animatorDir,
-    targetDir,
-    slotsDir: env.AVENGINE_BUILD_SLOTS || path.join(root, "runs", "build-slots"),
+    mcpDir,
+    mcpServer: path.join(mcpDir, "server.mjs"),
+    mcpBin: env.AVENGINE_ANIMATOR_MCP_BIN || null,
     wasmPkgDir: path.join(animatorDir, "crates", "wasm", "pkg"),
-    wasmBuildScript: path.join(animatorDir, "crates", "wasm", "build.sh"),
-    mcpBin: env.AVENGINE_ANIMATOR_MCP_BIN || path.join(targetDir, "debug", "avengine-animator-mcp"),
     editorDir: path.join(animatorDir, "editor"),
     editorDist: env.AVENGINE_ANIMATOR_DIST_DIR || path.join(animatorDir, "editor", "dist"),
-    slotScript: path.join(root, "scripts", "with-build-slot.sh"),
   };
 }
 
+/** The prebuilt WebAssembly package the editor bundle imports. */
+export const WASM_PACKAGE_FILE = "avengine_animator_wasm_bg.wasm";
+
 /**
- * Reject a Cargo target directory that would recreate a worktree-local
- * `target/`. External directories (including `runs/...`) stay allowed.
+ * What to do when the prebuilt WebAssembly package is missing. The launch path
+ * deliberately carries no Cargo step, so a checkout that never received the
+ * package is told how to restore it rather than being silently rebuilt.
  */
-export function assertExternalTargetDir(paths) {
-  const forbidden = [
-    path.join(paths.root, "target"),
-    path.join(paths.animatorDir, "target"),
-  ];
-  for (const dir of forbidden) {
-    if (path.resolve(paths.targetDir) === path.resolve(dir)) {
-      throw new Error(
-        `CARGO_TARGET_DIR must be an assigned external target, not the worktree-local ${dir}`,
-      );
-    }
-  }
+export function wasmRestoreHint(paths) {
+  return (
+    `no WebAssembly package at ${path.join(paths.wasmPkgDir, WASM_PACKAGE_FILE)}; ` +
+    "the animator launch path is Node-only and ships the package prebuilt. " +
+    "Restore it by unpacking a release ZIP under the repository root (same " +
+    `animator/crates/wasm/pkg layout), or, in a checkout with the Rust sources, rebuild it once with ` +
+    `CARGO_TARGET_DIR=<assigned external target> bash animator/crates/wasm/build.sh animator/crates/wasm/pkg`
+  );
 }
 
 async function statOrNull(absPath) {
@@ -301,63 +275,43 @@ function externalReason({ manifest, stamp }) {
  * needed; an up-to-date set returns an empty plan.
  */
 export async function planBuilds({ paths = resolvePaths(), fsio = defaultFsio } = {}) {
-  assertExternalTargetDir(paths);
   const animatorDir = paths.animatorDir;
   const steps = [];
 
-  const mcpArtifact = await fsio.mtime(paths.mcpBin);
-  const mcpInput = await fsio.newestMtime(animatorDir, INPUTS.mcp);
-  const mcpReason = needsBuild({ inputMtime: mcpInput, artifactMtime: mcpArtifact });
-  if (mcpReason) {
-    steps.push({
-      id: "mcp",
-      reason: mcpReason,
-      timeoutMs: TIMEOUTS_MS.mcp,
-      cwd: paths.root,
-      command: "bash",
-      args: [
-        paths.slotScript,
-        "--slots",
-        paths.slotsDir,
-        "--acquire-timeout",
-        String(SLOT_ACQUIRE_TIMEOUT_S),
-        "--target-dir",
-        paths.targetDir,
-        "--",
-        "cargo",
-        "build",
-        "--manifest-path",
-        path.join(animatorDir, "Cargo.toml"),
-        "-p",
-        "avengine-animator-mcp",
-      ],
+  // The Node bridge needs installed dependencies only when it declares them:
+  // `animator/mcp/package.json` (with its lock) is optional, because the
+  // standalone bridge and the static editor bundle need no npm package at all.
+  // A portable ZIP ships `node_modules`, so its stamp is already fresh and no
+  // install runs. `--no-build` skips planning entirely for such an install.
+  const mcpNodeModules = path.join(paths.mcpDir, "node_modules", ".package-lock.json");
+  const mcpPackage = await fsio.mtime(path.join(paths.mcpDir, "package.json"));
+  if (mcpPackage !== null) {
+    const mcpReason = needsBuild({
+      inputMtime: await fsio.newestMtime(paths.root, [
+        "animator/mcp/package.json",
+        "animator/mcp/package-lock.json",
+      ]),
+      artifactMtime: await fsio.mtime(mcpNodeModules),
     });
-  }
-
-  const wasmArtifactPath = path.join(paths.wasmPkgDir, "avengine_animator_wasm_bg.wasm");
-  const wasmArtifact = await fsio.mtime(wasmArtifactPath);
-  const wasmInput = await fsio.newestMtime(animatorDir, INPUTS.wasm);
-  const wasmReason = needsBuild({ inputMtime: wasmInput, artifactMtime: wasmArtifact });
-  if (wasmReason) {
-    steps.push({
-      id: "wasm",
-      reason: wasmReason,
-      timeoutMs: TIMEOUTS_MS.wasm,
-      cwd: paths.root,
-      env: {
-        CARGO_TARGET_DIR: paths.targetDir,
-        AVENGINE_BUILD_SLOTS: paths.slotsDir,
-        CARGO_INCREMENTAL: "0",
-      },
-      command: "bash",
-      args: [paths.wasmBuildScript, paths.wasmPkgDir],
-    });
+    if (mcpReason) {
+      steps.push({
+        id: "mcp-npm-ci",
+        reason: mcpReason,
+        timeoutMs: TIMEOUTS_MS.npmCi,
+        cwd: paths.mcpDir,
+        command: "npm",
+        args: ["ci"],
+      });
+    }
   }
 
   const nodeModules = path.join(paths.editorDir, "node_modules");
   const nodeModulesStamp = await fsio.mtime(path.join(nodeModules, ".package-lock.json"));
   const nodeModulesReason = needsBuild({
-    inputMtime: await fsio.newestMtime(paths.editorDir, ["package.json", "package-lock.json"]),
+    inputMtime: await fsio.newestMtime(paths.root, [
+      "animator/editor/package.json",
+      "animator/editor/package-lock.json",
+    ]),
     artifactMtime: nodeModulesStamp,
   });
   if (nodeModulesReason) {
@@ -372,9 +326,9 @@ export async function planBuilds({ paths = resolvePaths(), fsio = defaultFsio } 
   }
 
   const editorArtifact = await fsio.mtime(path.join(paths.editorDist, "index.html"));
-  // INPUTS.editor entries are animator-relative ("editor/src"), like the Cargo
-  // sets, so they resolve against the animator directory and not against the
-  // editor directory they already name.
+  // INPUTS.editor entries are animator-relative ("editor/src"), so they resolve
+  // against the animator directory and not against the editor directory they
+  // already name.
   const editorInput = await fsio.newestMtime(paths.animatorDir, INPUTS.editor);
   const editorExternal = await fsio.manifest(paths.root, EXTERNAL_EDITOR_INPUTS);
   const editorExternalAbsent =
@@ -387,6 +341,10 @@ export async function planBuilds({ paths = resolvePaths(), fsio = defaultFsio } 
     needsBuild({ inputMtime: editorInput, artifactMtime: editorArtifact }) ||
     externalReason({ manifest: editorExternal, stamp: editorStamp });
   if (editorReason) {
+    // The bundle imports the prebuilt WebAssembly package. Missing it is a
+    // packaging problem with a documented restore path, never a Cargo run.
+    const wasmArtifact = await fsio.mtime(path.join(paths.wasmPkgDir, WASM_PACKAGE_FILE));
+    if (wasmArtifact === null) throw new Error(wasmRestoreHint(paths));
     steps.push({
       id: "editor",
       reason: editorReason,
@@ -403,15 +361,57 @@ export async function planBuilds({ paths = resolvePaths(), fsio = defaultFsio } 
 }
 
 /**
+ * Arguments that may travel through `cmd.exe` for an npm shim: a literal word
+ * with no quoting, whitespace or command-interpreter metacharacter. Every plan
+ * step uses fixed words (`ci`, `run`, `build`), and this check is what keeps
+ * that true if a step ever gains a computed argument.
+ */
+const CMD_LITERAL = /^[A-Za-z0-9._-]+$/;
+
+/** npm and its siblings ship as `.cmd` shims on Windows. */
+const WINDOWS_SHIM = /^(npm|npx|yarn|pnpm)(\.cmd)?$/i;
+
+/**
+ * The command line one step is spawned with. On POSIX that is the plan itself.
+ * On Windows `npm`, `npx` and `yarn` are `.cmd` shims, which cannot be spawned
+ * directly, so they run through `cmd.exe`; their arguments are fixed literal
+ * words and are validated before they reach that shell.
+ *
+ * @param {{ command: string, args: string[] }} step
+ * @param {{ platform?: string, comspec?: string }} [options]
+ * @returns {{ command: string, args: string[] }}
+ */
+export function resolveStepSpawn(step, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const command = String(step.command);
+  const args = (step.args ?? []).map(String);
+  if (platform !== "win32" || !WINDOWS_SHIM.test(command)) {
+    return { command, args };
+  }
+  for (const arg of args) {
+    if (!CMD_LITERAL.test(arg)) {
+      throw new Error(
+        `refusing to run ${command} through cmd.exe: argument ${JSON.stringify(arg)} is not a literal word`,
+      );
+    }
+  }
+  return {
+    command: options.comspec || process.env.ComSpec || "cmd.exe",
+    args: ["/d", "/s", "/c", command, ...args],
+  };
+}
+
+/**
  * Default runner: spawn with inherited stdio, own process group, finite
- * watchdog. A timeout kills the whole group so the guarded build slot is
- * released by its trap instead of leaking the artifact owner.
+ * watchdog. A timeout kills the whole group, so a terminated `npm` never leaves
+ * a child process holding the artifacts the launcher is about to serve.
  */
 export function createRunner({ spawnImpl = spawn, log = console.log, graceMs = 10000 } = {}) {
   return function run(step) {
     return new Promise((resolve, reject) => {
       const env = { ...process.env, ...(step.env || {}) };
-      const child = spawnImpl(step.command, step.args, {
+      const spawnTarget = resolveStepSpawn(step);
+      const child = spawnImpl(spawnTarget.command, spawnTarget.args, {
         cwd: step.cwd,
         env,
         stdio: "inherit",
@@ -517,7 +517,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const paths = resolvePaths();
     const { steps, completed } = await ensureBuilds({ paths });
     if (process.argv.includes("--print-plan")) {
-      process.stdout.write(`${JSON.stringify({ targetDir: paths.targetDir, mcpBin: paths.mcpBin, wasmPkgDir: paths.wasmPkgDir, editorDist: paths.editorDist, steps: steps.map((s) => s.id), completed }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({ mcpServer: paths.mcpServer, mcpBin: paths.mcpBin, wasmPkgDir: paths.wasmPkgDir, editorDist: paths.editorDist, steps: steps.map((s) => s.id), completed }, null, 2)}\n`);
     }
   } catch (error) {
     process.stderr.write(`[animator] ${error.message}\n`);

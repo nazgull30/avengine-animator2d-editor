@@ -17,13 +17,14 @@ required variable is missing:
 
 ```sh
 set -eu
-: "${CARGO_TARGET_DIR:?set CARGO_TARGET_DIR to the Cargo target that holds the MCP binary}"
 : "${NODE_PATH:?set NODE_PATH to a directory containing Playwright}"
 : "${CHROMIUM_PATH:?set CHROMIUM_PATH to a Chromium/headless shell}"
 ```
 
-- A built WASM package beside the editor at `../crates/wasm/pkg`.
-- The real stdio MCP binary at `$CARGO_TARGET_DIR/debug/avengine-animator-mcp`.
+- A WebAssembly package beside the editor at `../crates/wasm/pkg`; the committed
+  copy works, so no Rust build is required for this harness.
+- The bundled Node stdio MCP server at `animator/mcp/server.mjs` (the default),
+  or an `AVENGINE_ANIMATOR_MCP_BIN` external bridge binary.
 - Playwright importable through `NODE_PATH` and a Chromium executable at
   `CHROMIUM_PATH`.
 
@@ -57,7 +58,6 @@ response text separately from image payloads:
 
 ```sh
 set -eu
-: "${CARGO_TARGET_DIR:?set CARGO_TARGET_DIR to the Cargo target that holds the MCP binary}"
 : "${NODE_PATH:?set NODE_PATH to a directory containing Playwright}"
 : "${CHROMIUM_PATH:?set CHROMIUM_PATH to a Chromium/headless shell}"
 
@@ -66,7 +66,6 @@ COMMIT="${AIFLOW_COMMIT:-$(git rev-parse HEAD)}"
 CAPTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aiflow.XXXXXX")"
 
 AVENGINE_ANIMATOR_EDITOR_ROOT="$EDITOR_ROOT" \
-AVENGINE_ANIMATOR_MCP_BIN="$CARGO_TARGET_DIR/debug/avengine-animator-mcp" \
 AVENGINE_ANIMATOR_AIFLOW_HEAD="$COMMIT" \
 AVENGINE_ANIMATOR_PKG_SHA256="${AVENGINE_ANIMATOR_PKG_SHA256:-}" \
 AVENGINE_ANIMATOR_AIFLOW_TEST_PORT="${AVENGINE_ANIMATOR_AIFLOW_TEST_PORT:-}" \

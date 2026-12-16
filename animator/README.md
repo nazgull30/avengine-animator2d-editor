@@ -13,17 +13,23 @@ Per-crate usage lives in the crate READMEs linked below.
 
 ## Prerequisites
 
-The commands below assume this setup.
+Using the editor and its local MCP server needs only Node 22.12+ with npm and a
+desktop browser with WebGL. The document store, sampler and procedural
+generator reach the editor as the prebuilt WebAssembly package in
+[`crates/wasm/pkg`](crates/wasm/README.md), so a user checkout needs no Rust
+toolchain.
+
+The commands that change the Rust crates assume this additional setup.
 
 - Rust `1.99.1`, pinned by the [`rust-toolchain.toml`](../rust-toolchain.toml) at
   the project root, with the `wasm32-unknown-unknown` target it declares. That
   target is what the WASM build needs.
 - `wasm-bindgen` CLI matching the pinned `0.2.130` crate.
-- Node 22.12+ with npm, and a desktop browser with WebGL.
 
-Builds may write outside the checkout instead of a checkout-local `target/` by
-setting `CARGO_TARGET_DIR`; the launcher defaults it to `runs/animator/target`
-and its slot directory to `runs/build-slots`, both gitignored.
+Rebuilds may write outside the checkout instead of a checkout-local `target/` by
+setting `CARGO_TARGET_DIR`; the WASM build script defaults to
+`runs/animator/target` and its slot directory to `runs/build-slots`, both
+gitignored.
 
 ## Quick start
 
@@ -34,10 +40,10 @@ editor:
 npm run animator                   # build if stale, serve, open the browser
 ```
 
-To build the pieces by hand instead:
+To change the Rust crates or run the editor dev server by hand instead:
 
 ```sh
-# Writes animator/crates/wasm/pkg (gitignored).
+# Only after changing the Rust sources: rewrites animator/crates/wasm/pkg.
 CARGO_TARGET_DIR="$PWD/runs/animator/target" \
 AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
   animator/crates/wasm/build.sh animator/crates/wasm/pkg
@@ -48,9 +54,9 @@ npm run dev
 ```
 
 The editor imports `animator/crates/wasm/pkg` directly and has no external
-package fallback, so the WASM build comes first. `npm run build` type-checks and
-bundles the editor, and `npm run preview` serves that build. Editor workflow,
-controls and browser-test prerequisites are in the
+package fallback, so a rebuilt WASM package comes first. `npm run build`
+type-checks and bundles the editor, and `npm run preview` serves that build.
+Editor workflow, controls and browser-test prerequisites are in the
 [editor README](editor/README.md).
 
 ## One-command launcher
@@ -74,25 +80,22 @@ simply looks like a manual session.
 
 Options: `--port <n>` (`0`, the default, picks an ephemeral loopback port),
 `--dist <dir>`, `--mcp-bin <path>`, `--no-open`, `--no-build`, `-h`/`--help`.
-Environment: `CARGO_TARGET_DIR`, `AVENGINE_BUILD_SLOTS`,
-`AVENGINE_ANIMATOR_DIST_DIR`, `AVENGINE_ANIMATOR_MCP_BIN`,
-`AVENGINE_ANIMATOR_BROWSER`, `AVENGINE_ANIMATOR_NO_OPEN=1` and
-`RUSTUP_TOOLCHAIN`.
+Environment: `AVENGINE_ANIMATOR_DIST_DIR`, `AVENGINE_ANIMATOR_MCP_BIN`,
+`AVENGINE_ANIMATOR_BROWSER` and `AVENGINE_ANIMATOR_NO_OPEN=1`. `--mcp-bin` and
+`AVENGINE_ANIMATOR_MCP_BIN` replace the bundled Node bridge with an external
+custom bridge binary.
 
-Build behaviour. The launcher plans three artifacts sequentially — the locked
-MCP binary, the WASM package and the editor bundle — and skips any artifact
-newer than its sources, so a second start rebuilds nothing. `npm ci` runs only
-when `animator/editor/node_modules` is missing or older than the lockfile.
-Cargo steps reuse the existing guarded entry points
-([`crates/wasm/build.sh`](crates/wasm/build.sh) and
-`scripts/with-build-slot.sh`), a shared build slot and a finite watchdog; a
-failed step stops the launch instead of serving a stale or partial tree.
-
-Defaults are project-relative and never a checkout-local Cargo target: with
-no environment set the target is `runs/animator/target` and the slot directory
-`runs/build-slots` (both gitignored). Set `CARGO_TARGET_DIR` and
-`AVENGINE_BUILD_SLOTS` to relocate them. The launcher refuses `target/` and
-`animator/target/` outright.
+Build behaviour. The launcher plans Node steps only and skips any artifact
+newer than its sources, so a second start rebuilds nothing: `npm ci` in
+`animator/mcp` when that package declares dependencies whose stamp is stale,
+`npm ci` in `animator/editor` when its dependencies are missing or older than
+the lockfile, and then `npm run build` in `animator/editor`. There is no Cargo
+step, no build slot and no target directory on the launch path. The WebAssembly
+package is supplied prebuilt at `animator/crates/wasm/pkg`; when it is missing
+the plan fails with that path, the statement that the launch path is Node-only,
+and the two ways to restore it — unpack a release ZIP over the repository root,
+or rebuild it once with `bash animator/crates/wasm/build.sh
+animator/crates/wasm/pkg` in a checkout that has the Rust sources.
 
 Agent access. With the launcher running, a shell in the same checkout calls the
 animator MCP tools over a private local socket scoped to that checkout:
@@ -171,12 +174,13 @@ no multi-user session, and the launcher serves the production build rather than
 a dev server with hot reload. Use `npm run dev` in `animator/editor` for HMR.
 `npm run animator:test` runs the launcher's lightweight mocked tests (start,
 argument, planning and build ordering) and `npm run test:animator-launcher`
-runs the server suite, which needs a built MCP binary: it uses
-`AVENGINE_ANIMATOR_MCP_BIN` when set and otherwise the launcher's own default
-(`$CARGO_TARGET_DIR/debug/avengine-animator-mcp`), so a configured checkout
-runs every test instead of skipping the four bridge-session ones. Neither suite
-builds Cargo, opens a browser or starts a real session; `node tests/managed.mjs`
-in `animator/editor` is the Chromium proof of the launcher path.
+runs the server suite, which starts the bundled Node MCP bridge by default; set
+`AVENGINE_ANIMATOR_MCP_BIN` to run it against an external custom bridge binary,
+or the four bridge-session checks are skipped. Neither suite builds anything,
+opens a browser or starts a real session; `node tests/managed.mjs` in
+`animator/editor` is the Chromium proof of the launcher path. The MCP server
+suites live in `animator/mcp/tests` and are listed in the
+[MCP guide](mcp/README.md#tests).
 
 ## First run
 
@@ -217,8 +221,12 @@ in `animator/editor` is the Chromium proof of the launcher path.
   subscriptions and the JSON wire envelopes.
 - [`crates/wasm/`](crates/wasm/README.md) — `avengine-animator-wasm`. Browser ES
   module over the store and sampler, with one Rust store per JS `Animator`.
-- [`crates/mcp/`](crates/mcp/README.md) — `avengine-animator-mcp`. Local stdio
-  MCP server with one process per optional document store.
+- [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
+  standalone WebAssembly store and an optional loopback browser bridge, plus its
+  test suites and the eleven `tools/list` definitions.
+- [`crates/mcp/`](crates/mcp/README.md) — `avengine-animator-mcp`. The Rust
+  implementation of the same tool surface, kept as the read-only parity oracle
+  for the Node server until it is removed.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.

@@ -8,7 +8,7 @@
 // for a later visual review, and only sizes/dimensions are printed.
 import { createServer } from "vite";
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
+import { spawnServer } from "./mcp-process.mjs";
 import { randomBytes } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
@@ -25,11 +25,6 @@ if (!captureDir) throw Error("usage: node tests/aiflow.mjs <capture-dir>");
 await mkdir(captureDir, { recursive: true });
 
 const pkgDir = resolve(editorRoot, "../crates/wasm/pkg");
-const mcpBinary =
-  process.env.AVENGINE_ANIMATOR_MCP_BIN ??
-  (process.env.CARGO_TARGET_DIR
-    ? join(process.env.CARGO_TARGET_DIR, "debug", "avengine-animator-mcp")
-    : null);
 const EXPECTED_TOOLS = [
   "animator_open",
   "animator_inspect",
@@ -139,13 +134,13 @@ function withTimeout(promise, ms, message) {
 
 // Minimal JSON-RPC over the real stdio MCP server. Text and image content are
 // measured separately; image payloads are only ever handed to a file.
-function spawnMcp({ binary, port, origin, secret }) {
+function spawnMcp({ port, origin, secret }) {
   const pending = new Map();
   let nextId = 1;
   let leftover = "";
   let stderrText = "";
   const stderrWaiters = [];
-  const child = spawn(binary, [], {
+  const child = spawnServer({
     env: {
       ...process.env,
       AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
@@ -287,12 +282,6 @@ let failure = null;
 let pkgPin = null;
 
 try {
-  if (!mcpBinary) {
-    throw Error(
-      "Set AVENGINE_ANIMATOR_MCP_BIN or CARGO_TARGET_DIR for the real stdio MCP binary",
-    );
-  }
-  await access(mcpBinary);
   await access(join(editorRoot, "index.html"));
   await access(join(editorRoot, "src/main.tsx"));
   await access(join(pkgDir, "avengine_animator_wasm.js"));
@@ -320,7 +309,6 @@ try {
 
   const bridgePort = await primaryPort();
   mcp = spawnMcp({
-    binary: mcpBinary,
     port: bridgePort,
     origin,
     secret,

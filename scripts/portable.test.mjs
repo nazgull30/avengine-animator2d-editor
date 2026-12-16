@@ -1,0 +1,540 @@
+// Regression checks for the portable packaging command.
+//
+//   node --test scripts/portable.test.mjs
+//
+// The suite needs no build and no network: it assembles a fixture checkout from
+// the real launcher, MCP and WebAssembly files plus a stand-in editor bundle, so
+// it runs before `animator/editor/dist` exists and never touches the shared
+// build output. Everything it writes stays under $TMPDIR and is removed again.
+//
+// The one optional check — actually launching the portable folder — starts a
+// loopback server, so it only runs when PORTABLE_LAUNCHER_SMOKE=1 is set.
+
+import assert from "node:assert/strict";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+
+import { writeZip, readZip, crc32 } from "./portable-zip.mjs";
+import {
+  LAUNCHER_FILES,
+  MCP_FILES,
+  WASM_FILES,
+  PORTABLE_FOLDER,
+  PORTABLE_START,
+  collectPortable,
+  buildPortableArchive,
+  buildManifest,
+  portablePackageJson,
+} from "./portable-layout.mjs";
+import { main as packMain, parseArgs } from "./pack-editor.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
+
+async function tempDir(prefix) {
+  return mkdtemp(path.join(TMP_ROOT, prefix));
+}
+
+/**
+ * Copy the real runtime files into a fixture checkout and add a stand-in
+ * production bundle, mirroring the inputs a built checkout has.
+ */
+async function makeFixture(prefix = "portable-fixture-") {
+  const root = await tempDir(prefix);
+  for (const relativeDir of ["animator/launcher", "animator/mcp", "animator/crates/wasm/pkg", "animator/editor/dist/assets"]) {
+    await mkdir(path.join(root, relativeDir), { recursive: true });
+  }
+  for (const name of LAUNCHER_FILES) {
+    await cp(path.join(REPO_ROOT, "animator/launcher", name), path.join(root, "animator/launcher", name));
+  }
+  for (const name of MCP_FILES) {
+    await cp(path.join(REPO_ROOT, "animator/mcp", name), path.join(root, "animator/mcp", name));
+  }
+  for (const name of WASM_FILES) {
+    await cp(path.join(REPO_ROOT, "animator/crates/wasm/pkg", name), path.join(root, "animator/crates/wasm/pkg", name));
+  }
+  await cp(path.join(REPO_ROOT, "THIRD_PARTY_NOTICES.md"), path.join(root, "THIRD_PARTY_NOTICES.md"));
+  await cp(path.join(REPO_ROOT, "package.json"), path.join(root, "package.json"));
+  await writeFile(path.join(root, "animator/editor/dist/index.html"), "<!doctype html><title>animator</title>");
+  await writeFile(path.join(root, "animator/editor/dist/assets/index-abc123.js"), "console.log('bundle');\n");
+  await writeFile(path.join(root, "animator/editor/dist/assets/rig.woff2"), Buffer.from([0x77, 0x4f, 0x46, 0x32]));
+  // The production bundle embeds its own copy of the WebAssembly module as one
+  // hashed asset; the packer refuses a bundle whose copy differs from `pkg`.
+  await cp(
+    path.join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+    path.join(root, "animator/editor/dist/assets/avengine_animator_wasm_bg-fixture.wasm"),
+  );
+  await mkdir(path.join(root, "animator/mcp/tests"), { recursive: true });
+  await writeFile(path.join(root, "animator/mcp/tests/protocol.test.mjs"), "export const devOnly = true;\n");
+  await writeFile(path.join(root, "animator/mcp/tests/fixture.json"), "{}\n");
+  await writeFile(path.join(root, "animator/editor/dist/.animator-external-inputs.json"), "[]\n");
+  return root;
+}
+
+function shippedPaths(files) {
+  return files.map((file) => file.path);
+}
+
+test("zip writer and reader round-trip with verified CRCs", () => {
+  const entries = [
+    { name: "b/second.txt", data: Buffer.from("second\n") },
+    { name: "a/first.txt", data: Buffer.from("first\n") },
+  ];
+  const buffer = writeZip(entries);
+  const read = readZip(buffer);
+  assert.deepEqual(
+    read.map((entry) => entry.name),
+    ["a/first.txt", "b/second.txt"],
+  );
+  assert.equal(read[0].data.toString(), "first\n");
+  assert.equal(read[0].mode, 0o644);
+  assert.equal(crc32(Buffer.from("first\n")), read[0].crc);
+
+  const stored = readZip(writeZip(entries, { compression: "store" }));
+  assert.deepEqual(
+    stored.map((entry) => entry.name),
+    ["a/first.txt", "b/second.txt"],
+  );
+
+  const corrupted = Buffer.from(buffer);
+  const central = corrupted.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  assert.ok(central > 0, "fixture archive has a central directory");
+  corrupted[central + 16] ^= 0xff;
+  assert.throws(() => readZip(corrupted), /CRC mismatch/);
+});
+
+test("zip writer is deterministic and names entries with the archive folder", async () => {
+  const left = writeZip([{ name: "x/y.txt", data: Buffer.from("y") }]);
+  const right = writeZip([{ name: "x/y.txt", data: Buffer.from("y") }]);
+  assert.deepEqual(left, right);
+  assert.throws(() => writeZip([{ name: "../escape.txt", data: Buffer.from("") }]), /relative component/);
+  assert.throws(() => writeZip([{ name: "/abs.txt", data: Buffer.from("") }]), /forward-slash relative/);
+
+  const root = await makeFixture("portable-det-");
+  try {
+    const first = await buildPortableArchive({ root });
+    const second = await buildPortableArchive({ root });
+    assert.deepEqual(first.buffer, second.buffer, "repacking unchanged input must be byte-identical");
+    for (const entry of readZip(first.buffer)) {
+      assert.ok(entry.name.startsWith(`${PORTABLE_FOLDER}/`), entry.name);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("collects only the allowlisted runtime set", async () => {
+  const root = await makeFixture();
+  try {
+    const { files } = await collectPortable({ root });
+    const paths = shippedPaths(files);
+    for (const required of [
+      "package.json",
+      "start.mjs",
+      "README.md",
+      "THIRD_PARTY_NOTICES.md",
+      "animator/launcher/start.mjs",
+      "animator/launcher/server.mjs",
+      "animator/launcher/build.mjs",
+      "animator/launcher/ipc.mjs",
+      "animator/launcher/call.mjs",
+      "animator/launcher/export.mjs",
+      "animator/mcp/server.mjs",
+      "animator/mcp/standalone.mjs",
+      "animator/mcp/tools.json",
+      "animator/mcp/bridge.mjs",
+      "animator/crates/wasm/pkg/avengine_animator_wasm.js",
+      "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm",
+      "animator/crates/wasm/pkg/package.json",
+      "animator/editor/dist/index.html",
+      "animator/editor/dist/assets/index-abc123.js",
+    ]) {
+      assert.ok(paths.includes(required), `missing ${required}`);
+    }
+    for (const forbidden of paths) {
+      assert.ok(!forbidden.includes("/tests/"), `test file shipped: ${forbidden}`);
+      assert.ok(!forbidden.endsWith(".test.mjs"), `test file shipped: ${forbidden}`);
+      assert.ok(!forbidden.endsWith(".map"), `source map shipped: ${forbidden}`);
+      assert.ok(!forbidden.includes(".animator-external-inputs.json"), `build stamp shipped: ${forbidden}`);
+      assert.ok(!forbidden.startsWith("animator/editor/src/"), `editor source shipped: ${forbidden}`);
+      assert.ok(!forbidden.startsWith("animator/crates/schema/"), `crate source shipped: ${forbidden}`);
+      assert.ok(!forbidden.includes("/node_modules/"), `unexpected node_modules entry: ${forbidden}`);
+    }
+    const singleStart = paths.filter((value) => value === "start.mjs");
+    assert.equal(singleStart.length, 1);
+    const startFile = files.find((file) => file.path === "start.mjs");
+    assert.deepEqual(startFile.data, Buffer.from(PORTABLE_START, "utf8"));
+    const manifest = buildManifest(files);
+    assert.ok(manifest.files.every((file) => /^[0-9a-f]{64}$/.test(file.sha256)));
+    assert.ok(!manifest.files.some((file) => file.path === "PORTABLE-MANIFEST.json"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("generated package.json carries launch entry points only", () => {
+  const parsed = JSON.parse(portablePackageJson({ version: "0.0.0" }));
+  assert.deepEqual(Object.keys(parsed.scripts).sort(), ["animator", "animator:call", "mcp"]);
+  assert.equal(parsed.type, "module");
+  assert.equal(parsed.engines.node, ">=22.12");
+  assert.ok(!JSON.stringify(parsed).includes("test"));
+});
+
+test("refuses a Pages bundle, a missing dist and a missing WebAssembly package", async () => {
+  const root = await makeFixture();
+  const dist = path.join(root, "animator/editor/dist");
+  try {
+    await writeFile(path.join(dist, ".nojekyll"), "");
+    await assert.rejects(() => collectPortable({ root }), /GitHub Pages bundle/);
+    await rm(path.join(dist, ".nojekyll"));
+
+    await rm(path.join(root, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"));
+    await assert.rejects(() => collectPortable({ root }), /missing required portable file/);
+    await cp(
+      path.join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+      path.join(root, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+    );
+
+    await writeFile(path.join(root, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"), "not wasm");
+    await assert.rejects(() => collectPortable({ root }), /not a WebAssembly module/);
+    await cp(
+      path.join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+      path.join(root, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+    );
+
+    await rm(dist, { recursive: true, force: true });
+    await assert.rejects(() => collectPortable({ root }), /no editor production build/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses a bundle whose WebAssembly asset is missing, duplicated or stale", async () => {
+  const root = await makeFixture();
+  const dist = path.join(root, "animator/editor/dist");
+  const bundled = path.join(dist, "assets/avengine_animator_wasm_bg-fixture.wasm");
+  try {
+    await rm(bundled);
+    await assert.rejects(() => collectPortable({ root }), /carries no WebAssembly asset/);
+
+    await cp(path.join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"), bundled);
+    await cp(
+      path.join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+      path.join(dist, "assets/avengine_animator_wasm_bg-otheredit.wasm"),
+    );
+    await assert.rejects(() => collectPortable({ root }), /carries 2 WebAssembly assets/);
+    await rm(path.join(dist, "assets/avengine_animator_wasm_bg-otheredit.wasm"));
+
+    await writeFile(bundled, Buffer.concat([Buffer.from([0x00, 0x61, 0x73, 0x6d]), Buffer.from("stale")]));
+    await assert.rejects(() => collectPortable({ root }), /the editor build is stale: .*sha256/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ships the dependencies animator/mcp declares and refuses a native add-on", async () => {
+  const root = await makeFixture();
+  const mcpDir = path.join(root, "animator/mcp");
+  try {
+    await writeFile(
+      path.join(mcpDir, "package.json"),
+      `${JSON.stringify({ name: "animator-mcp", private: true, type: "module", dependencies: { "tiny-dep": "1.0.0" } }, null, 2)}\n`,
+    );
+    await assert.rejects(() => collectPortable({ root }), /node_modules is missing; run npm ci/);
+
+    await mkdir(path.join(mcpDir, "node_modules/tiny-dep/lib"), { recursive: true });
+    await writeFile(
+      path.join(mcpDir, "node_modules/tiny-dep/package.json"),
+      `${JSON.stringify({ name: "tiny-dep", version: "1.0.0", main: "lib/index.js" })}\n`,
+    );
+    await writeFile(path.join(mcpDir, "node_modules/tiny-dep/lib/index.js"), "export const tiny = 1;\n");
+    const { files } = await collectPortable({ root });
+    const paths = shippedPaths(files);
+    assert.ok(paths.includes("animator/mcp/package.json"));
+    assert.ok(paths.includes("animator/mcp/node_modules/tiny-dep/package.json"));
+    assert.ok(paths.includes("animator/mcp/node_modules/tiny-dep/lib/index.js"));
+
+    await writeFile(path.join(mcpDir, "node_modules/tiny-dep/lib/addon.node"), Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    await assert.rejects(() => collectPortable({ root }), /denied extension \.node/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses symbolic links, unlisted modules, source maps and private paths", async () => {
+  const root = await makeFixture();
+  const dist = path.join(root, "animator/editor/dist");
+  try {
+    await writeFile(path.join(dist, "assets/index-abc123.js.map"), "{}\n");
+    await assert.rejects(() => collectPortable({ root }), /build maps are development artifacts/);
+    await rm(path.join(dist, "assets/index-abc123.js.map"));
+
+    await symlink("index.html", path.join(dist, "alias.html"));
+    await assert.rejects(() => collectPortable({ root }), /symbolic link/);
+    await rm(path.join(dist, "alias.html"));
+
+    await writeFile(path.join(root, "animator/mcp/extra-runtime.mjs"), "export const runtime = true;\n");
+    await assert.rejects(() => collectPortable({ root }), /unlisted module animator\/mcp\/extra-runtime.mjs/);
+    await rm(path.join(root, "animator/mcp/extra-runtime.mjs"));
+
+    await writeFile(path.join(dist, "assets/leak.js"), `const buildRoot = ${JSON.stringify(root)};\n`);
+    await assert.rejects(() => collectPortable({ root }), /contains the private path/);
+    await rm(path.join(dist, "assets/leak.js"));
+
+    await writeFile(path.join(dist, "assets/key.pem"), "-----BEGIN PRIVATE KEY-----\n");
+    await assert.rejects(() => collectPortable({ root }), /denied extension \.pem/);
+    await rm(path.join(dist, "assets/key.pem"));
+
+    await writeFile(
+      path.join(root, "animator/mcp/protocol-stdio.mjs"),
+      'const usage = `socket path` and `node`;\n',
+    );
+    await assert.rejects(() => collectPortable({ root }), /refusing to ship animator\/mcp\/protocol-stdio\.mjs: it does not parse/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the generated manifest satisfies the launcher's portable identity contract", async () => {
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-identity-");
+  try {
+    const { buffer } = await buildPortableArchive({ root });
+    const folder = path.join(workspace, PORTABLE_FOLDER);
+    for (const entry of readZip(buffer)) {
+      const target = path.join(workspace, ...entry.name.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.data);
+    }
+    // The launcher decides whether a folder is a shipped portable install from
+    // this marker alone, so the packer's manifest has to satisfy its contract.
+    const { inspectPortableRoot, PORTABLE_IDENTITY_FILES } = await import(
+      pathToFileURL(path.join(root, "animator/launcher/ipc.mjs")).href
+    );
+    const identity = inspectPortableRoot(folder);
+    assert.deepEqual(identity, { ok: true });
+    const manifest = JSON.parse(await readFile(path.join(folder, "PORTABLE-MANIFEST.json"), "utf8"));
+    const inventory = new Map(manifest.files.map((file) => [file.path, file]));
+    for (const relativePath of PORTABLE_IDENTITY_FILES) {
+      assert.ok(inventory.has(relativePath), `manifest does not list ${relativePath}`);
+      assert.match(inventory.get(relativePath).sha256, /^[0-9a-f]{64}$/);
+    }
+    const marker = path.join(folder, "PORTABLE-MANIFEST.json");
+    await writeFile(marker, "{}\n");
+    assert.deepEqual(inspectPortableRoot(folder), { ok: false, reason: "has format undefined, expected 1" });
+    await rm(marker);
+    assert.equal(inspectPortableRoot(folder), null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("archive extracts under a path with spaces and the standalone MCP answers", async () => {
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-extract-");
+  const folder = path.join(workspace, "directory with spaces", "portable build");
+  try {
+    const { buffer } = await buildPortableArchive({ root });
+    for (const entry of readZip(buffer)) {
+      const target = path.join(folder, ...entry.name.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.data);
+    }
+    const portableRoot = path.join(folder, PORTABLE_FOLDER);
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(portableRoot, "package.json"), "utf8")).engines,
+      { node: ">=22.12" },
+    );
+    const manifest = JSON.parse(await readFile(path.join(portableRoot, "PORTABLE-MANIFEST.json"), "utf8"));
+    assert.ok(manifest.files.length > 10);
+
+    const plainParent = await tempDir("portable-plain-");
+    const plainFolder = path.join(plainParent, PORTABLE_FOLDER);
+    try {
+      for (const entry of readZip(buffer)) {
+        const target = path.join(plainParent, ...entry.name.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, entry.data);
+      }
+      const answer = await callStdio(path.join(plainFolder, "animator/mcp/server.mjs"), [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "portable-test", version: "1" } },
+        },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ]);
+      assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
+      // Standalone mode advertises the nine document tools; the two bridge-only
+      // tools belong to the live-browser transport.
+      assert.equal(answer[1].result.tools.length, 9);
+    } finally {
+      await rm(plainParent, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test(
+  "standalone MCP also answers when the extracted folder path has spaces",
+  async () => {
+    const root = await makeFixture();
+    const workspace = await tempDir("portable-spaces-");
+    const folder = path.join(workspace, "a directory with spaces");
+    try {
+      const { buffer } = await buildPortableArchive({ root });
+      for (const entry of readZip(buffer)) {
+        const target = path.join(folder, ...entry.name.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, entry.data);
+      }
+      const answer = await callStdio(path.join(folder, PORTABLE_FOLDER, "animator/mcp/server.mjs"), [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "portable-test", version: "1" } },
+        },
+      ]);
+      assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(workspace, { recursive: true, force: true });
+    }
+  },
+);
+
+test("pack CLI writes one archive, verifies it and refuses to overwrite silently", async () => {
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-cli-");
+  const output = path.join(workspace, "nested dir", "animator-portable.zip");
+  try {
+    const stdout = [];
+    const stderr = [];
+    const code = await packMain([output, "--root", root], {
+      stdout: { write: (chunk) => stdout.push(String(chunk)) },
+      stderr: { write: (chunk) => stderr.push(String(chunk)) },
+    });
+    assert.equal(code, 0, stderr.join(""));
+    const first = await readFile(output);
+    assert.ok(first.length > 0);
+    const entries = readZip(first);
+    assert.ok(entries.length > 10);
+
+    const again = [];
+    const refused = await packMain([output, "--root", root], {
+      stdout: { write: () => {} },
+      stderr: { write: (chunk) => again.push(String(chunk)) },
+    });
+    assert.equal(refused, 1);
+    assert.match(again.join(""), /already exists; pass --force/);
+
+    const forced = [];
+    const forcedCode = await packMain([output, "--root", root, "--force"], {
+      stdout: { write: (chunk) => forced.push(String(chunk)) },
+      stderr: { write: () => {} },
+    });
+    assert.equal(forcedCode, 0);
+    assert.deepEqual(await readFile(output), first, "a forced repack of unchanged input is byte-identical");
+
+    const listOut = [];
+    const listCode = await packMain([output, "--root", root, "--list"], {
+      stdout: { write: (chunk) => listOut.push(String(chunk)) },
+      stderr: { write: () => {} },
+    });
+    assert.equal(listCode, 0);
+    assert.match(listOut.join(""), /animator\/mcp\/server\.mjs/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("pack CLI argument handling", () => {
+  assert.throws(() => parseArgs(["out.zip", "--bogus"]), /unknown option/);
+  assert.throws(() => parseArgs(["out.zip", "--level", "11"]), /--level/);
+  const parsed = parseArgs(["/abs/out.zip", "--root", "/tmp/root", "--force"]);
+  assert.equal(parsed.output, "/abs/out.zip");
+  assert.equal(parsed.root, "/tmp/root");
+  assert.equal(parsed.force, true);
+});
+
+test(
+  "the portable folder serves a loopback origin from any working directory",
+  { skip: process.env.PORTABLE_LAUNCHER_SMOKE !== "1" ? "set PORTABLE_LAUNCHER_SMOKE=1 to run" : false },
+  async () => {
+    const root = await makeFixture();
+    const workspace = await tempDir("portable-smoke-");
+    try {
+      const { buffer } = await buildPortableArchive({ root });
+      for (const entry of readZip(buffer)) {
+        const target = path.join(workspace, ...entry.name.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, entry.data);
+      }
+      const startScript = path.join(workspace, PORTABLE_FOLDER, "start.mjs");
+      const child = spawn(process.execPath, [startScript, "--no-open", "--port", "0"], {
+        cwd: os.tmpdir(),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let log = "";
+      let errors = "";
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        errors += chunk;
+      });
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(), 30_000);
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+          log += chunk;
+          if (log.includes("[animator] editor")) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        child.on("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`launcher exited before serving (code ${code}): stdout ${JSON.stringify(log)} stderr ${JSON.stringify(errors)}`));
+        });
+      });
+      assert.match(log, /\[animator\] editor {3}http:\/\/127\.0\.0\.1:\d+\//);
+      child.kill("SIGINT");
+      const exitCode = await new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+      assert.ok(exitCode === 0 || exitCode === null, `launcher exit code ${exitCode}`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(workspace, { recursive: true, force: true });
+    }
+  },
+);
+
+/** Send JSON-RPC lines to a stdio MCP server and collect the answers. */
+async function callStdio(serverPath, requests) {
+  const child = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  child.stdin.end(`${requests.map((request) => JSON.stringify(request)).join("\n")}\n`);
+  const code = await new Promise((resolve) => child.on("exit", resolve));
+  assert.equal(code, 0, `server exited ${code}: ${stderr}`);
+  return stdout
+    .split("\n")
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line));
+}

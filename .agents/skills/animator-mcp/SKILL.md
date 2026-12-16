@@ -5,13 +5,13 @@ description: Edit, inspect and diagnose an Avengine Animator 2D project through 
 
 # Animator MCP editing
 
-This repository ships a local Animator 2D editor whose document store, sampler and MCP server share one Rust contract. Drive project edits through that contract instead of rewriting document text by hand.
+This repository ships a local Animator 2D editor whose document store, sampler and MCP server share one document contract across the browser, the CLI and Node. Drive project edits through that contract instead of rewriting document text by hand.
 
 ## Pick the session
 
 Both sessions expose the same document tools; pick by whether a browser project is open.
 
-- **Private session** — the standalone stdio server owns an in-process document. Use it to inspect or edit a document you open yourself with `animator_open`. Nothing is shown in a browser tab and no user project is touched.
+- **Private session** — the standalone stdio server owns an in-process document. It runs on Node with the prebuilt WebAssembly store, so no Rust build is needed: `node animator/mcp/server.mjs` or `npm run mcp`. Use it to inspect or edit a document you open yourself with `animator_open`. Nothing is shown in a browser tab and no user project is touched.
 - **Live session** — the Bridge connects one browser tab to the launcher's bridge child. Tools act on the project the user has open, including their current revision and undo history. This is the only session that also offers preview images and in-tab video export.
 
 Never assume a live session: an unconnected bridge answers tool calls with a `bridge unavailable:` error rather than falling back to a private store. Ask which project to work on when the request could mean either.
@@ -20,7 +20,7 @@ Never assume a live session: an unconnected bridge answers tool calls with a `br
 
 Call `tools/list` or read `--help` for the CLI once per session, and drive edits from the schemas the server actually advertises. Tool sets and request shapes differ between private and bridged sessions, so do not hardcode a tool count or a remembered argument list.
 
-The meaning of each tool, its arguments, its envelopes and its error codes are in [the MCP guide](../../../animator/crates/mcp/README.md). Documents, commands and revisions are specified in [the format contract](../../../animator/README.md) and the document store guide it links.
+The meaning of each tool, its arguments, its envelopes, its error codes and the bridge wire contract are in [the MCP guide](../../../animator/mcp/README.md). Documents, commands and revisions are specified in [the format contract](../../../animator/README.md) and the document store guide it links.
 
 ## Revision-safe edits
 

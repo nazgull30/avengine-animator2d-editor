@@ -19,37 +19,44 @@ GitHub Pages serves static files without the local MCP bridge. To edit animation
 
 ## Quick start
 
-For MCP, install **Git LFS**, **Node.js 22.12+** with npm and **Rust** through rustup. Clone the repository with Git LFS, install the matching WebAssembly tools and start the local editor:
+For MCP, install **Git LFS** and **Node.js 22.12+** with npm. Clone the repository with Git LFS, install the editor dependencies and start the local editor:
 
 ```sh
 git lfs install
 git clone https://github.com/nazgull30/avengine-animator2d-editor..git animator-editor
 cd animator-editor
 git lfs pull
-rustup toolchain install 1.99.1 --target wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
 npm run animator
 ```
 
-The first launch downloads dependencies, builds the editor and opens a browser tab. Later launches reuse up-to-date builds. Keep the terminal open while editing. Press **Ctrl+C** there to stop the server.
+The studio is Node-only: the editor, the launcher and the local MCP server need no Rust toolchain, because the WebAssembly package in `animator/crates/wasm/pkg` ships prebuilt. The first launch runs `npm ci` in `animator/editor` when its dependencies are missing, builds the editor and opens a browser tab. Later launches reuse up-to-date builds. Keep the terminal open while editing. Press **Ctrl+C** there to stop the server.
+
+Rust is only needed to change the document store, sampler or batch CLI: rebuild the WebAssembly package with `animator/crates/wasm/build.sh` and the CLI with Cargo. See the [MCP guide](animator/mcp/README.md) and the [developer guide](AGENTS.md) for those commands.
 
 ### Build the static site
 
-Follow the quick start through `cargo install`, then run these commands from the repository root instead of starting the launcher:
+Run these commands from the repository root instead of starting the launcher:
 
 ```sh
-CARGO_TARGET_DIR="$PWD/runs/animator/target" \
-AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
-  animator/crates/wasm/build.sh animator/crates/wasm/pkg
 npm --prefix animator/editor ci
 npm run build:pages
 ```
 
 Serve the contents of `animator/editor/dist/` over HTTP or HTTPS, including `.nojekyll`. The Pages build type-checks the editor, uses relative asset URLs (`./`) and omits the MCP connection controls and bridge startup. No application server is needed.
 
+### Run it without Rust or npm
+
+[`scripts/pack-editor.mjs`](scripts/portable.md) turns a built checkout into one portable ZIP folder that runs offline with Node 22.12 alone: no `npm install`, no Rust toolchain, no registry or network access.
+
+```sh
+node scripts/pack-editor.mjs /absolute/path/animator-portable.zip
+unzip animator-portable.zip && cd avengine-animator-portable
+node start.mjs --no-open
+```
+
 ## AI-assisted editing
 
-Bring your own AI assistant with Model Context Protocol (MCP) support. The **standalone server** edits and analyzes a document in its own session. The **Bridge** works with the project open in your browser and adds image previews and video export.
+Bring your own AI assistant with Model Context Protocol (MCP) support. The **standalone server** (`node animator/mcp/server.mjs`) edits and analyzes a document in its own session. The **Bridge** works with the project open in your browser and adds image previews and video export.
 
 With the launcher tab connected, run this in a second terminal at the repository root to see the active document’s revision and a summary of its contents.
 
@@ -59,7 +66,7 @@ npm run animator:call -- animator_inspect '{}'
 
 Try this with [Orbit](#try-orbit) and a connected assistant. Ask it to analyze **Reach** for acceleration peaks, show the wrist poses around the sharpest change and move one keyframe to soften the motion. Compare the same frames again with `animator_preview`. If you prefer the original timing, ask the assistant to undo the edit with `animator_undo`.
 
-The editor runs locally. Check what your AI client shares with its provider before connecting it to private artwork. See the [MCP guide](animator/crates/mcp/README.md) for setup and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
+The editor runs locally. Check what your AI client shares with its provider before connecting it to private artwork. See the [MCP guide](animator/mcp/README.md) for the stdio server, the bridge and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
 
 ## Try Orbit
 
@@ -89,12 +96,12 @@ See the [editor guide](animator/editor/README.md) for the full workflow, includi
 
 ## Developer tools
 
-The editor, command line and local MCP server share the same Rust document store and animation sampler. Start with the [format and sampling contract](animator/README.md) or the [development guide](AGENTS.md).
+The editor, the local MCP server and the batch command line share one document store and animation sampler: the Rust crates, compiled to WebAssembly for the first two. Start with the [format and sampling contract](animator/README.md) or the [development guide](AGENTS.md).
 
 <details>
 <summary>Launcher options and troubleshooting</summary>
 
-The launcher serves the production bundle on loopback. It builds the MCP binary, WebAssembly package and editor in order, running `npm ci` in the editor package when needed.
+The launcher serves the production bundle on loopback. It starts the bundled Node MCP bridge at `animator/mcp/server.mjs` and builds the editor with `npm ci` in the editor package when needed; it never runs Cargo.
 
 ```sh
 npm run animator -- --no-open
@@ -102,15 +109,17 @@ npm run animator -- --port 4310
 npm run animator -- --help
 ```
 
-- Use `--port 0` for an automatically selected port. Use `--no-build` to serve existing artifacts. Override their locations with `--dist` and `--mcp-bin` or `AVENGINE_ANIMATOR_DIST_DIR` and `AVENGINE_ANIMATOR_MCP_BIN`.
+- Use `--port 0` for an automatically selected port. Use `--no-build` to serve existing artifacts. Override their locations with `--dist` and `--mcp-bin` or `AVENGINE_ANIMATOR_DIST_DIR` and `AVENGINE_ANIMATOR_MCP_BIN`. `--mcp-bin` replaces the bundled Node bridge with an external custom bridge binary.
 - Set `AVENGINE_ANIMATOR_BROWSER` to choose a browser or `AVENGINE_ANIMATOR_NO_OPEN=1` to print the URL without opening a tab.
-- `CARGO_TARGET_DIR` and `AVENGINE_BUILD_SLOTS` default to `runs/animator/target` and `runs/build-slots`. The launcher rejects `target/` and `animator/target/`. Unset conflicting overrides to use the defaults.
-- If artwork is missing, run `git lfs pull`. If `../crates/wasm/pkg` is missing, run `npm run animator` again after checking the [Rust pin](rust-toolchain.toml) and the [wasm-bindgen version](animator/Cargo.toml). Ensure `wasm-bindgen` is on `PATH`.
+- `CARGO_TARGET_DIR` and `AVENGINE_BUILD_SLOTS` are read only by the Rust build scripts, not by the launcher.
+- If artwork is missing, run `git lfs pull`. If `../crates/wasm/pkg` is missing, the plan names the path it looked for: unpack a release ZIP over the repository root, or, in a checkout with the Rust sources, rebuild the package once with `bash animator/crates/wasm/build.sh animator/crates/wasm/pkg`.
 
 </details>
 
 <details>
 <summary>Validate, sample and convert documents from the command line</summary>
+
+These commands use the Rust batch CLI and need the Rust toolchain described in the [format contract](animator/README.md#prerequisites).
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
@@ -130,13 +139,14 @@ Use `apply` with `--commands batch.json --output next.json` to apply an atomic c
 <details>
 <summary>Start the standalone MCP server and troubleshoot the Bridge</summary>
 
-For a standalone stdio client, build and run the server directly.
+For a standalone stdio client, run the bundled Node server directly. No build step is required.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/runs/animator/target"
-cargo build --manifest-path animator/Cargo.toml -p avengine-animator-mcp
-"$CARGO_TARGET_DIR/debug/avengine-animator-mcp"
+node animator/mcp/server.mjs
+npm run mcp                        # same entry point
 ```
+
+The WebAssembly package it loads is committed; rebuild it only after changing the Rust crates. See the [MCP guide](animator/mcp/README.md).
 
 If `animator:call` reports `no animator bridge session is running`, check the **MCP** panel in the launcher tab. Only connect trusted peers. They can read, change and export the open project. Keep the session secret private.
 

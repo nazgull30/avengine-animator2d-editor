@@ -17,7 +17,7 @@
 // Prerequisites (checked below, none produced here):
 //   * `animator/editor/node_modules` with the existing `vite`/`playwright` deps,
 //   * a production build in `animator/editor/dist` newer than `src/`,
-//   * the Rust MCP binary (AVENGINE_ANIMATOR_MCP_BIN or $CARGO_TARGET_DIR),
+//   * the bundled MCP server (or an explicit AVENGINE_ANIMATOR_MCP_BIN),
 //   * the Playwright Chromium named by CHROMIUM_PATH.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -1097,8 +1097,8 @@ assert(
   `no production editor build in ${paths.editorDist}: run \`npm run build\` in animator/editor`,
 );
 assert(
-  existsSync(paths.mcpBin),
-  `no MCP binary at ${paths.mcpBin}: set AVENGINE_ANIMATOR_MCP_BIN or CARGO_TARGET_DIR`,
+  existsSync(paths.mcpBin ?? paths.mcpServer),
+  `missing MCP entry point: ${paths.mcpBin ?? paths.mcpServer}`,
 );
 
 /** Newest mtime under the inputs of `vite build`, in ms. */
@@ -1170,6 +1170,7 @@ try {
 
   launcher = await startAnimator({
     distDir: paths.editorDist,
+    mcpServer: paths.mcpServer,
     mcpBin: paths.mcpBin,
     checkoutRoot: session,
     port: 0,
@@ -1431,6 +1432,7 @@ try {
 const evidence = {
   chromium: process.env.CHROMIUM_PATH,
   editorDist: paths.editorDist,
+  mcpServer: paths.mcpBin ? null : paths.mcpServer,
   mcpBin: paths.mcpBin,
   scenarios,
   orbit,

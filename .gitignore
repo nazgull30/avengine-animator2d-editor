@@ -11,6 +11,3 @@ __pycache__/
 # Node dependencies and production bundles of the editor package.
 node_modules/
 animator/editor/dist/
-
-# Generated WASM package (repeat of animator/crates/wasm/.gitignore).
-animator/crates/wasm/pkg/

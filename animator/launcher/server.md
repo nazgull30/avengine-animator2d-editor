@@ -1,26 +1,30 @@
 # animator launcher
 
 Local launcher for the animator editor: one loopback HTTP origin that serves the
-built editor distribution and owns one private Rust stdio MCP bridge process.
-The browser tab that wins the exclusive `avengine-animator-mcp` Web Lock gets an
-auto-connect session; the agent CLI reaches the same bridge through a private
-per-checkout Unix socket.
+built editor distribution and owns one private stdio MCP bridge process. The
+bridge is the bundled Node ESM server at `animator/mcp/server.mjs`, started with
+`process.execPath`; no compiled binary is required. The browser tab that wins
+the exclusive `avengine-animator-mcp` Web Lock gets an auto-connect session; the
+agent CLI reaches the same bridge through a private per-install endpoint: one
+checkout root or one extracted portable folder, as a Unix socket on macOS and
+Linux and a named pipe on Windows.
 
 Everything here is Node builtins only (ESM, no dependencies, no bundler):
 
 | File | Role |
 | --- | --- |
-| `server.mjs` | `startAnimator`, static serving, session endpoint, bridge child and JSON-RPC plumbing |
-| `ipc.mjs` | private Unix socket: checkout scoping, permissions, framing, client |
+| `server.mjs` | `startAnimator`, static serving, the Pages-bundle guard, session endpoint, bridge child and JSON-RPC plumbing |
+| `ipc.mjs` | private per-install IPC endpoint (Unix socket or Windows named pipe): install identity, isolation, framing, client |
 | `call.mjs` | agent CLI (`node animator/launcher/call.mjs <tool> <json>`) |
-| `build.mjs` | build planning, the optional external-source manifest and the guarded sequential build |
-| `start.mjs` | one-command startup: plan, build, serve, open the browser |
-| `server.test.mjs` | `node --test` coverage with a fake dist and the real bridge binary |
+| `build.mjs` | Node install and editor bundle planning, the optional external-source manifest, the WebAssembly package check |
+| `start.mjs` | one-command startup: plan, install, build, serve, open the browser |
+| `server.test.mjs` | `node --test` coverage with a fake dist and the bundled Node bridge |
 | `start.test.mjs` | `node --test` coverage of arguments, planning, the external-source manifest and startup |
 
 There is no second control path and no network MCP endpoint: the browser speaks
-WebSocket directly to the bridge child on `127.0.0.1`, the agent speaks the Unix
-socket, and neither is reachable from another host.
+WebSocket directly to the bridge child on `127.0.0.1`, the agent speaks the
+private IPC endpoint (a Unix socket, or a named pipe on Windows), and neither
+is reachable from another host.
 
 ## Launcher API
 
@@ -29,19 +33,31 @@ import { startAnimator } from "./server.mjs";
 
 const launcher = await startAnimator({
   distDir: "animator/editor/dist",
-  mcpBin: "/path/to/avengine-animator-mcp",
+  mcpServer: "animator/mcp/server.mjs", // bundled Node bridge, run with node
   port: 0, // 0 picks an ephemeral port
 });
 launcher.url;         // "http://127.0.0.1:<port>/"
-launcher.ipcSocket;   // private socket path, or null when ipc: false
+launcher.ipcSocket;   // private endpoint (Unix socket or Windows pipe), or null when ipc: false
 await launcher.close(); // async: stops the bridge, the socket and the server
 ```
 
-Options: `distDir` and `mcpBin` are required; `port` defaults to `0`; `host` is
-`127.0.0.1` and any other value is rejected; `checkoutRoot` scopes the IPC
-socket (defaults to the enclosing checkout of the working directory); `ipc`
-defaults to `true`; `startupTimeoutMs` (15 s) and `toolTimeoutMs` (45 s) bound
-the bridge handshake and one `tools/call`. `close()` is idempotent.
+Options: `distDir` is required, and exactly one bridge is: `mcpServer` (the
+bundled Node entry point, spawned as `node <path>`, the default the launcher
+CLI passes) or `mcpBin` (an external custom bridge binary, executed directly).
+`port` defaults to `0`; `host` is `127.0.0.1` and any other value is rejected;
+`checkoutRoot` scopes the IPC socket (defaults to this module's own install
+identity, see [Private IPC and the CLI](#private-ipc-and-the-cli)); `identityRoot`
+is the same explicit root under its own name, and `start.mjs` passes it so the
+launcher socket never depends on the working directory; `ipc` defaults to
+`true`; `startupTimeoutMs` (15 s) and
+`toolTimeoutMs` (45 s) bound the bridge handshake and one `tools/call`.
+`close()` is idempotent. `resolveMcpCommand({ mcpServer, mcpBin })` returns the
+`{ command, args }` pair the launcher spawns, so a caller can inspect it without
+starting anything.
+
+`startAnimator` refuses two states before it serves anything: a `distDir` that
+is not a directory, and a `distDir` holding `.nojekyll`, the marker
+`npm run build:pages` writes. See [Pages bundles](#pages-bundles-are-refused).
 
 ## Static serving
 
@@ -86,13 +102,13 @@ The reply is `application/json` with `Cache-Control: no-store`, `Pragma:
 no-cache` and no CORS headers. It contains exactly `port` and `secret`; the
 secret is never echoed in a URL, a cookie, web storage or a log line.
 
-Each accepted POST starts a **fresh** Rust bridge child in bridge mode with an
+Each accepted POST starts a **fresh** bridge child in bridge mode with an
 exact local `Origin`, a newly generated 32-byte secret and an ephemeral port.
 The previous child is terminated first; every pending call on it is failed and
 never replayed. Consequently an old `{port, secret}` pair stops working as soon
 as a new session is requested, and stale sessions are not accepted by a restarted
 child. Session starts are serialized, so two racing tabs cannot spawn two
-children. The Rust side accepts exactly one browser peer per child, so a "retry
+children. The bridge accepts exactly one browser peer per child, so a "retry
 connection" is a new POST, not a reconnect.
 
 Session failures answer `500` with `{"error":{"code":"..."}}` and never leak a
@@ -129,18 +145,47 @@ the background.
 
 ## Private IPC and the CLI
 
-One Unix socket per checkout:
+One endpoint per install, private to one user:
 
-```
-<tmp>/avanim-launcher-<uid>-<first 12 hex of sha256(canonical checkout root)>/l.sock
-```
+| Platform | Endpoint |
+| --- | --- |
+| macOS, Linux | `<tmp>/avanim-launcher-<uid>-<first 12 hex of sha256(canonical install root)>/l.sock` |
+| Windows | `\\.\pipe\avanim-launcher-<12 hex user key>-<first 12 hex of sha256(canonical install root)>` |
 
-The directory is `0700`, the socket `0600`, and a closed launcher removes both.
-`AVENGINE_ANIMATOR_LAUNCHER_SOCKET` overrides the path; otherwise the checkout
-root is the nearest ancestor containing `.git` (a directory or a worktree
-`.git` file). Starting a launcher while another one answers on that socket fails
-with `launcher_active` instead of unlinking it; only a socket with no live owner
-is replaced.
+The Unix directory is `0700`, the socket `0600`, and a closed launcher removes
+both. Windows has no mode on a named pipe and no `process.getuid()`, so the user
+segment is a hash of the account and profile Windows reports (`USERDOMAIN`,
+`USERNAME`, `USERPROFILE`, falling back to `os.userInfo()`). Two accounts on one
+host, and two installs run by one account, therefore never share a name by
+accident; the name carries only those hashes, never a path or an account name,
+and stays far below the 256-character pipe limit. A pipe exists only while a
+listener owns it, so the launcher never unlinks one and never creates a
+directory for it. Nothing falls back to TCP and no shared or global namespace is
+used.
+
+The install root is the nearest ancestor of the launcher module's own directory
+that carries `.git` (a directory or a worktree `.git` file) or a trusted
+`PORTABLE-MANIFEST.json`; the working directory is never used. So the same
+launcher is reachable from any directory, and a checkout and an extracted
+portable folder never share an endpoint. `start.mjs` passes its resolved install
+root as `identityRoot`, which makes the server's identity explicit rather than
+inferred.
+
+A `PORTABLE-MANIFEST.json` counts only when it is a regular file of format `1`
+whose inventory lists every shipped launcher entry with a SHA-256 and those
+files exist: `start.mjs`, `animator/launcher/{start,server,call,ipc}.mjs` and
+`animator/mcp/server.mjs`. Content hashes are not re-verified, so editing a
+shipped file does not break its own folder. A symbolic link, an unknown format
+or a missing entry is recorded and reported, and a location that is neither a
+checkout nor such a folder has no identity at all: the launcher refuses to start
+and the CLI exits `2` naming the searched directory instead of guessing.
+
+`AVENGINE_ANIMATOR_LAUNCHER_SOCKET` overrides the endpoint for the CLI, and
+`--socket <path>` overrides both; on Windows either value is the pipe name.
+Starting a launcher while another one answers on that endpoint fails with
+`launcher_active` instead of taking it over; on Unix only an endpoint with no
+live owner is replaced. The banner prints the endpoint so an operator can name
+it explicitly when needed.
 
 Messages are newline-delimited JSON with a 1 MiB frame bound:
 
@@ -151,11 +196,14 @@ Messages are newline-delimited JSON with a 1 MiB frame bound:
 
 No secret or session port is ever sent over IPC.
 
-The agent CLI resolves the socket itself and prints the canonical MCP text
-envelope:
+The agent CLI resolves the endpoint itself and prints the canonical MCP text
+envelope. It looks for the install identity above its own directory first, then
+above the working directory, so it works from any directory — including a
+portable folder that carries no Git:
 
 ```sh
 node animator/launcher/call.mjs animator_inspect '{}'
+node /path/to/avengine-animator-portable/animator/launcher/call.mjs animator_inspect '{}'
 echo '{"mode":"snapshot"}' | node animator/launcher/call.mjs animator_inspect -
 # animator_open takes the document text as the `content` member
 jq -Rs '{content: .}' < rig.ron > open.json
@@ -166,24 +214,41 @@ node animator/launcher/call.mjs animator_open "$(cat open.json)"
 node animator/launcher/call.mjs animator_analyze '{"clip":"idle","skin":"default","sample_count":32}'
 ```
 
+On Windows the same line is printed with Windows quoting and separators, because
+`cmd.exe` and PowerShell pass `'{}'` through literally:
+
+```sh
+node "C:\path\to\animator\animator\launcher\call.mjs" animator_inspect "{}"
+```
+
 Every tool argument is a JSON object; a bare document file is rejected while
 parsing, and an unknown id is a tool-level failure (`1`) that names the id.
 
 Exit codes: `0` success, `1` tool-level failure (`isError` / `"ok": false`),
-`2` usage or transport error. `--socket <path>` and `--timeout <ms>` are
-supported. The CLI is read-only towards the checkout: it never starts or stops a
-launcher and never writes files.
+`2` usage or transport error, including a directory with no launcher identity.
+`--socket <path>` and `--timeout <ms>` are supported, and
+`AVENGINE_ANIMATOR_LAUNCHER_SOCKET` names a socket without a flag. The CLI is
+read-only towards the install: it never starts or stops a launcher and never
+writes files.
 
 ## Bridge child
 
-The child is the existing standalone Rust binary started with:
+The child is the bundled Node bridge, started with the running Node executable:
 
 ```
+node animator/mcp/server.mjs
+
 AVENGINE_ANIMATOR_MCP_BRIDGE=1
 AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN=http://127.0.0.1:<launcher port>
 AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET=<32 random bytes, hex>
 AVENGINE_ANIMATOR_MCP_BRIDGE_PORT=0
 ```
+
+`--mcp-bin <path>` or `AVENGINE_ANIMATOR_MCP_BIN` replaces that command with an
+external custom bridge binary, which the launcher executes directly and must be
+executable. Everything below is identical for both: the same environment, the
+same stderr discovery line, the same stdio handshake. The bundled entry point
+is also startable on its own with `npm run mcp` from the repository root.
 
 The launcher waits for the single stderr discovery line
 `avengine-animator-mcp: bridge listening on ws://127.0.0.1:<port>/mcp`, then
@@ -203,21 +268,43 @@ exit before discovery or a handshake timeout fails the session with
   child fails the pending calls (`bridge_closed`, `bridge_timeout`,
   `frame_too_large`) and a late reply from an old child can never satisfy a new
   call.
-- Without a browser peer, `tools/call` returns the Rust bridge error
+- Without a browser peer, `tools/call` returns the bridge error
   (`-32603 bridge unavailable: no browser peer connected`); the launcher
   surfaces it as `mcp_-32603` and never falls back to a private store.
 - `close()` closes stdin, waits for a clean exit, then escalates to `SIGTERM`
   and `SIGKILL`. A pending call never survives a shutdown, and the launcher
   leaves no socket or bridge process behind.
 
-## Bundled examples and freshness
+## Node-only builds and freshness
 
-`build.mjs` plans the MCP binary, the WASM package and the editor bundle
-sequentially and skips any artifact newer than its sources. The editor bundle is
-the only artifact whose sources reach outside `animator/`: `EXTERNAL_EDITOR_INPUTS`
-narrows the scan to `examples`, so every example project the studio can open
-straight from its own UI — `examples/orbit/animator.ron` is the canonical one —
-is watched, while unrelated files elsewhere in the project are not.
+`build.mjs` plans three kinds of step and skips any artifact newer than its
+sources. There is no Cargo step, no build-slot acquisition and no target
+directory anywhere on the launch path:
+1. `mcp-npm-ci` — `npm ci` in `animator/mcp`, planned only when that package
+   declares dependencies and its installed stamp is missing or stale.
+2. `npm-ci` — `npm ci` in `animator/editor`.
+3. `editor` — `npm run build` in `animator/editor`.
+
+The WebAssembly package is **supplied prebuilt** at
+`animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm`, so the launcher never
+rebuilds it. A planned editor bundle usually requires it: when it is missing,
+the plan fails with the path it looked for, a statement that the launch path is
+Node-only, and the two ways to restore it — unpack a release ZIP over the
+repository root (the same `animator/...` layout), or, in a checkout that has the
+Rust sources, rebuild it once with
+`bash animator/crates/wasm/build.sh animator/crates/wasm/pkg`. A warm bundle
+needs no WebAssembly package and plans no step.
+
+The `animator/mcp/package.json` pair is optional. A bridge that declares no npm
+dependency, and a portable install that already carries `node_modules`, plan no
+`mcp-npm-ci` step; a missing or stale dependency stamp plans exactly one
+install, in `animator/mcp`.
+
+The editor bundle is the only artifact whose sources reach outside `animator/`:
+`EXTERNAL_EDITOR_INPUTS` narrows the scan to `examples`, so every example
+project the studio can open straight from its own UI —
+`examples/orbit/animator.ron` is the canonical one — is watched, while unrelated
+files elsewhere in the project are not.
 
 That root is **optional**. A checkout or install without `examples/` plans and
 builds the editor bundle with an empty external section; nothing throws, and the
@@ -259,44 +346,73 @@ optional sources builds once and stays warm, an example project added to such a
 tree rebuilds only the editor once, a second example is watched too, and removing
 the project leaves no stale embedded sources in the served bundle.
 
-## Rust toolchain and Cargo environment
+## Rust toolchain and the portable layout
 
-Two settings are deliberately **not** hardcoded here:
+The launch path deliberately hardcodes no toolchain and touches no registry: it
+runs `npm` and `node` only, so `rust-toolchain.toml` and `CARGO_TARGET_DIR` are
+irrelevant to it. The prebuilt WebAssembly package and the bundled Node bridge
+are the two artifacts that make that possible.
 
-- The toolchain is pinned once, in `rust-toolchain.toml` at the project root
-  (`channel = "1.99.1"`, `targets = ["wasm32-unknown-unknown"]`). Both Cargo
-  steps inherit it from the working directory, which is the project root, so the
-  launcher passes no `RUSTUP_TOOLCHAIN` of its own. An operator can still
-  override it with the usual rustup environment variable.
-- The crate registry is left alone. No step forces `CARGO_NET_OFFLINE`, so a
-  clean checkout with an empty registry builds normally; set the variable in the
-  environment if a machine must build offline.
+An unpacked release ZIP is a supported install. It keeps exactly the checkout
+layout (`animator/editor/dist` built, `node_modules` installed, the WebAssembly
+package present, `animator/mcp/server.mjs` present) and is started with
+`--no-build`, which skips the whole plan:
 
-The steps also never wrap Cargo in an output filter or proxy: the slot script
-runs `cargo` directly, so a missing tool cannot turn a build into a mystery.
+```sh
+npm run animator -- --no-build
+node animator/launcher/start.mjs --no-build --no-open --port 4310
+```
+
+`--no-build` still requires a served bundle (`dist/index.html`) and a bridge
+entry point, and it still refuses a Pages bundle. An install without `.git` is
+scoped by its `PORTABLE-MANIFEST.json` instead, so the launcher and the CLI find
+one socket whatever directory they are started from. A folder with neither
+marker is not an install identity: the launcher refuses to start there.
+
+## Pages bundles are refused
+
+`npm run build:pages` produces a bundle with a relative base and writes
+`.nojekyll` beside it. That bundle is for GitHub Pages, not for the launcher: a
+relative base resolves every asset URL differently under the loopback origin.
+`startAnimator` therefore refuses a `distDir` containing `.nojekyll` with the
+`pages_bundle` error naming both the directory and the correct rebuild:
+
+```sh
+npm --prefix animator/editor run build   # server-root bundle for the launcher
+npm run build:pages                      # relative-base bundle for Pages
+```
 
 ## Tests
 
 ```sh
-AVENGINE_ANIMATOR_MCP_BIN=/path/to/avengine-animator-mcp \
-  node --test animator/launcher/server.test.mjs
+npm run test:launcher          # start, server and export suites (incl. identity)
+node --test animator/launcher/server.test.mjs
+node --test animator/launcher/start.test.mjs   # npm run animator:test
 ```
 
-Without that variable the suite uses the launcher's documented default
-(`$CARGO_TARGET_DIR/debug/avengine-animator-mcp`, or
-`runs/animator/target/debug/...` when `CARGO_TARGET_DIR` is unset), so a normal
-run in a checkout with a built target exercises every test; the tracked file
-carries no machine-specific path. Only when that file is genuinely absent are
-the four bridge-session tests skipped, with a message naming the path it looked
-for, and static-serving, IPC, framing, CLI and permission tests still run. The
-tests use a temporary fake `dist`, ephemeral ports and a temporary checkout,
-and close every launcher, so they leave no process, socket or directory behind.
-They cover the injected marker and unchanged `dist` file, traversal/dotfile/
-unknown-extension/Host guards, all session request checks, secret and port
-rotation with the old child gone, serialized concurrent IPC callers, the
-`launcher_active` refusal, socket and directory permissions, cleanup, and the
-CLI's exit codes. They do not start a browser peer, so tool execution through
-the Rust bridge is covered by `animator/crates/mcp` bridge tests, not here.
+The server suite uses the bundled Node bridge at
+`animator/mcp/server.mjs`: a normal run in a checkout that has it exercises every
+bridge-session test. `AVENGINE_ANIMATOR_MCP_BIN=<path>` substitutes an external
+custom bridge binary instead, which is the same override the launcher CLI
+offers. Only a tree without either file skips the four bridge-session tests,
+with a message naming the path it looked for; static-serving, IPC, framing, CLI
+and permission tests still run. The suite also covers the Pages-bundle refusal
+and the bridge command resolution. The tests use a temporary fake `dist`,
+ephemeral ports and a temporary checkout, and close every launcher, so they
+leave no process, socket or directory behind. They cover the injected marker and
+unchanged `dist` file, traversal/dotfile/unknown-extension/Host guards, all
+session request checks, secret and port rotation with the old child gone,
+serialized concurrent IPC callers, the `launcher_active` refusal, socket and
+directory permissions, cleanup, and the CLI's exit codes. The same suite
+builds ephemeral checkout and portable fixtures (no Git repository, no Rust, a
+path with spaces), and proves the CLI's default socket, the `--socket` and
+environment overrides, the refusal outside an install, and that two installs
+never share a session. Windows coverage is the pure endpoint logic only —
+per-user and per-install pipe names, stability across tmpdir/uid, no directory
+work for a pipe — because no Windows host runs this suite here; a real pipe
+round trip and a real Windows browser launch are unverified on this machine. They do not start a
+browser peer, so tool execution through the bridge is covered by the bridge's
+own suite, not here.
 
 The build-planning suite needs no Cargo, browser, socket or network:
 
@@ -308,3 +424,10 @@ Every build and server dependency is injected there, so a failure is a launcher
 logic failure rather than a slow machine build; the external-source cases create
 temporary trees with real files and real stamps, and no Cargo build, npm install
 or browser runs.
+
+Windows npm shims are covered as pure logic there too: `npm`, `npx`, `yarn` and
+`pnpm` run through `cmd.exe /d /s /c` with validated literal arguments, while a
+real executable is spawned directly, and an argument carrying a shell
+metacharacter is refused before it reaches the shell. The Windows browser
+handler is `rundll32.exe url.dll,FileProtocolHandler` with a loopback-only URL
+check, never `cmd /c start`.

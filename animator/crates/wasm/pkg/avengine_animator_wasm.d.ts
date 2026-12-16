@@ -1,0 +1,207 @@
+/* tslint:disable */
+/* eslint-disable */
+
+/**
+ * JS-facing handle around at most one Rust [`DocumentStore`].
+ *
+ * Construct with `new Animator()`, then load a validated document with
+ * `loadJson` or `loadRon`. Every method returns a JSON string envelope.
+ */
+export class Animator {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Emit playback events over `(from_s, to_s]` for a `{ clip, from_s, to_s,
+     * base_revision? }` JSON request. Read-only: the store, revision and
+     * history are unchanged. Success returns `{ ok, revision, batch }`;
+     * runtime failures return a `playback_error` envelope with the runtime
+     * error `kind`.
+     */
+    advance_events_json(request_json: string): string;
+    /**
+     * Apply `{ base_revision, command }` JSON through the shared store.
+     */
+    apply_command_json(request_json: string): string;
+    /**
+     * Crossfade two clips with a `{ from_clip, from_time_s, to_clip,
+     * to_time_s, blend, mask?, pose?, skin, discrete_policy, base_revision? }`
+     * JSON request. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, sample }`; runtime failures return a
+     * `mix_error` envelope with the runtime error `kind` and fields.
+     */
+    crossfade_json(request_json: string): string;
+    /**
+     * Diagnose motion for one clip with a `{ clip, pose?, skin, sample_count,
+     * contact_windows?, joint_limits?, thresholds?, base_revision? }` JSON
+     * request. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, report }`; the report always carries a
+     * bounded `issues` list and a `truncated` flag, both empty/false unless a
+     * threshold or an explicit contact tolerance applies. Runtime failures
+     * return a `motion_error` envelope with the runtime error `kind` and
+     * fields.
+     */
+    diagnose_motion_json(request_json: string): string;
+    /**
+     * Export the current document as pretty-printed JSON in an envelope:
+     * `{ ok, revision, format: "json", document: "<json text>" }`.
+     */
+    export_json(): string;
+    /**
+     * Export the current document as pretty-printed RON in an envelope:
+     * `{ ok, revision, format: "ron", document: "<ron text>" }`.
+     */
+    export_ron(): string;
+    /**
+     * Generate an editable breathing clip for the current session document
+     * from `{ clip, name?, torso, duration_s, torso_translation_units,
+     * torso_rotation_rad, easing, base_revision? }`. Read-only preview: the
+     * store, revision and history are unchanged; the returned clip is an
+     * editable typed value. Success returns `{ ok, revision, clip }`; runtime
+     * failures return a `procedural_error` envelope with the runtime error
+     * `kind` and fields.
+     */
+    generate_breathing_json(request_json: string): string;
+    /**
+     * Generate an editable walk-cycle clip for the current session document
+     * from `{ clip, name?, bindings, duration_s, leg_swing_rad,
+     * arm_swing_rad, torso_bob_units, phases, easing, base_revision? }`.
+     * Read-only preview: the store, revision and history are unchanged; the
+     * returned clip is an editable typed value. Success returns
+     * `{ ok, revision, clip }`; runtime failures return a `procedural_error`
+     * envelope with the runtime error `kind` and fields.
+     */
+    generate_walk_cycle_json(request_json: string): string;
+    /**
+     * Whether a validated document is currently loaded.
+     */
+    is_loaded(): boolean;
+    /**
+     * Parse and validate a JSON document, replacing the loaded store on
+     * success. A failed load leaves the existing store and revision untouched.
+     */
+    load_json(input: string): string;
+    /**
+     * Parse and validate a RON document, replacing the loaded store on
+     * success. A failed load leaves the existing store and revision untouched.
+     */
+    load_ron(input: string): string;
+    /**
+     * Compose ordered clip layers with a `{ pose?, skin, layers,
+     * discrete_policy, base_revision? }` JSON request. Read-only: the store,
+     * revision and history are unchanged. Success returns
+     * `{ ok, revision, sample }`; runtime failures return a `mix_error`
+     * envelope with the runtime error `kind` and fields.
+     */
+    mix_json(request_json: string): string;
+    /**
+     * Create an unloaded handle. Load a document before sampling or editing.
+     */
+    constructor();
+    /**
+     * Redo the last undone mutation if `base_revision` matches.
+     */
+    redo(base_revision: number): string;
+    /**
+     * Retarget one clip from external RON/JSON source content onto the
+     * current session document. Read-only preview: the store, revision and
+     * history are unchanged; the returned clip is an editable typed value.
+     * Success returns `{ ok, revision, clip }`; runtime failures return a
+     * `retarget_error` envelope with the runtime error `kind` and fields.
+     */
+    retarget_json(request_json: string): string;
+    /**
+     * Current authoritative revision, or `0` while unloaded.
+     */
+    revision(): number;
+    /**
+     * Sample the current document and apply one standalone additive pose-angle
+     * modifier preset with a `{ sample, preset, angle_deg }` JSON request.
+     *
+     * `sample` is an ordinary [`SampleRequest`], `preset` is a standalone
+     * `{ version: 1, clip, joints: [{ node, weight, min_deg, max_deg }] }`
+     * object and `angle_deg` is the one caller angle driving every listed
+     * joint. Read-only: the store, revision and history are unchanged.
+     *
+     * Success returns the `sample_json` envelope `{ ok, revision, sample }`;
+     * failures carry the unchanged revision and a `sample_angle_error` code
+     * with the modifier or sampler error `kind` and fields.
+     */
+    sample_angle_json(request_json: string): string;
+    /**
+     * Sample the current document with a `SampleRequest` JSON object.
+     *
+     * Success returns `{ ok, revision, sample }`; failures carry the unchanged
+     * store revision and a `sample_error` code with the runtime error `kind`.
+     */
+    sample_json(request_json: string): string;
+    /**
+     * Return `{ ok, revision, document }` for the current validated document.
+     */
+    snapshot_json(): string;
+    /**
+     * Emit playback start events for a `{ clip, base_revision? }` JSON
+     * request. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, batch }`; runtime failures return a
+     * `playback_error` envelope with the runtime error `kind`.
+     */
+    start_events_json(request_json: string): string;
+    /**
+     * Undo the last accepted mutation if `base_revision` matches.
+     */
+    undo(base_revision: number): string;
+}
+
+export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+
+export interface InitOutput {
+    readonly memory: WebAssembly.Memory;
+    readonly __wbg_animator_free: (a: number, b: number) => void;
+    readonly animator_advance_events_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_apply_command_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_export_json: (a: number) => [number, number];
+    readonly animator_export_ron: (a: number) => [number, number];
+    readonly animator_generate_breathing_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_generate_walk_cycle_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_is_loaded: (a: number) => number;
+    readonly animator_load_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_load_ron: (a: number, b: number, c: number) => [number, number];
+    readonly animator_mix_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_new: () => number;
+    readonly animator_redo: (a: number, b: number) => [number, number];
+    readonly animator_retarget_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_revision: (a: number) => number;
+    readonly animator_sample_angle_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_sample_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_snapshot_json: (a: number) => [number, number];
+    readonly animator_start_events_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_undo: (a: number, b: number) => [number, number];
+    readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_start: () => void;
+}
+
+export type SyncInitInput = BufferSource | WebAssembly.Module;
+
+/**
+ * Instantiates the given `module`, which can either be bytes or
+ * a precompiled `WebAssembly.Module`.
+ *
+ * @param {{ module: SyncInitInput }} module - Passing `SyncInitInput` directly is deprecated.
+ *
+ * @returns {InitOutput}
+ */
+export function initSync(module: { module: SyncInitInput } | SyncInitInput): InitOutput;
+
+/**
+ * If `module_or_path` is {RequestInfo} or {URL}, makes a request and
+ * for everything else, calls `WebAssembly.instantiate` directly.
+ *
+ * @param {{ module_or_path: InitInput | Promise<InitInput> }} module_or_path - Passing `InitInput` directly is deprecated.
+ *
+ * @returns {Promise<InitOutput>}
+ */
+export default function __wbg_init (module_or_path?: { module_or_path: InitInput | Promise<InitInput> } | InitInput | Promise<InitInput>): Promise<InitOutput>;

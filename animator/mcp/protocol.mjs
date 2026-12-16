@@ -1,0 +1,302 @@
+//! JSON-RPC 2.0 / MCP protocol layer for the local animator stdio server.
+//!
+//! This module owns framing-independent protocol semantics only: message
+//! validation, the `initialize`/`ping`/`tools/list`/`tools/call` dispatch table,
+//! the canonical error codes and the tool list advertised per mode. It never
+//! touches a document, a socket or a file: every tool call is delegated to a
+//! factory object (`{ call, close }`) supplied by `server.mjs`, so the same
+//! protocol is exercised by stubs in tests and by the real factory in product.
+//!
+//! Semantics are parity-critical and mirror the previous server exactly:
+//! blank lines and notifications are answered with nothing, a JSON-RPC `id`
+//! that is present but `null` still gets a response, `initialize` always
+//! answers with a supported revision, and error codes/messages are stable.
+
+/** Server name reported by the MCP `initialize` handshake. */
+export const SERVER_NAME = 'avengine-animator-mcp';
+/** Server version reported by the MCP `initialize` handshake. */
+export const SERVER_VERSION = '0.1.0';
+/** Latest MCP protocol revision understood by this server. */
+export const LATEST_PROTOCOL_VERSION = '2025-06-18';
+/** Protocol revisions this server can negotiate, newest first. */
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+]);
+
+/** JSON-RPC error codes used by this server. */
+export const ERROR_CODES = Object.freeze({
+  parse_error: -32700,
+  invalid_request: -32600,
+  method_not_found: -32601,
+  invalid_params: -32602,
+  internal_error: -32603,
+});
+
+/**
+ * Tool names that only exist while the process is backed by the browser
+ * bridge. Standalone stdio mode never advertises or accepts them.
+ */
+export const BRIDGE_ONLY_TOOL_NAMES = Object.freeze([
+  'animator_preview',
+  'animator_export_video',
+]);
+
+/** The standalone tool names, in advertised order. */
+export const STANDALONE_TOOL_NAMES = Object.freeze([
+  'animator_open',
+  'animator_inspect',
+  'animator_apply',
+  'animator_undo',
+  'animator_redo',
+  'animator_sample',
+  'animator_analyze',
+  'animator_export',
+  'animator_generate',
+]);
+
+/** Error type for a JSON-RPC error response, carrying its numeric code. */
+export class RpcError extends Error {
+  /**
+   * @param {number} code JSON-RPC error code.
+   * @param {string} message Stable human-readable message.
+   */
+  constructor(code, message) {
+    super(message);
+    this.name = 'RpcError';
+    this.code = code;
+  }
+}
+
+/**
+ * Replace every occurrence of the given secrets in `text`.
+ *
+ * Diagnostics and error messages must never carry the bridge secret or any
+ * other configured token, so every string that leaves this module or reaches
+ * stderr passes through this filter first.
+ *
+ * @param {string} text Arbitrary diagnostic text.
+ * @param {Iterable<string>} secrets Values to remove; empty/undefined entries are ignored.
+ * @returns {string} Text with every non-empty secret replaced by `[redacted]`.
+ */
+export function redactSecrets(text, secrets = []) {
+  let result = String(text);
+  for (const secret of secrets) {
+    if (typeof secret !== 'string' || secret.length === 0) continue;
+    result = result.split(secret).join('[redacted]');
+  }
+  return result;
+}
+
+/**
+ * Tool definitions advertised for one mode.
+ *
+ * `tools.json` lists all eleven tools with the two bridge-only entries last, so
+ * standalone mode filters by name and bridge mode advertises the full list.
+ *
+ * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
+ * @param {boolean} bridge Whether this process is backed by the browser bridge.
+ * @returns {ReadonlyArray<{name: string}>} Tool definitions for the mode.
+ */
+export function toolsForMode(tools, bridge) {
+  if (bridge) return tools;
+  return tools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name));
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function successResponse(id, result) {
+  return JSON.stringify({ jsonrpc: '2.0', id, result });
+}
+
+function errorResponse(id, code, message) {
+  return JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } });
+}
+
+/**
+ * Create one protocol session.
+ *
+ * @param {object} options Session wiring.
+ * @param {ReadonlyArray<{name: string}>} options.tools Complete advertised tool list.
+ * @param {(name: string, args: object) => Promise<{content: unknown[], isError?: boolean}>} options.call
+ *   Tool dispatcher returning an MCP `CallToolResult`.
+ * @param {boolean} [options.bridge=false] Whether the bridge-only tools are live.
+ * @param {string[]} [options.secrets=[]] Values that must never reach a response.
+ * @returns {{handleLine: (line: string) => Promise<string|null>, isInitialized: () => boolean, isBridge: () => boolean, toolNames: () => string[]}}
+ *   A session whose `handleLine` resolves to one response line, or `null` when
+ *   the message needs no answer (blank line, notification).
+ */
+export function createSession({ tools, call, bridge = false, secrets = [] }) {
+  if (!Array.isArray(tools)) throw new TypeError('tools must be an array');
+  if (typeof call !== 'function') throw new TypeError('call must be a function');
+  const advertised = Object.freeze(toolsForMode(tools, bridge));
+  const known = new Set(advertised.map((tool) => tool.name));
+  let initialized = false;
+
+  function scrub(text) {
+    return redactSecrets(text, secrets);
+  }
+
+  function initialize(params) {
+    let object = null;
+    if (params === null || params === undefined) {
+      object = null;
+    } else if (isPlainObject(params)) {
+      object = params;
+    } else {
+      throw new RpcError(
+        ERROR_CODES.invalid_params,
+        'Invalid params: initialize params must be an object',
+      );
+    }
+    const requested = object?.protocolVersion;
+    const version =
+      typeof requested === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        ? requested
+        : LATEST_PROTOCOL_VERSION;
+    initialized = true;
+    return {
+      protocolVersion: version,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+    };
+  }
+
+  async function toolsCall(params) {
+    if (!isPlainObject(params)) {
+      throw new RpcError(
+        ERROR_CODES.invalid_params,
+        'Invalid params: tools/call params must be an object',
+      );
+    }
+    const name = params.name;
+    if (typeof name !== 'string') {
+      throw new RpcError(ERROR_CODES.invalid_params, 'Invalid params: tool name is required');
+    }
+    if (!known.has(name)) {
+      throw new RpcError(ERROR_CODES.invalid_params, `Unknown tool: ${name}`);
+    }
+    let args;
+    if (!Object.hasOwn(params, 'arguments') || params.arguments === null) {
+      args = {};
+    } else if (isPlainObject(params.arguments)) {
+      args = params.arguments;
+    } else {
+      throw new RpcError(ERROR_CODES.invalid_params, 'Invalid params: arguments must be an object');
+    }
+    const outcome = await call(name, args);
+    if (!isPlainObject(outcome) || !Array.isArray(outcome.content)) {
+      throw new RpcError(
+        ERROR_CODES.internal_error,
+        `Internal error: ${name} returned no content items`,
+      );
+    }
+    return {
+      content: outcome.content,
+      isError: outcome.isError === true,
+    };
+  }
+
+  async function dispatch(method, params) {
+    switch (method) {
+      case 'initialize':
+        return initialize(params);
+      case 'ping':
+        return {};
+      case 'tools/list':
+        return { tools: advertised };
+      case 'tools/call':
+        return toolsCall(params);
+      default:
+        throw new RpcError(ERROR_CODES.method_not_found, `Method not found: ${method}`);
+    }
+  }
+
+  /**
+   * Process one newline-delimited JSON-RPC message.
+   *
+   * @param {string} line One request line without its trailing newline.
+   * @returns {Promise<string|null>} One response line, or `null` for silence.
+   */
+  async function handleLine(line) {
+    const trimmed = String(line).trim();
+    if (trimmed.length === 0) return null;
+
+    let value;
+    try {
+      value = JSON.parse(trimmed);
+    } catch (error) {
+      return errorResponse(
+        null,
+        ERROR_CODES.parse_error,
+        scrub(`Parse error: ${error.message}`),
+      );
+    }
+    if (!isPlainObject(value)) {
+      return errorResponse(
+        null,
+        ERROR_CODES.invalid_request,
+        'Invalid Request: expected a JSON object',
+      );
+    }
+
+    const hasId = Object.hasOwn(value, 'id');
+    const id = value.id;
+    if (hasId && !(typeof id === 'string' || typeof id === 'number' || id === null)) {
+      return errorResponse(
+        null,
+        ERROR_CODES.invalid_request,
+        'Invalid Request: id must be a string, number or null',
+      );
+    }
+    const isNotification = !hasId;
+    if (value.jsonrpc !== '2.0') {
+      if (isNotification) return null;
+      return errorResponse(
+        hasId ? id : null,
+        ERROR_CODES.invalid_request,
+        'Invalid Request: jsonrpc must be "2.0"',
+      );
+    }
+    if (typeof value.method !== 'string') {
+      if (isNotification) return null;
+      return errorResponse(hasId ? id : null, ERROR_CODES.invalid_request, 'Invalid Request: method must be a string');
+    }
+    const method = value.method;
+    if (isNotification) {
+      if (method === 'notifications/initialized' || method === 'initialized') {
+        initialized = true;
+      }
+      return null;
+    }
+
+    const idValue = hasId ? id : null;
+    const params = Object.hasOwn(value, 'params') ? value.params : null;
+    try {
+      const result = await dispatch(method, params);
+      return successResponse(idValue, result);
+    } catch (error) {
+      if (error instanceof RpcError) {
+        return errorResponse(idValue, error.code, scrub(error.message));
+      }
+      // A transport error may carry its own JSON-RPC code; the bridge's
+      // `BridgeError` does (`-32603`) and its message is already the reference
+      // text, so it must reach the client unwrapped and un-prefixed.
+      if (typeof error?.rpcCode === 'number') {
+        return errorResponse(idValue, error.rpcCode, scrub(error.message));
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return errorResponse(idValue, ERROR_CODES.internal_error, scrub(`Internal error: ${message}`));
+    }
+  }
+
+  return {
+    handleLine,
+    isInitialized: () => initialized,
+    isBridge: () => bridge,
+    toolNames: () => advertised.map((tool) => tool.name),
+  };
+}

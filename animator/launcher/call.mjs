@@ -5,11 +5,18 @@
 //   echo '{ "mode": "snapshot" }' | node animator/launcher/call.mjs animator_inspect -
 //   node animator/launcher/call.mjs animator_export_video '<options>' --out clip.mp4
 //
-// The CLI talks to the launcher over the private per-checkout Unix socket, so
-// it can only reach a launcher started from this checkout by the same user. It
-// prints the canonical MCP text envelope and carries no secret. Video exports
+// The CLI talks to the launcher over the private per-install IPC endpoint (a
+// Unix socket on macOS and Linux, a named pipe on Windows), so it can only reach
+// a launcher started from this checkout or portable folder by the same user. The default socket is the identity of this install (the nearest
+// ancestor with `.git` or a trusted `PORTABLE-MANIFEST.json`), resolved from
+// this module's own directory first, so a portable folder with no Git works
+// without a flag. `--socket` and `AVENGINE_ANIMATOR_LAUNCHER_SOCKET` still win.
+// It prints the canonical MCP text envelope and carries no secret. Video exports
 // are the one bounded exception: with --out the bytes go straight to a file and
 // stdout carries only a compact receipt, never base64.
+
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   EXPORT_TOOL,
@@ -17,7 +24,15 @@ import {
   isExportTool,
   parseVideoOptions,
 } from "./export.mjs";
-import { checkoutRoot, ipcSocketPath, requestIpc } from "./ipc.mjs";
+import {
+  describeIdentityFailure,
+  ipcSocketPath,
+  launcherIdentity,
+  requestIpc,
+} from "./ipc.mjs";
+
+/** Directory this CLI lives in: the install identity both ends share. */
+const CLI_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /** Export failures that exit 1; destination and transport problems exit 2. */
 const EXPORT_FAILURE_CODES = new Set([
@@ -31,11 +46,18 @@ const USAGE = `usage: node animator/launcher/call.mjs <tool> [json-args | -] [op
 
   <tool>          MCP tool name, for example animator_inspect
   [json-args]     JSON object of tool arguments, or - to read stdin
-  --socket <p>    explicit launcher socket path
+  --socket <p>    explicit launcher IPC endpoint (Unix socket path or Windows
+                  named-pipe name)
   --timeout <ms>  IPC timeout in milliseconds (default 60000)
   --out <path>    write an ${EXPORT_TOOL} export to this file
   --force         with --out, replace an existing file
   --help          print this help
+
+The default endpoint belongs to the install this CLI ships in: the nearest
+checkout root (.git) or extracted portable folder (PORTABLE-MANIFEST.json)
+above the CLI, then above the working directory. A launcher started from the
+same folder listens there. --socket and AVENGINE_ANIMATOR_LAUNCHER_SOCKET
+override the lookup; anywhere unrelated is refused instead of guessed.
 
 ${EXPORT_TOOL} needs --out and takes the video options object, not an MCP
 action: {clip, skin, format, preset, background, repeats, maxBytes?}. It prints
@@ -157,6 +179,26 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8").trim();
 }
 
+/**
+ * Default socket candidates, nearest install first: this CLI's own folder,
+ * then the working directory. Both ends of the channel resolve from a module
+ * directory, so the server and the CLI never disagree about the identity.
+ */
+function defaultSocketPath() {
+  const startDirs = [CLI_DIR, process.cwd()].filter(
+    (dir, index, all) => all.indexOf(dir) === index,
+  );
+  let failure = null;
+  for (const startDir of startDirs) {
+    const identity = launcherIdentity(startDir);
+    if (identity.root) return ipcSocketPath(identity.root);
+    failure ??= describeIdentityFailure(identity, startDir);
+  }
+  throw usageError(
+    `${failure}\npass --socket <path> or set AVENGINE_ANIMATOR_LAUNCHER_SOCKET to name the socket of a running launcher`,
+  );
+}
+
 async function main(argv) {
   const parsed = parseArguments(argv);
   if (parsed.help) {
@@ -178,12 +220,8 @@ async function main(argv) {
 
   const socketPath =
     parsed.socket ??
-    process.env.AVENGINE_ANIMATOR_LAUNCHER_SOCKET ??
-    (() => {
-      const root = checkoutRoot();
-      if (!root) throw usageError("run this command inside the checkout");
-      return ipcSocketPath(root);
-    })();
+    (process.env.AVENGINE_ANIMATOR_LAUNCHER_SOCKET || null) ??
+    defaultSocketPath();
 
   if (isExportTool(parsed.tool)) {
     if (!parsed.out) {

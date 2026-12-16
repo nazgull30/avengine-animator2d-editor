@@ -1,5 +1,5 @@
 // End-to-end animator video export: the production editor build served by the
-// local launcher, its real browser bridge, the real Rust MCP binary and the
+// local launcher, its real browser bridge, the bundled Node MCP server and the
 // agent download path (`npm run animator:call -- animator_export_video …
 // --out`). Nothing here is mocked: the browser runs `src/video/exportVideo.ts`
 // against the bundled Orbit project, the launcher relays the transfer through
@@ -13,8 +13,7 @@
 //
 // Prerequisites, all checked below and none produced by this test:
 //   * `npm run build` in `animator/editor` so `dist/` is newer than `src/`,
-//   * a built `avengine-animator-mcp` debug binary (AVENGINE_ANIMATOR_MCP_BIN,
-//     else `$CARGO_TARGET_DIR/debug/avengine-animator-mcp`),
+//   * the bundled MCP server (or an explicit AVENGINE_ANIMATOR_MCP_BIN),
 //   * the external Playwright Chromium named by CHROMIUM_PATH.
 //
 // Every session path is unique under the evidence directory, the launcher owns
@@ -63,8 +62,8 @@ assert(
   `no production editor build in ${paths.editorDist}: run \`npm run build\` in animator/editor`,
 );
 assert(
-  existsSync(paths.mcpBin),
-  `no MCP binary at ${paths.mcpBin}: set AVENGINE_ANIMATOR_MCP_BIN or CARGO_TARGET_DIR and build avengine-animator-mcp`,
+  existsSync(paths.mcpBin ?? paths.mcpServer),
+  `missing MCP entry point: ${paths.mcpBin ?? paths.mcpServer}`,
 );
 assert(
   process.env.CHROMIUM_PATH,
@@ -359,6 +358,7 @@ async function verifyCodecUnavailable({ out, run, options, label }) {
 
 const launcher = await startAnimator({
   distDir: paths.editorDist,
+  mcpServer: paths.mcpServer,
   mcpBin: paths.mcpBin,
   checkoutRoot: session,
   port: 0,
@@ -501,6 +501,7 @@ try {
   const evidence = {
     origin: launcher.origin,
     socket: socketPath,
+    mcpServer: paths.mcpBin ? null : paths.mcpServer,
     mcpBin: paths.mcpBin,
     dist: paths.editorDist,
     bridge: await launcher.bridgeState(),

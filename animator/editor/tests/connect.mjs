@@ -1,6 +1,6 @@
 // Exercise the built editor through its visible controls and real stdio MCP only.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnServer } from "./mcp-process.mjs";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -12,11 +12,7 @@ import { preview } from "vite";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
-const binary = process.env.AVENGINE_ANIMATOR_MCP_BIN;
-assert(
-  dir && binary,
-  "Set AVENGINE_ANIMATOR_MCP_BIN and pass a capture directory",
-);
+assert(dir, "Usage: node tests/connect.mjs <capture-dir>");
 await mkdir(dir, { recursive: true });
 async function freePort() {
   const server = createServer().listen(0, "127.0.0.1");
@@ -49,7 +45,7 @@ const logs = [],
 let child, browser, exit;
 try {
   const bridgePort = await freePort();
-  child = spawn(binary, [], {
+  child = spawnServer({
     env: {
       ...process.env,
       AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
@@ -419,7 +415,12 @@ try {
   await page.getByText("1 / 1 bound").waitFor();
   await button("Animate").click();
   const bound = await previewPng("bound", 0, single);
-  assert.equal((await tool("open", replacement)).revision, 0);
+  // Hand-bound images are unsaved changes even at revision zero. A rejected
+  // open also returns revision zero, so verify acceptance before checking reset.
+  page.once("dialog", (dialog) => dialog.accept());
+  const reopened = await tool("open", replacement);
+  assert.equal(reopened.ok, true);
+  assert.equal(reopened.revision, 0);
   await button("Setup").click();
   await page.getByText("0 / 1 bound").waitFor();
   await button("Animate").click();

@@ -1,11 +1,15 @@
 // Local animator launcher.
 //
 // `startAnimator` serves a built editor distribution on a loopback HTTP origin
-// and owns one private Rust stdio MCP bridge process. The browser tab that wins
-// the exclusive `avengine-animator-mcp` Web Lock asks for a fresh bridge
-// session over a same-origin POST; the launcher answers with the loopback port
-// and per-session secret in memory only. The agent CLI reaches the same bridge
-// through a private per-checkout Unix socket (see `ipc.mjs`).
+// and owns one private stdio MCP bridge process. The bridge is the bundled Node
+// ESM server at `animator/mcp/server.mjs`, started with `process.execPath`; an
+// external custom binary can still be supplied for tests and for an operator
+// with their own bridge. The browser tab that wins the exclusive
+// `avengine-animator-mcp` Web Lock asks for a fresh bridge session over a
+// same-origin POST; the launcher answers with the loopback port and per-session
+// secret in memory only. The agent CLI reaches the same bridge through a
+// private per-install Unix socket: one checkout root or extracted portable
+// folder, resolved from this module's own directory (see `ipc.mjs`).
 //
 // Nothing here is served over the network beyond 127.0.0.1, there is no CORS,
 // no caching of session material, and the bridge secret is never placed in a
@@ -17,12 +21,16 @@ import fsp from "node:fs/promises";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import {
-  checkoutRoot as findCheckoutRoot,
-  ipcSocketPath,
-  listenIpc,
-} from "./ipc.mjs";
+import { launcherSocketPath, listenIpc } from "./ipc.mjs";
+
+/**
+ * Directory this module lives in. The IPC identity is resolved from here, not
+ * from the working directory, so a launcher started from any directory and the
+ * CLI in the same folder agree on one private socket.
+ */
+const LAUNCHER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /** Marker meta tag injected into launcher-served HTML, in memory only. */
 export const LAUNCHER_META =
@@ -30,6 +38,13 @@ export const LAUNCHER_META =
 
 /** Same-origin session endpoint. */
 export const SESSION_PATH = "/__animator/session";
+
+/**
+ * Marker a GitHub Pages build writes beside its output. The launcher serves a
+ * server-root bundle only: a Pages bundle uses a relative base, so every asset
+ * URL would resolve differently under the launcher origin.
+ */
+export const PAGES_MARKER = ".nojekyll";
 
 /** Header that proves the request came from launcher JavaScript, not a form. */
 export const SESSION_HEADER = "x-animator-session";
@@ -106,12 +121,34 @@ function launcherError(code, message) {
 }
 
 /**
- * One Rust stdio MCP bridge child, plus its JSON-RPC plumbing.
+ * Resolve how the MCP bridge child is started.
  *
- * Only one `tools/call` is in flight at a time because the reference bridge
- * transports a single pending browser request. Requests are matched by id and
- * each is bound to the epoch it was issued in: once the child is replaced or
- * dies, older pending calls are failed and never replayed.
+ * An external custom binary wins and runs directly. Otherwise the bundled Node
+ * bridge entry point runs through the current Node executable, so an install
+ * with no compiled artifact still has a working bridge and no native
+ * dependency is required.
+ *
+ * @param {{ mcpServer?: string | null, mcpBin?: string | null }} options
+ * @returns {{ command: string, args: string[] }}
+ */
+export function resolveMcpCommand({ mcpServer = null, mcpBin = null } = {}) {
+  if (typeof mcpBin === "string" && mcpBin !== "") return { command: mcpBin, args: [] };
+  if (typeof mcpServer === "string" && mcpServer !== "") {
+    return { command: process.execPath, args: [mcpServer] };
+  }
+  throw launcherError(
+    "invalid_argument",
+    "either an external MCP bridge binary (mcpBin) or the bundled Node bridge (mcpServer) is required",
+  );
+}
+
+/**
+ * One stdio MCP bridge child, plus its JSON-RPC plumbing.
+ *
+ * Only one `tools/call` is in flight at a time because the bridge transports a
+ * single pending browser request. Requests are matched by id and each is bound
+ * to the epoch it was issued in: once the child is replaced or dies, older
+ * pending calls are failed and never replayed.
  */
 class AnimatorBridge {
   /** @type {import("node:child_process").ChildProcess | null} */
@@ -124,8 +161,8 @@ class AnimatorBridge {
   #stopping = null;
   #framer = createLineFramer();
 
-  constructor({ mcpBin, origin, startupTimeoutMs, toolTimeoutMs }) {
-    this.mcpBin = mcpBin;
+  constructor({ mcp, origin, startupTimeoutMs, toolTimeoutMs }) {
+    this.mcp = mcp;
     this.origin = origin;
     this.startupTimeoutMs = startupTimeoutMs;
     this.toolTimeoutMs = toolTimeoutMs;
@@ -147,7 +184,7 @@ class AnimatorBridge {
     await this.stop();
     const epoch = ++this.#epoch;
     const secret = randomBytes(32).toString("hex");
-    const child = spawn(this.mcpBin, [], {
+    const child = spawn(this.mcp.command, this.mcp.args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...process.env,
@@ -406,10 +443,12 @@ function delay(ms) {
  *
  * @param {{
  *   distDir: string,
- *   mcpBin: string,
+ *   mcpServer?: string,
+ *   mcpBin?: string,
  *   port?: number,
  *   host?: string,
  *   checkoutRoot?: string,
+ *   identityRoot?: string,
  *   ipc?: boolean,
  *   ipcSocket?: string,
  *   startupTimeoutMs?: number,
@@ -427,7 +466,8 @@ function delay(ms) {
 export async function startAnimator(options) {
   const {
     distDir,
-    mcpBin,
+    mcpServer = null,
+    mcpBin = null,
     port = 0,
     host = "127.0.0.1",
     ipc = true,
@@ -437,9 +477,6 @@ export async function startAnimator(options) {
   } = options ?? {};
   if (typeof distDir !== "string" || distDir === "") {
     throw launcherError("invalid_argument", "distDir is required");
-  }
-  if (typeof mcpBin !== "string" || mcpBin === "") {
-    throw launcherError("invalid_argument", "mcpBin is required");
   }
   if (host !== "127.0.0.1") {
     throw launcherError(
@@ -459,13 +496,35 @@ export async function startAnimator(options) {
   if (!distStat.isDirectory()) {
     throw launcherError("invalid_argument", "distDir is not a directory");
   }
-  const binStat = await fsp.stat(mcpBin).catch(() => null);
-  if (!binStat?.isFile()) {
-    throw launcherError("invalid_argument", `mcpBin does not exist: ${mcpBin}`);
+  if (fs.existsSync(path.join(distRoot, PAGES_MARKER))) {
+    throw launcherError(
+      "pages_bundle",
+      `the build at ${distRoot} is a GitHub Pages bundle (${PAGES_MARKER}); ` +
+        "the local launcher serves a server-root bundle, so rebuild the editor without `--mode pages`",
+    );
   }
-  fs.accessSync(mcpBin, fs.constants.X_OK);
 
-  const checkoutRoot = options.checkoutRoot ?? findCheckoutRoot();
+  const mcp = resolveMcpCommand({ mcpServer, mcpBin });
+  if (mcp.args.length === 0) {
+    // An external custom bridge is executed directly, so it must exist and be
+    // executable. The bundled Node bridge only has to exist: `node` runs it.
+    const binStat = await fsp.stat(mcp.command).catch(() => null);
+    if (!binStat?.isFile()) {
+      throw launcherError("invalid_argument", `mcpBin does not exist: ${mcp.command}`);
+    }
+    fs.accessSync(mcp.command, fs.constants.X_OK);
+  } else {
+    const serverStat = await fsp.stat(mcp.args[0]).catch(() => null);
+    if (!serverStat?.isFile()) {
+      throw launcherError("invalid_argument", `mcpServer does not exist: ${mcp.args[0]}`);
+    }
+  }
+
+  // Explicit identity for the IPC socket: a checkout root or a portable
+  // install folder. Without it the identity comes from this module's own
+  // folder, and a location that is neither is refused instead of keyed on the
+  // working directory.
+  const identityRoot = options.identityRoot ?? options.checkoutRoot ?? null;
   let bridge = null;
   let sessionChain = Promise.resolve();
   let origin = null;
@@ -565,7 +624,7 @@ export async function startAnimator(options) {
 
   async function startSession() {
     bridge ??= new AnimatorBridge({
-      mcpBin,
+      mcp,
       origin,
       startupTimeoutMs,
       toolTimeoutMs,
@@ -688,7 +747,8 @@ export async function startAnimator(options) {
   let ipcHandle = null;
   if (ipc) {
     const socketPath =
-      options.ipcSocket ?? ipcSocketPath(checkoutRoot ?? process.cwd());
+      options.ipcSocket ??
+      launcherSocketPath({ root: identityRoot, startDir: LAUNCHER_DIR });
     try {
       ipcHandle = await listenIpc({
         socketPath,

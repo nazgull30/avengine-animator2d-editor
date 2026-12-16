@@ -16,16 +16,19 @@ import {
   EDITOR_INPUTS_STAMP,
   EXTERNAL_EDITOR_INPUTS,
   INPUTS,
-  assertExternalTargetDir,
+  WASM_PACKAGE_FILE,
   defaultFsio,
   ensureBuilds,
   planBuilds,
   resolvePaths,
+  resolveStepSpawn,
 } from "./build.mjs";
 import {
   USAGE,
   assertNodeVersion,
   browserCommand,
+  cliInvocation,
+  isLoopbackUrl,
   main,
   parseArgs,
 } from "./start.mjs";
@@ -70,14 +73,26 @@ function fakeFsio(files = {}, { manifest = [], stamp = null } = {}) {
 
 const PATHS = resolvePaths({ root: "/repo", env: {} });
 
-/** mtimes that describe a fully up-to-date tree. */
+const WASM_PKG = `crates/wasm/pkg/${WASM_PACKAGE_FILE}`;
+
+/** mtimes that describe a fully up-to-date Node-only install. */
 const FRESH_FILES = {
-  "debug/avengine-animator-mcp": 900,
-  "crates/wasm/pkg/avengine_animator_wasm_bg.wasm": 900,
+  [WASM_PKG]: 900,
+  "mcp/server.mjs": 100,
+  "mcp/package.json": 100,
+  "mcp/package-lock.json": 100,
+  "mcp/node_modules/.package-lock.json": 900,
   "editor/node_modules/.package-lock.json": 900,
   "editor/dist/index.html": 900,
 };
-for (const rel of [...INPUTS.mcp, ...INPUTS.wasm, ...INPUTS.editor]) FRESH_FILES[rel] = 100;
+for (const rel of INPUTS.editor) FRESH_FILES[rel] = 100;
+
+/** Every artifact missing, but the bridge package and the WASM package supplied. */
+const MISSING_ARTIFACTS = {
+  [WASM_PKG]: 900,
+  "mcp/package.json": 100,
+  "mcp/package-lock.json": 100,
+};
 
 function captureStream() {
   const chunks = [];
@@ -90,74 +105,86 @@ function captureStream() {
   };
 }
 
-test("default paths stay outside the worktree-local target", () => {
-  assert.equal(PATHS.targetDir, "/repo/runs/animator/target");
-  assert.equal(PATHS.slotsDir, "/repo/runs/build-slots");
-  assert.equal(PATHS.mcpBin, "/repo/runs/animator/target/debug/avengine-animator-mcp");
+test("defaults are Node-only: a bundled bridge server and a prebuilt WASM package", () => {
+  assert.equal(PATHS.mcpDir, "/repo/animator/mcp");
+  assert.equal(PATHS.mcpServer, "/repo/animator/mcp/server.mjs");
+  assert.equal(PATHS.mcpBin, null, "no compiled bridge binary is assumed");
+  assert.equal(PATHS.wasmPkgDir, "/repo/animator/crates/wasm/pkg");
+  assert.equal(PATHS.editorDir, "/repo/animator/editor");
   assert.equal(PATHS.editorDist, "/repo/animator/editor/dist");
-  assert.doesNotThrow(() => assertExternalTargetDir(PATHS));
+  assert.equal(PATHS.targetDir, undefined, "no Cargo target is resolved any more");
+  assert.equal(PATHS.slotScript, undefined, "no build-slot script is resolved any more");
 });
 
 test("environment overrides win over the documented defaults", () => {
   const paths = resolvePaths({
     root: "/repo",
     env: {
-      CARGO_TARGET_DIR: "/external/targets/x",
-      AVENGINE_BUILD_SLOTS: "/external/slots",
       AVENGINE_ANIMATOR_MCP_BIN: "/bin/mcp",
       AVENGINE_ANIMATOR_DIST_DIR: "/dist",
     },
   });
-  assert.equal(paths.targetDir, "/external/targets/x");
-  assert.equal(paths.slotsDir, "/external/slots");
   assert.equal(paths.mcpBin, "/bin/mcp");
   assert.equal(paths.editorDist, "/dist");
+  // The bundled Node entry point is still resolved; the override only replaces
+  // the process the launcher spawns.
+  assert.equal(paths.mcpServer, "/repo/animator/mcp/server.mjs");
 });
 
-test("a worktree-local cargo target is refused", () => {
-  const paths = { ...PATHS, targetDir: path.join(PATHS.root, "target") };
-  assert.throws(() => assertExternalTargetDir(paths), /assigned external target/);
-  const animatorLocal = { ...PATHS, targetDir: path.join(PATHS.animatorDir, "target") };
-  assert.throws(() => assertExternalTargetDir(animatorLocal), /assigned external target/);
-});
-
-test("missing artifacts plan all four steps in build order", async () => {
-  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio({}) });
-  assert.deepEqual(steps.map((step) => step.id), ["mcp", "wasm", "npm-ci", "editor"]);
+test("missing artifacts plan the Node install and bundle steps in order", async () => {
+  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio(MISSING_ARTIFACTS) });
+  assert.deepEqual(steps.map((step) => step.id), ["mcp-npm-ci", "npm-ci", "editor"]);
   for (const step of steps) {
     assert.equal(step.reason, "missing");
     assert.equal(typeof step.timeoutMs, "number");
     assert.ok(step.timeoutMs > 0);
+    assert.equal(step.command, "npm", "the launch path never runs Cargo");
   }
 });
 
-test("fresh artifacts plan nothing", async () => {
-  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio(FRESH_FILES) });
-  assert.deepEqual(steps, []);
+test("a portable install with a prebuilt dist needs no step at all", async () => {
+  assert.deepEqual(await planBuilds({ paths: PATHS, fsio: fakeFsio(FRESH_FILES) }), []);
 });
 
-test("one stale input rebuilds only its own artifact", async () => {
-  const files = { ...FRESH_FILES, "crates/mcp/src": 5000 };
+test("an animator/mcp package without installed dependencies installs them first", async () => {
+  const files = { ...FRESH_FILES };
+  delete files["mcp/node_modules/.package-lock.json"];
   const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio(files) });
-  assert.deepEqual(steps.map((step) => step.id), ["mcp"]);
+  assert.deepEqual(steps.map((step) => step.id), ["mcp-npm-ci"]);
+  assert.equal(steps[0].reason, "missing");
+  assert.equal(steps[0].cwd, PATHS.mcpDir);
+  assert.deepEqual(steps[0].args, ["ci"]);
+});
+
+test("a bridge that declares no npm package installs nothing for it", async () => {
+  const files = { ...FRESH_FILES };
+  delete files["mcp/package.json"];
+  delete files["mcp/package-lock.json"];
+  delete files["mcp/node_modules/.package-lock.json"];
+  assert.deepEqual(await planBuilds({ paths: PATHS, fsio: fakeFsio(files) }), []);
+  delete files["editor/dist/index.html"];
+  const missing = await planBuilds({ paths: PATHS, fsio: fakeFsio(files) });
+  assert.deepEqual(missing.map((step) => step.id), ["editor"]);
+});
+
+test("one stale dependency set rebuilds only its own install", async () => {
+  const files = { ...FRESH_FILES, "mcp/package-lock.json": 5000 };
+  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio(files) });
+  assert.deepEqual(steps.map((step) => step.id), ["mcp-npm-ci"]);
   assert.equal(steps[0].reason, "stale");
 });
 
 test("the editor input set resolves against the animator directory", async () => {
-  // INPUTS.editor is animator-relative, exactly like the Cargo input sets, so a
-  // lookup rooted at editorDir silently misses every entry and leaves a changed
-  // editor source unbuilt. The injected fake answers by path suffix and cannot
-  // show that, so this exercises the real scanner against real files.
+  // INPUTS.editor is animator-relative, so a lookup rooted at editorDir
+  // silently misses every entry and leaves a changed editor source unbuilt. The
+  // injected fake answers by path suffix and cannot show that, so this
+  // exercises the real scanner against real files.
   const root = await mkdtemp(path.join(os.tmpdir(), "animator-launch-editor-inputs-"));
   try {
-    const paths = resolvePaths({
-      root,
-      env: { CARGO_TARGET_DIR: path.join(root, "assigned", "target") },
-    });
+    const paths = resolvePaths({ root, env: {} });
     const source = path.join(paths.editorDir, "src", "Connection.tsx");
     const artifacts = [
-      paths.mcpBin,
-      path.join(paths.wasmPkgDir, "avengine_animator_wasm_bg.wasm"),
+      path.join(paths.wasmPkgDir, WASM_PACKAGE_FILE),
       path.join(paths.editorDir, "node_modules", ".package-lock.json"),
       path.join(paths.editorDist, "index.html"),
     ];
@@ -166,7 +193,7 @@ test("the editor input set resolves against the animator directory", async () =>
       await writeFile(file, "artifact\n");
       await utimes(file, 1000, 1000);
     }
-    for (const file of artifacts.slice(2)) await utimes(file, 1500, 1500);
+    for (const file of artifacts.slice(1)) await utimes(file, 1500, 1500);
     await mkdir(path.dirname(source), { recursive: true });
     await writeFile(path.join(paths.editorDir, "package.json"), "{}\n");
     await writeFile(path.join(paths.editorDir, "index.html"), "<html></html>\n");
@@ -205,44 +232,35 @@ test("a stale editor package rebuilds npm ci and the bundle", async () => {
   assert.deepEqual(steps.map((step) => step.id), ["npm-ci", "editor"]);
 });
 
-test("the MCP build goes through the guarded slot script and external target", async () => {
-  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio({}) });
-  const mcp = steps.find((step) => step.id === "mcp");
-  assert.equal(mcp.command, "bash");
-  assert.equal(mcp.args[0], PATHS.slotScript);
-  const slots = mcp.args.indexOf("--slots");
-  assert.equal(mcp.args[slots + 1], PATHS.slotsDir);
-  const target = mcp.args.indexOf("--target-dir");
-  assert.equal(mcp.args[target + 1], PATHS.targetDir);
-  // Cargo runs directly: no output-filter wrapper and no forced registry or
-  // toolchain environment, so the project-root rust-toolchain.toml and the
-  // operator's own registry settings govern the build.
-  assert.deepEqual(mcp.args.slice(mcp.args.indexOf("--") + 1), [
-    "cargo",
-    "build",
-    "--manifest-path",
-    path.join(PATHS.animatorDir, "Cargo.toml"),
-    "-p",
-    "avengine-animator-mcp",
-  ]);
-  assert.equal(mcp.cwd, "/repo");
-  assert.ok(!mcp.args.includes("env"), "no environment prefix is injected");
-  assert.ok(!mcp.args.includes("rtk"), "no output-filter wrapper is required to build");
+test("the launch plan never runs Cargo, the slot script or a target directory", async () => {
+  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio(MISSING_ARTIFACTS) });
+  for (const step of steps) {
+    assert.notEqual(step.command, "bash");
+    assert.ok(!step.args.includes("cargo"));
+    assert.ok(!step.args.some((arg) => String(arg).includes("avengine-animator-mcp")));
+    assert.equal(step.env, undefined);
+  }
 });
 
-test("the WASM step uses the existing guarded build.sh with the external target", async () => {
-  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio({}) });
-  const wasm = steps.find((step) => step.id === "wasm");
-  assert.deepEqual(wasm.args, [PATHS.wasmBuildScript, PATHS.wasmPkgDir]);
-  assert.equal(wasm.env.CARGO_TARGET_DIR, PATHS.targetDir);
-  assert.equal(wasm.env.AVENGINE_BUILD_SLOTS, PATHS.slotsDir);
-  assert.equal(wasm.env.CARGO_INCREMENTAL, "0");
-  assert.equal(wasm.env.CARGO_NET_OFFLINE, undefined, "offline mode is never forced");
-  assert.equal(wasm.env.RUSTUP_TOOLCHAIN, undefined, "the toolchain pin lives in rust-toolchain.toml");
+test("a missing prebuilt WebAssembly package explains how to restore it", async () => {
+  const files = { ...FRESH_FILES };
+  delete files[WASM_PKG];
+  // A warm bundle needs no WebAssembly package; only a planned editor build does.
+  assert.deepEqual(await planBuilds({ paths: PATHS, fsio: fakeFsio(files) }), []);
+
+  delete files["editor/dist/index.html"];
+  const attempt = planBuilds({ paths: PATHS, fsio: fakeFsio(files) });
+  await assert.rejects(attempt, (error) => {
+    assert.match(error.message, /no WebAssembly package at .*avengine_animator_wasm_bg\.wasm/);
+    assert.match(error.message, /Node-only and ships the package prebuilt/);
+    assert.match(error.message, /unpacking a release ZIP/);
+    assert.match(error.message, /crates\/wasm\/build\.sh/);
+    return true;
+  });
 });
 
 test("the editor step builds in the editor package", async () => {
-  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio({}) });
+  const steps = await planBuilds({ paths: PATHS, fsio: fakeFsio(MISSING_ARTIFACTS) });
   const editor = steps.find((step) => step.id === "editor");
   assert.equal(editor.command, "npm");
   assert.deepEqual(editor.args, ["run", "build"]);
@@ -257,25 +275,25 @@ test("ensureBuilds runs the plan in order and reports completed steps", async ()
   };
   const result = await ensureBuilds({
     paths: PATHS,
-    fsio: fakeFsio({}),
+    fsio: fakeFsio(MISSING_ARTIFACTS),
     run,
     log: () => {},
   });
-  assert.deepEqual(executed, ["mcp", "wasm", "npm-ci", "editor"]);
-  assert.deepEqual(result.completed, ["mcp", "wasm", "npm-ci", "editor"]);
+  assert.deepEqual(executed, ["mcp-npm-ci", "npm-ci", "editor"]);
+  assert.deepEqual(result.completed, ["mcp-npm-ci", "npm-ci", "editor"]);
 });
 
 test("ensureBuilds fails fast and names the failed step", async () => {
   const executed = [];
   const run = async (step) => {
     executed.push(step.id);
-    return step.id === "wasm" ? 3 : 0;
+    return step.id === "npm-ci" ? 3 : 0;
   };
   await assert.rejects(
-    ensureBuilds({ paths: PATHS, fsio: fakeFsio({}), run, log: () => {} }),
-    /wasm build failed with exit code 3/,
+    ensureBuilds({ paths: PATHS, fsio: fakeFsio(MISSING_ARTIFACTS), run, log: () => {} }),
+    /npm-ci build failed with exit code 3/,
   );
-  assert.deepEqual(executed, ["mcp", "wasm"]);
+  assert.deepEqual(executed, ["mcp-npm-ci", "npm-ci"]);
 });
 
 test("an up-to-date tree runs no command", async () => {
@@ -313,10 +331,7 @@ test("the editor step reports the external sources it plans against", async () =
  */
 async function exampleFixture({ withExamples = true } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "animator-launch-examples-"));
-  const paths = resolvePaths({
-    root,
-    env: { CARGO_TARGET_DIR: path.join(root, "assigned", "target") },
-  });
+  const paths = resolvePaths({ root, env: {} });
   // The canonical example documented in examples/README.md.
   const project = path.join(root, "examples", "orbit");
   const ron = path.join(project, "animator.ron");
@@ -530,21 +545,17 @@ test("exceeding the manifest file bound fails clearly instead of truncating", as
 });
 
 /**
- * A fresh project tree: no `examples/` at all, real files on disk, the Cargo
- * and npm artifacts already built and only the editor bundle missing. The
- * editor step's runner creates `dist/index.html`, exactly like a real
- * `npm run build`, so the recorded inventory and the next plan are the real
- * ones rather than a fake.
+ * A fresh project tree: no `examples/` at all, real files on disk, the prebuilt
+ * WebAssembly package and the npm dependencies already installed and only the
+ * editor bundle missing. The editor step's runner creates `dist/index.html`,
+ * exactly like a real `npm run build`, so the recorded inventory and the next
+ * plan are the real ones rather than a fake.
  */
 async function standaloneFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "animator-launch-standalone-"));
-  const paths = resolvePaths({
-    root,
-    env: { CARGO_TARGET_DIR: path.join(root, "assigned", "target") },
-  });
+  const paths = resolvePaths({ root, env: {} });
   const built = [
-    paths.mcpBin,
-    path.join(paths.wasmPkgDir, "avengine_animator_wasm_bg.wasm"),
+    path.join(paths.wasmPkgDir, WASM_PACKAGE_FILE),
     path.join(paths.editorDir, "node_modules", ".package-lock.json"),
     path.join(paths.editorDir, "package.json"),
     path.join(paths.editorDir, "package-lock.json"),
@@ -559,11 +570,7 @@ async function standaloneFixture() {
   const project = path.join(root, "examples", "orbit");
   const second = path.join(root, "examples", "wave");
   const logs = [];
-  const fsio = {
-    ...defaultFsio,
-    // Only the editor bundle is missing; every other artifact is up to date.
-    mtime: async (target) => (target === paths.mcpBin ? 1000 : defaultFsio.mtime(target)),
-  };
+  const fsio = { ...defaultFsio };
   const launch = async () => {
     const result = await ensureBuilds({
       paths,
@@ -717,6 +724,73 @@ test("browser commands follow the platform without a shell", () => {
     browserCommand({ url: "http://127.0.0.1:1/", platform: "linux", env: { AVENGINE_ANIMATOR_BROWSER: "firefox" } }),
     { command: "firefox", args: ["http://127.0.0.1:1/"] },
   );
+  // Windows has no `open`, and `cmd /c start` would put the URL through a
+  // shell, so the URL goes to the shell-free protocol handler instead.
+  assert.deepEqual(browserCommand({ url: "http://127.0.0.1:4310/", platform: "win32", env: {} }), {
+    command: "rundll32.exe",
+    args: ["url.dll,FileProtocolHandler", "http://127.0.0.1:4310/"],
+  });
+  assert.throws(
+    () => browserCommand({ url: "http://127.0.0.1:1/" + 'a"b', platform: "win32", env: {} }),
+    /non-loopback URL/,
+  );
+  assert.throws(
+    () => browserCommand({ url: "http://example.test/", platform: "win32", env: {} }),
+    /non-loopback URL/,
+  );
+  assert.equal(isLoopbackUrl("http://127.0.0.1:4310/"), true);
+  assert.equal(isLoopbackUrl("http://127.0.0.1:4310/?x=1"), true);
+  assert.equal(isLoopbackUrl("https://127.0.0.1:4310/"), false);
+  assert.equal(isLoopbackUrl("http://127.0.0.1:4310/\n"), false);
+});
+
+test("npm steps run through cmd.exe on Windows with literal arguments only", () => {
+  assert.deepEqual(resolveStepSpawn({ command: "npm", args: ["ci"] }, { platform: "darwin" }), {
+    command: "npm",
+    args: ["ci"],
+  });
+  assert.deepEqual(
+    resolveStepSpawn(
+      { command: "npm", args: ["run", "build"] },
+      { platform: "win32", comspec: "C:\\Windows\\system32\\cmd.exe" },
+    ),
+    {
+      command: "C:\\Windows\\system32\\cmd.exe",
+      args: ["/d", "/s", "/c", "npm", "run", "build"],
+    },
+  );
+  assert.deepEqual(resolveStepSpawn({ command: "npm.cmd", args: ["ci"] }, { platform: "win32" }), {
+    command: "cmd.exe",
+    args: ["/d", "/s", "/c", "npm.cmd", "ci"],
+  });
+  // A real executable is spawned directly, with no shell in front of it.
+  assert.deepEqual(resolveStepSpawn({ command: "C:\\node.exe", args: ["x.mjs"] }, { platform: "win32" }), {
+    command: "C:\\node.exe",
+    args: ["x.mjs"],
+  });
+  assert.throws(
+    () => resolveStepSpawn({ command: "npm", args: ["ci && calc"] }, { platform: "win32" }),
+    /not a literal word/,
+  );
+  assert.throws(
+    () => resolveStepSpawn({ command: "npm", args: ["a b"] }, { platform: "win32" }),
+    /not a literal word/,
+  );
+});
+
+test("the CLI hint quotes for the shell it is printed in", () => {
+  assert.equal(
+    cliInvocation({ root: "/repo", platform: "darwin" }),
+    "node /repo/animator/launcher/call.mjs animator_inspect '{}'",
+  );
+  assert.equal(
+    cliInvocation({ root: "/Users/a b/repo", platform: "darwin" }),
+    "node \"/Users/a b/repo/animator/launcher/call.mjs\" animator_inspect '{}'",
+  );
+  assert.equal(
+    cliInvocation({ root: "C:\\anim", platform: "win32" }),
+    'node "C:\\anim\\animator\\launcher\\call.mjs" animator_inspect "{}"',
+  );
 });
 
 function mainDeps(overrides = {}) {
@@ -731,7 +805,7 @@ function mainDeps(overrides = {}) {
     paths: PATHS,
     fsio: fakeFsio({
       "editor/dist/index.html": 900,
-      "debug/avengine-animator-mcp": 900,
+      "mcp/server.mjs": 900,
     }),
     ensureBuildsFn: async () => {
       calls.builds += 1;
@@ -763,11 +837,70 @@ test("main builds, serves, prints the URL and opens the browser", async () => {
   assert.equal(code, 0);
   assert.equal(calls.builds, 1);
   assert.deepEqual(calls.starts, [
-    { distDir: PATHS.editorDist, mcpBin: PATHS.mcpBin, port: 0, },
+    {
+      distDir: PATHS.editorDist,
+      mcpServer: PATHS.mcpServer,
+      mcpBin: null,
+      port: 0,
+      identityRoot: "/repo",
+    },
   ]);
   assert.match(stdout.text(), /http:\/\/127\.0\.0\.1:0\//);
   assert.deepEqual(calls.opened, ["http://127.0.0.1:0/"]);
   assert.equal(calls.closed, 1);
+});
+
+test("the banner names an absolute CLI path and the private socket", async () => {
+  const socket = "/tmp/avanim-launcher-501-0123456789ab/l.sock";
+  const { deps, stdout } = mainDeps({
+    startAnimatorFn: async (options) => ({
+      url: `http://127.0.0.1:${options.port}/`,
+      ipcSocket: socket,
+      close: async () => {},
+    }),
+  });
+  const code = await main(["--no-open"], deps);
+  assert.equal(code, 0);
+  const text = stdout.text();
+  assert.match(text, /\[animator\] agent {4}node \/repo\/animator\/launcher\/call\.mjs /);
+  assert.ok(text.includes(`[animator] socket   ${socket}\n`));
+  // The launcher is portable: the hint must not depend on an npm script.
+  assert.ok(!text.includes("npm run animator:call"));
+});
+
+test("the banner prints a CLI line the shell it runs in can execute", async () => {
+  const { deps, stdout } = mainDeps({
+    platform: "win32",
+    root: "C:\\Users\\a b\\anim",
+    startAnimatorFn: async (options) => ({
+      url: `http://127.0.0.1:${options.port}/`,
+      ipcSocket: "\\\\.\\pipe\\avanim-launcher-0123456789ab-0123456789ab",
+      close: async () => {},
+    }),
+  });
+  const code = await main(["--no-open"], deps);
+  assert.equal(code, 0);
+  const text = stdout.text();
+  assert.ok(
+    text.includes(
+      '[animator] agent    node "C:\\Users\\a b\\anim\\animator\\launcher\\call.mjs" animator_inspect "{}"\n',
+    ),
+    text,
+  );
+  assert.ok(text.includes("[animator] socket   \\\\.\\pipe\\avanim-launcher-"));
+});
+
+test("the banner omits the socket line when IPC is off", async () => {
+  const { deps, stdout } = mainDeps({
+    startAnimatorFn: async (options) => ({
+      url: `http://127.0.0.1:${options.port}/`,
+      ipcSocket: null,
+      close: async () => {},
+    }),
+  });
+  const code = await main(["--no-open"], deps);
+  assert.equal(code, 0);
+  assert.ok(!stdout.text().includes("[animator] socket"));
 });
 
 test("--no-open never launches a browser", async () => {
@@ -778,10 +911,10 @@ test("--no-open never launches a browser", async () => {
   assert.equal(calls.starts[0].port, 4310);
 });
 
-test("--no-build skips the guarded build and --dist overrides the served directory", async () => {
+test("--no-build skips the Node install plan and --dist overrides the served directory", async () => {
   const { deps, calls } = mainDeps({
     paths: { ...PATHS, editorDist: "/elsewhere/dist" },
-    fsio: fakeFsio({ "/elsewhere/dist/index.html": 900, "debug/avengine-animator-mcp": 900 }),
+    fsio: fakeFsio({ "/elsewhere/dist/index.html": 900, "mcp/server.mjs": 900 }),
   });
   const code = await main(["--no-build", "--dist", "/elsewhere/dist", "--no-open"], deps);
   assert.equal(code, 0);
@@ -789,31 +922,68 @@ test("--no-build skips the guarded build and --dist overrides the served directo
   assert.equal(calls.starts[0].distDir, "/elsewhere/dist");
 });
 
+test("an unpacked portable ZIP starts with --no-build and the same paths", async () => {
+  const { deps, calls } = mainDeps({ fsio: fakeFsio(FRESH_FILES) });
+  const code = await main(["--no-build", "--no-open"], deps);
+  assert.equal(code, 0);
+  assert.equal(calls.builds, 0, "a portable install runs no install or bundle step");
+  assert.deepEqual(calls.starts, [
+    {
+      distDir: PATHS.editorDist,
+      mcpServer: PATHS.mcpServer,
+      mcpBin: null,
+      port: 0,
+      identityRoot: "/repo",
+    },
+  ]);
+});
+
+test("--mcp-bin keeps an external custom bridge binary working", async () => {
+  const { deps, calls } = mainDeps({
+    fsio: fakeFsio({ "editor/dist/index.html": 900, "/custom/bridge": 900 }),
+  });
+  const code = await main(["--no-build", "--no-open", "--mcp-bin", "/custom/bridge"], deps);
+  assert.equal(code, 0);
+  assert.equal(calls.starts[0].mcpBin, "/custom/bridge");
+  assert.equal(calls.starts[0].mcpServer, PATHS.mcpServer);
+});
+
 test("a missing editor build is a clear error, not a partial launch", async () => {
-  const { deps, stderr, calls } = mainDeps({ fsio: fakeFsio({ "debug/avengine-animator-mcp": 900 }) });
+  const { deps, stderr, calls } = mainDeps({ fsio: fakeFsio({ "mcp/server.mjs": 900 }) });
   const code = await main(["--no-build"], deps);
   assert.equal(code, 1);
   assert.match(stderr.text(), /no editor build at .*index\.html/);
   assert.deepEqual(calls.starts, []);
 });
 
-test("a missing MCP binary is a clear error naming CARGO_TARGET_DIR", async () => {
+test("a missing bundled bridge server names the Node entry point", async () => {
   const { deps, stderr, calls } = mainDeps({ fsio: fakeFsio({ "editor/dist/index.html": 900 }) });
   const code = await main(["--no-build"], deps);
   assert.equal(code, 1);
-  assert.match(stderr.text(), /no MCP binary at .*; set CARGO_TARGET_DIR/);
+  assert.match(stderr.text(), /no MCP bridge server at .*animator\/mcp\/server\.mjs/);
+  assert.match(stderr.text(), /npm run mcp|--mcp-bin/);
+  assert.deepEqual(calls.starts, []);
+});
+
+test("a missing external custom bridge binary is reported against --mcp-bin", async () => {
+  const { deps, stderr, calls } = mainDeps({
+    fsio: fakeFsio({ "editor/dist/index.html": 900, "mcp/server.mjs": 900 }),
+  });
+  const code = await main(["--no-build", "--mcp-bin", "/custom/absent"], deps);
+  assert.equal(code, 1);
+  assert.match(stderr.text(), /no MCP bridge binary at \/custom\/absent/);
   assert.deepEqual(calls.starts, []);
 });
 
 test("a failed build stops before the server starts", async () => {
   const { deps, stderr, calls } = mainDeps({
     ensureBuildsFn: async () => {
-      throw new Error("wasm build failed with exit code 3");
+      throw new Error("no WebAssembly package at /repo/animator/crates/wasm/pkg");
     },
   });
   const code = await main([], deps);
   assert.equal(code, 1);
-  assert.match(stderr.text(), /wasm build failed with exit code 3/);
+  assert.match(stderr.text(), /no WebAssembly package/);
   assert.deepEqual(calls.starts, []);
 });
 

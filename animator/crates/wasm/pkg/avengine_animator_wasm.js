@@ -1,0 +1,638 @@
+/* @ts-self-types="./avengine_animator_wasm.d.ts" */
+
+/**
+ * JS-facing handle around at most one Rust [`DocumentStore`].
+ *
+ * Construct with `new Animator()`, then load a validated document with
+ * `loadJson` or `loadRon`. Every method returns a JSON string envelope.
+ */
+export class Animator {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        AnimatorFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_animator_free(ptr, 0);
+    }
+    /**
+     * Emit playback events over `(from_s, to_s]` for a `{ clip, from_s, to_s,
+     * base_revision? }` JSON request. Read-only: the store, revision and
+     * history are unchanged. Success returns `{ ok, revision, batch }`;
+     * runtime failures return a `playback_error` envelope with the runtime
+     * error `kind`.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    advance_events_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_advance_events_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Apply `{ base_revision, command }` JSON through the shared store.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    apply_command_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_apply_command_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Crossfade two clips with a `{ from_clip, from_time_s, to_clip,
+     * to_time_s, blend, mask?, pose?, skin, discrete_policy, base_revision? }`
+     * JSON request. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, sample }`; runtime failures return a
+     * `mix_error` envelope with the runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    crossfade_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_crossfade_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Diagnose motion for one clip with a `{ clip, pose?, skin, sample_count,
+     * contact_windows?, joint_limits?, thresholds?, base_revision? }` JSON
+     * request. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, report }`; the report always carries a
+     * bounded `issues` list and a `truncated` flag, both empty/false unless a
+     * threshold or an explicit contact tolerance applies. Runtime failures
+     * return a `motion_error` envelope with the runtime error `kind` and
+     * fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    diagnose_motion_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_diagnose_motion_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Export the current document as pretty-printed JSON in an envelope:
+     * `{ ok, revision, format: "json", document: "<json text>" }`.
+     * @returns {string}
+     */
+    export_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.animator_export_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Export the current document as pretty-printed RON in an envelope:
+     * `{ ok, revision, format: "ron", document: "<ron text>" }`.
+     * @returns {string}
+     */
+    export_ron() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.animator_export_ron(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Generate an editable breathing clip for the current session document
+     * from `{ clip, name?, torso, duration_s, torso_translation_units,
+     * torso_rotation_rad, easing, base_revision? }`. Read-only preview: the
+     * store, revision and history are unchanged; the returned clip is an
+     * editable typed value. Success returns `{ ok, revision, clip }`; runtime
+     * failures return a `procedural_error` envelope with the runtime error
+     * `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    generate_breathing_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_generate_breathing_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Generate an editable walk-cycle clip for the current session document
+     * from `{ clip, name?, bindings, duration_s, leg_swing_rad,
+     * arm_swing_rad, torso_bob_units, phases, easing, base_revision? }`.
+     * Read-only preview: the store, revision and history are unchanged; the
+     * returned clip is an editable typed value. Success returns
+     * `{ ok, revision, clip }`; runtime failures return a `procedural_error`
+     * envelope with the runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    generate_walk_cycle_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_generate_walk_cycle_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Whether a validated document is currently loaded.
+     * @returns {boolean}
+     */
+    is_loaded() {
+        const ret = wasm.animator_is_loaded(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Parse and validate a JSON document, replacing the loaded store on
+     * success. A failed load leaves the existing store and revision untouched.
+     * @param {string} input
+     * @returns {string}
+     */
+    load_json(input) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_load_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Parse and validate a RON document, replacing the loaded store on
+     * success. A failed load leaves the existing store and revision untouched.
+     * @param {string} input
+     * @returns {string}
+     */
+    load_ron(input) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_load_ron(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Compose ordered clip layers with a `{ pose?, skin, layers,
+     * discrete_policy, base_revision? }` JSON request. Read-only: the store,
+     * revision and history are unchanged. Success returns
+     * `{ ok, revision, sample }`; runtime failures return a `mix_error`
+     * envelope with the runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    mix_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_mix_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Create an unloaded handle. Load a document before sampling or editing.
+     */
+    constructor() {
+        const ret = wasm.animator_new();
+        this.__wbg_ptr = ret;
+        AnimatorFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Redo the last undone mutation if `base_revision` matches.
+     * @param {number} base_revision
+     * @returns {string}
+     */
+    redo(base_revision) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.animator_redo(this.__wbg_ptr, base_revision);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Retarget one clip from external RON/JSON source content onto the
+     * current session document. Read-only preview: the store, revision and
+     * history are unchanged; the returned clip is an editable typed value.
+     * Success returns `{ ok, revision, clip }`; runtime failures return a
+     * `retarget_error` envelope with the runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    retarget_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_retarget_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Current authoritative revision, or `0` while unloaded.
+     * @returns {number}
+     */
+    revision() {
+        const ret = wasm.animator_revision(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Sample the current document and apply one standalone additive pose-angle
+     * modifier preset with a `{ sample, preset, angle_deg }` JSON request.
+     *
+     * `sample` is an ordinary [`SampleRequest`], `preset` is a standalone
+     * `{ version: 1, clip, joints: [{ node, weight, min_deg, max_deg }] }`
+     * object and `angle_deg` is the one caller angle driving every listed
+     * joint. Read-only: the store, revision and history are unchanged.
+     *
+     * Success returns the `sample_json` envelope `{ ok, revision, sample }`;
+     * failures carry the unchanged revision and a `sample_angle_error` code
+     * with the modifier or sampler error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    sample_angle_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_sample_angle_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Sample the current document with a `SampleRequest` JSON object.
+     *
+     * Success returns `{ ok, revision, sample }`; failures carry the unchanged
+     * store revision and a `sample_error` code with the runtime error `kind`.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    sample_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_sample_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Return `{ ok, revision, document }` for the current validated document.
+     * @returns {string}
+     */
+    snapshot_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.animator_snapshot_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Emit playback start events for a `{ clip, base_revision? }` JSON
+     * request. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, batch }`; runtime failures return a
+     * `playback_error` envelope with the runtime error `kind`.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    start_events_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_start_events_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Undo the last accepted mutation if `base_revision` matches.
+     * @param {number} base_revision
+     * @returns {string}
+     */
+    undo(base_revision) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.animator_undo(this.__wbg_ptr, base_revision);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) Animator.prototype[Symbol.dispose] = Animator.prototype.free;
+function __wbg_get_imports() {
+    const import0 = {
+        __proto__: null,
+        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
+            throw new Error(getStringFromWasm0(arg0, arg1));
+        },
+        __wbindgen_init_externref_table: function() {
+            const table = wasm.__wbindgen_externrefs;
+            table.set(0, undefined);
+            table.set(1024, undefined);
+            table.set(1025, null);
+            table.set(1026, true);
+            table.set(1027, false);
+        },
+    };
+    return {
+        __proto__: null,
+        "./avengine_animator_wasm_bg.js": import0,
+    };
+}
+
+const AnimatorFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_animator_free(ptr, 1));
+
+function getStringFromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+}
+
+let cachedUint8ArrayMemory0 = null;
+function getUint8ArrayMemory0() {
+    if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
+        cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
+    }
+    return cachedUint8ArrayMemory0;
+}
+
+function passStringToWasm0(arg, malloc, realloc) {
+    if (realloc === undefined) {
+        const buf = cachedTextEncoder.encode(arg);
+        const ptr = malloc(buf.length, 1) >>> 0;
+        getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
+        WASM_VECTOR_LEN = buf.length;
+        return ptr;
+    }
+
+    let len = arg.length;
+    let ptr = malloc(len, 1) >>> 0;
+
+    const mem = getUint8ArrayMemory0();
+
+    let offset = 0;
+
+    for (; offset < len; offset++) {
+        const code = arg.charCodeAt(offset);
+        if (code > 0x7F) break;
+        mem[ptr + offset] = code;
+    }
+    if (offset !== len) {
+        if (offset !== 0) {
+            arg = arg.slice(offset);
+        }
+        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
+        const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
+        const ret = cachedTextEncoder.encodeInto(arg, view);
+
+        offset += ret.written;
+        ptr = realloc(ptr, len, offset, 1) >>> 0;
+    }
+
+    WASM_VECTOR_LEN = offset;
+    return ptr;
+}
+
+let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+cachedTextDecoder.decode();
+const MAX_SAFARI_DECODE_BYTES = 2146435072;
+let numBytesDecoded = 0;
+function decodeText(bytes) {
+    numBytesDecoded += bytes.length;
+    if (numBytesDecoded >= MAX_SAFARI_DECODE_BYTES) {
+        cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+        cachedTextDecoder.decode();
+        numBytesDecoded = bytes.length;
+    }
+    return cachedTextDecoder.decode(bytes);
+}
+
+const cachedTextEncoder = new TextEncoder();
+
+if (!('encodeInto' in cachedTextEncoder)) {
+    cachedTextEncoder.encodeInto = function (arg, view) {
+        const buf = cachedTextEncoder.encode(arg);
+        view.set(buf);
+        return {
+            read: arg.length,
+            written: buf.length
+        };
+    };
+}
+
+let WASM_VECTOR_LEN = 0;
+
+let wasmModule, wasmInstance, wasm;
+function __wbg_finalize_init(instance, module) {
+    wasmInstance = instance;
+    wasm = instance.exports;
+    wasmModule = module;
+    cachedUint8ArrayMemory0 = null;
+    wasm.__wbindgen_start();
+    return wasm;
+}
+
+async function __wbg_load(module, imports) {
+    if (typeof Response === 'function' && module instanceof Response) {
+        if (!module.ok) {
+            throw new Error(`failed to fetch Wasm: ${module.status} ${module.statusText} fetching '${module.url}'`);
+        }
+
+        if (typeof WebAssembly.instantiateStreaming === 'function') {
+            try {
+                return await WebAssembly.instantiateStreaming(module, imports);
+            } catch (e) {
+                const validResponse = expectedResponseType(module.type);
+
+                if (validResponse && module.headers.get('Content-Type') !== 'application/wasm') {
+                    console.warn("`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n", e);
+
+                } else { throw e; }
+            }
+        }
+
+        const bytes = await module.arrayBuffer();
+        return await WebAssembly.instantiate(bytes, imports);
+    } else {
+        const instance = await WebAssembly.instantiate(module, imports);
+
+        if (instance instanceof WebAssembly.Instance) {
+            return { instance, module };
+        } else {
+            return instance;
+        }
+    }
+
+    function expectedResponseType(type) {
+        switch (type) {
+            case 'basic': case 'cors': case 'default': return true;
+        }
+        return false;
+    }
+}
+
+function initSync(module) {
+    if (wasm !== undefined) return wasm;
+
+
+    if (module !== undefined) {
+        if (Object.getPrototypeOf(module) === Object.prototype) {
+            ({module} = module)
+        } else {
+            console.warn('using deprecated parameters for `initSync()`; pass a single object instead')
+        }
+    }
+
+    const imports = __wbg_get_imports();
+    if (!(module instanceof WebAssembly.Module)) {
+        module = new WebAssembly.Module(module);
+    }
+    const instance = new WebAssembly.Instance(module, imports);
+    return __wbg_finalize_init(instance, module);
+}
+
+let __wbg_init_promise;
+async function __wbg_init(module_or_path) {
+    if (wasm !== undefined) return wasm;
+    if (__wbg_init_promise === undefined) {
+        __wbg_init_promise = __wbg_init_once(module_or_path);
+        __wbg_init_promise.catch(() => { __wbg_init_promise = undefined; });
+    }
+    return __wbg_init_promise;
+}
+
+async function __wbg_init_once(module_or_path) {
+
+    if (module_or_path !== undefined) {
+        if (Object.getPrototypeOf(module_or_path) === Object.prototype) {
+            ({module_or_path} = module_or_path)
+        } else {
+            console.warn('using deprecated parameters for the initialization function; pass a single object instead')
+        }
+    }
+
+    if (module_or_path === undefined) {
+        module_or_path = new URL('avengine_animator_wasm_bg.wasm', import.meta.url);
+    }
+    const imports = __wbg_get_imports();
+
+    if (typeof module_or_path === 'string' || (typeof Request === 'function' && module_or_path instanceof Request) || (typeof URL === 'function' && module_or_path instanceof URL)) {
+        module_or_path = fetch(module_or_path);
+    }
+
+    const { instance, module } = await __wbg_load(await module_or_path, imports);
+
+    return __wbg_finalize_init(instance, module);
+}
+
+export { initSync, __wbg_init as default };

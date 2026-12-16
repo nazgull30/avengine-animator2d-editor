@@ -1,0 +1,1505 @@
+[
+  {
+    "name": "animator_open",
+    "description": "Parse and validate animator schema v1 document text (RON or JSON, detected by content), replacing this session's store on success. Returns a compact summary envelope; failures leave the current store untouched.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "Complete RON or JSON animator document text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_inspect",
+    "description": "Inspect the loaded document. mode=summary returns compact counts and ids; mode=snapshot returns the complete revisioned document.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "summary",
+          "enum": [
+            "summary",
+            "snapshot"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_apply",
+    "description": "Apply one revisioned command or an atomic batch of commands through DocumentStore. Returns {ok:true,revision} or the canonical {ok:false,revision,error} envelope; a failed batch rolls back completely.",
+    "inputSchema": {
+      "$defs": {
+        "command": {
+          "description": "Canonical command object tagged by type.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "document": {
+                  "description": "Complete validated document object; see the document README for its schema.",
+                  "type": "object"
+                },
+                "type": {
+                  "const": "replace_document"
+                }
+              },
+              "required": [
+                "type",
+                "document"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "enum": [
+                    "translation",
+                    "rotation",
+                    "scale"
+                  ]
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interpolation"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_keyframe"
+                },
+                "value": {
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "$ref": "#/$defs/vec2"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "node",
+                "channel",
+                "time_s",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "enum": [
+                    "translation",
+                    "rotation",
+                    "scale"
+                  ]
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "from_time_s": {
+                  "type": "number"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "to_time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "move_keyframe"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "node",
+                "channel",
+                "from_time_s",
+                "to_time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "enum": [
+                    "translation",
+                    "rotation",
+                    "scale"
+                  ]
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_keyframe"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "node",
+                "channel",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "blend": {
+                  "default": 1,
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "$ref": "#/$defs/constraint_kind"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "type": {
+                  "const": "add_constraint"
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "enabled",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "blend": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "$ref": "#/$defs/constraint_kind"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "update_constraint"
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "direction": {
+                  "enum": [
+                    -1,
+                    1
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "move_constraint"
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "direction"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "delete_constraint"
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interpolation"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_influence_key"
+                },
+                "value": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_influence_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "fps": {
+                  "maximum": 120,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "bake_modifiers"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "fps"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Apply commands in order as one atomic revision.",
+              "properties": {
+                "commands": {
+                  "items": {
+                    "$ref": "#/$defs/command"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "batch"
+                }
+              },
+              "required": [
+                "type",
+                "commands"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "constraint_kind": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Inverse kinematics over chain, root to tip.",
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "iterations": {
+                  "maximum": 1024,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "ik"
+                },
+                "pole": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/vec2"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "target": {
+                  "type": "string"
+                },
+                "tolerance": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "target",
+                "iterations",
+                "tolerance",
+                "pole"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "transform"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "offset": {
+                  "$ref": "#/$defs/transform2d"
+                },
+                "rotation": {
+                  "type": "boolean"
+                },
+                "scale": {
+                  "type": "boolean"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "translation": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "target",
+                "translation",
+                "rotation",
+                "scale",
+                "offset"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "look_at"
+                },
+                "max_angle_rad": {
+                  "oneOf": [
+                    {
+                      "exclusiveMinimum": 0,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node": {
+                  "type": "string"
+                },
+                "offset_rad": {
+                  "default": 0,
+                  "type": "number"
+                },
+                "target": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "target",
+                "max_angle_rad"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "rotation_limit"
+                },
+                "max_rad": {
+                  "type": "number"
+                },
+                "min_rad": {
+                  "type": "number"
+                },
+                "node": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "min_rad",
+                "max_rad"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "damping": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "gravity": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "history": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "capacity": {
+                      "maximum": 256,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "samples": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "capacity"
+                  ],
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "spring_bone"
+                },
+                "max_offset": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "stiffness": {
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "stiffness",
+                "damping",
+                "gravity",
+                "max_offset",
+                "history"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "anchor": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "kind": {
+                  "const": "foot_lock"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "windows": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end_s": {
+                        "type": "number"
+                      },
+                      "start_s": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "start_s",
+                      "end_s"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "anchor",
+                "windows"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "two_bone_ik"
+                },
+                "mid": {
+                  "type": "string"
+                },
+                "pole": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/vec2"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "root": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "tip": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "root",
+                "mid",
+                "tip",
+                "target",
+                "pole"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Copy source channels onto target, each scaled by a 0..=1 coefficient.",
+              "properties": {
+                "coefficients": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "rotation": {
+                      "default": 1,
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "scale_x": {
+                      "default": 1,
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "scale_y": {
+                      "default": 1,
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "translation_x": {
+                      "default": 1,
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "translation_y": {
+                      "default": 1,
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "copy_transform"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "source",
+                "target"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "interpolation": {
+          "description": "Key segment interpolation; the object defaults to linear when omitted.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "linear"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "stepped"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "control2": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "mode": {
+                  "const": "cubic_bezier"
+                }
+              },
+              "required": [
+                "mode",
+                "control1",
+                "control2"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "transform2d": {
+          "additionalProperties": false,
+          "properties": {
+            "rotation_rad": {
+              "type": "number"
+            },
+            "scale": {
+              "$ref": "#/$defs/vec2"
+            },
+            "translation": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "translation",
+            "rotation_rad",
+            "scale"
+          ],
+          "type": "object"
+        },
+        "vec2": {
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "required": [
+            "commands"
+          ]
+        }
+      ],
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "command": {
+          "$ref": "#/$defs/command"
+        },
+        "commands": {
+          "description": "Shorthand for a single atomic batch command.",
+          "items": {
+            "$ref": "#/$defs/command"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "base_revision"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_undo",
+    "description": "Undo the last accepted mutation when base_revision matches the current revision.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "base_revision"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_redo",
+    "description": "Redo the last undone mutation when base_revision matches the current revision.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "base_revision"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_sample",
+    "description": "Sample the loaded document at time_s. Optional nodes filters the returned per-node samples while keeping document order.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "clip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "description": "Optional node id filter.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "pose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skin": {
+          "type": "string"
+        },
+        "time_s": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "skin",
+        "time_s"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_analyze",
+    "description": "Run read-only runtime motion diagnostics for a clip. Returns a compact {ok,revision,summary} envelope by default; mode=\"full\" returns the complete runtime report, including the bounded issues list and its truncated flag. The summary carries issue_count, issue_error_count, issue_warning_count and issues_truncated instead of the findings themselves. Every issue limit is opt-in through optional thresholds; without them the report is measurement-only and lists a finding only for an explicit contact tolerance that is exceeded. Optional base_revision guards the store revision; document, revision and history are never changed.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "clip": {
+          "type": "string"
+        },
+        "contact_windows": {
+          "description": "Explicit world-space contact windows.",
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "joint_limits": {
+          "description": "Optional local joint angle limits.",
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "default": "summary",
+          "enum": [
+            "summary",
+            "full"
+          ],
+          "type": "string"
+        },
+        "pose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sample_count": {
+          "maximum": 4096,
+          "minimum": 3,
+          "type": "integer"
+        },
+        "skin": {
+          "type": "string"
+        },
+        "thresholds": {
+          "additionalProperties": false,
+          "description": "Optional runtime motion issue thresholds; every limit is opt-in and unknown members are rejected. Every limit except ground_y_units must be non-negative; ground_y_units is a signed world Y floor. Omit the object to keep the measurement-only report.",
+          "properties": {
+            "ground_nodes": {
+              "description": "Node ids tested against ground_y_units; requires ground_y_units.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "ground_y_units": {
+              "description": "Any finite signed world Y floor in rig units. Y is up, so a floor below the origin is negative; a finite non-negative value keeps the original meaning.",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "joint_break_units": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "loop_gap_units": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "loop_velocity_units_per_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rotation_rad_per_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "speed_units_per_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "clip",
+        "skin",
+        "sample_count"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_export",
+    "description": "Export the loaded document as RON or pretty-printed JSON content text inside a revisioned envelope; no file is written.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "default": "json",
+          "enum": [
+            "ron",
+            "json"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_generate",
+    "description": "Generate an editable looping breathing or walk-cycle clip from an explicit runtime procedural request and insert it as one undoable replace_document revision. Returns a compact {ok,revision,clip,kind,name,duration_s,looping,node_ids,track_count,key_count} envelope; the document body is never returned. A stale base_revision or any invalid, colliding or unsupported request leaves the document, revision and history untouched.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "breathing",
+            "walk_cycle"
+          ],
+          "type": "string"
+        },
+        "request": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Runtime BreathingRequest.",
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "duration_s": {
+                  "type": "number"
+                },
+                "easing": {
+                  "additionalProperties": false,
+                  "description": "Runtime CubicEasing: normalized cubic Bezier control points applied to every authored segment. x must be in 0..=1; y must be finite.",
+                  "properties": {
+                    "control1": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "type": "object"
+                    },
+                    "control2": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "control1",
+                    "control2"
+                  ],
+                  "type": "object"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "torso": {
+                  "type": "string"
+                },
+                "torso_rotation_rad": {
+                  "type": "number"
+                },
+                "torso_translation_units": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "clip",
+                "torso",
+                "duration_s",
+                "torso_translation_units",
+                "torso_rotation_rad",
+                "easing"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Runtime WalkCycleRequest.",
+              "properties": {
+                "arm_swing_rad": {
+                  "type": "number"
+                },
+                "bindings": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "left_arm": {
+                      "type": "string"
+                    },
+                    "left_leg": {
+                      "type": "string"
+                    },
+                    "right_arm": {
+                      "type": "string"
+                    },
+                    "right_leg": {
+                      "type": "string"
+                    },
+                    "torso": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "left_leg",
+                    "right_leg",
+                    "left_arm",
+                    "right_arm"
+                  ],
+                  "type": "object"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "duration_s": {
+                  "type": "number"
+                },
+                "easing": {
+                  "additionalProperties": false,
+                  "description": "Runtime CubicEasing: normalized cubic Bezier control points applied to every authored segment. x must be in 0..=1; y must be finite.",
+                  "properties": {
+                    "control1": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "type": "object"
+                    },
+                    "control2": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "control1",
+                    "control2"
+                  ],
+                  "type": "object"
+                },
+                "leg_swing_rad": {
+                  "type": "number"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "phases": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "arm_phase_offset_cycles": {
+                      "type": "number"
+                    },
+                    "leg_phase_offset_cycles": {
+                      "type": "number"
+                    },
+                    "torso_phase_offset_cycles": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "leg_phase_offset_cycles",
+                    "arm_phase_offset_cycles",
+                    "torso_phase_offset_cycles"
+                  ],
+                  "type": "object"
+                },
+                "torso_bob_units": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "clip",
+                "bindings",
+                "duration_s",
+                "leg_swing_rad",
+                "arm_swing_rad",
+                "torso_bob_units",
+                "phases",
+                "easing"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "base_revision",
+        "kind",
+        "request"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_preview",
+    "description": "Bridge-only preview render. The connected browser renders the current document at the requested times and returns compact revision/times text plus a standard MCP PNG image content item. Available only in bridge mode.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "bones": {
+          "default": false,
+          "type": "boolean"
+        },
+        "cell_height": {
+          "default": 256,
+          "maximum": 512,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "cell_width": {
+          "default": 256,
+          "maximum": 512,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "clip": {
+          "description": "Optional clip id.",
+          "type": "string"
+        },
+        "columns": {
+          "description": "Grid columns; defaults to min(4, times_s.length).",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "skin": {
+          "description": "Optional skin id.",
+          "type": "string"
+        },
+        "times_s": {
+          "description": "One to twelve finite nonnegative sample times in seconds.",
+          "items": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "times_s"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "animator_export_video",
+    "description": "Bridge-only bounded video export. One action-discriminated tool drives one browser-side encoding job: begin starts it from an explicit VideoOptions object, status polls progress or reports the ready size/sha256/mime, chunk returns one bounded standard-base64 slice, and end frees the browser buffer. Content is a single text item holding compact JSON. Available only in bridge mode.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "begin",
+              "type": "string"
+            },
+            "options": {
+              "additionalProperties": false,
+              "properties": {
+                "background": {
+                  "description": "#RRGGBB fill, or transparent (rejected for mp4).",
+                  "type": "string"
+                },
+                "clip": {
+                  "description": "Clip id, or null for all clips as one reel in document order.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "format": {
+                  "enum": [
+                    "mp4",
+                    "webm",
+                    "gif"
+                  ],
+                  "type": "string"
+                },
+                "maxBytes": {
+                  "maximum": 67108864,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "preset": {
+                  "enum": [
+                    "compact",
+                    "standard",
+                    "high"
+                  ],
+                  "type": "string"
+                },
+                "repeats": {
+                  "maximum": 10,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "skin": {
+                  "description": "Skin id, or null for the document default skin.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "clip",
+                "skin",
+                "format",
+                "preset",
+                "background",
+                "repeats"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "action",
+            "options"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "status",
+              "type": "string"
+            },
+            "id": {
+              "description": "Transfer id reported by the begin result.",
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "chunk",
+              "type": "string"
+            },
+            "id": {
+              "description": "Transfer id reported by the begin result.",
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "offset": {
+              "description": "Raw byte offset in 0..size.",
+              "maximum": 67108863,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "end",
+              "type": "string"
+            },
+            "id": {
+              "description": "Transfer id reported by the begin result.",
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    }
+  }
+]

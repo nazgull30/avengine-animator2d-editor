@@ -1,15 +1,14 @@
 // Tests for the local animator launcher.
 //
-//   AVENGINE_ANIMATOR_MCP_BIN=<path to avengine-animator-mcp debug binary> \
-//     node --test animator/launcher/server.test.mjs
+//   node --test animator/launcher/server.test.mjs
 //
-// The bridge binary comes from that environment variable when it is set, and
-// otherwise from the launcher's own documented default
-// (`$CARGO_TARGET_DIR/debug/avengine-animator-mcp`, or `runs/animator/target/...`
-// when `CARGO_TARGET_DIR` is unset), so a normal run in a checkout with a built
-// target exercises the four bridge-session tests instead of skipping them. The
-// tracked file still carries no machine-specific path; a genuinely absent
-// binary is reported as a skip naming the path it looked for.
+// The launch path is Node-only: the bridge child is the bundled ESM server at
+// `animator/mcp/server.mjs`, started with `process.execPath`. A checkout that
+// has not received that file yet reports the four bridge-session tests as a
+// skip naming the path it looked for, and every static, IPC, framing, CLI and
+// permission test still runs. `AVENGINE_ANIMATOR_MCP_BIN` names an external
+// custom bridge binary instead, which is also how a client with its own bridge
+// is exercised.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -26,24 +25,44 @@ import { fileURLToPath } from "node:url";
 import {
   createLineFramer,
   injectLauncherMeta,
+  PAGES_MARKER,
+  resolveMcpCommand,
   SESSION_HEADER,
   SESSION_PATH,
   startAnimator,
 } from "./server.mjs";
 import {
+  PORTABLE_IDENTITY_FILES,
+  PORTABLE_MANIFEST_FORMAT,
+  PORTABLE_MANIFEST_NAME,
+  WINDOWS_PIPE_ROOT,
   checkoutRoot,
+  describeIdentityFailure,
   ipcDir,
+  ipcEndpoint,
+  ipcEndpointPlan,
   ipcSocketPath,
+  isPipePath,
+  isUnavailableCode,
+  launcherIdentity,
+  launcherSocketPath,
   listenIpc,
   requestIpc,
+  windowsUserIdentity,
+  windowsUserKey,
 } from "./ipc.mjs";
 import { resolvePaths } from "./build.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CALL_CLI = path.join(HERE, "call.mjs");
-const MCP_BIN = process.env.AVENGINE_ANIMATOR_MCP_BIN ?? resolvePaths().mcpBin;
-const HAS_BRIDGE = fs.existsSync(MCP_BIN);
-const BRIDGE_SKIP = `no MCP binary at ${MCP_BIN}; set AVENGINE_ANIMATOR_MCP_BIN or CARGO_TARGET_DIR and build avengine-animator-mcp`;
+const PATHS = resolvePaths();
+// An external custom bridge binary wins; otherwise the bundled Node bridge.
+const CUSTOM_BIN = process.env.AVENGINE_ANIMATOR_MCP_BIN ?? null;
+const MCP_SERVER = PATHS.mcpServer;
+const HAS_BRIDGE = CUSTOM_BIN ? fs.existsSync(CUSTOM_BIN) : fs.existsSync(MCP_SERVER);
+const BRIDGE_SKIP = CUSTOM_BIN
+  ? `no custom MCP bridge binary at ${CUSTOM_BIN}; unset AVENGINE_ANIMATOR_MCP_BIN to use the bundled Node bridge`
+  : `no bundled Node bridge at ${MCP_SERVER}; ship animator/mcp/server.mjs (npm run mcp) or set AVENGINE_ANIMATOR_MCP_BIN`;
 
 const INDEX_HTML = `<!doctype html><html><head><title>anim</title></head><body><div id="root"></div></body></html>`;
 const NESTED_HTML = `<!doctype html><html><head><title>nested</title></head><body>n</body></html>`;
@@ -64,7 +83,8 @@ async function makeWorkspace(t) {
   await fsp.writeFile(path.join(root, "outside.txt"), "must not be served\n");
   await fsp.mkdir(path.join(root, "checkout", ".git"), { recursive: true });
   // Static-serving tests never start a bridge child, so a trivial stand-in is
-  // enough there; bridge tests pass the real Rust binary explicitly.
+  // enough there; bridge tests pass the Node bridge (or an external binary)
+  // explicitly through `bridgeOptions`.
   const stubBin = path.join(root, "stub-mcp");
   await fsp.writeFile(stubBin, "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
   t.after(async () => {
@@ -74,11 +94,14 @@ async function makeWorkspace(t) {
 }
 
 /**
- * The binary a launcher may be started with: the real Rust bridge when it
- * exists, otherwise the local stub for tests that never start a child.
+ * The bridge the launcher may be started with: the bundled Node server (or an
+ * external custom binary) when it exists, otherwise the local stub for tests
+ * that never start a child.
  */
-function bridgeBin(workspace) {
-  return HAS_BRIDGE ? MCP_BIN : workspace.stubBin;
+function bridgeOptions(workspace) {
+  if (!HAS_BRIDGE) return { mcpBin: workspace.stubBin };
+  if (CUSTOM_BIN) return { mcpBin: CUSTOM_BIN };
+  return { mcpServer: MCP_SERVER };
 }
 
 /**
@@ -88,7 +111,7 @@ async function startLauncher(t, workspace, options = {}) {
   const checkout = path.join(workspace.root, "checkout");
   const instance = await startAnimator({
     distDir: workspace.dist,
-    mcpBin: bridgeBin(workspace),
+    ...bridgeOptions(workspace),
     checkoutRoot: checkout,
     port: 0,
     ...options,
@@ -445,7 +468,7 @@ test("IPC socket is private and a live launcher is never stolen", async (t) => {
     () =>
       startAnimator({
         distDir: workspace.dist,
-        mcpBin: bridgeBin(workspace),
+        ...bridgeOptions(workspace),
         checkoutRoot: checkout,
         port: 0,
       }),
@@ -488,6 +511,75 @@ test("stale sockets are replaced, and IPC dirs are per checkout", async (t) => {
   assert.equal(path.basename(handle.path), "l.sock");
 });
 
+test("a Windows launcher endpoint is a per-user, per-install named pipe", async (t) => {
+  const first = await makeCheckout(t);
+  const second = await makeCheckout(t);
+  const alice = {
+    USERDOMAIN: "WORKGROUP",
+    USERNAME: "alice",
+    USERPROFILE: "C:\\Users\\alice",
+  };
+  const bob = { ...alice, USERNAME: "bob", USERPROFILE: "C:\\Users\\bob" };
+  const asUser = (env, root, extra = {}) =>
+    ipcSocketPath(root, { platform: "win32", env, userInfo: () => ({}), ...extra });
+
+  const pipe = asUser(alice, first);
+  assert.equal(ipcEndpoint(first, { platform: "win32", env: alice, userInfo: () => ({}) }).kind, "pipe");
+  assert.equal(
+    ipcEndpoint(first, { platform: "win32", env: alice, userInfo: () => ({}) }).dir,
+    null,
+  );
+  assert.ok(pipe.startsWith(WINDOWS_PIPE_ROOT));
+  assert.match(
+    pipe.slice(WINDOWS_PIPE_ROOT.length),
+    /^avanim-launcher-[0-9a-f]{12}-[0-9a-f]{12}$/,
+  );
+  assert.ok(pipe.length <= 256);
+  // Stable for the same install, and independent of tmpdir or a numeric uid.
+  assert.equal(asUser(alice, first, { tmpDir: "/elsewhere", uid: 1 }), pipe);
+  // Two installs never share a name, and neither do two accounts on one host.
+  assert.notEqual(asUser(alice, second), pipe);
+  assert.notEqual(asUser(bob, first), pipe);
+  // The endpoint is a pipe name, not a filesystem path, so no directory work.
+  assert.equal(isPipePath(pipe), true);
+  assert.deepEqual(ipcEndpointPlan(pipe), { kind: "pipe", path: pipe, dir: null });
+  // The Unix endpoint is unchanged and still a directory plus `l.sock`.
+  const unixSocket = ipcSocketPath(first);
+  assert.equal(isPipePath(unixSocket), false);
+  assert.equal(ipcEndpointPlan(unixSocket).dir, path.dirname(unixSocket));
+  assert.equal(path.basename(unixSocket), "l.sock");
+});
+
+test("the Windows user key follows the account, not the environment spelling", () => {
+  const fromEnv = windowsUserKey({
+    env: { USERNAME: "carol", USERPROFILE: "C:\\Users\\carol" },
+    userInfo: () => ({}),
+  });
+  const fromUserInfo = windowsUserKey({
+    env: {},
+    userInfo: () => ({ username: "carol", homedir: "C:\\Users\\carol" }),
+  });
+  assert.equal(fromEnv, fromUserInfo);
+  assert.ok(windowsUserIdentity({ env: { USERNAME: "carol" }, userInfo: () => ({}) }).includes("carol"));
+  assert.match(fromEnv, /^[0-9a-f]{12}$/);
+  assert.notEqual(
+    fromEnv,
+    windowsUserKey({ env: { USERNAME: "dave", USERPROFILE: "C:\\Users\\carol" }, userInfo: () => ({}) }),
+  );
+  // An account naming no domain still yields a stable key of its own.
+  const anonymous = windowsUserKey({ env: {}, userInfo: () => ({}) });
+  assert.match(anonymous, /^[0-9a-f]{12}$/);
+  assert.notEqual(anonymous, fromEnv);
+});
+
+test("a missing IPC endpoint answers launcher_unavailable", () => {
+  for (const code of ["ENOENT", "ECONNREFUSED", "EBUSY", "ENOTSOCK"]) {
+    assert.equal(isUnavailableCode(code), true, code);
+  }
+  assert.equal(isUnavailableCode("EACCES"), false);
+  assert.equal(isUnavailableCode(undefined), false);
+});
+
 test("line framer splits, bounds and rejects oversized frames", () => {
   const framer = createLineFramer(64);
   const lines = framer.push(Buffer.from('{"a":1}\n{"b"'));
@@ -506,4 +598,433 @@ test("meta injection is idempotent and works without a head", () => {
   );
   assert.equal(injectLauncherMeta(withHead), withHead);
   assert.match(injectLauncherMeta("<html><body>x</body></html>"), /^<meta name="avengine-animator-launcher"/);
+});
+
+test("the default bridge is the bundled Node entry point, not a compiled binary", () => {
+  const server = MCP_SERVER;
+  assert.deepEqual(resolveMcpCommand({ mcpServer: server }), {
+    command: process.execPath,
+    args: [server],
+  });
+  // An external custom bridge binary still runs directly, with no Node in front.
+  assert.deepEqual(resolveMcpCommand({ mcpServer: server, mcpBin: "/custom/bridge" }), {
+    command: "/custom/bridge",
+    args: [],
+  });
+  assert.throws(
+    () => resolveMcpCommand({}),
+    /either an external MCP bridge binary \(mcpBin\) or the bundled Node bridge \(mcpServer\) is required/,
+  );
+});
+
+test("a GitHub Pages bundle is refused instead of being served", async (t) => {
+  const workspace = await makeWorkspace(t);
+  // `npm run build:pages` writes this marker beside a relative-base bundle.
+  await fsp.writeFile(path.join(workspace.dist, PAGES_MARKER), "");
+  await assert.rejects(
+    () =>
+      startAnimator({
+        distDir: workspace.dist,
+        ...bridgeOptions(workspace),
+        checkoutRoot: path.join(workspace.root, "checkout"),
+        port: 0,
+      }),
+    (error) => {
+      assert.equal(error.code, "pages_bundle");
+      assert.match(error.message, /GitHub Pages bundle/);
+      assert.match(error.message, /without `--mode pages`/);
+      return true;
+    },
+  );
+});
+
+test("dist outside the build output and a missing bridge are rejected before serving", async (t) => {
+  const workspace = await makeWorkspace(t);
+  await assert.rejects(
+    () =>
+      startAnimator({
+        distDir: path.join(workspace.root, "absent"),
+        ...bridgeOptions(workspace),
+        ipc: false,
+      }),
+    /distDir does not exist/,
+  );
+  await assert.rejects(
+    () => startAnimator({ distDir: workspace.dist, ipc: false }),
+    /either an external MCP bridge binary/,
+  );
+  await assert.rejects(
+    () => startAnimator({ distDir: workspace.dist, mcpServer: path.join(workspace.root, "absent.mjs"), ipc: false }),
+    /mcpServer does not exist/,
+  );
+  await assert.rejects(
+    () => startAnimator({ distDir: workspace.dist, mcpBin: path.join(workspace.root, "absent-bin"), ipc: false }),
+    /mcpBin does not exist/,
+  );
+});
+
+// Launcher identity and CLI socket resolution.
+//
+// The server and the CLI must derive one private socket from the install they
+// live in — a checkout root (`.git`) or an extracted portable folder
+// (`PORTABLE-MANIFEST.json` with the shipped launcher files) — and never from
+// the working directory. A location that is neither is refused instead of being
+// guessed, and `--socket` / AVENGINE_ANIMATOR_LAUNCHER_SOCKET still override.
+//
+// The fixtures are ephemeral trees under the system temporary directory with no
+// Git, no Rust and, for the CLI end-to-end test, spaces in the path.
+
+/** Portable install fixture files, filled with their own content hash. */
+function portableFiles(overrides = {}) {
+  const files = new Map();
+  for (const relative of PORTABLE_IDENTITY_FILES) {
+    files.set(relative, overrides[relative] ?? `// ${relative}\n`);
+  }
+  return files;
+}
+
+/**
+ * A portable install folder: the shipped launcher/MCP files plus the manifest
+ * inventory that names them. No `.git`, no Cargo, no build output.
+ */
+async function makePortable(t, { dir: explicitDir = null, overrides, manifest = {} } = {}) {
+  const base = explicitDir ?? (await fsp.mkdtemp(path.join(os.tmpdir(), "anim identity ")));
+  t.after(() => fsp.rm(base, { recursive: true, force: true }));
+  const root = explicitDir ?? path.join(base, "portable");
+  const files = portableFiles(overrides);
+  for (const [relative, contents] of files) {
+    const target = path.join(root, relative);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, contents);
+  }
+  const inventory = {
+    format: PORTABLE_MANIFEST_FORMAT,
+    generator: "test",
+    folder: "avengine-animator-portable",
+    engines: { node: ">=22.12" },
+    files: [...files.keys()].map((relative) => ({
+      path: relative,
+      bytes: files.get(relative).length,
+      sha256: "0".repeat(64),
+    })),
+    ...manifest,
+  };
+  await fsp.writeFile(
+    path.join(root, PORTABLE_MANIFEST_NAME),
+    `${JSON.stringify(inventory, null, 2)}\n`,
+  );
+  return { base, root };
+}
+
+async function makeCheckout(t, { worktreeFile = false } = {}) {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "anim checkout "));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  if (worktreeFile) {
+    await fsp.writeFile(path.join(root, ".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
+  } else {
+    await fsp.mkdir(path.join(root, ".git"), { recursive: true });
+  }
+  return root;
+}
+
+async function nested(dir, ...segments) {
+  const target = path.join(dir, ...segments);
+  await fsp.mkdir(target, { recursive: true });
+  return target;
+}
+
+function cliEnv(env) {
+  const merged = { ...process.env, ...env };
+  if (!(env.AVENGINE_ANIMATOR_LAUNCHER_SOCKET)) {
+    delete merged.AVENGINE_ANIMATOR_LAUNCHER_SOCKET;
+  }
+  return merged;
+}
+
+/**
+ * Install the real CALL_CLI modules into a portable fixture folder, exactly where a
+ * packed install carries them, and return that copy's entry point.
+ */
+async function installCli(root) {
+  const launcherDir = path.join(root, "animator", "launcher");
+  await fsp.mkdir(launcherDir, { recursive: true });
+  for (const name of ["call.mjs", "export.mjs", "ipc.mjs"]) {
+    await fsp.copyFile(path.join(HERE, name), path.join(launcherDir, name));
+  }
+  return path.join(launcherDir, "call.mjs");
+}
+
+function runCli(cliPath, args, { cwd, env = {} } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cliPath, ...args], {
+      cwd,
+      env: cliEnv(env),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out = [];
+    const err = [];
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("close", (code) =>
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      }),
+    );
+  });
+}
+
+/** A launcher-shaped socket that answers one `ping` or `call` frame. */
+async function stubSocket(t, socketPath) {
+  await fsp.mkdir(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+  const server = net.createServer((socket) => {
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      const index = buffer.indexOf("\n");
+      if (index === -1) return;
+      const message = JSON.parse(buffer.slice(0, index));
+      buffer = buffer.slice(index + 1);
+      if (message.op === "ping") {
+        socket.write(`${JSON.stringify({ ok: true, result: { pid: 1 } })}\n`);
+        return;
+      }
+      socket.write(
+        `${JSON.stringify({
+          ok: true,
+          result: {
+            result: { content: [{ type: "text", text: '{"ok":true,"cwd":"stub"}' }] },
+          },
+        })}\n`,
+      );
+    });
+    socket.on("error", () => {});
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    // The launcher removes its private directory on close; do the same so the
+    // suite leaves no socket directory behind.
+    await fsp.rmdir(path.dirname(socketPath)).catch(() => {});
+  });
+  return server;
+}
+
+test("a checkout root is the identity from any nested directory", async (t) => {
+  for (const worktreeFile of [false, true]) {
+    const root = await makeCheckout(t, { worktreeFile });
+    const deep = await nested(root, "animator", "launcher");
+    const identity = launcherIdentity(deep);
+    assert.equal(identity.kind, "checkout");
+    assert.equal(fs.realpathSync(identity.root), fs.realpathSync(root));
+    assert.equal(launcherSocketPath({ startDir: deep }), ipcSocketPath(root));
+  }
+});
+
+test("a portable install is the identity without Git, Cargo or a working directory", async (t) => {
+  const { root } = await makePortable(t);
+  const deep = await nested(root, "animator", "launcher");
+  const identity = launcherIdentity(deep);
+  assert.equal(identity.kind, "portable");
+  assert.equal(identity.root, fs.realpathSync(root));
+  assert.equal(identity.rejected.length, 0);
+  assert.equal(launcherSocketPath({ startDir: deep }), ipcSocketPath(root));
+  // The server passes its explicit root; the CALL_CLI resolves from its own folder.
+  assert.equal(launcherSocketPath({ root }), launcherSocketPath({ startDir: deep }));
+});
+
+test("the nearest marker wins, so a portable folder inside a checkout keeps its own identity", async (t) => {
+  const checkout = await makeCheckout(t);
+  const { root } = await makePortable(t, { dir: path.join(checkout, "vendor", "portable") });
+  const inside = launcherIdentity(path.join(root, "animator", "launcher"));
+  assert.equal(inside.kind, "portable");
+  assert.equal(inside.root, fs.realpathSync(root));
+  const outside = launcherIdentity(path.join(checkout, "animator"));
+  assert.equal(outside.kind, "checkout");
+  assert.equal(outside.root, fs.realpathSync(checkout));
+  assert.notEqual(ipcSocketPath(root), ipcSocketPath(checkout));
+});
+
+test("an unrelated location has no identity and is refused", async (t) => {
+  const unrelated = await fsp.mkdtemp(path.join(os.tmpdir(), "anim unrelated "));
+  t.after(() => fsp.rm(unrelated, { recursive: true, force: true }));
+  const deep = await nested(unrelated, "a", "b");
+  const identity = launcherIdentity(deep);
+  assert.equal(identity.root, null);
+  assert.equal(identity.kind, null);
+  assert.equal(identity.rejected.length, 0);
+  assert.throws(
+    () => launcherSocketPath({ startDir: deep }),
+    (error) => {
+      assert.equal(error.code, "launcher_identity_unknown");
+      assert.match(error.message, /no animator checkout or portable install found/);
+      return true;
+    },
+  );
+});
+
+test("a manifest that does not describe a shipped install is recorded, not trusted", async (t) => {
+  const cases = [
+    ["a wrong format version", { manifest: { format: 2 } }, /has format 2, expected 1/],
+    [
+      "a missing launcher file",
+      { overrides: { "animator/launcher/call.mjs": null } },
+      /lists animator\/launcher\/call\.mjs, which is missing/,
+    ],
+    [
+      "an inventory without a launcher entry",
+      {
+        manifest: {
+          files: [
+            { path: "start.mjs", bytes: 1, sha256: "0".repeat(64) },
+          ],
+        },
+      },
+      /does not list animator\/launcher\/start\.mjs/,
+    ],
+  ];
+  for (const [label, options, pattern] of cases) {
+    const { root } = await makePortable(t);
+    // Rewrite the fixture for this case instead of rebuilding it by hand.
+    const files = portableFiles();
+    if (options.overrides) {
+      for (const [relative, contents] of Object.entries(options.overrides)) {
+        if (contents === null) await fsp.rm(path.join(root, relative), { force: true });
+        else await fsp.writeFile(path.join(root, relative), contents);
+      }
+    }
+    const inventory = {
+      format: PORTABLE_MANIFEST_FORMAT,
+      generator: "test",
+      folder: "avengine-animator-portable",
+      engines: { node: ">=22.12" },
+      files: [...files.keys()].map((relative) => ({
+        path: relative,
+        bytes: 1,
+        sha256: "0".repeat(64),
+      })),
+      ...(options.manifest ?? {}),
+    };
+    await fsp.writeFile(
+      path.join(root, PORTABLE_MANIFEST_NAME),
+      `${JSON.stringify(inventory)}\n`,
+    );
+    const identity = launcherIdentity(root);
+    assert.equal(identity.root, null, label);
+    assert.equal(identity.rejected.length, 1, label);
+    assert.match(identity.rejected[0].reason, pattern, label);
+    assert.match(describeIdentityFailure(identity, root), pattern, label);
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a symbolic-link manifest never establishes an identity", async (t) => {
+  const { root } = await makePortable(t);
+  const manifest = path.join(root, PORTABLE_MANIFEST_NAME);
+  const elsewhere = path.join(root, "manifest.json");
+  await fsp.rename(manifest, elsewhere);
+  await fsp.symlink(elsewhere, manifest);
+  const identity = launcherIdentity(root);
+  assert.equal(identity.root, null);
+  assert.match(identity.rejected[0].reason, /is a symbolic link/);
+});
+
+test("two installs never share a socket", async (t) => {
+  const first = await makePortable(t);
+  const second = await makePortable(t);
+  const firstSocket = launcherSocketPath({ startDir: first.root });
+  const secondSocket = launcherSocketPath({ startDir: second.root });
+  assert.notEqual(firstSocket, secondSocket);
+  assert.equal(path.basename(firstSocket), "l.sock");
+  // The private directory is user-only and derived from the canonical path.
+  const dir = ipcDir(first.root);
+  assert.match(path.basename(dir), /^avanim-launcher-\d+-[0-9a-f]{12}$/);
+});
+
+test("the CLI finds a portable install session by default, no Git, spaces in the path", async (t) => {
+  const { base, root } = await makePortable(t);
+  assert.ok(root.includes(" "), "the fixture path carries a space");
+  const socketPath = launcherSocketPath({ startDir: root });
+  await stubSocket(t, socketPath);
+  const unrelated = await nested(base, "unrelated", "cwd");
+
+  const result = await runCli(await installCli(root), ["animator_inspect", "{}"], {
+    cwd: unrelated,
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /"ok":true/);
+  assert.equal(result.stderr, "");
+});
+
+test("--socket still overrides the default identity", async (t) => {
+  const { base } = await makePortable(t);
+  const unrelated = await nested(base, "unrelated", "cwd");
+  const explicit = path.join(base, "explicit socket", "l.sock");
+  await stubSocket(t, explicit);
+
+  const result = await runCli(CALL_CLI, ["animator_inspect", "{}", "--socket", explicit], {
+    cwd: unrelated,
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /"ok":true/);
+});
+
+test("AVENGINE_ANIMATOR_LAUNCHER_SOCKET still overrides the default identity", async (t) => {
+  const { base } = await makePortable(t);
+  const unrelated = await nested(base, "unrelated", "cwd");
+  const explicit = path.join(base, "env socket", "l.sock");
+  await stubSocket(t, explicit);
+
+  const result = await runCli(CALL_CLI, ["animator_inspect", "{}"], {
+    cwd: unrelated,
+    env: { AVENGINE_ANIMATOR_LAUNCHER_SOCKET: explicit },
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /"ok":true/);
+});
+
+test("an unrelated directory is refused instead of reaching another install", async (t) => {
+  const { root } = await makePortable(t);
+  const socketPath = launcherSocketPath({ startDir: root });
+  await stubSocket(t, socketPath);
+  const unrelated = await fsp.mkdtemp(path.join(os.tmpdir(), "anim no identity "));
+  t.after(() => fsp.rm(unrelated, { recursive: true, force: true }));
+
+  // A copy of the CALL_CLI with no manifest above it cannot borrow the session of
+  // the install it was copied from.
+  const lonely = path.join(unrelated, "call.mjs");
+  await fsp.copyFile(CALL_CLI, lonely);
+  for (const name of ["export.mjs", "ipc.mjs"]) {
+    await fsp.copyFile(path.join(HERE, name), path.join(unrelated, name));
+  }
+  const child = await new Promise((resolve) => {
+    const lonelyProcess = spawn(process.execPath, [lonely, "animator_inspect", "{}"], {
+      cwd: unrelated,
+      env: cliEnv({}),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out = [];
+    const err = [];
+    lonelyProcess.stdout.on("data", (chunk) => out.push(chunk));
+    lonelyProcess.stderr.on("data", (chunk) => err.push(chunk));
+    lonelyProcess.on("close", (code) =>
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      }),
+    );
+  });
+  assert.equal(child.code, 2);
+  assert.equal(child.stdout, "");
+  assert.match(child.stderr, /no animator checkout or portable install found/);
+  assert.match(child.stderr, /--socket <path>/);
+  assert.match(child.stderr, /AVENGINE_ANIMATOR_LAUNCHER_SOCKET/);
+  assert.ok(child.stderr.includes(unrelated), "the refusal names the searched location");
+  assert.ok(!child.stderr.includes(socketPath), "the refusal leaks no socket path");
 });

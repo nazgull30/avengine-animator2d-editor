@@ -1,0 +1,30 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const __wbg_animator_free: (a: number, b: number) => void;
+export const animator_advance_events_json: (a: number, b: number, c: number) => [number, number];
+export const animator_apply_command_json: (a: number, b: number, c: number) => [number, number];
+export const animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
+export const animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];
+export const animator_export_json: (a: number) => [number, number];
+export const animator_export_ron: (a: number) => [number, number];
+export const animator_generate_breathing_json: (a: number, b: number, c: number) => [number, number];
+export const animator_generate_walk_cycle_json: (a: number, b: number, c: number) => [number, number];
+export const animator_is_loaded: (a: number) => number;
+export const animator_load_json: (a: number, b: number, c: number) => [number, number];
+export const animator_load_ron: (a: number, b: number, c: number) => [number, number];
+export const animator_mix_json: (a: number, b: number, c: number) => [number, number];
+export const animator_new: () => number;
+export const animator_redo: (a: number, b: number) => [number, number];
+export const animator_retarget_json: (a: number, b: number, c: number) => [number, number];
+export const animator_revision: (a: number) => number;
+export const animator_sample_angle_json: (a: number, b: number, c: number) => [number, number];
+export const animator_sample_json: (a: number, b: number, c: number) => [number, number];
+export const animator_snapshot_json: (a: number) => [number, number];
+export const animator_start_events_json: (a: number, b: number, c: number) => [number, number];
+export const animator_undo: (a: number, b: number) => [number, number];
+export const __wbindgen_externrefs: WebAssembly.Table;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __wbindgen_start: () => void;

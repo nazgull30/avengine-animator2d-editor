@@ -1,6 +1,6 @@
 import { createServer } from "vite";
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
+import { spawnServer } from "./mcp-process.mjs";
 import { randomBytes } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
@@ -15,11 +15,6 @@ const logDir =
   process.env.AVENGINE_ANIMATOR_BRIDGE_LOG_DIR ??
   join(tmpdir(), "avengine-animator-bridge");
 const pkgDir = resolve(editorRoot, "../crates/wasm/pkg");
-const mcpBinary =
-  process.env.AVENGINE_ANIMATOR_MCP_BIN ??
-  (process.env.CARGO_TARGET_DIR
-    ? join(process.env.CARGO_TARGET_DIR, "debug", "avengine-animator-mcp")
-    : null);
 
 const EXPECTED_TOOLS = [
   "animator_open",
@@ -111,7 +106,7 @@ async function createVite() {
   return { server, origin: `http://127.0.0.1:${port}`, port };
 }
 
-function spawnMcp({ binary, port, origin, secret }) {
+function spawnMcp({ port, origin, secret }) {
   const stdout = [];
   const stderr = [];
   let stdoutText = "";
@@ -122,7 +117,7 @@ function spawnMcp({ binary, port, origin, secret }) {
   const lineWaiters = [];
   const stderrWaiters = [];
 
-  const child = spawn(binary, [], {
+  const child = spawnServer({
     env: {
       ...process.env,
       AVENGINE_ANIMATOR_MCP_BRIDGE: "1",
@@ -318,12 +313,6 @@ let assertionsLog = [];
 let failure = null;
 
 try {
-  if (!mcpBinary) {
-    throw Error(
-      "Set AVENGINE_ANIMATOR_MCP_BIN or CARGO_TARGET_DIR for the real stdio MCP binary",
-    );
-  }
-  await access(mcpBinary);
   try {
     await access(join(pkgDir, "avengine_animator_wasm.js"));
     await access(join(pkgDir, "avengine_animator_wasm_bg.wasm"));
@@ -346,7 +335,6 @@ try {
   const port1 = await primaryPort();
   const port2 = await allocateFreePort();
   phase1 = spawnMcp({
-    binary: mcpBinary,
     port: port1,
     origin: vite.origin,
     secret: secret1,
@@ -1408,7 +1396,6 @@ try {
   pass("phase 1 MCP stdin EOF exited cleanly with code 0");
 
   phase2 = spawnMcp({
-    binary: mcpBinary,
     port: port2,
     origin: vite.origin,
     secret: secret2,

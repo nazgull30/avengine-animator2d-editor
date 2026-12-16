@@ -1,0 +1,1166 @@
+// Standalone Animator MCP tool handlers over the prebuilt Rust WebAssembly
+// adapter.
+//
+// This module owns the nine document/runtime tools of the Animator MCP server
+// and implements them on the shared Rust store, sampler, diagnostics and
+// procedural generator compiled into `crates/wasm/pkg`. It performs no network,
+// filesystem or shell access of its own and never opens a browser: the only
+// input is the tool name plus its arguments, the only output an MCP
+// `CallToolResult`.
+//
+// Every envelope is re-emitted from the Rust JSON text with the exact ordering
+// serde_json produces for the corresponding Rust MCP envelope: hand-built
+// `json!` envelopes are key-sorted (`serde_json::Map` is a `BTreeMap`), while
+// struct envelopes keep their declaration order. Raw number and string tokens
+// are copied verbatim, so float formatting stays `ryu`'s and not JavaScript's.
+//
+// Usage from the protocol layer:
+//
+//     import { createStandalone } from "./standalone.mjs";
+//     const tools = await createStandalone();
+//     const result = await tools.call("animator_open", { content });
+//     await tools.close();
+
+import { readFile } from "node:fs/promises";
+
+// Both files are addressed as file URLs, and the glue is imported by URL. A URL
+// keeps any space or non-ASCII character in the install path intact: converting
+// `URL.pathname` back into a module specifier would percent-encode it again and
+// the load would fail in a folder such as "portable build", which is exactly how
+// an unpacked portable ZIP may be extracted.
+const WASM_JS = new URL("../crates/wasm/pkg/avengine_animator_wasm.js", import.meta.url);
+const WASM_BIN = new URL("../crates/wasm/pkg/avengine_animator_wasm_bg.wasm", import.meta.url);
+
+/// Largest integer a JavaScript `number` represents exactly.
+const MAX_JS_SAFE_INTEGER = 9_007_199_254_740_991;
+
+/// Standalone tool names, in the order the Rust server advertises them.
+export const STANDALONE_TOOL_NAMES = [
+  "animator_open",
+  "animator_inspect",
+  "animator_apply",
+  "animator_undo",
+  "animator_redo",
+  "animator_sample",
+  "animator_analyze",
+  "animator_export",
+  "animator_generate",
+];
+
+// ---------------------------------------------------------------------------
+// Raw JSON tree
+//
+// Numbers and strings keep their original text so an envelope re-emitted from a
+// Rust value is byte-identical to `serde_json`'s own output.
+// ---------------------------------------------------------------------------
+
+function parseTree(text) {
+  let index = 0;
+
+  const fail = (reason) => {
+    throw new Error(`invalid JSON in wasm envelope: ${reason} at ${index}`);
+  };
+
+  const skipWhitespace = () => {
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
+        index += 1;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const parseString = () => {
+    const start = index;
+    index += 1;
+    let value = "";
+    while (index < text.length) {
+      const char = text[index];
+      if (char === '"') {
+        index += 1;
+        return { kind: "string", value, raw: text.slice(start, index) };
+      }
+      if (char === "\\") {
+        const escape = text[index + 1];
+        index += 2;
+        switch (escape) {
+          case '"': value += '"'; break;
+          case "\\": value += "\\"; break;
+          case "/": value += "/"; break;
+          case "b": value += "\b"; break;
+          case "f": value += "\f"; break;
+          case "n": value += "\n"; break;
+          case "r": value += "\r"; break;
+          case "t": value += "\t"; break;
+          case "u": {
+            value += String.fromCharCode(Number.parseInt(text.slice(index, index + 4), 16));
+            index += 4;
+            break;
+          }
+          default:
+            fail("bad escape");
+        }
+        continue;
+      }
+      value += char;
+      index += 1;
+    }
+    return fail("unterminated string");
+  };
+
+  const parseValue = () => {
+    skipWhitespace();
+    const char = text[index];
+    if (char === "{") {
+      index += 1;
+      const entries = [];
+      skipWhitespace();
+      if (text[index] === "}") {
+        index += 1;
+        return { kind: "object", entries };
+      }
+      for (;;) {
+        skipWhitespace();
+        if (text[index] !== '"') return fail("expected object key");
+        const key = parseString();
+        skipWhitespace();
+        if (text[index] !== ":") return fail("expected ':'");
+        index += 1;
+        entries.push([key.value, key.raw, parseValue()]);
+        skipWhitespace();
+        if (text[index] === ",") {
+          index += 1;
+          continue;
+        }
+        if (text[index] === "}") {
+          index += 1;
+          return { kind: "object", entries };
+        }
+        return fail("expected ',' or '}'");
+      }
+    }
+    if (char === "[") {
+      index += 1;
+      const items = [];
+      skipWhitespace();
+      if (text[index] === "]") {
+        index += 1;
+        return { kind: "array", items };
+      }
+      for (;;) {
+        items.push(parseValue());
+        skipWhitespace();
+        if (text[index] === ",") {
+          index += 1;
+          continue;
+        }
+        if (text[index] === "]") {
+          index += 1;
+          return { kind: "array", items };
+        }
+        return fail("expected ',' or ']'");
+      }
+    }
+    if (char === '"') return parseString();
+    if (text.startsWith("true", index)) {
+      index += 4;
+      return { kind: "boolean", value: true };
+    }
+    if (text.startsWith("false", index)) {
+      index += 5;
+      return { kind: "boolean", value: false };
+    }
+    if (text.startsWith("null", index)) {
+      index += 4;
+      return { kind: "null" };
+    }
+    const start = index;
+    while (index < text.length && "+-0123456789.eE".includes(text[index])) index += 1;
+    if (start === index) return fail("unexpected token");
+    const raw = text.slice(start, index);
+    if (Number.isNaN(Number(raw))) return fail("bad number");
+    return { kind: "number", raw };
+  };
+
+  const root = parseValue();
+  skipWhitespace();
+  if (index !== text.length) fail("trailing data");
+  return root;
+}
+
+/// Object entries sorted by key, the way `serde_json::Map` (a `BTreeMap`)
+/// reorders a hand-built `json!` envelope. Recursive.
+function sortedTree(node) {
+  switch (node.kind) {
+    case "object": {
+      const entries = node.entries
+        .map(([key, raw, value]) => [key, raw, sortedTree(value)])
+        .sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
+      return { kind: "object", entries };
+    }
+    case "array":
+      return { kind: "array", items: node.items.map(sortedTree) };
+    default:
+      return node;
+  }
+}
+
+function quoteString(value) {
+  let out = '"';
+  for (const char of value) {
+    const code = char.codePointAt(0);
+    if (char === '"') out += '\\"';
+    else if (char === "\\") out += "\\\\";
+    else if (char === "\b") out += "\\b";
+    else if (char === "\f") out += "\\f";
+    else if (char === "\n") out += "\\n";
+    else if (char === "\r") out += "\\r";
+    else if (char === "\t") out += "\\t";
+    else if (code < 0x20) out += `\\u${code.toString(16).padStart(4, "0")}`;
+    else out += char;
+  }
+  return `${out}"`;
+}
+
+function emitTree(node) {
+  switch (node.kind) {
+    case "object":
+      return `{${node.entries
+        .map(([key, raw, value]) => `${raw ?? quoteString(key)}:${emitTree(value)}`)
+        .join(",")}}`;
+    case "array":
+      return `[${node.items.map(emitTree).join(",")}]`;
+    case "number":
+      return node.raw;
+    case "string":
+      return node.raw ?? quoteString(node.value);
+    case "boolean":
+      return node.value ? "true" : "false";
+    case "null":
+      return "null";
+    default:
+      throw new Error(`unknown json node ${node.kind}`);
+  }
+}
+
+const str = (value) => ({ kind: "string", value });
+const rawStr = (value) => ({ kind: "string", value, raw: quoteString(value) });
+const num = (value) => ({ kind: "number", raw: String(value) });
+const bool = (value) => ({ kind: "boolean", value });
+const nul = { kind: "null" };
+const object = (entries) => ({ kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) });
+const array = (items) => ({ kind: "array", items });
+
+const field = (node, key) => {
+  if (node?.kind !== "object") return undefined;
+  const entry = node.entries.find(([name]) => name === key);
+  return entry ? entry[2] : undefined;
+};
+
+const stringValue = (node) => (node?.kind === "string" ? node.value : undefined);
+const numberValue = (node) => (node?.kind === "number" ? Number(node.raw) : undefined);
+const booleanValue = (node) => (node?.kind === "boolean" ? node.value : undefined);
+const itemsOf = (node) => (node?.kind === "array" ? node.items : []);
+
+/// `{ ok, revision }`, the Rust `SuccessResponse` declaration order.
+const successEnvelope = (revision) => emitTree(object([["ok", bool(true)], ["revision", num(revision)]]));
+
+/// `{ ok, revision, error }`, the Rust `FailureResponse` declaration order.
+function failureEnvelope(revision, error) {
+  const entries = [["code", rawStr(error.code)], ["message", rawStr(error.message)]];
+  if (error.expected !== undefined && error.expected !== null) entries.push(["expected", num(error.expected)]);
+  if (error.actual !== undefined && error.actual !== null) entries.push(["actual", num(error.actual)]);
+  if (error.variant !== undefined && error.variant !== null) entries.push(["variant", rawStr(error.variant)]);
+  return emitTree(object([["ok", bool(false)], ["revision", num(revision)], ["error", object(entries)]]));
+}
+
+/// `{ ok: false, revision, error: <body> }` built by `json!` in the Rust server,
+/// therefore key-sorted at every level.
+function detailedFailure(revision, body) {
+  return emitTree(sortedTree(object([["ok", bool(false)], ["revision", num(revision)], ["error", body]])));
+}
+
+const simpleError = (code, message) => ({ code, message });
+
+const NOT_LOADED = () => failureEnvelope(0, simpleError("not_loaded", "no document is loaded"));
+
+const toolText = (text, isError) => ({
+  content: [{ type: "text", text }],
+  isError,
+});
+
+// ---------------------------------------------------------------------------
+// serde-compatible argument errors
+//
+// The Rust server deserialises arguments with `serde_json::from_value` and
+// returns `parse_error` envelopes whose message is `parse arguments: {detail}`.
+// These helpers reproduce serde's wording for the argument shapes the nine
+// tools accept.
+// ---------------------------------------------------------------------------
+
+class ArgumentError extends Error {}
+
+const describeJson = (value) => {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "sequence";
+  switch (typeof value) {
+    case "string":
+      return `string ${quoteString(value)}`;
+    case "number":
+      return Number.isInteger(value) ? `integer \`${value}\`` : `floating point \`${value}\``;
+    case "boolean":
+      return `boolean \`${value}\``;
+    case "object":
+      return "map";
+    default:
+      return typeof value;
+  }
+};
+
+const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function requireObject(value, structName) {
+  if (!isPlainObject(value)) {
+    throw new ArgumentError(`invalid type: ${describeJson(value)}, expected struct ${structName}`);
+  }
+  return value;
+}
+
+function rejectUnknownFields(value, fields) {
+  for (const key of Object.keys(value)) {
+    if (fields.includes(key)) continue;
+    const expected =
+      fields.length === 1
+        ? `\`${fields[0]}\``
+        : `one of ${fields.map((name) => `\`${name}\``).join(", ")}`;
+    throw new ArgumentError(`unknown field \`${key}\`, expected ${expected}`);
+  }
+}
+
+function requireField(value, name) {
+  if (!Object.hasOwn(value, name)) throw new ArgumentError(`missing field \`${name}\``);
+  return value[name];
+}
+
+function expectU64(value, name) {
+  if (typeof value === "number" && Number.isInteger(value)) {
+    if (value < 0) throw new ArgumentError(`invalid value: integer \`${value}\`, expected u64`);
+    if (value > MAX_JS_SAFE_INTEGER) {
+      throw new ArgumentError(`invalid value: integer \`${value}\`, expected u64`);
+    }
+    return value;
+  }
+  throw new ArgumentError(`invalid type: ${describeJson(value)}, expected u64`);
+}
+
+function expectF64(value) {
+  if (typeof value === "number") return value;
+  throw new ArgumentError(`invalid type: ${describeJson(value)}, expected f64`);
+}
+
+function expectString(value) {
+  if (typeof value === "string") return value;
+  throw new ArgumentError(`invalid type: ${describeJson(value)}, expected a string`);
+}
+
+function expectOptionalId(value) {
+  if (value === null || value === undefined) return null;
+  return expectString(value);
+}
+
+function expectVariant(value, variants) {
+  if (typeof value !== "string") {
+    throw new ArgumentError(`invalid type: ${describeJson(value)}, expected variant identifier`);
+  }
+  if (variants.includes(value)) return value;
+  const expected =
+    variants.length === 1
+      ? `\`${variants[0]}\``
+      : `${variants.slice(0, -1).map((name) => `\`${name}\``).join(", ")} or \`${variants.at(-1)}\``;
+  throw new ArgumentError(`unknown variant \`${value}\`, expected ${expected}`);
+}
+
+function expectArray(value) {
+  if (Array.isArray(value)) return value;
+  throw new ArgumentError(`invalid type: ${describeJson(value)}, expected a sequence`);
+}
+
+// ---------------------------------------------------------------------------
+// serde_json string-form parse details
+//
+// Command and nested-structure errors are produced by the Rust adapter itself,
+// so their wording stays serde's. `from_value` reports no byte position, so the
+// ` at line N column M` suffix of the adapter's `from_str` message is removed.
+// ---------------------------------------------------------------------------
+
+function stripPosition(message) {
+  return message.replace(/ at line \d+ column \d+$/, "");
+}
+
+function wasmParseDetail(message) {
+  return stripPosition(message.replace(/^parse request: /, ""));
+}
+
+/// Re-derive the Rust server's `{context}{detail}` prefix for a failed
+/// `animator_apply` payload.
+function applyCommandContext(entryLabel, command) {
+  let context = entryLabel;
+  const redactions = [];
+  const tags = [
+    ["type", isPlainObject(command) ? command.type : undefined],
+    [
+      "kind",
+      isPlainObject(command) && isPlainObject(command.kind) ? command.kind.kind : undefined,
+    ],
+  ];
+  for (const [name, tag] of tags) {
+    if (typeof tag !== "string") continue;
+    context += ` ${name} \`${shortTag(tag)}\``;
+    if ([...tag].length > SHORT_TAG_CHARS) redactions.push(tag);
+  }
+  return { context: `${context}: `, redactions };
+}
+
+const SHORT_TAG_CHARS = 32;
+
+function shortTag(tag) {
+  const chars = [...tag];
+  const head = chars.slice(0, SHORT_TAG_CHARS).join("");
+  return chars.length > SHORT_TAG_CHARS ? `${head}...` : head;
+}
+
+// ---------------------------------------------------------------------------
+// Document helpers
+// ---------------------------------------------------------------------------
+
+function summarizeDocument(document) {
+  const skeleton = field(document, "skeleton");
+  const nodes = itemsOf(field(skeleton, "nodes"));
+  const clips = itemsOf(field(document, "clips"));
+  const idOf = (node) => {
+    const id = field(node, "id");
+    return id?.kind === "string" ? id : str("");
+  };
+  const countOf = (name) => itemsOf(field(document, name)).length;
+  return {
+    kind: "object",
+    // Already in the sorted order `DocumentSummary` takes as a `json!` value.
+    entries: [
+      ["schema_version", field(document, "schema_version") ?? num(1)],
+      ["name", field(document, "name") ?? str("")],
+      ["pixels_per_unit", field(field(document, "units"), "pixels_per_unit") ?? num(1)],
+      ["default_skin", field(document, "default_skin") ?? str("")],
+      ["node_count", num(nodes.length)],
+      ["slot_count", num(countOf("slots"))],
+      ["skin_count", num(countOf("skins"))],
+      ["clip_count", num(clips.length)],
+      ["pose_count", num(countOf("poses"))],
+      ["layer_count", num(countOf("layers"))],
+      ["mask_count", num(countOf("masks"))],
+      ["constraint_count", num(countOf("constraints"))],
+      ["node_ids", array(nodes.map(idOf))],
+      ["clip_ids", array(clips.map(idOf))],
+    ].map(([key, value]) => [key, quoteString(key), value]),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// WASM adapter loading
+// ---------------------------------------------------------------------------
+
+let gluePromise = null;
+
+async function loadGlue() {
+  if (!gluePromise) {
+    gluePromise = (async () => {
+      const glue = await import(WASM_JS.href);
+      const bytes = await readFile(WASM_BIN);
+      glue.initSync({ module: bytes });
+      return glue;
+    })();
+  }
+  return gluePromise;
+}
+
+/// Create one isolated standalone tool surface.
+///
+/// The returned object owns exactly one Rust document store: `call(name, args)`
+/// returns an MCP `CallToolResult`, and `close()` releases the WebAssembly
+/// handle. Envelopes come from the shared Rust store, sampler and generators.
+export async function createStandalone() {
+  const glue = await loadGlue();
+  const animator = new glue.Animator();
+
+  const revision = () => Math.trunc(animator.revision());
+
+  const isLoaded = () => animator.is_loaded();
+
+  /// Ask the adapter to parse one command without mutating anything: a fresh
+  /// store is guaranteed to reject the probe's `base_revision` as stale, so only
+  /// the parse result is observed.
+  const probeCommand = (command) => {
+    const probeBaseRevision = revision() + 1;
+    const envelope = parseTree(
+      animator.apply_command_json(JSON.stringify({ base_revision: probeBaseRevision, command })),
+    );
+    const error = field(envelope, "error");
+    if (!error) return null; // Unreachable for a stale probe base revision.
+    if (
+      stringValue(field(error, "code")) === "stale_revision" &&
+      numberValue(field(error, "expected")) === probeBaseRevision
+    ) {
+      return null;
+    }
+    return stringValue(field(error, "message")) ?? "parse request: invalid command";
+  };
+
+  const commandFailure = (currentRevision, error) => failureEnvelope(currentRevision, error);
+
+  // --- animator_open -------------------------------------------------------
+
+  function toolOpen(args) {
+    const current = revision();
+    let parsed;
+    try {
+      rejectUnknownFields(requireObject(args, "OpenArgs"), ["content"]);
+      parsed = { content: expectString(requireField(args, "content")) };
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(commandFailure(current, simpleError("parse_error", `parse arguments: ${error.message}`)), true);
+    }
+
+    const trimmed = parsed.content.replace(/^\s+/, "");
+    if (trimmed.length === 0) {
+      return toolText(
+        commandFailure(current, simpleError("parse_error", "JSON parse error: document content is empty")),
+        true,
+      );
+    }
+    const isJson = trimmed.startsWith("{");
+    const format = isJson ? "json" : "ron";
+    const raw = isJson ? animator.load_json(parsed.content) : animator.load_ron(parsed.content);
+    const envelope = parseTree(raw);
+    if (booleanValue(field(envelope, "ok")) !== true) {
+      return toolText(contractFailure(current, field(envelope, "error")), true);
+    }
+    const document = field(parseTree(animator.snapshot_json()), "document");
+    const body = emitTree(
+      sortedTree(
+        object([
+          ["ok", bool(true)],
+          ["revision", num(0)],
+          ["format", rawStr(format)],
+          ["summary", summarizeDocument(document)],
+        ]),
+      ),
+    );
+    return toolText(body, false);
+  }
+
+  /// Map the adapter's contract failure onto the Rust MCP error body. Validation
+  /// messages are re-prefixed with the variant name, matching
+  /// `validation_to_command`.
+  function contractFailure(current, errorNode) {
+    const code = stringValue(field(errorNode, "code")) ?? "parse_error";
+    const variant = stringValue(field(errorNode, "variant"));
+    const rawMessage = stringValue(field(errorNode, "message")) ?? "";
+    if (variant === undefined || variant === null) {
+      return failureEnvelope(current, { code, message: rawMessage });
+    }
+    if (variant === "Serialization") {
+      return failureEnvelope(current, { code, message: rawMessage, variant });
+    }
+    const stripped = rawMessage.replace(/^validation error: /, "");
+    return failureEnvelope(current, { code, message: `${variant}: ${stripped}`, variant });
+  }
+
+  // --- animator_inspect ----------------------------------------------------
+
+  function toolInspect(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let mode = "summary";
+    try {
+      rejectUnknownFields(requireObject(args, "InspectArgs"), ["mode"]);
+      if (Object.hasOwn(args, "mode")) {
+        mode = expectVariant(args.mode, ["summary", "snapshot"]);
+      }
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+    const current = revision();
+    if (mode === "snapshot") {
+      const document = field(parseTree(animator.snapshot_json()), "document");
+      const body = emitTree(
+        sortedTree(object([["ok", bool(true)], ["revision", num(current)], ["document", document]])),
+      );
+      return toolText(body, false);
+    }
+    const document = field(parseTree(animator.snapshot_json()), "document");
+    const body = emitTree(
+      sortedTree(
+        object([["ok", bool(true)], ["revision", num(current)], ["summary", summarizeDocument(document)]]),
+      ),
+    );
+    return toolText(body, false);
+  }
+
+  // --- animator_apply ------------------------------------------------------
+
+  function toolApply(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let baseRevision;
+    let command;
+    let commands;
+    try {
+      rejectUnknownFields(requireObject(args, "ApplyArgs"), ["base_revision", "command", "commands"]);
+      baseRevision = expectU64(requireField(args, "base_revision"));
+      command = Object.hasOwn(args, "command") && args.command !== null ? args.command : undefined;
+      commands = Object.hasOwn(args, "commands") && args.commands !== null ? expectArray(args.commands) : undefined;
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    if (command !== undefined && commands !== undefined) {
+      const reported = revision();
+      return toolText(
+        commandFailure(reported, simpleError("invalid_argument", "provide either command or commands, not both")),
+        true,
+      );
+    }
+    if (command === undefined && commands === undefined) {
+      return toolText(
+        commandFailure(revision(), simpleError("invalid_argument", "command or commands is required")),
+        true,
+      );
+    }
+
+    // Validate the payload with the Rust deserializer, naming the first failing
+    // entry the way the Rust server does.
+    const entries = command !== undefined ? [["command", command]] : commands.map((value, index) => [`commands[${index}]`, value]);
+    for (const [label, entry] of entries) {
+      const parseMessage = probeCommand(entry);
+      if (parseMessage === null) continue;
+      const { context, redactions } = applyCommandContext(label, entry);
+      let detail = wasmParseDetail(parseMessage);
+      for (const tag of redactions) detail = detail.split(tag).join(`${shortTag(tag)}...`);
+      const message = boundedMessage(`parse arguments: ${context}${detail}`);
+      return toolText(commandFailure(revision(), simpleError("parse_error", message)), true);
+    }
+
+    const payload = {
+      base_revision: baseRevision,
+      command: command !== undefined ? command : { type: "batch", commands },
+    };
+    const envelope = parseTree(animator.apply_command_json(JSON.stringify(payload)));
+    return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+  }
+
+  const BOUNDED_MESSAGE_CHARS = 512;
+
+  function boundedMessage(message) {
+    const chars = [...message];
+    if (chars.length <= BOUNDED_MESSAGE_CHARS) return message;
+    return `${chars.slice(0, BOUNDED_MESSAGE_CHARS).join("")}...`;
+  }
+
+  // --- animator_undo / animator_redo --------------------------------------
+
+  function historyTool(args, operation) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let baseRevision;
+    try {
+      rejectUnknownFields(requireObject(args, "RevisionArgs"), ["base_revision"]);
+      baseRevision = expectU64(requireField(args, "base_revision"));
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+    const envelope = parseTree(operation(baseRevision));
+    return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+  }
+
+  const toolUndo = (args) => historyTool(args, (base) => animator.undo(base));
+  const toolRedo = (args) => historyTool(args, (base) => animator.redo(base));
+
+  // --- animator_sample -----------------------------------------------------
+
+  function toolSample(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let parsed;
+    try {
+      rejectUnknownFields(requireObject(args, "SampleArgs"), ["clip", "pose", "skin", "time_s", "nodes"]);
+      parsed = {
+        clip: Object.hasOwn(args, "clip") ? expectOptionalId(args.clip) : null,
+        pose: Object.hasOwn(args, "pose") ? expectOptionalId(args.pose) : null,
+        skin: expectString(requireField(args, "skin")),
+        time_s: expectF64(requireField(args, "time_s")),
+        nodes: Object.hasOwn(args, "nodes") && args.nodes !== null ? expectArray(args.nodes).map(expectString) : null,
+      };
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+    const request = {
+      clip: parsed.clip,
+      pose: parsed.pose,
+      skin: parsed.skin,
+      time_s: parsed.time_s,
+    };
+    const envelope = parseTree(animator.sample_json(JSON.stringify(request)));
+    if (booleanValue(field(envelope, "ok")) !== true) {
+      return toolText(
+        detailedFailure(current, sortedTree(field(envelope, "error"))),
+        true,
+      );
+    }
+    let sample = field(envelope, "sample");
+    if (parsed.nodes !== null) {
+      const nodes = itemsOf(field(sample, "nodes"));
+      const available = new Set(nodes.map((node) => stringValue(field(node, "id"))));
+      for (const node of parsed.nodes) {
+        if (available.has(node)) continue;
+        return toolText(
+          commandFailure(current, {
+            code: "unknown_id",
+            message: `unknown node ${node}`,
+          }),
+          true,
+        );
+      }
+      const selected = new Set(parsed.nodes);
+      sample = {
+        kind: "object",
+        entries: sample.entries.map(([key, raw, value]) =>
+          key === "nodes"
+            ? [key, raw, { kind: "array", items: nodes.filter((node) => selected.has(stringValue(field(node, "id")))) }]
+            : [key, raw, value],
+        ),
+      };
+    }
+    const body = emitTree(
+      sortedTree(object([["ok", bool(true)], ["revision", num(current)], ["sample", sample]])),
+    );
+    return toolText(body, false);
+  }
+
+  // --- animator_analyze ----------------------------------------------------
+
+  function analyzeSummary(report) {
+    const nodes = itemsOf(field(report, "nodes"));
+    const contacts = itemsOf(field(report, "contacts"));
+    const limits = itemsOf(field(report, "joint_limits"));
+    const issues = itemsOf(field(report, "issues"));
+
+    const peak = (items, name) => {
+      let best;
+      for (const item of items) {
+        const value = numberValue(field(item, name));
+        const bestValue = best === undefined ? undefined : numberValue(field(best, name));
+        if (best === undefined || value > bestValue) best = item;
+      }
+      return best;
+    };
+
+    const velocityPeak = peak(nodes, "velocity_peak_units_per_s");
+    const accelerationPeak = peak(nodes, "acceleration_peak_units_per_s2");
+    let maxLoopGap;
+    for (const node of nodes) {
+      const gap = field(node, "loop_gap");
+      if (!gap || gap.kind === "null") continue;
+      const value = numberValue(field(gap, "world_translation_units"));
+      const bestValue = maxLoopGap === undefined ? undefined : numberValue(field(field(maxLoopGap, "loop_gap"), "world_translation_units"));
+      if (maxLoopGap === undefined || value > bestValue) maxLoopGap = node;
+    }
+    const maxContactSlide = peak(contacts, "max_slide_units");
+    const maxJointDeviation = peak(limits, "max_deviation_rad");
+    const loopGapCount = nodes.filter((node) => {
+      const gap = field(node, "loop_gap");
+      return gap !== undefined && gap.kind !== "null";
+    }).length;
+    const contactExceededCount = contacts.filter((contact) => booleanValue(field(contact, "exceeds_tolerance")) === true).length;
+    const jointLimitViolatedCount = limits.filter((limit) => booleanValue(field(limit, "violated")) === true).length;
+    const issueErrorCount = issues.filter((issue) => stringValue(field(issue, "severity")) === "error").length;
+
+    const entries = [
+      ["clip", field(report, "clip") ?? str("")],
+      ["looping", field(report, "looping") ?? bool(false)],
+      ["duration_s", field(report, "duration_s") ?? num(0)],
+      ["sample_count", field(report, "sample_count") ?? num(0)],
+      ["sample_dt_s", field(report, "sample_dt_s") ?? num(0)],
+      ["samples_evaluated", field(report, "samples_evaluated") ?? num(0)],
+      ["node_count", num(nodes.length)],
+      [
+        "velocity_peak",
+        velocityPeak === undefined
+          ? nul
+          : object([
+              ["node", field(velocityPeak, "node") ?? str("")],
+              ["units_per_s", field(velocityPeak, "velocity_peak_units_per_s") ?? num(0)],
+              ["time_s", field(velocityPeak, "velocity_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      [
+        "acceleration_peak",
+        accelerationPeak === undefined
+          ? nul
+          : object([
+              ["node", field(accelerationPeak, "node") ?? str("")],
+              ["units_per_s2", field(accelerationPeak, "acceleration_peak_units_per_s2") ?? num(0)],
+              ["time_s", field(accelerationPeak, "acceleration_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      ["loop_gap_count", num(loopGapCount)],
+      [
+        "max_loop_gap",
+        maxLoopGap === undefined
+          ? nul
+          : object([
+              ["node", field(maxLoopGap, "node") ?? str("")],
+              ["world_translation_units", field(field(maxLoopGap, "loop_gap"), "world_translation_units") ?? num(0)],
+              ["world_rotation_rad", field(field(maxLoopGap, "loop_gap"), "world_rotation_rad") ?? num(0)],
+              ["world_scale", field(field(maxLoopGap, "loop_gap"), "world_scale") ?? num(0)],
+            ]),
+      ],
+      ["contact_count", num(contacts.length)],
+      ["contact_exceeded_count", num(contactExceededCount)],
+      [
+        "max_contact_slide",
+        maxContactSlide === undefined
+          ? nul
+          : object([
+              ["node", field(maxContactSlide, "node") ?? str("")],
+              ["window_index", field(maxContactSlide, "window_index") ?? num(0)],
+              ["max_slide_units", field(maxContactSlide, "max_slide_units") ?? num(0)],
+              ["exceeds_tolerance", field(maxContactSlide, "exceeds_tolerance") ?? nul],
+            ]),
+      ],
+      ["joint_limit_count", num(limits.length)],
+      ["joint_limit_violated_count", num(jointLimitViolatedCount)],
+      [
+        "max_joint_deviation",
+        maxJointDeviation === undefined
+          ? nul
+          : object([
+              ["node", field(maxJointDeviation, "node") ?? str("")],
+              ["max_deviation_rad", field(maxJointDeviation, "max_deviation_rad") ?? num(0)],
+              ["violated", field(maxJointDeviation, "violated") ?? bool(false)],
+            ]),
+      ],
+      ["issue_count", num(issues.length)],
+      ["issue_error_count", num(issueErrorCount)],
+      ["issue_warning_count", num(issues.length - issueErrorCount)],
+      ["issues_truncated", field(report, "truncated") ?? bool(false)],
+    ];
+    return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
+  }
+
+  function toolAnalyze(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let parsed;
+    try {
+      rejectUnknownFields(requireObject(args, "AnalyzeArgs"), [
+        "clip",
+        "pose",
+        "skin",
+        "sample_count",
+        "contact_windows",
+        "joint_limits",
+        "thresholds",
+        "base_revision",
+        "mode",
+      ]);
+      parsed = {
+        clip: expectString(requireField(args, "clip")),
+        pose: Object.hasOwn(args, "pose") ? expectOptionalId(args.pose) : null,
+        skin: expectString(requireField(args, "skin")),
+        sample_count: expectU64(requireField(args, "sample_count")),
+        contact_windows: args.contact_windows ?? undefined,
+        joint_limits: args.joint_limits ?? undefined,
+        thresholds: args.thresholds ?? undefined,
+        base_revision: Object.hasOwn(args, "base_revision") && args.base_revision !== null ? args.base_revision : undefined,
+        mode: Object.hasOwn(args, "mode") ? expectVariant(args.mode, ["summary", "full"]) : "summary",
+      };
+      if (parsed.base_revision !== undefined) {
+        if (typeof parsed.base_revision !== "number") {
+          throw new ArgumentError(`invalid type: ${describeJson(parsed.base_revision)}, expected f64`);
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+    if (parsed.base_revision !== undefined) {
+      const value = parsed.base_revision;
+      if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value) || value > MAX_JS_SAFE_INTEGER) {
+        return toolText(
+          commandFailure(
+            current,
+            simpleError("invalid_argument", "base_revision must be a non-negative safe integer"),
+          ),
+          true,
+        );
+      }
+      if (value !== current) {
+        return toolText(
+          commandFailure(current, {
+            code: "stale_revision",
+            message: `base_revision ${value} does not match current revision ${current}`,
+            expected: value,
+            actual: current,
+          }),
+          true,
+        );
+      }
+    }
+
+    const request = {
+      clip: parsed.clip,
+      pose: parsed.pose,
+      skin: parsed.skin,
+      sample_count: parsed.sample_count,
+    };
+    if (parsed.contact_windows !== undefined) request.contact_windows = parsed.contact_windows;
+    if (parsed.joint_limits !== undefined) request.joint_limits = parsed.joint_limits;
+    if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
+
+    const envelope = parseTree(animator.diagnose_motion_json(JSON.stringify(request)));
+    if (booleanValue(field(envelope, "ok")) !== true) {
+      const errorNode = field(envelope, "error");
+      // The adapter deserialises the analyze request itself, so a rejected
+      // `thresholds`/`contact_windows`/`joint_limits` member arrives as a
+      // serde `parse request: ...` message. The Rust server parses arguments
+      // with `serde_json::from_value` and answers `parse arguments: {detail}`
+      // with no byte position, so the surface prefix and suffix are rewritten
+      // here; the detail itself already matches serde's wording.
+      if (stringValue(field(errorNode, "code")) === "parse_error" && field(errorNode, "variant") === undefined) {
+        const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+        return toolText(
+          failureEnvelope(current, simpleError("parse_error", `parse arguments: ${detail}`)),
+          true,
+        );
+      }
+      return toolText(detailedFailure(current, sortedTree(errorNode)), true);
+    }
+    const report = field(envelope, "report");
+    const body =
+      parsed.mode === "full"
+        ? emitTree(sortedTree(object([["ok", bool(true)], ["revision", num(current)], ["report", report]])))
+        : emitTree(
+            sortedTree(
+              object([["ok", bool(true)], ["revision", num(current)], ["summary", analyzeSummary(report)]]),
+            ),
+          );
+    return toolText(body, false);
+  }
+
+  // --- animator_export -----------------------------------------------------
+
+  function toolExport(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let format;
+    try {
+      rejectUnknownFields(requireObject(args, "ExportArgs"), ["format"]);
+      format = Object.hasOwn(args, "format") ? expectVariant(args.format, ["ron", "json"]) : "json";
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+    const current = revision();
+    const envelope = parseTree(format === "ron" ? animator.export_ron() : animator.export_json());
+    if (booleanValue(field(envelope, "ok")) !== true) {
+      return toolText(contractFailure(current, field(envelope, "error")), true);
+    }
+    const body = emitTree(
+      sortedTree(
+        object([
+          ["ok", bool(true)],
+          ["revision", num(numberValue(field(envelope, "revision")) ?? current)],
+          ["format", field(envelope, "format")],
+          ["document", field(envelope, "document")],
+        ]),
+      ),
+    );
+    return toolText(body, false);
+  }
+
+  // --- animator_generate ---------------------------------------------------
+
+  const GENERATE_FIELDS = {
+    breathing: ["clip", "name", "torso", "duration_s", "torso_translation_units", "torso_rotation_rad", "easing"],
+    walk_cycle: [
+      "clip",
+      "name",
+      "bindings",
+      "duration_s",
+      "leg_swing_rad",
+      "arm_swing_rad",
+      "torso_bob_units",
+      "phases",
+      "easing",
+    ],
+  };
+
+  function toolGenerate(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let parsed;
+    try {
+      rejectUnknownFields(requireObject(args, "GenerateArgs"), ["base_revision", "kind", "request"]);
+      parsed = {
+        base_revision: expectU64(requireField(args, "base_revision")),
+        kind: expectVariant(requireField(args, "kind"), ["breathing", "walk_cycle"]),
+        request: requireField(args, "request"),
+      };
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+    if (parsed.base_revision !== current) {
+      return toolText(
+        commandFailure(current, {
+          code: "stale_revision",
+          message: `base_revision ${parsed.base_revision} does not match current revision ${current}`,
+          expected: parsed.base_revision,
+          actual: current,
+        }),
+        true,
+      );
+    }
+
+    // The Rust server reads the request into the runtime request struct, which
+    // ignores unknown members; the adapter's own request struct rejects them, so
+    // unknown members are dropped here and everything else is left to Rust.
+    const request =
+      isPlainObject(parsed.request)
+        ? Object.fromEntries(
+            Object.entries(parsed.request).filter(([key]) => GENERATE_FIELDS[parsed.kind].includes(key)),
+          )
+        : parsed.request;
+
+    const envelope = parseTree(
+      parsed.kind === "breathing"
+        ? animator.generate_breathing_json(JSON.stringify(request))
+        : animator.generate_walk_cycle_json(JSON.stringify(request)),
+    );
+    if (booleanValue(field(envelope, "ok")) !== true) {
+      return toolText(proceduralFailure(current, field(envelope, "error"), parsed.kind), true);
+    }
+
+    const clip = field(envelope, "clip");
+    const document = JSON.parse(animator.snapshot_json()).document;
+    document.clips.push(JSON.parse(emitTree(clip)));
+    const applied = parseTree(
+      animator.apply_command_json(
+        JSON.stringify({ base_revision: parsed.base_revision, command: { type: "replace_document", document } }),
+      ),
+    );
+    if (booleanValue(field(applied, "ok")) !== true) {
+      return toolText(emitTree(applied), true);
+    }
+    const appliedRevision = numberValue(field(applied, "revision")) ?? current;
+    return toolText(emitTree(sortedTree(generateSummary(parsed.kind, clip, appliedRevision))), false);
+  }
+
+  /// Re-map adapter failures onto the Rust server's two shapes: a
+  /// `parse_error` command failure for an unreadable request, and a
+  /// `procedural_error` body for a rejected generation.
+  function proceduralFailure(current, errorNode, kind) {
+    const code = stringValue(field(errorNode, "code"));
+    const variant = field(errorNode, "variant");
+    if (code === "parse_error" && variant === undefined) {
+      const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+      return commandFailure(current, simpleError("parse_error", `parse ${kind} request: ${detail}`));
+    }
+    return detailedFailure(current, sortedTree(errorNode));
+  }
+
+  function generateSummary(kind, clip, appliedRevision) {
+    const tracks = itemsOf(field(clip, "transform_tracks"));
+    const keyCount = tracks.reduce(
+      (total, track) =>
+        total +
+        itemsOf(field(track, "translation")).length +
+        itemsOf(field(track, "rotation")).length +
+        itemsOf(field(track, "scale")).length,
+      0,
+    );
+    const entries = [
+      ["ok", bool(true)],
+      ["revision", num(appliedRevision)],
+      ["clip", field(clip, "id") ?? str("")],
+      ["kind", rawStr(kind)],
+      ["name", field(clip, "name") ?? str("")],
+      ["duration_s", field(clip, "duration_s") ?? num(0)],
+      ["looping", field(clip, "looping") ?? bool(false)],
+      ["node_ids", array(tracks.map((track) => field(track, "node") ?? str("")))],
+      ["track_count", num(tracks.length)],
+      ["key_count", num(keyCount)],
+    ];
+    return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
+  }
+
+  // --- dispatch ------------------------------------------------------------
+
+  const handlers = {
+    animator_open: toolOpen,
+    animator_inspect: toolInspect,
+    animator_apply: toolApply,
+    animator_undo: toolUndo,
+    animator_redo: toolRedo,
+    animator_sample: toolSample,
+    animator_analyze: toolAnalyze,
+    animator_export: toolExport,
+    animator_generate: toolGenerate,
+  };
+
+  return {
+    /// Run one tool and return an MCP `CallToolResult`.
+    async call(name, args) {
+      const handler = handlers[name];
+      if (!handler) {
+        return toolText(
+          failureEnvelope(0, simpleError("invalid_argument", `unknown tool ${name}`)),
+          true,
+        );
+      }
+      return handler(args ?? {});
+    },
+    /// Release the WebAssembly handle owned by this surface.
+    async close() {
+      animator.free();
+    },
+    /// Current authoritative revision, for tests and diagnostics.
+    revision,
+    isLoaded,
+  };
+}

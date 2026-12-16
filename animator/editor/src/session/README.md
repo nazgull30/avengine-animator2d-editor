@@ -17,10 +17,12 @@ authoritative revision.
 - `session.ts` — `AnimatorSession`, `SessionError` and
   `createAnimatorSession()`.
 - `runtime.ts` — initializes the generated ESM package once and creates one
-  backend `Animator` per session. The generated `pkg/` directory is ignored and
-  built by the WASM worker per the [WASM README](../../../crates/wasm/README.md);
-  it is not tracked here. The editor imports `animator/crates/wasm/pkg` and
-  does not use an external package fallback.
+  backend `Animator` per session. The four `wasm-bindgen` artifacts and the
+  hand-written `package.json` in `animator/crates/wasm/pkg` are committed, so the
+  editor works from a clean clone with Git LFS installed and a Rust rebuild is
+  only needed after a Rust change; see the
+  [WASM README](../../../crates/wasm/README.md). The editor imports
+  `animator/crates/wasm/pkg` and does not use an external package fallback.
 
 ## Usage
 
