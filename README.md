@@ -34,7 +34,7 @@ npm run animator:call -- animator_inspect '{}'
 
 Try this with [Orbit](#try-orbit) and a connected assistant. Ask it to analyze **Reach** for acceleration peaks, show the wrist poses around the sharpest change and move one keyframe to soften the motion. Compare the same frames again with `animator_preview`. If you prefer the original timing, ask the assistant to undo the edit with `animator_undo`.
 
-The editor runs locally. Check what your AI client shares with its provider before connecting it to private artwork. See the [MCP guide](animator/crates/mcp/README.md) for setup and available tools.
+The editor runs locally. Check what your AI client shares with its provider before connecting it to private artwork. See the [MCP guide](animator/crates/mcp/README.md) for setup and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
 
 ## Try Orbit
 

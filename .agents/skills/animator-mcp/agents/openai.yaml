@@ -1,0 +1,4 @@
+interface:
+  display_name: "Animator MCP editing"
+  short_description: "Edit animator projects through the local MCP tools"
+  default_prompt: "Use $animator-mcp to inspect this animator project and fix the abrupt motion in one clip."

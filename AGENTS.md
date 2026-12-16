@@ -11,6 +11,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [wasm](animator/crates/wasm/README.md), [cli](animator/crates/cli/README.md), [mcp](animator/crates/mcp/README.md) | Browser bindings, batch commands and local automation |
 | [animator/editor/](animator/editor/README.md) | React, TypeScript and PixiJS editor, in-app Help and browser tests |
 | [animator/launcher/](animator/launcher/) | Build steps, loopback server and browser bridge |
+| [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
 | [examples/](examples/README.md) | Orbit project folder and matching ZIP |
 
 ## Workflow
