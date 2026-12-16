@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { StageSample } from "../sampleStage";
 import type { Vec2 } from "../session/types";
-import { handles, previewGesture, type Handle, type Posing } from "./pose";
+import { handles, previewGesture, type Handle, type StagePosing } from "./pose";
+import { pathOverlay } from "./path";
 import "./gizmo.css";
 
 type Props = {
-  posing: Posing;
+  posing: StagePosing;
   base: StageSample;
   selected: string;
   select: (id: string) => void;
@@ -103,9 +104,12 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
     }
   }
   const screen = (p: Vec2) => ({ x: x + p.x * scale, y: y - p.y * scale });
-  const items = handles(posing, draft?.sample ?? base, selected, scale);
+  const { items, curve } = "pathId" in posing
+    ? pathOverlay(posing.pathId, posing.constraint, screen, active.current?.handle.id, draft?.point)
+    : { items: handles(posing, draft?.sample ?? base, selected, scale), curve: undefined };
   return <div className="poseGizmos">
     <svg width="1" height="1">
+      {curve && <path className="bonePath" d={curve} fill="none" stroke="#ffbc68" strokeWidth="2" />}
       {items.map(h => {
         const held = active.current?.handle;
         const dragging = held?.kind === h.kind && held.id === h.id;
@@ -121,8 +125,9 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
           onPointerLeave={() => { if (!active.current) setHint(""); }}>
           <title>{h.blocked || h.label}</title>
           {link && <line x2={link.x - center.x} y2={link.y - center.y} />}
-          <circle r="13" fill="transparent" stroke="none" />
-          {h.kind === "joint" ? <path fill="none" d="M-16 0h5 M11 0h5 M0 -16v5 M0 11v5" /> : <>
+          <circle r={curve ? 9 : 13} fill="transparent" stroke="none" />
+          {h.kind === "anchor" ? <rect x="-5" y="-5" width="10" height="10" /> :
+            h.kind === "control" ? <circle r="5" /> : h.kind === "joint" ? <path fill="none" d="M-16 0h5 M11 0h5 M0 -16v5 M0 11v5" /> : <>
             {pole ? <path strokeDasharray={h.proposed && !dragging ? "4 2" : undefined}
               d="M0 -10 L10 0 0 10 -10 0Z M-4 0H4 M0 -4V4" /> : <>
               <circle r="9" />

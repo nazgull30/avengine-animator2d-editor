@@ -4,7 +4,7 @@ import { sampleForStage } from "../sampleForStage";
 import type { Command } from "../session/commands";
 import { createBackendAnimator } from "../session/runtime";
 import { AnimatorSession } from "../session/session";
-import type { Clip, Snapshot, Vec2 } from "../session/types";
+import type { BonePath, Clip, Snapshot, Vec2 } from "../session/types";
 
 export type Posing = {
   session: AnimatorSession;
@@ -16,8 +16,14 @@ export type Posing = {
   mutate: (action: () => void) => void;
 };
 
+export type StagePosing = Posing | (Omit<Posing, "clip"> & {
+  clip: Clip | null;
+  pathId: string;
+  constraint: BonePath;
+});
+
 export type Handle = {
-  kind: "joint" | "target" | "pole";
+  kind: "joint" | "target" | "pole" | "anchor" | "control";
   id: string;
   label: string;
   point: Vec2;
@@ -85,13 +91,13 @@ export function handles(p: Posing, sample: StageSample, selected: string, scale:
 
 // The runtime is initialized by the live session. Sample each candidate from
 // the same baseline, never by applying and undoing on the editor's store.
-export function previewGesture(p: Pick<Posing, "snapshot" | "clip" | "skin" | "time_s">) {
+export function previewGesture(p: Pick<StagePosing, "snapshot" | "clip" | "skin" | "time_s">) {
   const baseline = JSON.stringify(p.snapshot.document);
   const scratch = new AnimatorSession(createBackendAnimator());
   return {
     sample(command: Command) {
       scratch.apply(scratch.loadJson(baseline), command);
-      return sampleForStage(scratch, { clip: p.clip.id, skin: p.skin, pose: null, time_s: p.time_s });
+      return sampleForStage(scratch, { clip: p.clip?.id ?? null, skin: p.skin, pose: null, time_s: p.time_s });
     },
     dispose: () => scratch.dispose(),
   };

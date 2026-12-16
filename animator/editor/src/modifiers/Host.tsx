@@ -13,12 +13,13 @@ type Props = {
   clipId: string | null;
   playhead: number;
   pause: () => void;
+  selectPath: (id: string | null) => void;
   seek: (time: number) => void;
   commit: (command: StackCommand | BatchCommand) => void;
   children: ReactNode;
 };
 
-export function ConstraintSetup({ doc, selected, revision, clipId, playhead, pause, seek, commit, children }: Props) {
+export function ConstraintSetup({ doc, selected, revision, clipId, playhead, pause, seek, commit, children, selectPath }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, edit] = useState<{ revision: number; id: string | null }>();
   const { constraints, skeleton: { nodes } } = doc;
@@ -50,7 +51,7 @@ export function ConstraintSetup({ doc, selected, revision, clipId, playhead, pau
           ? { type: "update_constraint", id: editing.id, name, blend, kind }
           : addConstraint(constraints, kind, name, blend))} />
     ) : (
-      <Stack constraints={constraints} nodes={nodes} clips={doc.clips} activeClipId={clipId}
+      <Stack selectPath={selectPath} constraints={constraints} nodes={nodes} clips={doc.clips} activeClipId={clipId}
         playhead={playhead} selectedNodeId={selected} onIntent={dispatch} />
     )}
   </>;
