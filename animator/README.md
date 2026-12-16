@@ -370,7 +370,13 @@ without the field, so existing mesh documents round-trip byte-compatibly.
   within `MESH_BONE_INFLUENCE_SUM_TOLERANCE` (`1e-6`), and a vertex with no
   total weight is rejected.
 
-The schema validates and stores this data; the runtime
+The schema validates and stores this data. The document crate also exports a
+reusable deterministic `normalize_mesh_weights` helper that accepts an explicit
+per-bone, per-vertex lock matrix, preserves locked values exactly, splits a
+zero-sum unlocked vertex equally across its unlocked bones, rejects impossible
+locks and invalid input atomically, and leaves weights already within schema
+tolerance unchanged; see
+[document](crates/document/README.md#mesh-weight-normalization). The runtime
 `skin_mesh_slot(document, sample, slot_id)` helper evaluates per-vertex binding
 against a real `runtime::sample` result without painting weights or adding full
 animated rendering. Bind math:
