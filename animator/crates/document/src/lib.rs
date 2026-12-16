@@ -12,6 +12,7 @@
 pub mod auto_weights;
 pub mod image_mesh;
 pub mod mesh_deform_edit;
+pub mod mesh_diagonal_edit;
 pub mod mesh_vertex_edit;
 pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
@@ -22,6 +23,7 @@ pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
 };
+pub use mesh_diagonal_edit::{MeshDiagonalEditError, MeshDiagonalFlipSummary, flip_mesh_diagonal};
 pub use mesh_vertex_edit::{
     MAX_VERTEX_RING, MeshVertexEditError, MeshVertexEditSummary, insert_mesh_vertex,
     move_mesh_vertex, remove_mesh_vertex,
@@ -387,6 +389,21 @@ pub enum Command {
         slot: SlotId,
         attachment: AttachmentId,
         vertex: u16,
+    },
+    /// Flip one interior mesh diagonal to the quad's other diagonal.
+    ///
+    /// `edge` names the two endpoints of an existing interior edge shared by
+    /// exactly two oppositely wound triangles. Those two triangles are replaced
+    /// in place by the two triangles across the opposite diagonal, so triangle
+    /// order, `vertices`, `uvs`, every bone weight and every persistent lock
+    /// stay unchanged. A boundary edge, a non-manifold or inconsistently wound
+    /// pair, a degenerate or non-convex quad, a self-intersecting quad, and a
+    /// new diagonal that crosses another edge or already exists are
+    /// `invalid_argument` and leave the document unchanged.
+    FlipMeshDiagonal {
+        slot: SlotId,
+        attachment: AttachmentId,
+        edge: [u16; 2],
     },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
@@ -1123,6 +1140,13 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         } => remove_mesh_vertex(document, &slot, &attachment, vertex)
             .map(|_| ())
             .map_err(mesh_vertex_command_error),
+        Command::FlipMeshDiagonal {
+            slot,
+            attachment,
+            edge,
+        } => flip_mesh_diagonal(document, &slot, &attachment, edge)
+            .map(|_| ())
+            .map_err(mesh_diagonal_command_error),
     }
 }
 
@@ -1133,6 +1157,19 @@ fn mesh_vertex_command_error(error: MeshVertexEditError) -> CommandError {
             CommandError::unknown_id("slot", slot.as_str())
         }
         MeshVertexEditError::UnknownAttachment { attachment, .. } => {
+            CommandError::unknown_id("attachment", attachment.as_str())
+        }
+        _ => CommandError::invalid_argument(error.to_string()),
+    }
+}
+
+/// Map a mesh diagonal flip failure onto the command error contract.
+fn mesh_diagonal_command_error(error: MeshDiagonalEditError) -> CommandError {
+    match &error {
+        MeshDiagonalEditError::UnknownSlot { slot } => {
+            CommandError::unknown_id("slot", slot.as_str())
+        }
+        MeshDiagonalEditError::UnknownAttachment { attachment, .. } => {
             CommandError::unknown_id("attachment", attachment.as_str())
         }
         _ => CommandError::invalid_argument(error.to_string()),
