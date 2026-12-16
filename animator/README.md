@@ -376,7 +376,14 @@ per-bone, per-vertex lock matrix, preserves locked values exactly, splits a
 zero-sum unlocked vertex equally across its unlocked bones, rejects impossible
 locks and invalid input atomically, and leaves weights already within schema
 tolerance unchanged; see
-[document](crates/document/README.md#mesh-weight-normalization). The runtime
+[document](crates/document/README.md#mesh-weight-normalization).
+`assign_automatic_mesh_weights` builds on that normalization for deterministic
+automatic weighting: it maps mesh vertices through the pivot and slot bone rest
+transform, measures rest-space distances to the selected bone chain's segments
+(including zero-length point segments), resolves exact and positive-distance
+ties deterministically, honors explicit `Some(weight)` locks and returns
+normalized influences in chain order; see
+[document](crates/document/README.md#automatic-mesh-weights). The runtime
 `skin_mesh_slot(document, sample, slot_id)` helper evaluates per-vertex binding
 against a real `runtime::sample` result without painting weights or adding full
 animated rendering. Bind math:
