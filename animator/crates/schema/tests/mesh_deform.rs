@@ -8,8 +8,9 @@
 //! validation only; nothing is sampled, interpolated or skinned here.
 
 use avengine_animator_schema::{
-    AnimDocument, ContractError, Interpolation, MeshDeformKey, MeshDeformTrack,
-    MeshGeometryBinding, MeshVertexOffset, SCHEMA_VERSION, SCHEMA_VERSION_V2, ValidationError, Vec2,
+    AnimDocument, Attachment, AttachmentKind, ContractError, Interpolation, MeshDeformKey,
+    MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    SCHEMA_VERSION_V3, ValidationError, Vec2,
 };
 
 /// v1 document with a plain image attachment and one keyless clip. A
@@ -607,4 +608,52 @@ fn a_binding_with_an_extra_triangle_is_rejected() {
         .validate()
         .expect_err("triangle count mismatch");
     assert!(matches!(error, ValidationError::InvalidValue { .. }));
+}
+
+// ---------------------------------------------------------------- v3 linked meshes
+
+/// v3 document whose skin carries the v2 quad plus a linked mesh that reuses
+/// it under a second texture. Deform tracks are still authored against the
+/// concrete source mesh, never against the link.
+fn v3_linked_document() -> AnimDocument {
+    let mut doc = v2_mesh_document();
+    doc.schema_version = SCHEMA_VERSION_V3;
+    doc.skins[0].slots[0].attachments.push(Attachment {
+        id: "body_link".into(),
+        name: "Body Link".to_owned(),
+        pivot: Pivot::ZERO,
+        kind: AttachmentKind::LinkedMesh {
+            source: "body_mesh".into(),
+            asset: "hero_body_alt".into(),
+            region: None,
+        },
+    });
+    doc
+}
+
+#[test]
+fn v3_linked_mesh_allows_a_track_on_the_canonical_source() {
+    let mut doc = v3_linked_document();
+    doc.clips[0].mesh_deform_tracks = vec![valid_track()];
+    doc.validate()
+        .expect("a v3 link keeps source geometry addressable by deform tracks");
+    let ron = doc.to_ron().expect("emit");
+    let parsed = AnimDocument::from_ron(&ron).expect("reparse");
+    assert_eq!(parsed.clips[0].mesh_deform_tracks[0].attachment.as_str(), "body_mesh");
+}
+
+#[test]
+fn a_deform_track_cannot_address_a_linked_mesh() {
+    let mut doc = v3_linked_document();
+    let mut track = valid_track();
+    track.attachment = "body_link".into();
+    doc.clips[0].mesh_deform_tracks = vec![track];
+    let error = doc.validate().expect_err("a link carries no geometry of its own");
+    match error {
+        ValidationError::InvalidValue { path, message } => {
+            assert_eq!(path, "clips[0].mesh_deform_tracks[0].attachment");
+            assert!(message.contains("mesh attachment"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

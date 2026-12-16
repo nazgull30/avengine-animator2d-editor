@@ -216,6 +216,85 @@ fn request(sample_count: u32) -> MeshTriangleDiagnosticsRequest {
     }
 }
 
+/// Square fixture whose drawn attachment is a link: the slot keeps the concrete
+/// `skin` mesh and selects `skin_link`, which borrows `skin`'s geometry.
+fn linked_document(clip_body: &str) -> AnimDocument {
+    let mut document = simple_document(clip_body);
+    // A linked mesh is the only v3 construct, so the fixture declares v3.
+    document.schema_version = avengine_animator_schema::SCHEMA_VERSION_V3;
+    let slot_skin = &mut document.skins[0].slots[0];
+    let source_pivot = slot_skin.attachments[0].pivot;
+    let source_mesh = slot_skin.attachments[0].kind.clone();
+    slot_skin.attachments.push(avengine_animator_schema::Attachment {
+        id: "skin_link".into(),
+        name: "Skin Link".into(),
+        pivot: source_pivot,
+        kind: avengine_animator_schema::AttachmentKind::LinkedMesh {
+            source: "skin".into(),
+            asset: "hero_link".into(),
+            region: Some([2, 4, 8, 8]),
+        },
+    });
+    assert!(matches!(source_mesh, avengine_animator_schema::AttachmentKind::Mesh { .. }));
+    document.slots[0].default_attachment = Some("skin_link".into());
+    document.validate().expect("linked fixture validates");
+    document
+}
+
+#[test]
+fn linked_mesh_diagnostics_key_findings_by_the_source_attachment() {
+    let document =
+        linked_document(r#"id: "probe", name: "Probe", duration_s: 1.0, looping: false"#);
+    // The link owns the drawn identity but borrows the source geometry, so a
+    // report must name the source whose triangle indices it is describing.
+    let report = diagnose_mesh_triangles(&document, &request(2)).expect("a link is diagnosable");
+
+    assert_eq!(report.triangle_evaluations, 4);
+    assert_eq!(report.slots.len(), 1);
+    assert_eq!(report.slots[0].slot, "body".into());
+    assert_eq!(report.slots[0].attachment, "skin".into());
+    assert_eq!(report.slots[0].triangle_count, 2);
+    assert_eq!(report.slots[0].collapsed_evaluations, 0);
+
+    let sample = sample(
+        &document,
+        &SampleRequest {
+            clip: Some("probe".into()),
+            pose: None,
+            skin: "default".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("the link samples");
+    let triangles = evaluate_mesh_triangles(&document, &sample, None).expect("link triangles");
+    assert_eq!(triangles.len(), 2);
+    for triangle in &triangles {
+        assert_eq!(triangle.attachment, "skin".into());
+        assert_eq!(triangle.slot, "body".into());
+    }
+}
+
+#[test]
+fn linked_mesh_diagnostics_report_a_folded_source() {
+    let document = linked_document(
+        r#"id: "probe", name: "Probe", duration_s: 1.0, looping: false,
+        transform_tracks: [(
+            node: "root",
+            scale: [(time_s: 0.0, value: (x: 1.0, y: 0.0))],
+        )]"#,
+    );
+    let report = diagnose_mesh_triangles(&document, &request(1)).expect("diagnostics run");
+
+    assert_eq!(report.collapsed_evaluations, 2);
+    assert_eq!(report.issues.len(), 2);
+    for issue in &report.issues {
+        assert_eq!(issue.kind, MeshTriangleIssueKind::Collapsed);
+        assert_eq!(issue.attachment, "skin".into());
+    }
+    assert_eq!(report.slots[0].attachment, "skin".into());
+    assert_eq!(report.slots[0].collapsed_evaluations, 2);
+}
+
 #[test]
 fn healthy_clip_reports_no_defects() {
     let document =

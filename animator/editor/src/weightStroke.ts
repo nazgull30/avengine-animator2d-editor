@@ -18,7 +18,11 @@ export function weightStroke({ mesh, kind, bone, radius, delta }: Brush) {
   const target = source.findIndex(row => row.bone === bone);
   const locks = source.map(row => new Set(kind.bone_weight_locks?.find(l => l.bone === row.bone)?.vertices));
   const command: SetMeshVertexWeights = {
-    type: "set_mesh_vertex_weights", slot: mesh.slot, attachment: mesh.attachment,
+    type: "set_mesh_vertex_weights", slot: mesh.slot,
+    // A linked mesh shares its source geometry and weights, and the weight
+    // commands only accept concrete meshes, so a brush stroke on a link edits
+    // the canonical source attachment in place.
+    attachment: mesh.source_attachment ?? mesh.attachment,
     vertices: [], bone_influences: source.map(row => ({ bone: row.bone, weights: [] })),
   };
   const visited = new Set<number>();

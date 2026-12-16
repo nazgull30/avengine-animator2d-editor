@@ -24,7 +24,9 @@
 //! covering the same solid area. Triangle defect diagnostics
 //! ([`diagnose_mesh_triangles`]) sample a clip's evaluated mesh draws and report
 //! bounded, deterministic collapsed and inverted triangles while distinguishing
-//! intentional global mirroring from local foldovers.
+//! intentional global mirroring from local foldovers. Arc-length path sampling
+//! ([`PathGeometry`]) resolves open and closed line/Bezier paths into positions
+//! and unit tangents by distance, for future bone path constraints.
 //!
 //! See `README.md` in this crate for the matrix layout, interpolation rules,
 //! constraint conventions, slot resolution and playback event contract.
@@ -47,6 +49,7 @@ mod mesh_diagnostics;
 mod mix;
 mod modifier;
 mod motion;
+mod path;
 mod playback;
 mod procedural;
 mod retarget;
@@ -88,6 +91,11 @@ pub use motion::{
     JointLimitDiagnostic, LoopPoseGap, MAX_MOTION_ISSUES, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
     MotionIssueThresholds, NodeMotionDiagnostic, Vec2Bounds, diagnose_motion,
+};
+pub use path::{
+    PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
+    PATH_MAX_SUBDIVISION_DEPTH, PATH_MIN_TANGENT_SPEED, PATH_PARAMETER_BISECTION_STEPS,
+    PATH_ZERO_LENGTH_EPSILON, PathError, PathGeometry, PathSample, PathSegment, PathSpec,
 };
 pub use playback::{
     EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,

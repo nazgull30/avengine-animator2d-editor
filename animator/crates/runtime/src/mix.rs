@@ -32,12 +32,12 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId,
+    AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId,
     SkinId, SlotId, Transform2d, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
-use super::mesh::MeshDeformOverride;
+use super::mesh::{MeshDeformOverride, canonical_mesh_geometry};
 use super::{
     ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, SlotSample,
     apply_constraints, apply_transform_tracks_masked, clip_mesh_deform_offsets, forward_kinematics,
@@ -364,7 +364,7 @@ pub fn mix_with_mesh_deform(
         .map_err(|error| MixError::Sampling { error })?;
     let nodes = forward_kinematics(document, &locals);
     let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
-    let mesh_deform = mixed_mesh_deform(&validated, &slots);
+    let mesh_deform = mixed_mesh_deform(document, &validated, &slots);
     Ok((
         Sample {
             time_s: 0.0,
@@ -490,6 +490,7 @@ fn layer_attachment_selection<'a>(
 /// the layer's delta from the zero rest offsets, and offsets stay in the same
 /// attachment-local frame the single-clip path uses.
 fn mixed_mesh_deform(
+    document: &AnimDocument,
     layers: &[ValidatedLayer<'_>],
     slots: &[SlotSample],
 ) -> Vec<MeshDeformOverride> {
@@ -498,10 +499,14 @@ fn mixed_mesh_deform(
         let Some(attachment) = slot.attachment_id.as_ref() else {
             continue;
         };
-        let Some(AttachmentKind::Mesh { vertices, .. }) = slot.kind.as_ref() else {
+        // Tracks are keyed by the canonical source mesh, so a linked mesh folds
+        // exactly the offsets of the geometry it draws and keeps that vertex
+        // order across skins.
+        let Some((source, vertices)) = canonical_mesh_geometry(document, slot) else {
             continue;
         };
-        let mut current = vec![Vec2::ZERO; vertices.len()];
+        let vertex_count = vertices.len();
+        let mut current = vec![Vec2::ZERO; vertex_count];
         let mut contributed = false;
         for layer in layers {
             if layer.request.weight == 0.0 {
@@ -518,7 +523,7 @@ fn mixed_mesh_deform(
                 }
             }
             let Some(offsets) =
-                clip_mesh_deform_offsets(layer.clip, attachment, vertices.len(), layer.time_s)
+                clip_mesh_deform_offsets(layer.clip, source, vertex_count, layer.time_s)
             else {
                 continue;
             };

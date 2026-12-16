@@ -8,6 +8,7 @@ import { spawnServer } from "./mcp-process.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
+const linked = process.argv.includes("--linked");
 assert(dir, "Usage: node tests/mesh-roundtrip.mjs <capture-dir>");
 await mkdir(dir, { recursive: true });
 const p = (x, y) => ({ x, y });
@@ -116,7 +117,8 @@ async function open(file, input) {
   const stage = page.locator(".stage canvas");
   await stage.waitFor();
   await page.getByLabel(input, { exact: true }).setInputFiles(file);
-  await page.getByRole("group", { name: "Mesh deformation" }).waitFor();
+  if (linked) await page.getByText("Swatch", { exact: true }).first().waitFor();
+  else await page.getByRole("group", { name: "Mesh deformation" }).waitFor();
   const click = name => page.getByRole("button", { name, exact: true }).click();
   return { page, stage, click };
 }
@@ -135,6 +137,15 @@ async function frames({ page, stage, click }, label) {
 }
 try {
   const original = await generate();
+  if (linked) {
+    original.schema_version = 3;
+    original.skins.push({ id: "night", name: "Night", slots: [{ slot: "tile", attachments: [{
+      id: "silk", name: "Silk", pivot: { offset: p(0, 0), rotation_rad: 0 },
+      kind: { kind: "linked_mesh", source: "swatch", asset: "ink", region: null },
+    }] }] });
+    original.default_skin = "night";
+    original.slots[0].default_attachment = "silk";
+  }
   server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH,
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -160,6 +171,7 @@ try {
   assert(corner.count > 500);
   await click("Bone influence");
   await click("Paint weights");
+  if (linked) await page.getByText(/Painting edits source swatch/).waitFor();
   await page.getByLabel("Weight brush").click({ position: { x: corner.x, y: corner.y } });
   await click("Bone influence");
   await page.mouse.move(0, 0);
@@ -182,6 +194,35 @@ try {
   const reopened = await save(fresh.page, "reopened");
   assert.deepEqual(reopened.doc, saved.doc);
   assert(Object.values(reopened.files).some(bytes => ink.equals(bytes)));
+  if (linked) {
+    const silk = doc => doc.skins[1].slots[0].attachments[0].kind;
+    assert.deepEqual(silk(saved.doc), silk(original));
+    const opened = await call("animator_open", { content: JSON.stringify(reopened.doc) });
+    await call("animator_apply", { base_revision: opened.revision, command: {
+      type: "detach_linked_mesh_attachment", slot: "tile", attachment: "silk",
+    } });
+    const detached = await inspect();
+    assert.deepEqual(silk(detached), mesh(saved.doc));
+    const independent = await open({ name: "detached.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(detached)) }, "Project file");
+    await independent.click("Setup");
+    await independent.page.locator(".image-bindings input[type=file]").setInputFiles({
+      name: "ink.png", mimeType: "image/png", buffer: ink,
+    });
+    await independent.page.getByText("1 / 1 bound").waitFor();
+    await independent.click("Animate");
+    await independent.click("Show skeleton");
+    // Move the painted corner clear of the influence legend.
+    await independent.click("Zoom out");
+    const pos = await bounds(independent.page, await independent.stage.screenshot());
+    await independent.click("Bone influence");
+    await independent.click("Paint weights");
+    await independent.page.getByLabel("Weight brush").click({ position: { x: pos.x, y: pos.y } });
+    const result = await save(independent.page, "independent");
+    assert.notDeepEqual(silk(result.doc).bone_influences, weights);
+    assert.deepEqual(mesh(result.doc), mesh(saved.doc));
+    assert.deepEqual(result.doc.clips, original.clips);
+  }
   assert.deepEqual(errors, []);
   console.log(`PASS Chromium ${browser.version()}: MCP mesh, brush, ZIP, three identical frames`);
 } finally {

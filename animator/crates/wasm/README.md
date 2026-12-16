@@ -181,14 +181,18 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   are solved by the shared runtime sampler.
 - `mesh_json` takes the same `{ clip, pose, skin, time_s }` request as
   `sample_json` and returns one entry per visible mesh drawable in the sample's
-  back-to-front order: `{ slot, attachment, layer, draw_order, asset, region,
-  position_space, uv_space, positions, uvs, indices }`.
+  back-to-front order: `{ slot, attachment, source_attachment, layer,
+  draw_order, asset, region, position_space, uv_space, positions, uvs, indices }`.
+  `attachment` is the target identity in the active skin; for a linked mesh it
+  is the link, while `source_attachment` is the canonical concrete mesh that
+  supplied the shared geometry and equals `attachment` for a concrete mesh.
   `positions` are document-space rig units, Y-up, already resolved by the
   runtime `skin_mesh_slot` helper for rigid and weighted meshes, so the renderer
   must place them under an identity document transform and never re-apply
   `attachment_world`. `uvs` are region-relative `0..=1` coordinates, Y down from
   the region's top-left, parallel to `positions`; `region` selects the source
-  texture frame and adds no offset. `indices` are flattened counter-clockwise
+  texture frame and adds no offset. A linked mesh draws its own `asset` and
+  `region` with the resolved source geometry and weights. `indices` are flattened counter-clockwise
   vertex triples. Non-mesh drawables are omitted and their existing wire format
   is unchanged. `position_space` is always `"document"` and `uv_space` always
   `"region"`. Failures return `sample_error` for sampling problems or

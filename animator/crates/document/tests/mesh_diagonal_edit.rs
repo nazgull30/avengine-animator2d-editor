@@ -9,7 +9,7 @@ use avengine_animator_document::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, ClipId, Interpolation,
     MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
-    MeshVertexOffset, NodeId, SCHEMA_VERSION_V2, SlotId, Vec2,
+    MeshVertexOffset, NodeId, SCHEMA_VERSION_V2, SkinId, SlotId, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -535,4 +535,81 @@ fn flip_reports_unknown_ids_and_the_json_wire_contract() {
     assert!(response.contains("\"ok\":true"), "{response}");
     assert_eq!(store.revision(), 1);
     assert_eq!(mesh_of(store.document()).2[0], [0, 1, 5]);
+}
+
+#[test]
+fn a_link_is_rejected_in_favour_of_its_source_and_follows_a_source_flip() {
+    // A link never stores geometry, so flipping it directly is an atomic
+    // rejection that names the concrete source to edit instead.
+    let mut store = DocumentStore::new(grid_document()).expect("mesh document validates");
+    store
+        .apply(
+            0,
+            Command::CreateLinkedMeshAttachment {
+                source: attachment(),
+                skin: SkinId::from("default"),
+                id: AttachmentId::from("body_link"),
+                name: "Body Link".to_owned(),
+                asset: AssetId::from("hero_body_alt"),
+                region: None,
+                pivot: None,
+            },
+        )
+        .expect("the link is created");
+
+    let before = store.document().clone();
+    let error = store
+        .apply(
+            1,
+            Command::FlipMeshDiagonal {
+                slot: slot(),
+                attachment: AttachmentId::from("body_link"),
+                edge: [1, 4],
+            },
+        )
+        .expect_err("a linked mesh cannot be flipped directly");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error.message.contains("body_mesh"),
+        "the rejection names the source: {}",
+        error.message
+    );
+    assert_eq!(store.revision(), 1);
+    assert_eq!(store.document(), &before);
+
+    // Flipping the source is accepted: the link keeps its own identity, texture
+    // and pivot while borrowing the newly retriangulated source geometry.
+    let link = before.skins[0].slots[0]
+        .attachments
+        .iter()
+        .find(|entry| entry.id.as_str() == "body_link")
+        .expect("the link is stored in the slot");
+    assert_eq!(
+        link.kind,
+        AttachmentKind::LinkedMesh {
+            source: attachment(),
+            asset: AssetId::from("hero_body_alt"),
+            region: None,
+        }
+    );
+    let link_pivot = link.pivot;
+    store
+        .apply(
+            1,
+            Command::FlipMeshDiagonal {
+                slot: slot(),
+                attachment: attachment(),
+                edge: [1, 4],
+            },
+        )
+        .expect("the source flip is accepted");
+    let triangles = mesh_of(store.document()).2;
+    assert_eq!(triangles[0], [0, 1, 5]);
+    let link = store.document().skins[0].slots[0]
+        .attachments
+        .iter()
+        .find(|entry| entry.id.as_str() == "body_link")
+        .expect("the link survives the source edit");
+    assert_eq!(link.pivot, link_pivot);
+    assert!(matches!(link.kind, AttachmentKind::LinkedMesh { .. }));
 }
