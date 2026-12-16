@@ -286,6 +286,15 @@ test("refuses symbolic links, unlisted modules, source maps and private paths", 
     await assert.rejects(() => collectPortable({ root }), /contains the private path/);
     await rm(path.join(dist, "assets/leak.js"));
 
+    // A build can also record the checkout through a symlink, so the spelling
+    // the caller used must be refused even when it is not the resolved one.
+    const linkedRoot = path.join(root, "linked-root");
+    await symlink(root, linkedRoot);
+    await writeFile(path.join(dist, "assets/leak.js"), `const buildRoot = ${JSON.stringify(linkedRoot)};\n`);
+    await assert.rejects(() => collectPortable({ root: linkedRoot }), /contains the private path/);
+    await rm(path.join(dist, "assets/leak.js"));
+    await rm(linkedRoot, { force: true });
+
     await writeFile(path.join(dist, "assets/key.pem"), "-----BEGIN PRIVATE KEY-----\n");
     await assert.rejects(() => collectPortable({ root }), /denied extension \.pem/);
     await rm(path.join(dist, "assets/key.pem"));

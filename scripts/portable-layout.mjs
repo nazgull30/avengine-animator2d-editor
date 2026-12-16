@@ -582,6 +582,27 @@ function bufferFile(relativePath, text) {
 }
 
 /**
+ * Every spelling of a private directory the packer must refuse to ship.
+ *
+ * Each candidate is kept both as given and as the filesystem resolves it, so a
+ * build artifact that recorded a symlinked path is caught on the platform that
+ * resolves it differently. Non-absolute and trivially short values are dropped.
+ *
+ * @param {Array<string | undefined | null>} candidates Directories to protect.
+ * @returns {Promise<string[]>} Deduplicated absolute paths.
+ */
+async function candidatePrivatePaths(candidates) {
+  const paths = new Set();
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || candidate.length <= 3 || !path.isAbsolute(candidate)) continue;
+    paths.add(candidate);
+    const resolved = await realpath(candidate).catch(() => null);
+    if (resolved !== null) paths.add(resolved);
+  }
+  return [...paths];
+}
+
+/**
  * Collect and validate the portable file set for one checkout.
  *
  * @param {{root: string, now?: () => Date}} options Source checkout root.
@@ -589,10 +610,15 @@ function bufferFile(relativePath, text) {
  */
 export async function collectPortable({ root }) {
   const resolvedRoot = await realpath(root).catch(() => path.resolve(root));
+  // A leak can spell the checkout or the home directory either as the caller
+  // wrote it or as the filesystem resolves it: on macOS a temporary directory
+  // is reached through /var but stored under /private/var, so a build that
+  // recorded its own working directory would not match the resolved form.
+  const privatePaths = await candidatePrivatePaths([root, path.resolve(root), resolvedRoot, os.homedir()]);
   const context = {
     root: resolvedRoot,
     warnings: [],
-    privatePaths: [...new Set([resolvedRoot, os.homedir()].filter((value) => typeof value === "string"))],
+    privatePaths,
   };
 
   const files = [];
