@@ -53,6 +53,7 @@ import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
 import { requiredImageIds } from "./assets/ImageBindings";
 import { SlotSetup } from "./SlotSetup";
+import { previewGesture } from "./gizmo/pose";
 import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
@@ -322,6 +323,7 @@ function AnimatorEditor({
       },
     };
   }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
+  const [meshPreview, showMeshPreview] = React.useState<ReturnType<typeof sampleForStage>>();
   const { sample, sampleError } = React.useMemo(() => {
     try {
       if (previewPose) return { sample: previewPose.sample(skin, time_s) };
@@ -350,7 +352,7 @@ function AnimatorEditor({
     [mode, onion, trail, sample, neighbors, frame, loop],
   );
   const weighted = React.useMemo(() => doc.skins.find(s => s.id === skin)?.slots
-    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences.length)) ?? [],
+    .flatMap(s => s.attachments.filter(a => a.kind.kind === "mesh" && a.kind.bone_influences?.length)) ?? [],
     [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
   const influenceMesh = !preview && influence ? target?.id : undefined;
@@ -895,7 +897,7 @@ function AnimatorEditor({
                 ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
                 : undefined}
               {...{
-                sample,
+                sample: meshPreview ?? sample,
                 overlays,
                 selected,
                 select,
@@ -1070,6 +1072,19 @@ function AnimatorEditor({
                   revision={revision}
                   pause={() => play(false)}
                   seek={(time) => choose(active, time)}
+                  previewMesh={(command) => {
+                    if (!command) return showMeshPreview(undefined);
+                    const scratch = previewGesture({ snapshot, clip, skin, time_s });
+                    try {
+                      showMeshPreview(scratch.sample(command));
+                    } finally {
+                      scratch.dispose();
+                    }
+                  }}
+                  editMesh={(command) => mutate(() => {
+                    session.apply(revision, command);
+                    if (command.type === "move_mesh_deform_key") choose(active, command.to_time_s);
+                  })}
                   commit={(next) => mutate(() => {
                     session.apply(revision, {
                       type: "replace_document",
