@@ -112,8 +112,9 @@ Stable error codes match the document store: `stale_revision`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
   `convert_image_attachment_to_mesh`, the six mesh weight commands in
-  [Mesh weight commands](#mesh-weight-commands), and the two linked mesh
-  commands in [Linked mesh commands](#linked-mesh-commands), `batch`) or the
+  [Mesh weight commands](#mesh-weight-commands), the two linked mesh commands
+  in [Linked mesh commands](#linked-mesh-commands) and the three mesh vertex
+  commands in [Mesh vertex commands](#mesh-vertex-commands), `batch`) or the
   `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -304,18 +305,20 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-one `type`-tagged variants, the nested `batch` `commands`, and the
-eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d`,
-`interpolation`, `coefficient`, `image_alpha` and the five mesh weight shapes
-(`mesh_vertices`, `mesh_locks`, `mesh_optional_locks`, `mesh_vertex_locks`,
-`mesh_bone_influences`) are shared definitions too. Field names, required and
-optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
-`coefficients`) and the limits the document crate enforces (`iterations
+lists all twenty-four `type`-tagged variants, the nested `batch` `commands`, and
+the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
+`interp`, `coef`, `alpha`, `unit`, `ch` and the five bounded mesh shapes
+(`vertices`, `locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are
+compact shared definitions too, together with the shared `u16` index range
+reused across commands. Field names, required and
+optional fields, and the limits the document crate enforces (`iterations
 1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
 1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
-the document crate remains the authority on validation. The nine legacy tools
-fit their 20 KiB standalone projection and the bridge projection keeps
-its 40 KiB budget.
+optional defaults such as `name: ""`, `blend: 1`, linear `interpolation` and
+unit `coefficients` stay in the document crate, which remains the authority on
+validation. The nine legacy tools
+fit their original 17 KiB standalone projection, and the additive 10 KiB and
+bridge 40 KiB projections keep their budgets.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -392,10 +395,13 @@ layer.
 {"base_revision": 4, "command": {"type": "normalize_mesh_weights", "slot": "body", "attachment": "body_mesh", "vertices": [0, 1, 2], "locks": [[true, false], [false, false], [true, false]]}}
 ```
 
-That request shape is advertised and covered by the Rust command tests; the
-standalone MCP suite replays the same six variants against the committed
-WebAssembly package in `tests/standalone-mesh-weights.mjs` and
-`tests/targets-select-mesh.test.mjs`, so no rebuild is needed to serve them.
+That request shape is advertised and covered by the Rust command tests and the
+standalone MCP suite in `tests/standalone-mesh-weights.mjs`. The committed
+WebAssembly package is rebuilt through
+[`../crates/wasm/build.sh`](../crates/wasm/build.sh), which is the only step
+needed to serve new document variants from the standalone MCP process, since
+the adapter already forwards whole command JSON to the document store.
+
 
 ## Reading weights and locks
 
@@ -472,6 +478,39 @@ The advertised schemas close both variants: the optional pivot is a
 non-mesh source are `invalid_argument`, and a stale `base_revision` is
 `stale_revision` with `expected` and `actual`; every failure leaves the
 document, revision and history untouched.
+
+## Mesh vertex commands
+
+Three more `Command` variants edit the rest geometry of one existing mesh
+attachment through the same `animator_apply` route. Fields, topology rules,
+deform-track updates, lock behavior and errors are specified in
+[`../crates/document/README.md#mesh-vertex-editing`](../crates/document/README.md#mesh-vertex-editing).
+Each call stages one document clone, commits one revision and one undo state,
+and a rejected call leaves document, revision and history untouched; a `batch`
+of them is still one revision. A direct edit on a `linked_mesh` is
+`invalid_argument` and names the concrete `source` to edit, while an edit on the
+source is visible to every link that resolves it.
+
+| `type` | fields |
+| --- | --- |
+| `move_mesh_vertex` | `slot`, `attachment`, `vertex` (`0..=65535`), `position` (`vec2`) |
+| `insert_mesh_vertex` | `slot`, `attachment`, `triangle` (`0..=4294967295`), `position` (`vec2`) |
+| `remove_mesh_vertex` | `slot`, `attachment`, `vertex` (`0..=65535`) |
+
+`vertex` stays inside the `u16` mesh index space and `triangle` inside the
+`u32` index space; `position` is the shared `vec2` shape in attachment-local rig
+units. The advertised schema closes every variant and leaves finiteness, open
+triangle containment, positive winding, ring topology and lock conflicts to
+Rust. Every bound `mesh_deform_tracks` entry is rewritten in the same revision,
+so sampled deformation geometry stays valid through a move, insert or removal;
+a lock keeps rejecting removal of the vertex it pins.
+
+```json
+{"base_revision": 6, "command": {"type": "move_mesh_vertex", "slot": "body", "attachment": "body_mesh", "vertex": 4, "position": {"x": 1.25, "y": 1.0}}}
+```
+
+`tests/standalone-mesh-vertices.mjs` replays move, insert and removal against
+the committed WebAssembly package, including a stale revision, undo and redo.
 
 ## Optional browser bridge transport
 
@@ -885,8 +924,8 @@ structurally valid, keeps the shared `$defs` block resolvable and bounded,
 checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
-iteration range), checks the two linked mesh variants the same way, and keeps
-the three size budgets — 20 KiB standalone, 10 KiB
+iteration range), checks the two linked mesh and the three mesh vertex variants
+the same way, and keeps the three size budgets — 17 KiB standalone, 10 KiB
 additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor

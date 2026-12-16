@@ -1,12 +1,11 @@
 [
   {
     "name": "animator_open",
-    "description": "Parse and validate one RON or JSON document; failures change nothing.",
+    "description": "Parse a RON or JSON document.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "content": {
-          "description": "Complete RON or JSON document text.",
           "type": "string"
         }
       },
@@ -18,12 +17,11 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: mode=summary returns counts and ids, mode=snapshot the document.",
+    "description": "Inspect counts or a snapshot.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "mode": {
-          "default": "summary",
           "enum": [
             "summary",
             "snapshot"
@@ -36,9 +34,85 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh traces a mesh from explicit alpha coverage. create_linked_mesh_attachment adds a one-hop link in another skin of the source's slot, and detach_linked_mesh_attachment replaces one link with independent geometry.",
+    "description": "Apply; convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment, detach_linked_mesh_attachment.",
     "inputSchema": {
       "$defs": {
+        "alpha": {
+          "additionalProperties": false,
+          "description": "Row-major alpha coverage.",
+          "properties": {
+            "coverage": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "grid_step": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "height": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "threshold": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "width": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height",
+            "coverage"
+          ],
+          "type": "object"
+        },
+        "bone_influences": {
+          "description": "Bone weights per vertex.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "bone": {
+                "type": "string"
+              },
+              "weights": {
+                "items": {
+                  "$ref": "#/$defs/unit"
+                },
+                "maxItems": 65536,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "bone",
+              "weights"
+            ],
+            "type": "object"
+          },
+          "maxItems": 65536,
+          "minItems": 1,
+          "type": "array"
+        },
+        "ch": {
+          "enum": [
+            "translation",
+            "rotation",
+            "scale"
+          ]
+        },
+        "coef": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
         "command": {
           "oneOf": [
             {
@@ -61,17 +135,13 @@
               "additionalProperties": false,
               "properties": {
                 "channel": {
-                  "enum": [
-                    "translation",
-                    "rotation",
-                    "scale"
-                  ]
+                  "$ref": "#/$defs/ch"
                 },
                 "clip": {
                   "type": "string"
                 },
                 "interpolation": {
-                  "$ref": "#/$defs/interpolation"
+                  "$ref": "#/$defs/interp"
                 },
                 "node": {
                   "type": "string"
@@ -107,11 +177,7 @@
               "additionalProperties": false,
               "properties": {
                 "channel": {
-                  "enum": [
-                    "translation",
-                    "rotation",
-                    "scale"
-                  ]
+                  "$ref": "#/$defs/ch"
                 },
                 "clip": {
                   "type": "string"
@@ -143,11 +209,7 @@
               "additionalProperties": false,
               "properties": {
                 "channel": {
-                  "enum": [
-                    "translation",
-                    "rotation",
-                    "scale"
-                  ]
+                  "$ref": "#/$defs/ch"
                 },
                 "clip": {
                   "type": "string"
@@ -175,10 +237,7 @@
               "additionalProperties": false,
               "properties": {
                 "blend": {
-                  "default": 1,
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/coef"
                 },
                 "enabled": {
                   "type": "boolean"
@@ -187,10 +246,9 @@
                   "type": "string"
                 },
                 "kind": {
-                  "$ref": "#/$defs/constraint_kind"
+                  "$ref": "#/$defs/kinds"
                 },
                 "name": {
-                  "default": "",
                   "type": "string"
                 },
                 "type": {
@@ -209,9 +267,7 @@
               "additionalProperties": false,
               "properties": {
                 "blend": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/unit"
                 },
                 "enabled": {
                   "type": "boolean"
@@ -220,7 +276,7 @@
                   "type": "string"
                 },
                 "kind": {
-                  "$ref": "#/$defs/constraint_kind"
+                  "$ref": "#/$defs/kinds"
                 },
                 "name": {
                   "type": "string"
@@ -284,7 +340,7 @@
                   "type": "string"
                 },
                 "interpolation": {
-                  "$ref": "#/$defs/interpolation"
+                  "$ref": "#/$defs/interp"
                 },
                 "time_s": {
                   "type": "number"
@@ -293,9 +349,7 @@
                   "const": "set_influence_key"
                 },
                 "value": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/unit"
                 }
               },
               "required": [
@@ -355,10 +409,9 @@
             },
             {
               "additionalProperties": false,
-              "description": "Mesh from explicit alpha coverage.",
               "properties": {
                 "alpha": {
-                  "$ref": "#/$defs/image_alpha"
+                  "$ref": "#/$defs/alpha"
                 },
                 "attachment": {
                   "type": "string"
@@ -388,10 +441,10 @@
                   "type": "string"
                 },
                 "vertices": {
-                  "$ref": "#/$defs/mesh_vertices"
+                  "$ref": "#/$defs/vertices"
                 },
                 "bone_influences": {
-                  "$ref": "#/$defs/mesh_bone_influences"
+                  "$ref": "#/$defs/bone_influences"
                 },
                 "type": {
                   "const": "set_mesh_vertex_weights"
@@ -416,7 +469,7 @@
                   "type": "string"
                 },
                 "vertices": {
-                  "$ref": "#/$defs/mesh_vertices"
+                  "$ref": "#/$defs/vertices"
                 },
                 "chain": {
                   "items": {
@@ -427,7 +480,7 @@
                   "type": "array"
                 },
                 "locks": {
-                  "$ref": "#/$defs/mesh_optional_locks"
+                  "$ref": "#/$defs/optional_locks"
                 },
                 "type": {
                   "const": "assign_automatic_mesh_weights"
@@ -453,10 +506,10 @@
                   "type": "string"
                 },
                 "vertices": {
-                  "$ref": "#/$defs/mesh_vertices"
+                  "$ref": "#/$defs/vertices"
                 },
                 "locks": {
-                  "$ref": "#/$defs/mesh_locks"
+                  "$ref": "#/$defs/locks"
                 },
                 "type": {
                   "const": "normalize_mesh_weights"
@@ -481,7 +534,7 @@
                   "type": "string"
                 },
                 "vertices": {
-                  "$ref": "#/$defs/mesh_vertices"
+                  "$ref": "#/$defs/vertices"
                 },
                 "iterations": {
                   "maximum": 4294967295,
@@ -489,17 +542,13 @@
                   "type": "integer"
                 },
                 "locks": {
-                  "$ref": "#/$defs/mesh_locks"
+                  "$ref": "#/$defs/locks"
                 },
                 "prune_threshold": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/unit"
                 },
                 "strength": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/unit"
                 },
                 "type": {
                   "const": "smooth_mesh_weights"
@@ -527,15 +576,13 @@
                   "type": "string"
                 },
                 "vertices": {
-                  "$ref": "#/$defs/mesh_vertices"
+                  "$ref": "#/$defs/vertices"
                 },
                 "locks": {
-                  "$ref": "#/$defs/mesh_locks"
+                  "$ref": "#/$defs/locks"
                 },
                 "threshold": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
+                  "$ref": "#/$defs/unit"
                 },
                 "type": {
                   "const": "prune_mesh_weights"
@@ -558,7 +605,7 @@
                   "type": "string"
                 },
                 "locks": {
-                  "$ref": "#/$defs/mesh_vertex_locks"
+                  "$ref": "#/$defs/vertex_locks"
                 },
                 "slot": {
                   "type": "string"
@@ -576,7 +623,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Create a linked mesh attachment in skin for the slot that owns the concrete mesh source. The link copies no geometry: vertices, UVs, triangles, bone influences and weight locks stay on source and are resolved one hop at sample time, while asset and region name the link's own texture. pivot defaults to the source pivot, and a skin with no entry for that slot gets an empty group first.",
+              "description": "Link a skin slot to a mesh.",
               "properties": {
                 "asset": {
                   "type": "string"
@@ -605,9 +652,7 @@
                 },
                 "region": {
                   "items": {
-                    "maximum": 65535,
-                    "minimum": 0,
-                    "type": "integer"
+                    "$ref": "#/$defs/u16"
                   },
                   "maxItems": 4,
                   "minItems": 4,
@@ -634,7 +679,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Replace one linked mesh attachment owned by slot with an independent concrete mesh that copies the source's current vertices, UVs, triangles, bone influences and weight locks. The attachment keeps its own id, name, pivot, asset and region, so detaching changes no target identity, texture or placement.",
+              "description": "Detach a link into a mesh.",
               "properties": {
                 "attachment": {
                   "type": "string"
@@ -655,7 +700,88 @@
             },
             {
               "additionalProperties": false,
-              "description": "Commands applied in order atomically.",
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "position": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "vertex": {
+                  "$ref": "#/$defs/u16"
+                },
+                "type": {
+                  "const": "move_mesh_vertex"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertex",
+                "position"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "position": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "triangle": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "insert_mesh_vertex"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "triangle",
+                "position"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "vertex": {
+                  "$ref": "#/$defs/u16"
+                },
+                "type": {
+                  "const": "remove_mesh_vertex"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "vertex"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "properties": {
                 "commands": {
                   "items": {
@@ -675,17 +801,58 @@
             }
           ]
         },
-        "coefficient": {
-          "default": 1,
-          "maximum": 1,
-          "minimum": 0,
-          "type": "number"
-        },
-        "constraint_kind": {
+        "interp": {
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "Inverse kinematics over a chain.",
+              "properties": {
+                "mode": {
+                  "const": "linear"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "stepped"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "control2": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "mode": {
+                  "const": "cubic_bezier"
+                }
+              },
+              "required": [
+                "mode",
+                "control1",
+                "control2"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "kinds": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
               "properties": {
                 "chain": {
                   "items": {
@@ -787,7 +954,6 @@
                   "type": "string"
                 },
                 "offset_rad": {
-                  "default": 0,
                   "type": "number"
                 },
                 "target": {
@@ -965,25 +1131,24 @@
             },
             {
               "additionalProperties": false,
-              "description": "Copy channels scaled by 0..=1.",
               "properties": {
                 "coefficients": {
                   "additionalProperties": false,
                   "properties": {
                     "rotation": {
-                      "$ref": "#/$defs/coefficient"
+                      "$ref": "#/$defs/coef"
                     },
                     "scale_x": {
-                      "$ref": "#/$defs/coefficient"
+                      "$ref": "#/$defs/coef"
                     },
                     "scale_y": {
-                      "$ref": "#/$defs/coefficient"
+                      "$ref": "#/$defs/coef"
                     },
                     "translation_x": {
-                      "$ref": "#/$defs/coefficient"
+                      "$ref": "#/$defs/coef"
                     },
                     "translation_y": {
-                      "$ref": "#/$defs/coefficient"
+                      "$ref": "#/$defs/coef"
                     }
                   },
                   "type": "object"
@@ -1007,121 +1172,8 @@
             }
           ]
         },
-        "image_alpha": {
-          "additionalProperties": false,
-          "description": "Bounded row-major alpha coverage in 0..1.",
-          "properties": {
-            "coverage": {
-              "items": {
-                "type": "number"
-              },
-              "type": "array"
-            },
-            "grid_step": {
-              "maximum": 65535,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "height": {
-              "minimum": 1,
-              "type": "integer"
-            },
-            "threshold": {
-              "maximum": 1,
-              "minimum": 0,
-              "type": "number"
-            },
-            "width": {
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "width",
-            "height",
-            "coverage"
-          ],
-          "type": "object"
-        },
-        "interpolation": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "linear"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "stepped"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "control1": {
-                  "$ref": "#/$defs/vec2"
-                },
-                "control2": {
-                  "$ref": "#/$defs/vec2"
-                },
-                "mode": {
-                  "const": "cubic_bezier"
-                }
-              },
-              "required": [
-                "mode",
-                "control1",
-                "control2"
-              ],
-              "type": "object"
-            }
-          ]
-        },
-        "mesh_bone_influences": {
-          "description": "Weights per bone, parallel to vertices.",
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "bone": {
-                "type": "string"
-              },
-              "weights": {
-                "items": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
-                },
-                "maxItems": 65536,
-                "minItems": 1,
-                "type": "array"
-              }
-            },
-            "required": [
-              "bone",
-              "weights"
-            ],
-            "type": "object"
-          },
-          "maxItems": 65536,
-          "minItems": 1,
-          "type": "array"
-        },
-        "mesh_locks": {
-          "description": "Boolean locks per influence row.",
+        "locks": {
+          "description": "Boolean weight locks.",
           "items": {
             "items": {
               "type": "boolean"
@@ -1132,8 +1184,8 @@
           "maxItems": 65536,
           "type": "array"
         },
-        "mesh_optional_locks": {
-          "description": "Numeric locks per chain cell.",
+        "optional_locks": {
+          "description": "Optional numeric locks.",
           "items": {
             "items": {
               "maximum": 1,
@@ -1147,38 +1199,6 @@
             "type": "array"
           },
           "maxItems": 65536,
-          "type": "array"
-        },
-        "mesh_vertex_locks": {
-          "description": "Persistent locks per bone.",
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "bone": {
-                "type": "string"
-              },
-              "vertices": {
-                "$ref": "#/$defs/mesh_vertices"
-              }
-            },
-            "required": [
-              "bone",
-              "vertices"
-            ],
-            "type": "object"
-          },
-          "maxItems": 65536,
-          "type": "array"
-        },
-        "mesh_vertices": {
-          "description": "Mesh vertex indices in 0..=65535.",
-          "items": {
-            "maximum": 65535,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 65536,
-          "minItems": 1,
           "type": "array"
         },
         "transform2d": {
@@ -1201,6 +1221,16 @@
           ],
           "type": "object"
         },
+        "u16": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unit": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
         "vec2": {
           "additionalProperties": false,
           "properties": {
@@ -1216,6 +1246,36 @@
             "y"
           ],
           "type": "object"
+        },
+        "vertex_locks": {
+          "description": "Persistent bone locks.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "bone": {
+                "type": "string"
+              },
+              "vertices": {
+                "$ref": "#/$defs/vertices"
+              }
+            },
+            "required": [
+              "bone",
+              "vertices"
+            ],
+            "type": "object"
+          },
+          "maxItems": 65536,
+          "type": "array"
+        },
+        "vertices": {
+          "description": "Mesh vertex indices 0..",
+          "items": {
+            "$ref": "#/$defs/u16"
+          },
+          "maxItems": 65536,
+          "minItems": 1,
+          "type": "array"
         }
       },
       "additionalProperties": false,
@@ -1254,7 +1314,7 @@
   },
   {
     "name": "animator_undo",
-    "description": "Undo the last mutation when base_revision matches.",
+    "description": "Undo the last mutation.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1271,7 +1331,7 @@
   },
   {
     "name": "animator_redo",
-    "description": "Redo the last undone change when base_revision matches.",
+    "description": "Redo the last undone change.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1288,7 +1348,7 @@
   },
   {
     "name": "animator_sample",
-    "description": "Sample at time_s; optional nodes filters samples in document order.",
+    "description": "Sample a pose at time_s.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1299,7 +1359,6 @@
           ]
         },
         "nodes": {
-          "description": "Optional node id filter.",
           "items": {
             "type": "string"
           },
@@ -1330,7 +1389,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion diagnostics; mode=\"full\" adds the bounded issues list.",
+    "description": "Read-only diagnostics.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1342,14 +1401,12 @@
           "type": "string"
         },
         "contact_windows": {
-          "description": "World-space contact windows.",
           "items": {
             "type": "object"
           },
           "type": "array"
         },
         "joint_limits": {
-          "description": "Local joint limits.",
           "items": {
             "type": "object"
           },
@@ -1379,17 +1436,15 @@
         },
         "thresholds": {
           "additionalProperties": false,
-          "description": "Opt-in motion issue thresholds; unknown members are rejected. All but ground_y_units are non-negative.",
+          "description": "Opt-in motion limits.",
           "properties": {
             "ground_nodes": {
-              "description": "Node ids tested against ground_y_units.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "ground_y_units": {
-              "description": "Signed world Y floor in rig units; negative places it below the origin.",
               "type": [
                 "number",
                 "null"
@@ -1439,12 +1494,11 @@
   },
   {
     "name": "animator_export",
-    "description": "Export the document as RON or JSON with its revision.",
+    "description": "Export as RON or JSON.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "format": {
-          "default": "json",
           "enum": [
             "ron",
             "json"
@@ -1457,7 +1511,7 @@
   },
   {
     "name": "animator_generate",
-    "description": "Generate a looping breathing or walk-cycle clip as one revision.",
+    "description": "Generate a breathing/walk clip.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1476,7 +1530,6 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "BreathingRequest.",
               "properties": {
                 "clip": {
                   "type": "string"
@@ -1488,7 +1541,6 @@
                   "$ref": "#/$defs/easing"
                 },
                 "name": {
-                  "default": "",
                   "type": "string"
                 },
                 "torso": {
@@ -1513,7 +1565,6 @@
             },
             {
               "additionalProperties": false,
-              "description": "WalkCycleRequest.",
               "properties": {
                 "arm_swing_rad": {
                   "type": "number"
@@ -1561,7 +1612,6 @@
                   "type": "number"
                 },
                 "name": {
-                  "default": "",
                   "type": "string"
                 },
                 "phases": {
@@ -1612,39 +1662,13 @@
       "$defs": {
         "easing": {
           "additionalProperties": false,
-          "description": "Cubic Bezier control points; x in 0..=1 and y finite.",
+          "description": "Bezier controls; x in 0..1.",
           "properties": {
             "control1": {
-              "additionalProperties": false,
-              "properties": {
-                "x": {
-                  "type": "number"
-                },
-                "y": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "x",
-                "y"
-              ],
-              "type": "object"
+              "$ref": "#/$defs/vec2"
             },
             "control2": {
-              "additionalProperties": false,
-              "properties": {
-                "x": {
-                  "type": "number"
-                },
-                "y": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "x",
-                "y"
-              ],
-              "type": "object"
+              "$ref": "#/$defs/vec2"
             }
           },
           "required": [

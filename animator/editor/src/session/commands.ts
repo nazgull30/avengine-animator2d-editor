@@ -89,6 +89,12 @@ export type StackCommand =
       value: number; interpolation?: Interpolation }
   | { type: "remove_influence_key"; clip: ClipId; constraint: ConstraintId; time_s: number };
 
+export type MeshVertexCommand = { slot: SlotId; attachment: AttachmentId } & (
+  | { type: "insert_mesh_vertex"; triangle: number; position: Vec2 }
+  | { type: "move_mesh_vertex"; vertex: number; position: Vec2 }
+  | { type: "remove_mesh_vertex"; vertex: number }
+);
+
 export type SetMeshVertexWeights = {
   type: "set_mesh_vertex_weights";
   slot: SlotId;
@@ -98,6 +104,7 @@ export type SetMeshVertexWeights = {
 };
 
 export type Command =
+  | MeshVertexCommand
   | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand

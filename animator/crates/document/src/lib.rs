@@ -13,6 +13,7 @@
 
 pub mod auto_weights;
 pub mod image_mesh;
+pub mod mesh_vertex_edit;
 pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
@@ -21,6 +22,10 @@ pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
+};
+pub use mesh_vertex_edit::{
+    MAX_VERTEX_RING, MeshVertexEditError, MeshVertexEditSummary, insert_mesh_vertex,
+    move_mesh_vertex, remove_mesh_vertex,
 };
 pub use mesh_weight_smoothing::{MeshWeightSmoothingError, smooth_mesh_weights};
 pub use mesh_weights::{MeshWeightNormalizationError, normalize_mesh_weights};
@@ -331,6 +336,49 @@ pub enum Command {
     DetachLinkedMeshAttachment {
         slot: SlotId,
         attachment: AttachmentId,
+    },
+    /// Move one mesh vertex to a new attachment-local point.
+    ///
+    /// `vertex` indexes the mesh `vertices` array. `position` is in
+    /// attachment-local rig units and must be finite. UVs, bone weights,
+    /// triangles and every other vertex stay byte-for-byte unchanged. The edit
+    /// is rejected atomically with `invalid_argument` when an incident triangle
+    /// would become clockwise, collinear or non-finite, so stored winding stays
+    /// valid.
+    MoveMeshVertex {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertex: u16,
+        position: Vec2,
+    },
+    /// Insert one mesh vertex strictly inside an existing triangle.
+    ///
+    /// `triangle` indexes the mesh `triangles` array and `position` is in
+    /// attachment-local rig units. The new vertex is appended to `vertices`, so
+    /// every existing vertex index is preserved; its UV and every bone weight
+    /// are the barycentric interpolation of the three triangle corners. The
+    /// triangle becomes three counter-clockwise triangles and all other
+    /// triangles are untouched. A point on or outside the triangle is
+    /// `invalid_argument`.
+    InsertMeshVertex {
+        slot: SlotId,
+        attachment: AttachmentId,
+        triangle: usize,
+        position: Vec2,
+    },
+    /// Remove one mesh vertex and retriangulate only its one-ring hole.
+    ///
+    /// Incident triangles are replaced by a local retriangulation of the ring
+    /// polygon. Every retained triangle keeps its data and its indices are
+    /// explicitly remapped: indices above the removed vertex shift down by one.
+    /// UVs and every bone weight of the removed vertex are dropped at the same
+    /// index. An unreferenced vertex, a non-manifold or self-intersecting ring,
+    /// a ring above `MAX_VERTEX_RING`, or a removal that would leave fewer than
+    /// three vertices or no triangles is `invalid_argument`.
+    RemoveMeshVertex {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertex: u16,
     },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
@@ -1027,6 +1075,42 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         Command::DetachLinkedMeshAttachment { slot, attachment } => {
             detach_linked_mesh_attachment(document, &slot, &attachment)
         }
+        Command::MoveMeshVertex {
+            slot,
+            attachment,
+            vertex,
+            position,
+        } => move_mesh_vertex(document, &slot, &attachment, vertex, position)
+            .map(|_| ())
+            .map_err(mesh_vertex_command_error),
+        Command::InsertMeshVertex {
+            slot,
+            attachment,
+            triangle,
+            position,
+        } => insert_mesh_vertex(document, &slot, &attachment, triangle, position)
+            .map(|_| ())
+            .map_err(mesh_vertex_command_error),
+        Command::RemoveMeshVertex {
+            slot,
+            attachment,
+            vertex,
+        } => remove_mesh_vertex(document, &slot, &attachment, vertex)
+            .map(|_| ())
+            .map_err(mesh_vertex_command_error),
+    }
+}
+
+/// Map a mesh vertex edit failure onto the command error contract.
+fn mesh_vertex_command_error(error: MeshVertexEditError) -> CommandError {
+    match &error {
+        MeshVertexEditError::UnknownSlot { slot } => {
+            CommandError::unknown_id("slot", slot.as_str())
+        }
+        MeshVertexEditError::UnknownAttachment { attachment, .. } => {
+            CommandError::unknown_id("attachment", attachment.as_str())
+        }
+        _ => CommandError::invalid_argument(error.to_string()),
     }
 }
 

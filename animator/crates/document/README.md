@@ -192,8 +192,8 @@ attachment byte for byte.
   optional source-pixel `region`, and an optional `pivot` that defaults to the
   source attachment's pivot when omitted. No geometry, UVs, triangles or bone
   influences are copied: they stay on `source` and are resolved one hop at
-  sample time, so later source edits, including mesh weight edits and persistent
-  weight locks, are visible to every link. `skin` may be the
+  sample time, so later source edits, including mesh weight edits, mesh vertex edits and
+  persistent weight locks, are visible to every link. `skin` may be the
   skin that owns `source` or any other skin; if it has no entry for the slot yet,
   an empty `SlotSkin` is created so the link can be attached.
 - `detach_linked_mesh_attachment { slot, attachment }` — replace one
@@ -225,6 +225,97 @@ or retarget a link source is `replace_document`. That path is protected by
 validation: a replacement whose source is missing, no longer a concrete mesh or
 owned by another slot is rejected as `invalid_document` and commits nothing, so
 a dangling link cannot be persisted.
+### Mesh vertex editing
+
+Three commands edit the geometry of an existing `mesh` attachment. `slot` and
+`attachment` resolve the mesh exactly like the image conversion: an unknown
+slot or attachment is `unknown_id`, a non-mesh attachment or any rejected edit
+is `invalid_argument`. A direct edit on a `linked_mesh` is rejected with
+`invalid_argument` naming the concrete `source` to edit instead, so a link never
+silently forks its geometry from the source every skin resolves. A mesh already
+requires schema v2, so these commands
+never change `schema_version`. Each command is one atomic revision with one
+notification, rolls back with its enclosing `batch`, and is undone or redone as
+a whole document state. Source edits stay visible to every link, because links
+copy no geometry and resolve one hop at sample time.
+
+- `move_mesh_vertex { slot, attachment, vertex, position }` — move one vertex
+to `position` in attachment-local rig units. `vertex` indexes `vertices` and
+`position` must be finite. Only that point changes: every UV, bone weight,
+triangle and other vertex stays byte-for-byte unchanged. The edit is rejected
+when an incident triangle would become clockwise, collinear or non-finite, so
+the stored positive counter-clockwise winding is never broken.
+- `insert_mesh_vertex { slot, attachment, triangle, position }` — insert one
+vertex strictly inside the triangle at index `triangle`. `position` must be
+finite and strictly inside the open triangle; an edge or corner would create a
+degenerate triangle and is rejected. The vertex is appended to `vertices`, so
+every existing vertex index is preserved. Its UV and every bone weight are the
+barycentric interpolation of the three corners at `position`, clamped to `0..=1`
+and renormalized across the bones so the committed weights sum to `1`. Rigid
+meshes have no weights to normalize and stay rigid. The new vertex joins no
+`bone_weight_locks` row. The addressed triangle becomes three
+counter-clockwise triangles; every other triangle is untouched. A mesh already
+at `MAX_MESH_VERTICES` is rejected.
+- `remove_mesh_vertex { slot, attachment, vertex }` — remove one vertex and
+retriangulate only the one-ring hole its incident triangles leave behind. Every
+retained triangle keeps its data, and its indices are explicitly remapped:
+indices above the removed vertex shift down by one, indices below keep their
+value. The removed vertex's UV, its weight in every influence and its entry in
+every `bone_weight_locks` vertex list are dropped at the same index, so the
+remaining weights are unchanged and still sum to `1` and every surviving lock
+keeps the exact cells it pinned. A vertex pinned by any lock is rejected with
+`invalid_argument` rather than removed and unlocked.
+
+Supported removal topology is one manifold fan around the vertex: an interior
+vertex whose incident triangles form one closed cycle, or a boundary vertex
+whose incident triangles form one open chain. The ring polygon must be simple
+and ear-clippable in counter-clockwise order. Removal is rejected with
+`invalid_argument` for an unreferenced vertex, two or more fans or duplicate
+ring edges, a ring edge shared by more than one retained triangle, a
+self-intersecting or non-ear-clippable ring, a one-ring above `MAX_VERTEX_RING`
+(1024), or a removal that would leave fewer than three vertices or no triangle.
+
+All three commands keep every `mesh_deform_tracks` entry bound to the edited
+attachment valid and lossless, because a track records an exact copy of the
+rest geometry and any drift makes the whole document fail validation.
+
+- A move rewrites the track's recorded rest vertex to the new position, so the
+  binding stays exact. Its keys and offsets are untouched; the authored offset
+  now displaces the moved rest point, and no keyed cell is dropped.
+- An insert appends the new rest vertex and its three split triangles to the
+  binding, and every key receives the barycentric interpolation of the corner
+  offsets, treating an absent corner as zero. A cell that interpolates to zero
+  is omitted because an absent vertex already means a zero offset, so
+  unaffected keys keep their sparse canonical order. Only a non-finite
+  interpolation is rejected, atomically and with `invalid_argument`.
+- A removal rejects any vertex named by a key of a bound track with
+  `invalid_argument` instead of silently discarding authored animation. Every
+  surviving offset follows the same index remap as the vertices and triangles,
+  so the track keeps animating the same vertices.
+
+Locks and tracks compose: a single removal remaps both, a lock still rejects
+its own vertex, and one undo or redo restores or reapplies the geometry, the
+tracks and the locks together as one document state. Edits never touch a track
+bound to another attachment.
+
+Wire examples:
+
+```json
+{ "base_revision": 3, "command": { "type": "move_mesh_vertex",
+  "slot": "body", "attachment": "body_mesh", "vertex": 4,
+  "position": { "x": 1.25, "y": 1.0 } } }
+
+{ "base_revision": 4, "command": { "type": "insert_mesh_vertex",
+  "slot": "body", "attachment": "body_mesh", "triangle": 0,
+  "position": { "x": 0.66, "y": 0.33 } } }
+
+{ "base_revision": 5, "command": { "type": "remove_mesh_vertex",
+  "slot": "body", "attachment": "body_mesh", "vertex": 4 } }
+```
+
+Each command is document-only here: the editor, WebAssembly and MCP surfaces
+reach it through the same atomic command and revision contract, and runtime
+sampling of the offsets is described in the runtime guide.
 
 ### Version policy
 

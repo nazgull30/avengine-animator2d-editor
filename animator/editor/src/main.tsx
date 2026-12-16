@@ -914,6 +914,17 @@ function AnimatorEditor({
           {sample ? (
             <Stage
               influenceMesh={influenceMesh}
+              meshEditing={setup ? {
+                sample, revision, layers: doc.layers,
+                apply(command) {
+                  play(false);
+                  session.apply(revision, command);
+                  const next = session.snapshot();
+                  refresh(next);
+                  report("");
+                  return next.revision;
+                },
+              } : undefined}
               brush={painting && editableMesh && target?.kind.kind === "mesh" ? {
                 identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, target?.id, selected]),
                 mesh: editableMesh, kind: target.kind, bone: selected, radius,

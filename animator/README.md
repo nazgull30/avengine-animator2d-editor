@@ -656,13 +656,16 @@ MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
   Replaced vertices, swapped vertices and reordered or retriangulated triangles
   are all rejected even when the vertex and triangle counts are unchanged, so
   offsets cannot silently deform a different point or triangle.
-- **Edits.** A document edit that changes a tracked mesh's vertices, vertex
-  order or triangles invalidates every track bound to it, and validation fails
-  until the track is re-authored against the new geometry. The schema never
-  rewrites offsets, sorts vertices or rebinds triangles on its own; a tool that
-  intentionally retopologizes must update the binding, offsets and keys in the
-  same edit. Renaming, repivoting or reweighting the attachment does not change
-  the binding.
+- **Edits.** The schema never rewrites offsets, sorts vertices or rebinds
+  triangles on its own, so a raw geometry replacement that invalidates a bound
+  track fails validation until the track is re-authored against the new
+  geometry. The document vertex commands are the supported editor path and keep
+  every bound track valid in the same atomic revision: a move rewrites the
+  recorded rest vertex and leaves the keys untouched, an insert appends the new
+  rest vertex and split triangles and interpolates each key's corner offsets,
+  and a removal remaps the surviving offsets while rejecting any vertex a key
+  names instead of discarding authored animation. Renaming, repivoting or
+  reweighting the attachment does not change the binding.
 - Offsets are sparse per key: a vertex absent from `offsets` has a zero offset at
   that key, so a track costs one entry per moving vertex per key rather than one
   entry per vertex. A key with no offsets is a valid all-zero state.
