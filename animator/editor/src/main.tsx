@@ -379,6 +379,9 @@ function AnimatorEditor({
           });
         },
         reference: (file) => flushSync(() => ghost.select(file)),
+        // A document edit made through the asset tool republishes the snapshot
+        // like any other apply, so inspectors and undo state stay current.
+        applied: () => mutate(() => {}),
       },
       view: {
         state: {
