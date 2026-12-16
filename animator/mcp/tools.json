@@ -36,7 +36,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh traces a mesh from explicit alpha coverage.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh traces a mesh from explicit alpha coverage. create_linked_mesh_attachment adds a one-hop link in another skin of the source's slot, and detach_linked_mesh_attachment replaces one link with independent geometry.",
     "inputSchema": {
       "$defs": {
         "command": {
@@ -565,6 +565,85 @@
                 },
                 "type": {
                   "const": "set_mesh_weight_locks"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Create a linked mesh attachment in skin for the slot that owns the concrete mesh source. The link copies no geometry: vertices, UVs, triangles, bone influences and weight locks stay on source and are resolved one hop at sample time, while asset and region name the link's own texture. pivot defaults to the source pivot, and a skin with no entry for that slot gets an empty group first.",
+              "properties": {
+                "asset": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pivot": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "offset": {
+                      "$ref": "#/$defs/vec2"
+                    },
+                    "rotation_rad": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "offset",
+                    "rotation_rad"
+                  ],
+                  "type": "object"
+                },
+                "region": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "skin": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "create_linked_mesh_attachment"
+                }
+              },
+              "required": [
+                "type",
+                "source",
+                "skin",
+                "id",
+                "asset"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace one linked mesh attachment owned by slot with an independent concrete mesh that copies the source's current vertices, UVs, triangles, bone influences and weight locks. The attachment keeps its own id, name, pivot, asset and region, so detaching changes no target identity, texture or placement.",
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "slot": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "detach_linked_mesh_attachment"
                 }
               },
               "required": [
@@ -1595,7 +1674,7 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell. Optional base_revision refuses the read when the store has moved past it.",
+    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

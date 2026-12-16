@@ -66,6 +66,19 @@ are the (possibly filtered and truncated) page. A slot target carries the
 attachment ids that any skin offers for that slot; a layer target carries its
 `slot_count`.
 
+A query naming `slot`, `attachment`, `vertices` or `cursor` is a mesh weight
+page instead of a target list: `attachment` is required, `slot` narrows it to
+the owning group, `vertices` filters to ascending indices, `cursor` continues a
+page and `limit` bounds the vertices. The reply is
+`{ok:true,kinds:[],counts:{},returned,truncated,targets:[],mesh}` where `mesh`
+carries `slot`, `attachment`, `linked`, `source`, `vertex_count`, `bone_count`,
+`locked_cell_count`, the vertex rows with one `{bone,weight,locked}` cell per
+influence and `next_cursor`. A `linked_mesh` page is the page of its canonical
+concrete `source`, which it names in `source`; the link's own id in
+`attachment` is never replaced. A link that does not resolve one hop is
+`dangling_reference`, and an attachment that is neither a mesh nor a link is
+`invalid_value`.
+
 Events are returned as `{kind:"event", id, clip, index, time_s, payload}`.
 
 ## `patchTargets`

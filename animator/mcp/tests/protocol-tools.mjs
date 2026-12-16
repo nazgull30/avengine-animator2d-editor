@@ -196,6 +196,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'smooth_mesh_weights',
     'prune_mesh_weights',
     'set_mesh_weight_locks',
+    'create_linked_mesh_attachment',
+    'detach_linked_mesh_attachment',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -221,6 +223,50 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.equal(defs.image_alpha.additionalProperties, false);
   assert.match(apply.description, /convert_image_attachment_to_mesh/);
   assert.match(apply.description, /alpha coverage/);
+
+  // The two linked mesh commands are discoverable too: the description names
+  // both tags, and creation advertises the link's own texture and the optional
+  // pivot/region it may replace.
+  const create = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'create_linked_mesh_attachment',
+  );
+  assert.ok(create !== undefined, 'tools.json is missing create_linked_mesh_attachment');
+  assert.deepEqual(create.required, ['type', 'source', 'skin', 'id', 'asset']);
+  assert.deepEqual(Object.keys(create.properties).sort(), [
+    'asset',
+    'id',
+    'name',
+    'pivot',
+    'region',
+    'skin',
+    'source',
+    'type',
+  ]);
+  assert.equal(create.additionalProperties, false);
+  const pivot = create.properties.pivot;
+  assert.deepEqual(pivot.required, ['offset', 'rotation_rad']);
+  assert.deepEqual(pivot.properties.offset, { $ref: '#/$defs/vec2' });
+  assert.equal(pivot.additionalProperties, false);
+  // The optional source-pixel region is a bounded u16 rectangle.
+  assert.deepEqual(create.properties.region, {
+    items: { maximum: 65535, minimum: 0, type: 'integer' },
+    maxItems: 4,
+    minItems: 4,
+    type: 'array',
+  });
+  const detach = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'detach_linked_mesh_attachment',
+  );
+  assert.ok(detach !== undefined, 'tools.json is missing detach_linked_mesh_attachment');
+  assert.deepEqual(detach.required, ['type', 'slot', 'attachment']);
+  assert.deepEqual(Object.keys(detach.properties).sort(), ['attachment', 'slot', 'type']);
+  assert.equal(detach.additionalProperties, false);
+  assert.match(apply.description, /create_linked_mesh_attachment/);
+  assert.match(apply.description, /detach_linked_mesh_attachment/);
+  for (const variant of [create, detach]) {
+    assert.equal(typeof variant.description, 'string');
+    assert.ok(variant.description.length > 20, 'linked mesh variants must stay discoverable');
+  }
 
   const assets = tools.find((tool) => tool.name === 'animator_assets');
   assert.ok(assets.inputSchema.properties.action.enum.includes('convert'));
@@ -367,9 +413,10 @@ test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
   const bridge = JSON.stringify(tools);
-  // The legacy nine tools stay inside their original 17 KiB standalone
-  // projection, and the bridge projection keeps its own 40 KiB budget.
-  assert.ok(standalone.length < 17 * 1024, `standalone tools/list grew to ${standalone.length} B`);
+  // The nine legacy tools gained the two linked mesh command variants, each
+  // closed and bounded; the additive and bridge projections keep their own
+  // budgets.
+  assert.ok(standalone.length < 20 * 1024, `standalone tools/list grew to ${standalone.length} B`);
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });

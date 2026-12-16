@@ -111,8 +111,10 @@ Stable error codes match the document store: `stale_revision`,
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
-  `convert_image_attachment_to_mesh`, and the six mesh weight commands in
-  [Mesh weight commands](#mesh-weight-commands), `batch`) or the `commands`
+  `convert_image_attachment_to_mesh`, the six mesh weight commands in
+  [Mesh weight commands](#mesh-weight-commands), and the two linked mesh
+  commands in [Linked mesh commands](#linked-mesh-commands), `batch`) or the
+  `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
   `alpha` (`width`, `height`, row-major `coverage`, optional `threshold` and
@@ -302,7 +304,7 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all nineteen `type`-tagged variants, the nested `batch` `commands`, and the
+lists all twenty-one `type`-tagged variants, the nested `batch` `commands`, and the
 eight `kind` payloads in `#/$defs/constraint_kind`; `vec2`, `transform2d`,
 `interpolation`, `coefficient`, `image_alpha` and the five mesh weight shapes
 (`mesh_vertices`, `mesh_locks`, `mesh_optional_locks`, `mesh_vertex_locks`,
@@ -312,7 +314,7 @@ optional fields, defaults (`name: ""`, `blend: 1`, linear `interpolation`, unit
 1..=1024` for `ik`, `fps 1..=120`, influence `value 0..=1`, spring `capacity
 1..=256`, `damping 0..=1`, positive `tolerance`/`max_offset`) are visible there;
 the document crate remains the authority on validation. The nine legacy tools
-fit their original 17 KiB standalone projection and the bridge projection keeps
+fit their 20 KiB standalone projection and the bridge projection keeps
 its 40 KiB budget.
 
 A wrong `kind` field names the route in the parse error instead of only the
@@ -390,12 +392,86 @@ layer.
 {"base_revision": 4, "command": {"type": "normalize_mesh_weights", "slot": "body", "attachment": "body_mesh", "vertices": [0, 1, 2], "locks": [[true, false], [false, false], [true, false]]}}
 ```
 
-That request shape is advertised and covered by the Rust command tests; it is
-not replayed end to end here because the committed WebAssembly package predates
-these six variants. Rebuilding `../crates/wasm/pkg` through
-[`../crates/wasm/build.sh`](../crates/wasm/build.sh) is the only step needed to
-serve them from the standalone MCP process, since the adapter already forwards
-whole command JSON to the document store.
+That request shape is advertised and covered by the Rust command tests; the
+standalone MCP suite replays the same six variants against the committed
+WebAssembly package in `tests/standalone-mesh-weights.mjs` and
+`tests/targets-select-mesh.test.mjs`, so no rebuild is needed to serve them.
+
+## Reading weights and locks
+
+`animator_select` doubles as the bounded reader for both command families. Any
+query naming `slot`, `attachment`, `vertices` or `cursor` is a mesh weight page
+instead of a target list, and the store is only read:
+
+| field | meaning |
+| --- | --- |
+| `attachment` | required attachment id; a `mesh` or a `linked_mesh` |
+| `slot` | optional owning slot group; a mismatch is `not_found` |
+| `vertices` | optional ascending vertex filter, at most `512` indices |
+| `cursor` | optional inclusive lower bound of a continuation page |
+| `limit` | vertices per page, `1..=512` (default `64`) |
+| `base_revision` | optional; a stale value is `revision_conflict` without a read result |
+
+```json
+{"ok": true, "revision": 1, "kinds": [], "counts": {}, "returned": 2, "truncated": true,
+ "targets": [],
+ "mesh": {"slot": "body", "attachment": "body_link", "linked": true, "source": "body_mesh",
+          "vertex_count": 4, "bone_count": 2, "locked_cell_count": 2,
+          "vertices": [{"index": 0, "weights": [{"bone": "root", "weight": 1, "locked": false}, {"bone": "child", "weight": 0, "locked": false}]},
+                       {"index": 1, "weights": [{"bone": "root", "weight": 1, "locked": false}, {"bone": "child", "weight": 0, "locked": false}]}],
+          "next_cursor": 2}}
+```
+
+A page is narrowed until `vertices * bones` fits `8192` cells
+(`MAX_MESH_BONE_CELLS`), so a large influence count returns more pages rather
+than one unbounded reply; `truncated` and `next_cursor` describe the rest. A
+concrete mesh reports `linked: false` and `source: null`. A `linked_mesh` reports
+`linked: true` and the id of the canonical `source` attachment it shares,
+because geometry, influences and locks live there; the link's own id stays in
+`attachment`. A link that does not resolve one hop — a missing source, a link to
+a link, or a source in another slot — is `dangling_reference` with the offending
+id, so a broken document never reads as zeroed weights. Anything that is
+neither a mesh nor a link is `invalid_value`.
+
+## Linked mesh commands
+
+Two `Command` variants share one concrete mesh's geometry across skins without
+duplicating vertices, UVs, triangles or bone weights. Fields, validation and
+sample-time resolution are specified in
+[`../crates/schema/src/document.rs`](../crates/schema/src/document.rs) and
+[`../crates/document/README.md`](../crates/document/README.md); like every other
+command they commit one revision and one undo state through `animator_apply`.
+
+| `type` | fields |
+| --- | --- |
+| `create_linked_mesh_attachment` | `source`, `skin`, `id`, `asset`, `name?` (defaults to `""`), `region?` (`[x, y, width, height]` pixels, four `u16`), `pivot?` (defaults to the source pivot) |
+| `detach_linked_mesh_attachment` | `slot`, `attachment` |
+
+- `create_linked_mesh_attachment` inserts a `linked_mesh` attachment in `skin`
+  for the slot that owns the concrete mesh `source`. The link stores only its
+  own `id`, `name`, `pivot`, `asset` and `region`; geometry, UVs, triangles,
+  bone influences and weight locks stay on `source` and are resolved one hop at
+  sample time. `skin` may be any skin that references the source's slot,
+  including the skin that owns the source; a skin with no entry for that slot
+  gets an empty group first. A link needs schema v3, so a v1 or v2 document is
+  upgraded in the same revision, and undo restores the previous version.
+- `detach_linked_mesh_attachment` replaces one link owned by `slot` with an
+  independent concrete mesh that copies the source's current vertices, UVs,
+  triangles, influences and locks. The attachment keeps its own id, name,
+  pivot, asset and region, so nothing on screen moves at the moment of
+  detaching; later source edits no longer reach it.
+
+```json
+{"base_revision": 0, "command": {"type": "create_linked_mesh_attachment", "source": "body_mesh", "skin": "alt", "id": "body_link", "name": "Body Link", "asset": "hero_body_alt", "region": [4, 8, 16, 16]}}
+{"base_revision": 1, "command": {"type": "detach_linked_mesh_attachment", "slot": "body", "attachment": "body_link"}}
+```
+
+The advertised schemas close both variants: the optional pivot is a
+`{ offset, rotation_rad }` object, and `region` is exactly four integers in
+`0..=65535`. Unknown ids are `unknown_id`, a duplicate attachment id and a
+non-mesh source are `invalid_argument`, and a stale `base_revision` is
+`stale_revision` with `expected` and `actual`; every failure leaves the
+document, revision and history untouched.
 
 ## Optional browser bridge transport
 
@@ -771,6 +847,9 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
+node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
+node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
+node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
 
@@ -806,7 +885,8 @@ structurally valid, keeps the shared `$defs` block resolvable and bounded,
 checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
-iteration range), and keeps the three size budgets — 17 KiB standalone, 10 KiB
+iteration range), checks the two linked mesh variants the same way, and keeps
+the three size budgets — 20 KiB standalone, 10 KiB
 additive, 40 KiB bridge. When `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
