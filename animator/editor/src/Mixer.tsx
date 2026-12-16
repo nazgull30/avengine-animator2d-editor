@@ -3,6 +3,7 @@ import { SlidersHorizontal } from "lucide-react";
 import type { AnimatorSession } from "./session";
 import type { Clip, Mask } from "./session/types";
 import type { MixLayerMode } from "./session/commands";
+import { mixForStage } from "./sampleForStage";
 
 type Mix = {
   second: string;
@@ -35,7 +36,7 @@ export function mixSample(
   } as const;
   const secondTime = time + offset;
   if (mode === "crossfade") {
-    return session.crossfade({
+    return mixForStage(session, {
       ...common,
       from_clip: clip,
       from_time_s: time,
@@ -43,15 +44,15 @@ export function mixSample(
       to_time_s: secondTime,
       blend: weight,
       mask: mask || null,
-    }).sample;
+    });
   }
-  return session.mix({
+  return mixForStage(session, {
     ...common,
     layers: [
       { clip, time_s: time, weight: 1, mode: "override" },
       { clip: second, time_s: secondTime, weight, mode, mask: mask || null },
     ],
-  }).sample;
+  });
 }
 
 export function Mixer({

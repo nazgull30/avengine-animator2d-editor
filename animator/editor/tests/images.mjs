@@ -30,6 +30,9 @@ try {
   const frames = await page.evaluate(async () =>
     (await import("/tests/images.browser.js")).test(),
   );
+  Object.assign(frames, await page.evaluate(async () =>
+    (await import("/tests/mesh.browser.js")).testMesh(),
+  ));
   if (errors.length) throw Error(errors.join("; "));
   for (const [name, url] of Object.entries(frames)) {
     await writeFile(
@@ -38,7 +41,7 @@ try {
     );
   }
   console.log(
-    "PASS PNG/WebP, orientation, pivot, shear, bounds, order, fallback, replacement and disposal",
+    "PASS PNG/WebP, rigid and weighted meshes, preview, video stage, orientation, pivot, shear, bounds, order, fallback, replacement and disposal",
   );
 } finally {
   await browser?.close();

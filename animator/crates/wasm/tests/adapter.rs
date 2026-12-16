@@ -2421,3 +2421,147 @@ fn mesh_json_reports_binding_errors_without_mutation() {
     assert_eq!(missing["revision"], 0);
     assert_eq!(animator.revision(), 0.0);
 }
+
+/// Add one clip that turns the rigid mesh's root from 0 to 90 degrees.
+fn turning_mesh_json() -> Value {
+    let mut document: Value = serde_json::from_str(RIGID_MESH_JSON).expect("mesh JSON parses");
+    document["clips"] = serde_json::json!([{
+        "id": "turn",
+        "name": "Turn",
+        "duration_s": 1.0,
+        "looping": false,
+        "mask": null,
+        "transform_tracks": [{
+            "node": "root",
+            "translation": [],
+            "scale": [],
+            "rotation": [
+                {"time_s": 0.0, "value": 0.0, "interpolation": {"mode": "linear"}},
+                {"time_s": 1.0, "value": std::f64::consts::FRAC_PI_2, "interpolation": {"mode": "linear"}}
+            ]
+        }],
+        "attachment_tracks": [],
+        "draw_order_tracks": [],
+        "events": []
+    }]);
+    document
+}
+
+fn mesh_positions(envelope: &Value) -> Vec<(f64, f64)> {
+    assert_eq!(envelope["ok"], true, "mesh envelope failed: {envelope}");
+    envelope["meshes"][0]["positions"]
+        .as_array()
+        .expect("positions array")
+        .iter()
+        .map(|point| {
+            (
+                point["x"].as_f64().expect("x number"),
+                point["y"].as_f64().expect("y number"),
+            )
+        })
+        .collect()
+}
+
+fn assert_positions_close(actual: &[(f64, f64)], expected: &[(f64, f64)]) {
+    assert_eq!(actual.len(), expected.len());
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (actual.0 - expected.0).abs() < 1e-9 && (actual.1 - expected.1).abs() < 1e-9,
+            "vertex {index}: expected {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn mesh_angle_and_mix_envelopes_follow_the_evaluated_pose() {
+    let document = turning_mesh_json();
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(
+        parse(&animator.load_json(&document.to_string()))["ok"],
+        true
+    );
+    let before = animator.snapshot_json();
+
+    // (5, 7) is the root; the rigid mesh spans +2 on both axes, so a quarter
+    // turn maps (7, 7) to (5, 9) and (5, 9) to (3, 7).
+    let base = [(5.0, 7.0), (7.0, 7.0), (5.0, 9.0)];
+    let turned = [(5.0, 7.0), (5.0, 9.0), (3.0, 7.0)];
+    let base_request =
+        parse(&animator.mesh_json(r#"{"clip":"turn","pose":null,"skin":"default","time_s":0.0}"#));
+    assert_positions_close(&mesh_positions(&base_request), &base);
+    let half_turned = mesh_positions(&parse(
+        &animator.mesh_json(r#"{"clip":"turn","pose":null,"skin":"default","time_s":0.5}"#),
+    ));
+    assert_ne!(half_turned, base, "midpoint must not equal the start pose");
+
+    // Angle modifier: the same request as `sample_angle_json`, so geometry is
+    // the modifier's evaluated pose rather than the plain clip sample at t=0.
+    let angle = parse(&animator.mesh_angle_json(
+        r#"{"sample":{"clip":"turn","pose":null,"skin":"default","time_s":0.0},
+            "preset":{"version":1,"clip":"turn","joints":[
+                {"node":"root","weight":1.0,"min_deg":0.0,"max_deg":90.0}]},
+            "angle_deg":90.0}"#,
+    ));
+    assert_positions_close(&mesh_positions(&angle), &turned);
+    // The geometry must agree with the sample envelope that produced it: a
+    // rigid mesh keeps the sampled attachment world, never a re-sampled one.
+    let angle_sample = parse(&animator.sample_angle_json(
+        r#"{"sample":{"clip":"turn","pose":null,"skin":"default","time_s":0.0},
+            "preset":{"version":1,"clip":"turn","joints":[
+                {"node":"root","weight":1.0,"min_deg":0.0,"max_deg":90.0}]},
+            "angle_deg":90.0}"#,
+    ));
+    let world = &angle_sample["sample"]["drawables"][0]["attachment_world"];
+    let (m11, m12, m21, m22) = (
+        world["m11"].as_f64().unwrap(),
+        world["m12"].as_f64().unwrap(),
+        world["m21"].as_f64().unwrap(),
+        world["m22"].as_f64().unwrap(),
+    );
+    let (tx, ty) = (world["tx"].as_f64().unwrap(), world["ty"].as_f64().unwrap());
+    let expected: Vec<(f64, f64)> = [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)]
+        .iter()
+        .map(|(x, y)| (m11 * x + m12 * y + tx, m21 * x + m22 * y + ty))
+        .collect();
+    assert_positions_close(&mesh_positions(&angle), &expected);
+
+    // Mix: one full-weight override layer at t=1 is the clip's end pose, which
+    // the ordinary sampler also reports at t=1 but not at t=0.
+    let mix = parse(&animator.mesh_mix_json(
+        r#"{"pose":null,"skin":"default","discrete_policy":"topmost_active_layer",
+            "layers":[{"clip":"turn","time_s":1.0,"weight":1.0,"mode":"override"}]}"#,
+    ));
+    assert_positions_close(&mesh_positions(&mix), &turned);
+    assert_ne!(mesh_positions(&mix), base);
+
+    // Crossfade: blend 0.5 of the two clip ends is the exact midpoint the
+    // ordinary sampler reports at t=0.5.
+    let crossfade = parse(&animator.mesh_crossfade_json(
+        r#"{"from_clip":"turn","from_time_s":0.0,"to_clip":"turn","to_time_s":1.0,
+            "blend":0.5,"mask":null,"pose":null,"skin":"default",
+            "discrete_policy":"topmost_active_layer"}"#,
+    ));
+    assert_positions_close(&mesh_positions(&crossfade), &half_turned);
+
+    // Read-only: no endpoint mutates the store, revision or history.
+    assert_eq!(animator.snapshot_json(), before);
+    assert_eq!(animator.revision(), 0.0);
+
+    // Pose failures keep their owning envelope code, and stale read revisions
+    // are rejected like their sample counterparts.
+    let bad_angle = parse(&animator.mesh_angle_json(
+        r#"{"sample":{"clip":"turn","pose":null,"skin":"default","time_s":0.0},
+            "preset":{"version":1,"clip":"turn","joints":[
+                {"node":"nope","weight":1.0,"min_deg":0.0,"max_deg":90.0}]},
+            "angle_deg":90.0}"#,
+    ));
+    assert_eq!(bad_angle["ok"], false);
+    assert_eq!(bad_angle["error"]["code"], "sample_angle_error");
+    let stale = parse(&animator.mesh_mix_json(
+        r#"{"pose":null,"skin":"default","discrete_policy":"topmost_active_layer",
+            "layers":[{"clip":"turn","time_s":1.0,"weight":1.0,"mode":"override"}],
+            "base_revision":7}"#,
+    ));
+    assert_eq!(stale["ok"], false);
+    assert_eq!(stale["revision"], 0);
+}

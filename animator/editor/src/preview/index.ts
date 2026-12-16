@@ -2,6 +2,7 @@ import { Application, Bounds } from "pixi.js";
 import { scene, type Camera } from "../Stage";
 import type { ImageAssets } from "../imageAssets";
 import { toStageSample, type AnimatorSession } from "../session";
+import { sampleForStage } from "../sampleForStage";
 
 export type PreviewOptions = {
   clip?: string;
@@ -28,7 +29,7 @@ export async function renderPreview(
   const skin = options.skin ?? current.skin;
   const poses = times_s.map((time_s) => ({
     time_s,
-    sample: toStageSample(session.sample({ clip, skin, pose: null, time_s })),
+    sample: toStageSample(sampleForStage(session, { clip, skin, pose: null, time_s })),
   }));
   const sheet = document.createElement("canvas");
   sheet.width = columns * width;

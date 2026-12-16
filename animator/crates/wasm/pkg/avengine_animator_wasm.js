@@ -241,6 +241,66 @@ export class Animator {
         }
     }
     /**
+     * Sample render-ready mesh drawables for an angle-modifier pose.
+     *
+     * The request is exactly `sample_angle_json`'s `{ sample, preset,
+     * angle_deg }` object, so one pose drives both envelopes. The pose is
+     * evaluated by the runtime angle modifier and its drawables come from the
+     * production [`mesh_drawables`] helper on that evaluated sample, never
+     * from a rest- or clip-only evaluation. Positions therefore already carry
+     * the modifier's offsets, skinning and the attachment transform.
+     *
+     * Success returns `{ ok, revision, meshes }`; modifier or sampler failures
+     * carry the unchanged revision and the same `sample_angle_error` envelope
+     * as `sample_angle_json`, and unresolvable meshes return `mesh_error`.
+     * Read-only: the store, revision and history are unchanged.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    mesh_angle_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_mesh_angle_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Sample render-ready mesh drawables for a crossfaded pose.
+     *
+     * The request is exactly `crossfade_json`'s `{ from_clip, from_time_s,
+     * to_clip, to_time_s, blend, mask?, pose?, skin, discrete_policy,
+     * base_revision? }` object. Geometry comes from the production runtime
+     * [`mesh_drawables`] helper on the evaluated crossfade sample, so blended
+     * world transforms reach the mesh without duplicating skinning in JS.
+     *
+     * Success returns `{ ok, revision, meshes }`; crossfade failures keep the
+     * `mix_error` envelope and staged revisions, and unresolvable meshes return
+     * `mesh_error`. Read-only: the store, revision and history are unchanged.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    mesh_crossfade_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_mesh_crossfade_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Sample the current document into render-ready mesh drawables.
      *
      * The request is an ordinary [`SampleRequest`]. Success returns
@@ -269,6 +329,35 @@ export class Animator {
             const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len0 = WASM_VECTOR_LEN;
             const ret = wasm.animator_mesh_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Sample render-ready mesh drawables for a composed mix pose.
+     *
+     * The request is exactly `mix_json`'s `{ pose?, skin, layers,
+     * discrete_policy, base_revision? }` object, so the mixed pose and its mesh
+     * geometry come from one evaluation. Positions use the production runtime
+     * [`mesh_drawables`] helper on the mix result, so blended locals reach the
+     * geometry without a second sampler call.
+     *
+     * Success returns `{ ok, revision, meshes }`; mix failures keep the
+     * `mix_error` envelope and staged revisions, and unresolvable meshes return
+     * `mesh_error`. Read-only: the store, revision and history are unchanged.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    mesh_mix_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_mesh_mix_json(this.__wbg_ptr, ptr0, len0);
             deferred2_0 = ret[0];
             deferred2_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
