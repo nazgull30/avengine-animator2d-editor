@@ -185,9 +185,11 @@ export function composeTargets(owner) {
   function parseArgs(name, args) {
     if (!isPlainObject(args)) return { error: invalid('arguments must be an object') };
     const patch = name === 'animator_patch';
+    // The composed select surface mirrors the query fields `targets.mjs`
+    // accepts: target filters plus the mesh weight page fields.
     const allowed = patch
       ? ['base_revision', 'operations']
-      : ['base_revision', 'clip', 'ids', 'kinds', 'limit'];
+      : ['attachment', 'base_revision', 'clip', 'cursor', 'ids', 'kinds', 'limit', 'slot', 'vertices'];
     for (const key of Object.keys(args)) {
       if (!allowed.includes(key)) {
         return {
