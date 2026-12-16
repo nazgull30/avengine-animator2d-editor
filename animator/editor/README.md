@@ -227,7 +227,15 @@ Choose **Setup → Edit mesh**, then select a visible slot / attachment. The but
 
 Unlock locked layers first. A weight lock protects its vertex from removal, not movement. A weighted mesh must be undeformed in Setup; return bones to rest before editing. The document store rejects flipped triangles, invalid boundaries and unsupported removals without changing the document. For example, removal is rejected when every triangle touches that vertex. See [mesh vertex commands](../crates/document/README.md#mesh-vertex-editing).
 
+A clip that already animates the mesh with a [deform track](../README.md#sparse-mesh-deformation-tracks-v2) stays consistent through the same edits. Moving a vertex updates that track's recorded rest geometry and keeps its keys, adding a vertex interpolates the neighbouring offsets into every key, and removing a vertex is refused while any key still animates it. Removing an unkeyed vertex remaps the surviving offsets exactly like the vertex indices, so locks and tracks survive undo and redo together.
+
 After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks a transformed asymmetric mesh and a temporary mesh on a copy of Orbit.
+
+## Bone influence
+
+In a skin with weighted meshes, toggle **Bone influence** beside **Show skeleton**. Choose a mesh in the legend and select a joint in the tree. Each dot follows a sampled vertex: blue means 0%, cyan 25%, yellow 50%, orange 75% and red 100%. A white square marks a locked weight for that bone, not a locked layer. Hidden or inactive meshes show no dots. If the mesh has no weight row for the selected bone, the legend reads **No influence for this bone** and no dots appear. The inspection controls do not edit the project or appear in Preview, exported previews or video.
+
+After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled color and lock checks, and export coverage.
 
 ## Sampled stage
 

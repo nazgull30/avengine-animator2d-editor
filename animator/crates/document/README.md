@@ -229,6 +229,29 @@ ring edges, a ring edge shared by more than one retained triangle, a
 self-intersecting or non-ear-clippable ring, a one-ring above `MAX_VERTEX_RING`
 (1024), or a removal that would leave fewer than three vertices or no triangle.
 
+All three commands keep every `mesh_deform_tracks` entry bound to the edited
+attachment valid and lossless, because a track records an exact copy of the
+rest geometry and any drift makes the whole document fail validation.
+
+- A move rewrites the track's recorded rest vertex to the new position, so the
+  binding stays exact. Its keys and offsets are untouched; the authored offset
+  now displaces the moved rest point, and no keyed cell is dropped.
+- An insert appends the new rest vertex and its three split triangles to the
+  binding, and every key receives the barycentric interpolation of the corner
+  offsets, treating an absent corner as zero. A cell that interpolates to zero
+  is omitted because an absent vertex already means a zero offset, so
+  unaffected keys keep their sparse canonical order. Only a non-finite
+  interpolation is rejected, atomically and with `invalid_argument`.
+- A removal rejects any vertex named by a key of a bound track with
+  `invalid_argument` instead of silently discarding authored animation. Every
+  surviving offset follows the same index remap as the vertices and triangles,
+  so the track keeps animating the same vertices.
+
+Locks and tracks compose: a single removal remaps both, a lock still rejects
+its own vertex, and one undo or redo restores or reapplies the geometry, the
+tracks and the locks together as one document state. Edits never touch a track
+bound to another attachment.
+
 Wire examples:
 
 ```json
@@ -244,9 +267,9 @@ Wire examples:
   "slot": "body", "attachment": "body_mesh", "vertex": 4 } }
 ```
 
-This slice is document-only. It adds no editor, WebAssembly or MCP tool surface,
-and it checks no deformation layers; those integrate against their own branches
-through the same atomic command and revision contract.
+Each command is document-only here: the editor, WebAssembly and MCP surfaces
+reach it through the same atomic command and revision contract, and runtime
+sampling of the offsets is described in the runtime guide.
 
 ### Version policy
 

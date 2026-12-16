@@ -9,17 +9,26 @@
 //! - [`move_mesh_vertex`] moves one point and touches nothing else. UVs, bone
 //!   weights, triangles and every other vertex stay byte-for-byte unchanged.
 //!   The move is rejected when an incident triangle would lose its positive
-//!   counter-clockwise winding.
+//!   counter-clockwise winding. Any `mesh_deform_tracks` entry bound to the
+//!   same mesh records the new rest vertex, so the exact geometry binding stays
+//!   valid. Authored offsets keep their values and now apply to the moved rest
+//!   position, and no keyed cell is dropped.
 //! - [`insert_mesh_vertex`] appends one vertex at the end of `vertices`, so
 //!   every existing index is preserved. The new vertex splits one triangle into
 //!   three by barycentric interpolation of UVs and bone weights. Interpolated
 //!   weights are clamped and renormalized together, and the new vertex joins no
-//!   persistent lock.
+//!   persistent lock. A bound deform track gains the same rest vertex and split
+//!   triangles, and each key receives the barycentric interpolation of the
+//!   corner offsets, so the inserted vertex animates like its neighbourhood
+//!   instead of jumping to an unauthored zero offset.
 //! - [`remove_mesh_vertex`] drops one vertex, rewrites every remaining index
 //!   through an explicit remap (`index > removed` shifts down by one) and
 //!   retriangulates only the one-ring hole the incident triangles leave behind.
 //!   Persistent `bone_weight_locks` follow the same remap, and a vertex pinned
-//!   by a lock is rejected instead of being silently unlocked.
+//!   by a lock is rejected instead of being silently unlocked. A vertex named
+//!   by any key of a bound deform track is rejected the same way, because
+//!   removing it would silently discard authored animation; surviving offsets
+//!   are remapped with the geometry.
 //!
 //! Every helper works on a clone of the mesh payload and writes back only after
 //! all checks pass, so a rejection leaves the document unchanged. The schema
@@ -31,7 +40,7 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, MAX_MESH_VERTICES, MeshBoneInfluence,
-    MeshBoneWeightLock, SlotId, Vec2,
+    MeshBoneWeightLock, MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, SlotId, Vec2,
 };
 
 /// Largest one-ring hole a single vertex removal will retriangulate.
@@ -87,6 +96,11 @@ pub enum MeshVertexEditError {
     TooFewTriangles { remaining: usize },
     /// A persistent weight lock pins one of this vertex's weights.
     LockedVertex { vertex: u16 },
+    /// A mesh deform track animates this vertex, so removing it would discard
+    /// authored offsets.
+    KeyedVertex { vertex: u16 },
+    /// The interpolated offsets of the inserted vertex are not finite.
+    InsertedDeformOffset { triangle: usize },
     /// More than one mesh attachment matched the slot and attachment id.
     AmbiguousAttachment {
         slot: SlotId,
@@ -162,6 +176,14 @@ impl fmt::Display for MeshVertexEditError {
             Self::LockedVertex { vertex } => write!(
                 f,
                 "vertex {vertex} is pinned by a weight lock and cannot be removed"
+            ),
+            Self::KeyedVertex { vertex } => write!(
+                f,
+                "vertex {vertex} is animated by a mesh deform track and cannot be removed"
+            ),
+            Self::InsertedDeformOffset { triangle } => write!(
+                f,
+                "the deform offsets interpolated inside triangle {triangle} are not finite"
             ),
             Self::AmbiguousAttachment { slot, attachment } => write!(
                 f,
@@ -285,6 +307,162 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
     *bone_weight_locks = geometry.locks;
 }
 
+/// How one accepted geometry edit must be carried into bound deform tracks.
+///
+/// Each variant carries the post-edit rest geometry, because every bound track
+/// records an exact copy of it and a stale binding is a document validation
+/// error.
+enum DeformUpdate {
+    /// A rest vertex moved; offsets and keys are untouched.
+    Move {
+        vertices: Vec<Vec2>,
+        triangles: Vec<[u16; 3]>,
+    },
+    /// One vertex was appended by splitting `triangle`; each key receives the
+    /// barycentric interpolation of the corner offsets.
+    Insert {
+        vertices: Vec<Vec2>,
+        triangles: Vec<[u16; 3]>,
+        triangle: usize,
+        corners: [u16; 3],
+        barycentric: [f64; 3],
+        new_vertex: u16,
+    },
+    /// One vertex was dropped; surviving offsets follow the index remap.
+    Remove {
+        vertices: Vec<Vec2>,
+        triangles: Vec<[u16; 3]>,
+        removed: u16,
+    },
+}
+
+/// Reject removing a vertex that any bound deform track animates.
+fn ensure_vertex_unkeyed(
+    document: &AnimDocument,
+    attachment: &AttachmentId,
+    vertex: u16,
+) -> Result<(), MeshVertexEditError> {
+    for clip in &document.clips {
+        for track in &clip.mesh_deform_tracks {
+            if &track.attachment != attachment {
+                continue;
+            }
+            if track
+                .keys
+                .iter()
+                .any(|key| key.offsets.iter().any(|entry| entry.vertex == vertex))
+            {
+                return Err(MeshVertexEditError::KeyedVertex { vertex });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Carry one accepted edit into every deform track bound to the attachment.
+///
+/// Every track is cloned and rewritten before the first write, so a rejection
+/// leaves every track and the mesh untouched. A track bound to another
+/// attachment is never inspected.
+fn update_deform_tracks(
+    document: &mut AnimDocument,
+    attachment: &AttachmentId,
+    update: &DeformUpdate,
+) -> Result<(), MeshVertexEditError> {
+    let mut planned: Vec<(usize, usize, MeshDeformTrack)> = Vec::new();
+    for (clip_index, clip) in document.clips.iter().enumerate() {
+        for (track_index, track) in clip.mesh_deform_tracks.iter().enumerate() {
+            if &track.attachment != attachment {
+                continue;
+            }
+            planned.push((clip_index, track_index, updated_track(track, update)?));
+        }
+    }
+    for (clip_index, track_index, track) in planned {
+        document.clips[clip_index].mesh_deform_tracks[track_index] = track;
+    }
+    Ok(())
+}
+
+fn binding_of(vertices: &[Vec2], triangles: &[[u16; 3]]) -> MeshGeometryBinding {
+    MeshGeometryBinding {
+        vertices: vertices.to_vec(),
+        triangles: triangles.to_vec(),
+    }
+}
+
+fn updated_track(
+    track: &MeshDeformTrack,
+    update: &DeformUpdate,
+) -> Result<MeshDeformTrack, MeshVertexEditError> {
+    let mut next = track.clone();
+    match update {
+        DeformUpdate::Move {
+            vertices,
+            triangles,
+        } => {
+            next.geometry = binding_of(vertices, triangles);
+        }
+        DeformUpdate::Insert {
+            vertices,
+            triangles,
+            triangle,
+            corners,
+            barycentric,
+            new_vertex,
+        } => {
+            next.geometry = binding_of(vertices, triangles);
+            for key in &mut next.keys {
+                let mut interpolated = Vec2::new(0.0, 0.0);
+                for (corner, weight) in corners.iter().zip(barycentric) {
+                    let found = key
+                        .offsets
+                        .binary_search_by_key(corner, |entry| entry.vertex);
+                    if let Ok(position) = found {
+                        let offset = key.offsets[position].offset;
+                        interpolated.x += weight * offset.x;
+                        interpolated.y += weight * offset.y;
+                    }
+                }
+                if !(interpolated.x.is_finite() && interpolated.y.is_finite()) {
+                    return Err(MeshVertexEditError::InsertedDeformOffset {
+                        triangle: *triangle,
+                    });
+                }
+                // A cell that interpolates to exactly zero is omitted: an
+                // absent vertex already means a zero offset, so the sparse
+                // canonical encoding stays unchanged for unaffected keys.
+                if interpolated.x != 0.0 || interpolated.y != 0.0 {
+                    // The new vertex is the highest index, so appending keeps
+                    // the strictly increasing order the schema requires.
+                    key.offsets.push(MeshVertexOffset {
+                        vertex: *new_vertex,
+                        offset: interpolated,
+                    });
+                }
+            }
+        }
+        DeformUpdate::Remove {
+            vertices,
+            triangles,
+            removed,
+        } => {
+            next.geometry = binding_of(vertices, triangles);
+            let removed = usize::from(*removed);
+            for key in &mut next.keys {
+                key.offsets
+                    .retain(|entry| usize::from(entry.vertex) != removed);
+                for entry in &mut key.offsets {
+                    if usize::from(entry.vertex) > removed {
+                        entry.vertex -= 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(next)
+}
+
 /// Move one mesh vertex to `position`, preserving every other field.
 ///
 /// `position` is attachment-local rig units and must be finite. UVs, bone
@@ -299,6 +477,10 @@ fn write_geometry(document: &mut AnimDocument, location: MeshLocation, geometry:
 /// [`MeshVertexEditError::UnknownAttachment`], [`MeshVertexEditError::NotMesh`],
 /// [`MeshVertexEditError::UnknownVertex`], [`MeshVertexEditError::NonFinitePosition`]
 /// and [`MeshVertexEditError::WouldFlipTriangle`].
+///
+/// A `mesh_deform_tracks` entry bound to the same attachment records the new
+/// rest vertex, so its exact geometry binding stays valid. Its keys and offsets
+/// keep the values they had; the deformation is applied to the moved rest point.
 pub fn move_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -309,6 +491,11 @@ pub fn move_mesh_vertex(
     let location = locate_mesh(document, slot, attachment)?;
     let geometry = read_geometry(document, location, attachment)?;
     let (geometry, summary) = move_vertex(geometry, vertex, position)?;
+    let update = DeformUpdate::Move {
+        vertices: geometry.vertices.clone(),
+        triangles: geometry.triangles.clone(),
+    };
+    update_deform_tracks(document, attachment, &update)?;
     write_geometry(document, location, geometry);
     Ok(summary)
 }
@@ -370,7 +557,9 @@ fn move_vertex(
 /// [`MeshVertexEditError::OutsideTriangle`] for a point on or outside the
 /// triangle (including an edge, which would create a degenerate triangle), and
 /// [`MeshVertexEditError::InsertedWeightsUnnormalizable`] when the interpolated
-/// weights cannot be normalized.
+/// weights cannot be normalized, and
+/// [`MeshVertexEditError::InsertedDeformOffset`] when a bound track cannot
+/// interpolate finite offsets.
 pub fn insert_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -380,7 +569,8 @@ pub fn insert_mesh_vertex(
 ) -> Result<MeshVertexEditSummary, MeshVertexEditError> {
     let location = locate_mesh(document, slot, attachment)?;
     let geometry = read_geometry(document, location, attachment)?;
-    let (geometry, summary) = insert_vertex(geometry, triangle, position)?;
+    let (geometry, summary, update) = insert_vertex(geometry, triangle, position)?;
+    update_deform_tracks(document, attachment, &update)?;
     write_geometry(document, location, geometry);
     Ok(summary)
 }
@@ -389,7 +579,7 @@ fn insert_vertex(
     mut geometry: MeshGeometry,
     triangle_index: usize,
     position: Vec2,
-) -> Result<(MeshGeometry, MeshVertexEditSummary), MeshVertexEditError> {
+) -> Result<(MeshGeometry, MeshVertexEditSummary, DeformUpdate), MeshVertexEditError> {
     if !position.is_finite() {
         return Err(MeshVertexEditError::NonFinitePosition { position });
     }
@@ -495,7 +685,15 @@ fn insert_vertex(
         triangles: geometry.triangles.len(),
         vertex_remap: identity_remap(geometry.vertices.len() - 1),
     };
-    Ok((geometry, summary))
+    let update = DeformUpdate::Insert {
+        vertices: geometry.vertices.clone(),
+        triangles: geometry.triangles.clone(),
+        triangle: triangle_index,
+        corners: triangle,
+        barycentric: [weight_a, weight_b, weight_c],
+        new_vertex,
+    };
+    Ok((geometry, summary, update))
 }
 
 /// Remove one vertex and retriangulate only its one-ring hole.
@@ -527,7 +725,10 @@ fn insert_vertex(
 /// non-ear-clippable ring, [`MeshVertexEditError::RingTooLarge`],
 /// [`MeshVertexEditError::TooFewVertices`] and
 /// [`MeshVertexEditError::TooFewTriangles`], and
-/// [`MeshVertexEditError::LockedVertex`] for a vertex a persistent lock pins.
+/// [`MeshVertexEditError::LockedVertex`] for a vertex a persistent lock pins,
+/// and [`MeshVertexEditError::KeyedVertex`] for a vertex any bound mesh deform
+/// track animates. Surviving offsets in bound tracks follow the same index
+/// remap as the vertices and triangles.
 pub fn remove_mesh_vertex(
     document: &mut AnimDocument,
     slot: &SlotId,
@@ -536,7 +737,11 @@ pub fn remove_mesh_vertex(
 ) -> Result<MeshVertexEditSummary, MeshVertexEditError> {
     let location = locate_mesh(document, slot, attachment)?;
     let geometry = read_geometry(document, location, attachment)?;
-    let (geometry, summary) = remove_vertex(geometry, vertex)?;
+    // Keyed protection runs before the retriangulation so an animated vertex
+    // reports the reason an author can act on.
+    ensure_vertex_unkeyed(document, attachment, vertex)?;
+    let (geometry, summary, update) = remove_vertex(geometry, vertex)?;
+    update_deform_tracks(document, attachment, &update)?;
     write_geometry(document, location, geometry);
     Ok(summary)
 }
@@ -544,7 +749,7 @@ pub fn remove_mesh_vertex(
 fn remove_vertex(
     mut geometry: MeshGeometry,
     vertex: u16,
-) -> Result<(MeshGeometry, MeshVertexEditSummary), MeshVertexEditError> {
+) -> Result<(MeshGeometry, MeshVertexEditSummary, DeformUpdate), MeshVertexEditError> {
     let index = usize::from(vertex);
     if index >= geometry.vertices.len() {
         return Err(MeshVertexEditError::UnknownVertex {
@@ -737,7 +942,12 @@ fn remove_vertex(
         triangles: geometry.triangles.len(),
         vertex_remap: remove_remap(index, geometry.vertices.len() + 1),
     };
-    Ok((geometry, summary))
+    let update = DeformUpdate::Remove {
+        vertices: geometry.vertices.clone(),
+        triangles: geometry.triangles.clone(),
+        removed: vertex,
+    };
+    Ok((geometry, summary, update))
 }
 
 fn identity_remap(vertices: usize) -> Vec<Option<u16>> {

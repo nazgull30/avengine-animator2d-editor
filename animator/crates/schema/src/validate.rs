@@ -6,8 +6,8 @@ use std::fmt;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    Mask, MeshBoneInfluence, MeshBoneWeightLock, Pose, ScalarKey, Skin, Slot, SpringHistory,
-    Vec2Key,
+    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshGeometryBinding, Pose, ScalarKey,
+    Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{NodeId, is_valid_id};
@@ -881,6 +881,11 @@ fn validate_triangle(
 
 struct SkinSummary {
     attachment_slots: HashMap<String, String>,
+    /// Ordered geometry of every attachment whose kind is `mesh`, keyed by
+    /// attachment id. Clip deform tracks record their own binding; comparing it
+    /// with this copy detects reordered or replaced vertices and reordered
+    /// triangles even when the counts still match.
+    mesh_geometries: HashMap<String, MeshGeometryBinding>,
     default_skin_attachments: HashSet<(String, String)>,
 }
 
@@ -893,6 +898,7 @@ fn validate_skins(
     let mut skin_ids = HashSet::new();
     let mut attachment_ids = HashSet::new();
     let mut attachment_slots: HashMap<String, String> = HashMap::new();
+    let mut mesh_geometries: HashMap<String, MeshGeometryBinding> = HashMap::new();
     let mut default_skin_attachments: HashSet<(String, String)> = HashSet::new();
 
     for (i, skin) in doc.skins.iter().enumerate() {
@@ -919,6 +925,18 @@ fn validate_skins(
                 validate_attachment(attachment, &item_path, doc.schema_version, node_ids)?;
                 check_unique("attachment", &mut attachment_ids, attachment.id.as_str())?;
                 attachment_slots.insert(attachment.id.0.clone(), slot_skin.slot.0.clone());
+                if let AttachmentKind::Mesh {
+                    vertices, triangles, ..
+                } = &attachment.kind
+                {
+                    mesh_geometries.insert(
+                        attachment.id.0.clone(),
+                        MeshGeometryBinding {
+                            vertices: vertices.clone(),
+                            triangles: triangles.clone(),
+                        },
+                    );
+                }
                 if skin.id == doc.default_skin {
                     default_skin_attachments
                         .insert((slot_skin.slot.0.clone(), attachment.id.0.clone()));
@@ -936,6 +954,7 @@ fn validate_skins(
 
     Ok(SkinSummary {
         attachment_slots,
+        mesh_geometries,
         default_skin_attachments,
     })
 }
@@ -1483,6 +1502,60 @@ fn validate_influence_keys(
     Ok(())
 }
 
+fn validate_mesh_deform_keys(
+    keys: &[MeshDeformKey],
+    path: &str,
+    duration_s: f64,
+    vertex_count: usize,
+) -> Result<(), ValidationError> {
+    let mut previous_time: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(prev) = previous_time {
+            if key.time_s <= prev {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous_time = Some(key.time_s);
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+        let mut previous_vertex: Option<u16> = None;
+        for (k, entry) in key.offsets.iter().enumerate() {
+            let offset_path = format!("{key_path}.offsets[{k}]");
+            let vertex = usize::from(entry.vertex);
+            if vertex >= vertex_count {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{offset_path}.vertex"),
+                    message: format!(
+                        "vertex index {vertex} is outside the mesh's {vertex_count} vertices"
+                    ),
+                });
+            }
+            match previous_vertex {
+                Some(prev) if entry.vertex == prev => {
+                    return Err(ValidationError::InvalidKeys {
+                        path: offset_path.clone(),
+                        message: "duplicate vertex index".to_owned(),
+                    });
+                }
+                Some(prev) if entry.vertex < prev => {
+                    return Err(ValidationError::InvalidKeys {
+                        path: offset_path,
+                        message: "vertex indices must be strictly increasing".to_owned(),
+                    });
+                }
+                _ => {}
+            }
+            previous_vertex = Some(entry.vertex);
+            check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_clips(
     doc: &AnimDocument,
     version: u32,
@@ -1490,6 +1563,7 @@ fn validate_clips(
     slot_ids: &HashSet<&str>,
     mask_ids: &HashSet<&str>,
     attachment_ids: &HashSet<&str>,
+    mesh_geometries: &HashMap<String, MeshGeometryBinding>,
     constraint_ids: &HashSet<String>,
 ) -> Result<(), ValidationError> {
     let mut clip_seen = HashSet::new();
@@ -1646,6 +1720,60 @@ fn validate_clips(
             )?;
         }
 
+        let mut deform_attachments = HashSet::new();
+        for (j, track) in clip.mesh_deform_tracks.iter().enumerate() {
+            let track_path = format!("{path}.mesh_deform_tracks[{j}]");
+            require_version(version, &track_path, "clip mesh_deform_tracks")?;
+            let attachment_path = format!("{track_path}.attachment");
+            check_reference(
+                "attachment",
+                &attachment_path,
+                track.attachment.as_str(),
+                attachment_ids.contains(track.attachment.as_str()),
+            )?;
+            let geometry = mesh_geometries
+                .get(track.attachment.as_str())
+                .ok_or(ValidationError::InvalidValue {
+                    path: attachment_path,
+                    message: "mesh deform tracks require a mesh attachment".to_owned(),
+                })?;
+            if track.geometry.vertices != geometry.vertices {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{track_path}.geometry.vertices"),
+                    message: "track geometry does not match the attachment mesh; \
+                              vertices were replaced or reordered"
+                        .to_owned(),
+                });
+            }
+            if track.geometry.triangles != geometry.triangles {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{track_path}.geometry.triangles"),
+                    message: "track geometry does not match the attachment mesh; \
+                              triangles were reordered or retriangulated"
+                        .to_owned(),
+                });
+            }
+            let vertex_count = geometry.vertices.len();
+            if !deform_attachments.insert(track.attachment.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "attachment",
+                    path: track_path,
+                    target: track.attachment.0.clone(),
+                });
+            }
+            if track.keys.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.keys"),
+                });
+            }
+            validate_mesh_deform_keys(
+                &track.keys,
+                &format!("{track_path}.keys"),
+                clip.duration_s,
+                vertex_count,
+            )?;
+        }
+
         for (j, event) in clip.events.iter().enumerate() {
             let event_path = format!("{path}.events[{j}]");
             check_id("event", event.id.as_str())?;
@@ -1780,6 +1908,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
             &slot_ids,
             &mask_ids,
             &attachment_ids,
+            &summary.mesh_geometries,
             &constraint_ids,
         )
     })?;

@@ -8,8 +8,9 @@ use avengine_animator_document::{
     Command, DocumentStore, ErrorCode, MeshVertexEditError, insert_mesh_vertex, remove_mesh_vertex,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, AttachmentKind, MeshBoneInfluence, MeshBoneWeightLock,
-    NodeId, SCHEMA_VERSION_V2, SkinId, SlotId, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, ClipId, Interpolation,
+    MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
+    MeshVertexOffset, NodeId, SCHEMA_VERSION_V2, SkinId, SlotId, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -968,4 +969,248 @@ fn ambiguous_attachments_and_offset_rings_are_handled() {
     assert_eq!(vertices.len(), 8);
     assert_valid_winding(vertices, triangles);
     assert!((total_area(vertices, triangles) - 4.0).abs() <= 1e-6);
+}
+
+// ------------------------------------------------ bound mesh deform tracks
+
+fn grid_vertices() -> Vec<Vec2> {
+    let mut vertices = Vec::with_capacity(9);
+    for y in 0..3 {
+        for x in 0..3 {
+            vertices.push(Vec2::new(f64::from(x), f64::from(y)));
+        }
+    }
+    vertices
+}
+
+fn grid_binding() -> MeshGeometryBinding {
+    MeshGeometryBinding {
+        vertices: grid_vertices(),
+        triangles: grid_triangles(),
+    }
+}
+
+fn key(time_s: f64, offsets: Vec<MeshVertexOffset>) -> MeshDeformKey {
+    MeshDeformKey {
+        time_s,
+        offsets,
+        interpolation: Interpolation::Linear,
+    }
+}
+
+fn offset(vertex: u16, x: f64, y: f64) -> MeshVertexOffset {
+    MeshVertexOffset {
+        vertex,
+        offset: Vec2::new(x, y),
+    }
+}
+
+fn bound_track(keys: Vec<MeshDeformKey>) -> MeshDeformTrack {
+    MeshDeformTrack {
+        attachment: attachment(),
+        geometry: grid_binding(),
+        keys,
+    }
+}
+
+/// Grid document whose single clip carries the supplied deform tracks.
+fn grid_document_with_tracks(tracks: Vec<MeshDeformTrack>) -> AnimDocument {
+    let mut document = grid_document();
+    document.clips.push(Clip {
+        id: ClipId::from("deform"),
+        name: "Deform".to_owned(),
+        duration_s: 1.0,
+        looping: true,
+        mask: None,
+        transform_tracks: Vec::new(),
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: tracks,
+        events: Vec::new(),
+    });
+    document
+}
+
+fn tracked_mesh<'a>(document: &'a AnimDocument, track: usize) -> &'a MeshDeformTrack {
+    &document.clips[0].mesh_deform_tracks[track]
+}
+
+fn assert_binding_matches_mesh(document: &AnimDocument) {
+    let (vertices, _, triangles, _, _) = mesh_of(document);
+    let geometry = &tracked_mesh(document, 0).geometry;
+    assert_eq!(geometry.vertices, vertices, "binding vertices drifted");
+    assert_eq!(geometry.triangles, triangles, "binding triangles drifted");
+}
+
+#[test]
+fn move_updates_the_bound_deform_geometry_and_keeps_offsets() {
+    let track = bound_track(vec![key(0.0, Vec::new()), key(1.0, vec![offset(4, 0.25, -0.5)])]);
+    let mut store = DocumentStore::new(grid_document_with_tracks(vec![track]))
+        .expect("the tracked mesh validates");
+    let before = store.document().clone();
+    store
+        .apply(
+            0,
+            Command::MoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 4,
+                position: Vec2::new(1.25, 1.0),
+            },
+        )
+        .expect("the tracked move keeps the winding");
+    let after = store.document();
+    after.validate().expect("the moved tracked document validates");
+    assert_binding_matches_mesh(after);
+    let moved = tracked_mesh(after, 0);
+    assert_eq!(moved.geometry.vertices[4], Vec2::new(1.25, 1.0));
+    assert_eq!(moved.keys, tracked_mesh(&before, 0).keys, "offsets changed");
+    assert_eq!(moved.geometry.triangles, grid_triangles());
+
+    store.undo(1).expect("undo restores the track binding");
+    assert_eq!(store.document(), &before);
+    store.redo(2).expect("redo re-applies the binding update");
+    assert_eq!(tracked_mesh(store.document(), 0).geometry.vertices[4], Vec2::new(1.25, 1.0));
+}
+
+#[test]
+fn insert_interpolates_offsets_into_bound_deform_keys() {
+    let track = bound_track(vec![
+        key(
+            0.0,
+            vec![offset(0, 0.3, 0.0), offset(1, 0.0, 0.3), offset(4, 0.3, 0.3)],
+        ),
+        key(1.0, Vec::new()),
+    ]);
+    let mut store = DocumentStore::new(grid_document_with_tracks(vec![track]))
+        .expect("the tracked mesh validates");
+    let before = store.document().clone();
+    store
+        .apply(
+            0,
+            Command::InsertMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                triangle: 0,
+                position: Vec2::new(2.0 / 3.0, 1.0 / 3.0),
+            },
+        )
+        .expect("the centroid of triangle 0 is strictly inside it");
+    let after = store.document();
+    after.validate().expect("the inserted tracked document validates");
+    assert_binding_matches_mesh(after);
+    let track = tracked_mesh(after, 0);
+    assert_eq!(track.geometry.vertices.len(), 10);
+    assert_eq!(track.geometry.vertices[9], Vec2::new(2.0 / 3.0, 1.0 / 3.0));
+    assert_eq!(track.geometry.triangles[0], [0, 1, 9]);
+    assert_eq!(track.geometry.triangles[8], [1, 4, 9]);
+    assert_eq!(track.geometry.triangles[9], [4, 0, 9]);
+    // Equal thirds of (0.3, 0), (0, 0.3) and (0.3, 0.3).
+    let offsets = &track.keys[0].offsets;
+    assert_eq!(offsets.len(), 4);
+    assert_eq!(offsets[3].vertex, 9);
+    assert!((offsets[3].offset.x - 0.2).abs() <= 1e-9, "{:?}", offsets[3]);
+    assert!((offsets[3].offset.y - 0.2).abs() <= 1e-9, "{:?}", offsets[3]);
+    // A key whose corner offsets are all zero stays sparse: an absent vertex
+    // already means a zero offset.
+    assert!(track.keys[1].offsets.is_empty());
+    let offsets: Vec<u16> = offsets.iter().map(|entry| entry.vertex).collect();
+    assert_eq!(offsets, vec![0, 1, 4, 9], "offsets must stay ordered");
+
+    store.undo(1).expect("undo restores the inserted vertex binding");
+    assert_eq!(store.document(), &before);
+}
+
+#[test]
+fn remove_remaps_bound_offsets_and_rejects_keyed_vertices() {
+    let track = bound_track(vec![key(0.0, vec![offset(3, 0.5, 0.0), offset(6, 0.0, 0.5)])]);
+    let mut store = DocumentStore::new(grid_document_with_tracks(vec![track]))
+        .expect("the tracked mesh validates");
+    store
+        .apply(
+            0,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 0,
+            },
+        )
+        .expect("the boundary corner is retriangulated");
+    let after = store.document();
+    after.validate().expect("the reduced tracked document validates");
+    assert_binding_matches_mesh(after);
+    let offsets = &tracked_mesh(after, 0).keys[0].offsets;
+    let vertices: Vec<u16> = offsets.iter().map(|entry| entry.vertex).collect();
+    assert_eq!(vertices, vec![2, 5], "surviving offsets follow the remap");
+    assert_eq!(offsets[0].offset, Vec2::new(0.5, 0.0));
+    assert_eq!(offsets[1].offset, Vec2::new(0.0, 0.5));
+
+    // Vertex 8 is keyed, so removal is rejected before any retriangulation.
+    let keyed = bound_track(vec![key(0.0, vec![offset(8, 0.1, 0.0)])]);
+    let mut store = DocumentStore::new(grid_document_with_tracks(vec![keyed]))
+        .expect("the keyed mesh validates");
+    let before = store.snapshot();
+    let error = store
+        .apply(
+            0,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 8,
+            },
+        )
+        .expect_err("a keyed vertex is rejected");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error.message.contains("animated by a mesh deform track"),
+        "{}",
+        error.message
+    );
+    assert_eq!(store.revision(), 0);
+    assert_eq!(store.snapshot(), before);
+}
+
+#[test]
+fn locks_and_deform_tracks_remap_together_with_undo_and_redo() {
+    let mut document =
+        grid_document_with_tracks(vec![bound_track(vec![key(0.0, vec![offset(3, 0.5, 0.0)])])]);
+    let AttachmentKind::Mesh {
+        bone_weight_locks, ..
+    } = &mut document.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected a mesh attachment");
+    };
+    bone_weight_locks.push(MeshBoneWeightLock {
+        bone: NodeId::from("root"),
+        vertices: vec![6],
+    });
+    let mut store = DocumentStore::new(document).expect("the locked tracked mesh validates");
+    let before = store.document().clone();
+    store
+        .apply(
+            0,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 0,
+            },
+        )
+        .expect("a lock on a surviving vertex does not block the removal");
+    let after = store.document();
+    after.validate().expect("the reduced locked document validates");
+    let (_, _, _, _, locks) = mesh_of(after);
+    assert_eq!(locks.len(), 1);
+    assert_eq!(locks[0].vertices, vec![5], "the lock follows the remap");
+    let offsets = &tracked_mesh(after, 0).keys[0].offsets;
+    assert_eq!(offsets.len(), 1);
+    assert_eq!(offsets[0].vertex, 2);
+    assert_eq!(offsets[0].offset, Vec2::new(0.5, 0.0));
+
+    store.undo(1).expect("undo restores the lock and the offset");
+    assert_eq!(store.document(), &before);
+    store.redo(2).expect("redo re-applies both remaps");
+    let (_, _, _, _, locks) = mesh_of(store.document());
+    assert_eq!(locks[0].vertices, vec![5]);
+    assert_eq!(tracked_mesh(store.document(), 0).keys[0].offsets[0].vertex, 2);
 }

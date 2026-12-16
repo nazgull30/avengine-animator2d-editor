@@ -6,6 +6,7 @@ import { MeshSetup, type MeshEditing } from "./MeshSetup";
 import { Gizmos } from "./gizmo/Gizmos";
 import type { Posing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
+import { drawInfluence } from "./influence";
 import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
@@ -180,6 +181,7 @@ type Props = (
       posing?: Posing;
       images?: ImageAssets;
       overlays?: Overlays;
+      influenceMesh?: string;
       selected: string;
       select: (id: string) => void;
     }
@@ -217,6 +219,8 @@ export function scene(app: Application) {
     .fill({ color: 0x06080c, alpha: 0.4 });
   const sampled = sampleLayers(art);
   const motion = overlayLayers(art);
+  const influence = new Graphics();
+  influence.eventMode = "none";
   app.stage.addChild(
     shadow,
     body,
@@ -225,6 +229,7 @@ export function scene(app: Application) {
     sampled.body,
     sampled.overlay,
     motion.trail,
+    influence,
   );
   const parts = rig.map((_, i) => art(i)),
     marks = rig.map(() => new Graphics());
@@ -263,7 +268,11 @@ export function scene(app: Application) {
       scale,
       p.sample ? p.images : undefined,
     );
+    influence.clear();
     if (p.sample) {
+      if (!p.preview && p.influenceMesh) {
+        drawInfluence(influence, p.sample, p.influenceMesh, p.selected, scale);
+      }
       const diagnostics = sampled.update(
         p.sample,
         (view, id) => bind(view, () => p.select(id)),
