@@ -41,6 +41,44 @@ pub const MAX_ALPHA_TRIANGULATION_TRIANGLES: usize = 2 * MAX_ALPHA_TRIANGULATION
 /// contour set above the bound is rejected before validation starts.
 pub const MAX_ALPHA_TRIANGULATION_INPUT_VERTICES: usize = 4_096;
 
+/// Options controlling the density of an alpha contour triangulation.
+///
+/// The default preserves the original boundary-only conforming slab mesh.
+/// Setting [`AlphaTriangulationOptions::grid_step`] to a non-zero pixel
+/// distance refines the mesh on the integer pixel-corner lattice: every filled
+/// grid cell is split into two positively wound triangles. Interior grid lines
+/// add vertices inside solid regions for deformation, and all contour
+/// coordinates remain grid lines so the silhouette, holes and winding stay
+/// exact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlphaTriangulationOptions {
+    /// Optional maximum spacing in pixels between interior grid lines.
+    /// `None` keeps the boundary-only slab mesh. `Some(1)` is the finest mesh
+    /// on the integer pixel-corner lattice; larger steps coarsen the grid.
+    pub grid_step: Option<u32>,
+}
+
+impl AlphaTriangulationOptions {
+    /// Boundary-only conforming slab mesh, equivalent to
+    /// [`AlphaTriangulationOptions::default`].
+    #[must_use]
+    pub const fn boundary_only() -> Self {
+        Self { grid_step: None }
+    }
+
+    /// Uniform grid mesh with interior lines at most `step` pixels apart.
+    ///
+    /// A step of zero is rejected by
+    /// [`triangulate_alpha_contours_with_options`] with
+    /// [`AlphaTriangulationError::InvalidGridStep`].
+    #[must_use]
+    pub const fn with_grid_step(step: u32) -> Self {
+        Self {
+            grid_step: Some(step),
+        }
+    }
+}
+
 /// A validated, deterministic triangle mesh covering the solid area of an
 /// [`AlphaContourSet`].
 ///
@@ -162,6 +200,9 @@ pub enum AlphaTriangulationError {
     TooManyVertices { limit: usize },
     /// The mesh would need more triangles than allowed.
     TooManyTriangles { limit: usize },
+    /// A grid step of zero was requested; grid lines must be at least one
+    /// pixel apart.
+    InvalidGridStep,
 }
 
 impl fmt::Display for AlphaTriangulationError {
@@ -220,6 +261,7 @@ impl fmt::Display for AlphaTriangulationError {
             Self::TooManyTriangles { limit } => {
                 write!(f, "triangulation exceeds the triangle limit of {limit}")
             }
+            Self::InvalidGridStep => write!(f, "triangulation grid step must be at least 1"),
         }
     }
 }
@@ -244,6 +286,32 @@ impl std::error::Error for AlphaTriangulationError {}
 pub fn triangulate_alpha_contours(
     contours: &AlphaContourSet,
 ) -> Result<AlphaTriangulation, AlphaTriangulationError> {
+    triangulate_alpha_contours_with_options(contours, AlphaTriangulationOptions::default())
+}
+
+/// Triangulate the solid region with explicit mesh density options.
+///
+/// [`AlphaTriangulationOptions::default`] and
+/// [`AlphaTriangulationOptions::boundary_only`] produce exactly the same mesh
+/// as [`triangulate_alpha_contours`]. A non-zero
+/// [`AlphaTriangulationOptions::grid_step`] subdivides the validated region on
+/// a uniform integer lattice while keeping every contour coordinate as a grid
+/// line, so the exact silhouette, holes, winding and conformity are preserved.
+///
+/// # Errors
+///
+/// Returns the same topology errors as [`triangulate_alpha_contours`], plus
+/// [`AlphaTriangulationError::InvalidGridStep`] for a zero grid step. Before
+/// allocating rows or triangles, the filled-cell count is bounded against
+/// [`MAX_ALPHA_TRIANGULATION_TRIANGLES`]; the vertex and triangle caps are
+/// still enforced while emitting the mesh.
+pub fn triangulate_alpha_contours_with_options(
+    contours: &AlphaContourSet,
+    options: AlphaTriangulationOptions,
+) -> Result<AlphaTriangulation, AlphaTriangulationError> {
+    if options.grid_step == Some(0) {
+        return Err(AlphaTriangulationError::InvalidGridStep);
+    }
     let slices = contours.contours();
     if slices.is_empty() {
         return Ok(AlphaTriangulation::default());
@@ -303,6 +371,9 @@ pub fn triangulate_alpha_contours(
     let xs: Vec<u32> = xs.into_iter().collect();
     if xs.len() < 2 {
         return Ok(AlphaTriangulation::default());
+    }
+    if let Some(step) = options.grid_step {
+        return triangulate_grid(&xs, &horizontal_edges, step);
     }
 
     let mut active: Vec<HorizontalEdge> = Vec::new();
@@ -386,6 +457,207 @@ struct HorizontalEdge {
     y: u32,
 }
 
+/// Triangulate the validated slab decomposition on a uniform integer lattice.
+///
+/// Horizontal lattice lines are global multiples of `step`, and every band also
+/// splits at any band endpoint of the whole decomposition that falls inside it.
+/// Those two global rules make neighboring slabs split their shared vertical
+/// edge at exactly the same rows, even when the endpoint arrives from a third
+/// slab. Vertical lattice lines sit `step` pixels apart from each slab's left
+/// boundary, and every stacked band in one slab reuses those columns, so their
+/// shared horizontal edges split identically. Every filled grid cell becomes
+/// two positively wound triangles, which preserves the exact silhouette, holes
+/// and winding while adding interior vertices for deformation.
+fn triangulate_grid(
+    xs: &[u32],
+    horizontal_edges: &[HorizontalEdge],
+    step: u32,
+) -> Result<AlphaTriangulation, AlphaTriangulationError> {
+    debug_assert!(step >= 1);
+    debug_assert!(xs.len() >= 2);
+    let slab_count = xs.len() - 1;
+
+    let mut slabs: Vec<Vec<(u32, u32)>> = Vec::with_capacity(slab_count);
+    let mut active: Vec<HorizontalEdge> = Vec::new();
+    let mut next_edge = 0usize;
+    for slab in 0..slab_count {
+        slabs.push(slab_bands(
+            xs[slab],
+            xs[slab + 1],
+            &mut active,
+            &mut next_edge,
+            horizontal_edges,
+        )?);
+    }
+
+    let mut endpoints: Vec<u32> = slabs
+        .iter()
+        .flatten()
+        .flat_map(|&(y0, y1)| [y0, y1])
+        .collect();
+    endpoints.sort_unstable();
+    endpoints.dedup();
+
+    // Bound the filled cell count before any row or triangle is allocated, so a
+    // fine step over a large mask fails cleanly instead of allocating. A cheap
+    // lower bound from the global lattice and the global band endpoints rejects
+    // a huge band before its rows are even counted.
+    let cap = MAX_ALPHA_TRIANGULATION_TRIANGLES as u64;
+    let mut cells = 0u64;
+    for slab in 0..slab_count {
+        let columns = column_count(xs[slab], xs[slab + 1], step);
+        debug_assert!(columns >= 2);
+        for &(y0, y1) in &slabs[slab] {
+            let lower_rows =
+                2 + lattice_count(y0, y1, step).max(endpoint_count(&endpoints, y0, y1));
+            let lower_cells = (columns - 1).saturating_mul(lower_rows - 1);
+            if lower_cells.saturating_mul(2) > cap {
+                return Err(AlphaTriangulationError::TooManyTriangles {
+                    limit: MAX_ALPHA_TRIANGULATION_TRIANGLES,
+                });
+            }
+            let rows = BandRows::new(y0, y1, step, &endpoints).count() as u64;
+            debug_assert!(rows >= 2);
+            cells = cells.saturating_add((columns - 1).saturating_mul(rows - 1));
+            if cells.saturating_mul(2) > cap {
+                return Err(AlphaTriangulationError::TooManyTriangles {
+                    limit: MAX_ALPHA_TRIANGULATION_TRIANGLES,
+                });
+            }
+        }
+    }
+
+    let mut builder = MeshBuilder::default();
+    for slab in 0..slab_count {
+        let columns = column_lines(xs[slab], xs[slab + 1], step);
+        for &(y0, y1) in &slabs[slab] {
+            let rows: Vec<u32> = BandRows::new(y0, y1, step, &endpoints).collect();
+            for column_pair in columns.windows(2) {
+                for row_pair in rows.windows(2) {
+                    builder.add_cell(column_pair[0], column_pair[1], row_pair[0], row_pair[1])?;
+                }
+            }
+        }
+    }
+    Ok(builder.finish())
+}
+
+/// Number of global lattice lines strictly inside `(y0, y1)`.
+fn lattice_count(y0: u32, y1: u32, step: u32) -> u64 {
+    debug_assert!(y0 < y1 && step >= 1);
+    (u64::from(y1 - 1) / u64::from(step)).saturating_sub(u64::from(y0) / u64::from(step))
+}
+
+/// Number of global band endpoints strictly inside `(y0, y1)`.
+fn endpoint_count(endpoints: &[u32], y0: u32, y1: u32) -> u64 {
+    let start = endpoints.partition_point(|&value| value <= y0);
+    let end = endpoints.partition_point(|&value| value < y1);
+    (end - start) as u64
+}
+
+/// Number of lattice columns in one open slab, including both boundaries.
+fn column_count(x0: u32, x1: u32, step: u32) -> u64 {
+    debug_assert!(x0 < x1 && step >= 1);
+    let span = u64::from(x1) - u64::from(x0);
+    (span - 1) / u64::from(step) + 2
+}
+
+/// Ascending column coordinates of one open slab, both boundaries included.
+fn column_lines(x0: u32, x1: u32, step: u32) -> Vec<u32> {
+    debug_assert!(x0 < x1 && step >= 1);
+    let interior = (x1 - x0 - 1) / step;
+    let mut columns = Vec::new();
+    columns.push(x0);
+    for index in 1..=interior {
+        columns.push(x0 + index * step);
+    }
+    columns.push(x1);
+    columns
+}
+
+/// Ascending row lattice that splits one filled band.
+///
+/// Yields the band's own bottom and top, every global lattice line strictly
+/// inside it, and every band endpoint of the whole decomposition strictly
+/// inside it. Sharing both global sets keeps every pair of stacked bands and
+/// neighboring slabs split at identical rows, so no T-junction appears.
+struct BandRows<'a> {
+    bottom: u32,
+    top: u32,
+    step: u32,
+    endpoints: &'a [u32],
+    cursor: usize,
+    grid: u64,
+    last: u32,
+    started: bool,
+    finished: bool,
+}
+
+impl<'a> BandRows<'a> {
+    fn new(bottom: u32, top: u32, step: u32, endpoints: &'a [u32]) -> Self {
+        debug_assert!(bottom < top && step >= 1);
+        let grid = (u64::from(bottom) / u64::from(step) + 1) * u64::from(step);
+        Self {
+            bottom,
+            top,
+            step,
+            endpoints,
+            cursor: 0,
+            grid,
+            last: bottom,
+            started: false,
+            finished: false,
+        }
+    }
+
+    /// Next not-yet-consumed global endpoint above `last`, if any.
+    fn endpoint(&mut self) -> Option<u32> {
+        while self.cursor < self.endpoints.len() {
+            let value = self.endpoints[self.cursor];
+            if value <= self.last {
+                self.cursor += 1;
+            } else {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
+impl Iterator for BandRows<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if !self.started {
+            self.started = true;
+            return Some(self.bottom);
+        }
+        if self.finished {
+            return None;
+        }
+        let endpoint = self.endpoint();
+        let grid = if self.grid < u64::from(self.top) {
+            Some(self.grid as u32)
+        } else {
+            None
+        };
+        let next = [endpoint, grid].into_iter().flatten().min();
+        match next {
+            Some(value) if value < self.top => {
+                if grid == Some(value) {
+                    self.grid += u64::from(self.step);
+                }
+                self.last = value;
+                Some(value)
+            }
+            _ => {
+                self.finished = true;
+                Some(self.top)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct MeshBuilder {
     vertex_indices: BTreeMap<ContourVertex, u32>,
@@ -420,6 +692,24 @@ impl MeshBuilder {
             });
         }
         self.triangles.push(triangle);
+        Ok(())
+    }
+
+    /// Add one filled grid cell as two positively wound triangles.
+    fn add_cell(
+        &mut self,
+        x0: u32,
+        x1: u32,
+        y0: u32,
+        y1: u32,
+    ) -> Result<(), AlphaTriangulationError> {
+        debug_assert!(x0 < x1 && y0 < y1);
+        let bottom_left = self.intern(ContourVertex::new(x0, y0))?;
+        let bottom_right = self.intern(ContourVertex::new(x1, y0))?;
+        let top_right = self.intern(ContourVertex::new(x1, y1))?;
+        let top_left = self.intern(ContourVertex::new(x0, y1))?;
+        self.push_triangle([bottom_left, bottom_right, top_right])?;
+        self.push_triangle([bottom_left, top_right, top_left])?;
         Ok(())
     }
 
@@ -754,11 +1044,7 @@ fn segments_conflict(
 }
 
 const fn ordered(a: u32, b: u32) -> (u32, u32) {
-    if a <= b {
-        (a, b)
-    } else {
-        (b, a)
-    }
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 /// Twice the exact signed shoelace sum on the integer lattice.
@@ -789,10 +1075,10 @@ fn triangle_signed_area(a: ContourVertex, b: ContourVertex, c: ContourVertex) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alpha_contours::{
-        trace_alpha_contours, AlphaContour, AlphaContourSet, ContourOptions,
-    };
     use crate::AlphaMask;
+    use crate::alpha_contours::{
+        AlphaContour, AlphaContourSet, ContourOptions, trace_alpha_contours,
+    };
 
     fn contour(points: &[(u32, u32)]) -> AlphaContour {
         AlphaContour::from_vertices(
@@ -901,6 +1187,23 @@ mod tests {
             Err(AlphaTriangulationError::NonAxisAlignedEdge { .. })
                 | Err(AlphaTriangulationError::DegenerateContour { .. })
         ));
+    }
+
+    #[test]
+    fn huge_band_is_rejected_before_counting_rows() {
+        let height = 4_000_000_000u32;
+        let contours = set(&[&[(0, 0), (2, 0), (2, height), (0, height)]]);
+        assert_eq!(
+            triangulate_alpha_contours_with_options(
+                &contours,
+                AlphaTriangulationOptions::with_grid_step(1),
+            ),
+            Err(AlphaTriangulationError::TooManyTriangles {
+                limit: MAX_ALPHA_TRIANGULATION_TRIANGLES,
+            })
+        );
+        let boundary = triangulate_alpha_contours(&contours).expect("boundary-only mesh fits");
+        assert_eq!(boundary.area(), 8.0e9);
     }
 
     #[test]

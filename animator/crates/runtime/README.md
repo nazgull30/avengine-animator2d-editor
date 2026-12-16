@@ -996,7 +996,13 @@ islands, holes and islands nested inside holes all conserve
 triangle is positive (`Winding::Clockwise` with `+y` down); `vertices()` are
 unique in deterministic order, capped at 65 536 with checked indices, and
 `triangles()` index into them. Inputs above 4 096 contour vertices are rejected
-with `TooComplex` to bound quadratic validation. See
+with `TooComplex` to bound quadratic validation.
+`triangulate_alpha_contours_with_options(&contours, AlphaTriangulationOptions::with_grid_step(step))`
+opts into deterministic grid density: it subdivides each filled band into grid
+cells split into two positively wound triangles, adds interior vertices for
+deformation, keeps the exact silhouette, holes, winding, conformity and shared
+edges, and still fails cleanly at the vertex and triangle caps. The default
+options keep the boundary-only mesh. See
 [ALPHA_TRIANGULATION.md](ALPHA_TRIANGULATION.md) for the full contract, error
 variants and limitations.
 

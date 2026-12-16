@@ -10,11 +10,16 @@
 //! downgrades a document, and undo restores the previous version byte for byte.
 
 pub mod auto_weights;
+pub mod image_mesh;
 pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 
 pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
+pub use image_mesh::{
+    DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
+    ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
+};
 pub use mesh_weight_smoothing::{MeshWeightSmoothingError, smooth_mesh_weights};
 pub use mesh_weights::{MeshWeightNormalizationError, normalize_mesh_weights};
 
@@ -262,6 +267,24 @@ pub enum Command {
         attachment: AttachmentId,
         #[serde(default)]
         locks: Vec<avengine_animator_schema::MeshBoneWeightLock>,
+    },
+    /// Replace one image attachment with a textured mesh attachment traced from
+    /// caller-provided bounded alpha coverage.
+    ///
+    /// `alpha` covers the attachment's source region exactly (`region` pixels
+    /// when set, the whole image otherwise). Tracing uses the runtime alpha
+    /// contour tracer, triangulation uses the runtime grid density option, and
+    /// the result preserves the attachment's id, name, pivot, asset, source
+    /// region and slot placement. Vertices are attachment-local rig units with
+    /// the pixel y flip applied, UVs are normalized with `v = 0` at the top
+    /// image row, and triangles are counter-clockwise. A mesh attachment needs
+    /// schema v2, so this command upgrades a v1 document in the same revision.
+    /// An empty mask, rejected topology, mismatched region or invalid alpha
+    /// data fails atomically.
+    ConvertImageAttachmentToMesh {
+        slot: SlotId,
+        attachment: AttachmentId,
+        alpha: ImageAlphaInput,
     },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
@@ -937,6 +960,24 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             Ok(())
         }
         Command::BakeModifiers { clip, fps } => bake_modifiers(document, &clip, fps),
+        Command::ConvertImageAttachmentToMesh {
+            slot,
+            attachment,
+            alpha,
+        } => convert_image_attachment_to_mesh(document, &slot, &attachment, &alpha)
+            .map(|_| ())
+            .map_err(image_mesh_command_error),
+    }
+}
+
+/// Map an image-to-mesh conversion failure onto the command error contract.
+fn image_mesh_command_error(error: ImageMeshError) -> CommandError {
+    match &error {
+        ImageMeshError::UnknownSlot { slot } => CommandError::unknown_id("slot", slot.as_str()),
+        ImageMeshError::UnknownAttachment { attachment, .. } => {
+            CommandError::unknown_id("attachment", attachment.as_str())
+        }
+        _ => CommandError::invalid_argument(error.to_string()),
     }
 }
 
@@ -955,6 +996,8 @@ fn command_requires_v2(command: &Command) -> bool {
         // Baking writes per-clip influence tracks. A v1 document cannot carry
         // them, so the bake upgrades the document in the same revision.
         Command::BakeModifiers { .. } => true,
+        // The mesh attachment kind requires schema v2.
+        Command::ConvertImageAttachmentToMesh { .. } => true,
         Command::Batch { commands } => commands.iter().any(command_requires_v2),
         _ => false,
     }
