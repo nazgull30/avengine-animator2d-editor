@@ -3,14 +3,15 @@
 // The document command `convert_image_attachment_to_mesh` needs alpha coverage
 // for exactly the attachment's source region. This module extracts it from the
 // bound artwork in the browser, checks the runtime `AlphaMask` dimension and
-// pixel bounds before any pixel allocation, and returns only the coverage grid
-// the command needs, never decoded pixels.
+// pixel bounds and the bridge's conversion cap on the effective region before
+// any pixel allocation, and returns only the coverage grid the command needs,
+// never decoded pixels.
 
 import type { ImageRegion } from "./imageAssets";
 import {
   MAX_IMAGE_DIMENSION,
   MAX_IMAGE_PIXELS,
-  imageHeaderPixels,
+  imageHeaderDimensions,
 } from "./imageHeader";
 
 /** Coverage accepted by `ImageAlphaInput`; `Float32Array` in row-major order. */
@@ -34,6 +35,13 @@ export type PixelRegion = {
 export const ALPHA_MASK_MAX_DIMENSION = MAX_IMAGE_DIMENSION;
 export const ALPHA_MASK_MAX_PIXELS = MAX_IMAGE_PIXELS;
 
+// The runtime alpha mask accepts 16 777 216 pixels, but expanding a grid that
+// large into a JSON coverage array would allocate hundreds of megabytes before
+// the command is rejected. Keep the expanded conversion payload near the
+// bridge's 8 MiB message budget instead, so an excessive effective region
+// fails before the decoder, canvas, ImageData or coverage grid allocates.
+export const MAX_CONVERT_COVERAGE = 1 << 20;
+
 function bounded(width: unknown, height: unknown) {
   if (
     typeof width !== "number" ||
@@ -50,6 +58,12 @@ function bounded(width: unknown, height: unknown) {
     );
   if (width * height > ALPHA_MASK_MAX_PIXELS)
     throw Error(`Source region exceeds ${ALPHA_MASK_MAX_PIXELS} pixels`);
+  return { width, height };
+}
+
+function conversion(width: number, height: number, maxPixels: number) {
+  if (width * height > maxPixels)
+    throw Error(`Conversion coverage exceeds ${maxPixels} pixels`);
   return { width, height };
 }
 
@@ -79,20 +93,30 @@ export function pixelRegion(region: ImageRegion): PixelRegion {
  *
  * `region` is the attachment's document source region, or `null` for the whole
  * image. Limits are checked before the bitmap decode and again before the
- * pixel allocation. `check` runs after every await so a caller can abort a
- * stale conversion; it may throw.
+ * pixel allocation, so an oversized effective region never reaches the
+ * decoder, canvas, ImageData or coverage grid. `maxPixels` bounds that
+ * effective region; it defaults to the runtime alpha mask limit. `check` runs
+ * after every await so a caller can abort a stale conversion; it may throw.
  */
 export async function readAlphaMask(
   input: Blob,
   region: ImageRegion | null,
   check: () => void = () => {},
+  maxPixels: number = ALPHA_MASK_MAX_PIXELS,
 ): Promise<AlphaMaskInput> {
   // An explicit region is bounded without touching the bytes at all.
   const target = region === null ? null : pixelRegion(region);
   // The declared header bounds the whole source before the decoder allocates.
   const header = new Uint8Array(await input.slice(0, 30).arrayBuffer());
   check();
-  imageHeaderPixels(header);
+  const declared = imageHeaderDimensions(header);
+  // The effective region is the explicit crop or the validated whole image, so
+  // the conversion cap applies to exactly the dimensions that will allocate.
+  conversion(
+    target?.width ?? declared.width,
+    target?.height ?? declared.height,
+    maxPixels,
+  );
   const bitmap = await createImageBitmap(input);
   try {
     check();
@@ -104,6 +128,8 @@ export async function readAlphaMask(
     )
       throw Error("Source region is outside the image");
     bounded(area.width, area.height);
+    // A header that understates the decoded size is still bounded here.
+    conversion(area.width, area.height, maxPixels);
     const canvas = new OffscreenCanvas(area.width, area.height);
     const context = canvas.getContext("2d", { willReadFrequently: true });
     if (!context) throw Error("No 2D context for alpha extraction");

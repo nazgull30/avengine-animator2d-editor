@@ -13,15 +13,19 @@ export const MAX_IMAGE_PIXELS = 16777216;
 const FAILURE = "Invalid image format or dimensions";
 
 /**
- * Return the declared pixel count of a PNG or WebP header.
+ * Parse the declared dimensions of a PNG or WebP header.
  *
  * `bytes` only needs to contain the leading header (30 bytes is enough for all
  * supported WebP variants). A declared `mime`, when present, must match the
  * signature; empty labels are allowed and detected from the bytes. Unknown,
  * truncated or over-limit headers throw the same stable error; callers treat
- * that as an invalid image.
+ * that as an invalid image, and may bound a sub-region from these dimensions
+ * before the decoder allocates anything.
  */
-export function imageHeaderPixels(bytes: Uint8Array, mime?: string): number {
+export function imageHeaderDimensions(
+  bytes: Uint8Array,
+  mime?: string,
+): { width: number; height: number } {
   try {
     const view = new DataView(
       bytes.buffer,
@@ -70,10 +74,16 @@ export function imageHeaderPixels(bytes: Uint8Array, mime?: string): number {
       width * height > MAX_IMAGE_PIXELS
     )
       throw Error(FAILURE);
-    return width * height;
+    return { width, height };
   } catch (error) {
     throw error instanceof Error && error.message === FAILURE
       ? error
       : Error(FAILURE, { cause: error });
   }
+}
+
+/** Return the validated declared pixel count of a PNG or WebP header. */
+export function imageHeaderPixels(bytes: Uint8Array, mime?: string): number {
+  const { width, height } = imageHeaderDimensions(bytes, mime);
+  return width * height;
 }

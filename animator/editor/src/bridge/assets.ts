@@ -1,5 +1,5 @@
 import type { ImageAssets, ImageRegion } from "../imageAssets";
-import { readAlphaMask } from "../imageAlpha";
+import { readAlphaMask, MAX_CONVERT_COVERAGE } from "../imageAlpha";
 import { buildProjectZip, validateAssetId } from "../portable/io";
 import { prepareWrite } from "../projectUi/transfer";
 import type { AnimatorSession, Command } from "../session";
@@ -24,11 +24,6 @@ export type AssetHost = {
 
 const chunk = 768 * 1024;
 const ttl = 120_000;
-// The runtime alpha mask accepts 16 777 216 pixels, but expanding a grid that
-// large into a JSON coverage array would allocate hundreds of megabytes before
-// the command is rejected. Keep the expanded payload near the bridge's 8 MiB
-// message budget instead, so an excessive region fails before `Array.from`.
-const MAX_CONVERT_COVERAGE = 1 << 20;
 type Stamp = AssetView & { revision: number; generation: number; token: string };
 type Transfer = {
   id: string;
@@ -261,15 +256,13 @@ export function createAssets(host: AssetHost) {
       const source = imageAttachment(base.session.snapshot().document, slot, attachment);
       const file = base.images.file(source.asset);
       if (!file) throw Error("Texture not bound");
-      // Bounds are checked before allocation. Every await is followed by the
-      // stamp check, so a swapped document or image registry cannot convert
-      // pixels that no longer belong to the listed revision.
-      const alpha = await readAlphaMask(file, source.region, () => check(base));
+      // The cap bounds the effective region, from the crop or the validated
+      // header, so it is checked before the decoder, canvas, ImageData and
+      // coverage grid allocate. Every await is followed by the stamp check, so
+      // a swapped document or image registry cannot convert pixels that no
+      // longer belong to the listed revision.
+      const alpha = await readAlphaMask(file, source.region, () => check(base), MAX_CONVERT_COVERAGE);
       check(base);
-      // A coverage grid that large would expand into a multi-hundred-megabyte
-      // JavaScript array and JSON string, so reject it before any expansion.
-      if (alpha.width * alpha.height > MAX_CONVERT_COVERAGE)
-        throw Error(`Conversion coverage exceeds ${MAX_CONVERT_COVERAGE} pixels`);
       const command = {
         type: "convert_image_attachment_to_mesh",
         slot,

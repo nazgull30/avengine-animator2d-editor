@@ -14,8 +14,8 @@ try {
       name: 'alpha-test',
       resolveId: id => id === 'alpha-test' ? resolve('alpha-test.ts') : null,
       load: id => id === resolve('alpha-test.ts') ? `
-        import { ALPHA_MASK_MAX_DIMENSION, ALPHA_MASK_MAX_PIXELS, pixelRegion, readAlphaMask } from './src/imageAlpha';
-        window.api = { ALPHA_MASK_MAX_DIMENSION, ALPHA_MASK_MAX_PIXELS, pixelRegion, readAlphaMask };
+        import { ALPHA_MASK_MAX_DIMENSION, ALPHA_MASK_MAX_PIXELS, MAX_CONVERT_COVERAGE, pixelRegion, readAlphaMask } from './src/imageAlpha';
+        window.api = { ALPHA_MASK_MAX_DIMENSION, ALPHA_MASK_MAX_PIXELS, MAX_CONVERT_COVERAGE, pixelRegion, readAlphaMask };
       ` : null,
     }],
     build: { outDir, target: 'esnext', minify: false, rollupOptions: {
@@ -34,7 +34,7 @@ try {
   });
   await page.goto('https://alpha.test');
   const report = await page.evaluate(async () => {
-    const { ALPHA_MASK_MAX_DIMENSION, ALPHA_MASK_MAX_PIXELS, pixelRegion, readAlphaMask } = window.api;
+    const { ALPHA_MASK_MAX_DIMENSION, ALPHA_MASK_MAX_PIXELS, MAX_CONVERT_COVERAGE, pixelRegion, readAlphaMask } = window.api;
     const assert = (ok, message) => { if (!ok) throw Error(message); };
     const reject = async (promise, text) => {
       try { await promise; } catch (error) {
@@ -98,6 +98,49 @@ try {
       await reject(readAlphaMask(blob, null, () => { calls++; if (calls > 2) throw Error('stale'); }), 'stale');
       assert(calls === 3 && decodes === 1, 'check after decode');
       await reject(readAlphaMask(new Blob([new Uint8Array(30)]), null), 'Invalid image format or dimensions');
+
+      // The conversion cap bounds the effective region, from the validated
+      // header or the explicit crop, before anything allocates. Tiny synthetic
+      // headers and blank canvases keep the fixtures small.
+      const pngHeader = (width, height) => {
+        const bytes = new Uint8Array(24);
+        bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d], 0);
+        bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+        const view = new DataView(bytes.buffer);
+        view.setUint32(16, width);
+        view.setUint32(20, height);
+        return new Blob([bytes]);
+      };
+      // 1025 x 1024 is one row over the 1 048 576 pixel conversion cap.
+      const oversizedHeader = pngHeader(1025, 1024);
+      let before = decodes;
+      await reject(readAlphaMask(oversizedHeader, null, () => {}, MAX_CONVERT_COVERAGE),
+        `Conversion coverage exceeds ${MAX_CONVERT_COVERAGE} pixels`);
+      await reject(readAlphaMask(blob, [0, 0, 1025, 1024], () => {}, MAX_CONVERT_COVERAGE),
+        `Conversion coverage exceeds ${MAX_CONVERT_COVERAGE} pixels`);
+      assert(decodes === before, 'oversized conversion reached the decoder');
+
+      const blank = async (width, height) => {
+        const canvas = new OffscreenCanvas(width, height);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, 2, 2);
+        return canvas.convertToBlob({ type: 'image/png' });
+      };
+      // Exactly the cap is still accepted as a whole image.
+      const boundary = await blank(1024, 1024);
+      const accepted = await readAlphaMask(boundary, null, () => {}, MAX_CONVERT_COVERAGE);
+      assert(accepted.width === 1024 && accepted.height === 1024 &&
+        accepted.coverage.length === MAX_CONVERT_COVERAGE, 'boundary whole image');
+      // A larger legal texture still converts through a small crop.
+      const larger = await blank(2048, 2048);
+      const crop = await readAlphaMask(larger, [1, 1, 4, 3], () => {}, MAX_CONVERT_COVERAGE);
+      assert(crop.width === 4 && crop.height === 3 && crop.coverage.length === 12 &&
+        crop.coverage[0] === 1, 'small crop of a larger texture');
+      const wholeLarger = decodes;
+      await reject(readAlphaMask(larger, null, () => {}, MAX_CONVERT_COVERAGE),
+        `Conversion coverage exceeds ${MAX_CONVERT_COVERAGE} pixels`);
+      assert(decodes === wholeLarger, 'oversized whole texture reached the decoder');
     } finally { window.createImageBitmap = decode; }
     return { maxDimension: ALPHA_MASK_MAX_DIMENSION, maxPixels: ALPHA_MASK_MAX_PIXELS, decodes };
   });
