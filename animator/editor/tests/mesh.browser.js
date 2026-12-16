@@ -98,6 +98,7 @@ export async function testMesh() {
     mesh.onpointerdown({ button: 0 });
     check(selected === "root", "select mesh slot bone");
     const cloth = fixture(true);
+    cloth.skins[0].slots[1].attachments[0].kind.bone_weight_locks = [{ bone: "root", vertices: [2] }];
     cloth.clips.push({ ...cloth.clips[0], id: "lower", name: "Lower", transform_tracks: [{
       node: "tip", rotation: [], scale: [],
       translation: [{ time_s: 0, value: point(80, -80), interpolation: { mode: "linear" } }],
@@ -108,6 +109,24 @@ export async function testMesh() {
     capture("mesh-weighted");
     pixel(230, 90, [0, 255, 0]);
     pixel(130, 130, [255, 0, 0]);
+    const inspect = (selected, preview = false) => render({ sample: weighted, images, selected, preview,
+      camera: { x: 0, y: 0, zoom: 1 }, bones: false, influenceMesh: "cloth" });
+    inspect("root");
+    capture("influence-root");
+    pixel(100, 110, [239, 68, 68]);
+    pixel(260, 50, [34, 211, 238]);
+    pixel(267, 50, [255, 255, 255]);
+    inspect("tip");
+    capture("influence-tip");
+    pixel(100, 110, [37, 99, 235]);
+    pixel(260, 50, [251, 146, 60]);
+    pixel(267, 50, [0, 0, 0]);
+    inspect("root", true);
+    capture("influence-preview");
+    check(captures["influence-preview"] === captures["mesh-weighted"], "preview excludes influence");
+    draw(weighted);
+    capture("influence-off");
+    check(captures["influence-off"] === captures["mesh-weighted"], "off restores original pixels");
     // At x=230 the swatch is 13/16 across. Its right edge follows 75% of
     // the tip displacement, so the green quadrant moves with each blend.
     const composed = { skin: "default", pose: null, discrete_policy: "topmost_active_layer", base_revision: 0 };
@@ -134,8 +153,9 @@ export async function testMesh() {
     check(app.stage.getChildByLabel("cloth", true) === mesh, "reuse mesh");
     const geometry = mesh.geometry;
     weighted.slots.find(s => s.id === "cloth").visible = false;
-    draw(weighted);
+    inspect("root");
     capture("mesh-hidden");
+    pixel(260, 50, [0, 0, 0]);
     pixel(130, 150, [255, 0, 255]);
     check(mesh.destroyed && !geometry.buffers, "hidden mesh and its buffers released");
     captures["mesh-preview"] = "data:image/png;base64," + await renderPreview(session, images, request, {
