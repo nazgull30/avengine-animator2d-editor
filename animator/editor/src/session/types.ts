@@ -177,7 +177,21 @@ export type Constraint = {
   kind: ConstraintKind;
 };
 
+export type BonePath = {
+  kind: "bone_path";
+  chain: NodeId[];
+  start: number;
+  spacing: number;
+  path: {
+    start: Vec2;
+    closed?: boolean;
+    segments: ({ kind: "line"; to: Vec2 } |
+      { kind: "cubic"; control1: Vec2; control2: Vec2; to: Vec2 })[];
+  };
+};
+
 export type ConstraintKind =
+  | BonePath
   | ModifierKind
   | {
       kind: "ik";

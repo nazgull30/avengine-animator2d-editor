@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { chainError } from "../ConstraintSetup";
 import type { Clip, Constraint, Interpolation, Node, ScalarKey } from "../session/types";
@@ -33,6 +33,7 @@ export interface StackProps {
   playhead: number;
   selectedNodeId: string | null;
   onIntent: (intent: StackIntent) => void;
+  selectPath?: (id: string | null) => void;
 }
 
 const types = Object.keys(modifierLabels) as ModifierType[];
@@ -107,8 +108,13 @@ function Keys({ entry, clip, playhead, onIntent }: Pick<StackProps, "playhead" |
   </div>;
 }
 
-export function Stack({ constraints, nodes, clips, activeClipId, playhead, selectedNodeId, onIntent }: StackProps) {
+export function Stack({ constraints, nodes, clips, activeClipId, playhead, selectedNodeId, onIntent, selectPath }: StackProps) {
   const [expanded, expand] = useState<string | null>(null);
+  const pathId = constraints.find(c => c.id === expanded && c.kind.kind === "bone_path")?.id;
+  useLayoutEffect(() => {
+    selectPath?.(pathId ?? null);
+    return () => selectPath?.(null);
+  }, [pathId, selectPath]);
   const [type, choose] = useState<ModifierType>("look_at");
   const duration = Math.max(0, ...clips.map(c => c.duration_s));
   const clip = clips.find(c => c.id === activeClipId);
@@ -147,12 +153,12 @@ export function Stack({ constraints, nodes, clips, activeClipId, playhead, selec
           </button>)}
         </div>
         {open && <div className="ms-detail">
-          <div className="ms-row"><strong className="ms-grow">{k.kind === "ik" ? "IK" : k.kind === "transform" ? "Transform" : modifierLabels[k.kind]}</strong>
+          <div className="ms-row"><strong className="ms-grow">{k.kind === "ik" ? "IK" : k.kind === "transform" ? "Transform" : k.kind === "bone_path" ? "Bone path" : modifierLabels[k.kind]}</strong>
             <button type="button" aria-label={`Delete ${title}`} onClick={() => onIntent({ type: "delete", id })}><Trash2 size={14} /></button>
           </div>
           <Field label="Name" value={name} commit={name => onIntent({ type: "patch", id, changes: { name } })} />
           <Field label="Base influence %" value={percent(blend)} commit={v => onIntent({ type: "patch", id, changes: { blend: Number(v) / 100 } })} />
-          {k.kind === "ik" ? <>
+          {k.kind === "bone_path" ? <small>{k.path.closed ? "Closed" : "Open"} · {k.chain.join(" → ")}<br />Drag points on stage with Select joint and Show skeleton. Esc cancels. Applies to all clips.</small> : k.kind === "ik" ? <>
             <small>{k.chain.join(" → ")} → {k.target}</small>
             {error && <small role="alert">{error}</small>}
             <button type="button" onClick={() => onIntent({ type: "editIK", id })}>Edit IK</button>
