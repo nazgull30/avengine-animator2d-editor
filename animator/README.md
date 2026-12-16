@@ -200,7 +200,9 @@ suites live in `animator/mcp/tests` and are listed in the
    [Texture references](#texture-references)) that names a document-relative
    PNG/WebP path per asset; the schema validates those paths but never loads
    them. After reopening, bind the local PNG/WebP files again under **Images**
-   in Setup. Bindings are local and outside undo history, and downloads never
+   in Setup. Each image may be up to 8,192 pixels wide or tall, with at most
+   16,777,216 pixels in total.
+   Bindings are local and outside undo history, and downloads never
    overwrite the original file.
 
 ## Layout
