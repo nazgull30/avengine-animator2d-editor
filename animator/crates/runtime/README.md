@@ -119,9 +119,31 @@ moving vertex per key, so a still vertex costs nothing. Tracks resolve in
 document array order and are pure functions of `(clip, time_s)`, so repeated and
 out-of-order seeks are bit-identical.
 
-**Limits.** Layered mixing and crossfade return `Sample { clip: None, .. }`, so
-they do not apply deformation yet, and the WASM/JS bindings do not expose the
-resolved offsets. Both are follow-ups; this slice is Rust sampling only.
+**Layered mixing and crossfade.** `mix_with_mesh_deform` and
+`crossfade_with_mesh_deform` return the same [`Sample`] as `mix`/`crossfade`
+plus dense `MeshDeformOverride` offsets keyed by resolved slot. Each active
+layer that admits the slot through its clip mask and layer mask and that either
+inherits or selects the slot's resolved attachment contributes its
+`clip_mesh_deform_offsets` at its own normalized time: `Override` interpolates
+from the running offsets (`current + weight * (layer - current)`), `Additive`
+adds `weight * layer` from the zero rest offsets, and a layer without a track
+for that attachment contributes nothing. `crossfade` therefore expands to the
+same `1 - blend` / `blend` additive weights as its pose channels: endpoints
+exactly select one clip's deformation, a missing track only fades the other
+clip's offsets, and masks remove a layer's deformation exactly like its
+transform channels. The offsets stay attachment-local and are added to the rest
+vertices before skinning.
+`skin_mesh_slot_with_deform` / `mesh_drawables_with_deform` consume the
+already-blended list and never sample `Sample::clip` again, so a composed
+sample cannot apply deformation twice and a slot absent from the list stays at
+rest. The WASM `mesh_mix_json` and `mesh_crossfade_json` adapters use these
+variants, while `mesh_json` and `mesh_angle_json` keep the single-clip path.
+
+**Limits.** The plain `mix` and `crossfade` functions still return only
+[`Sample`], which has no deformation field, so callers that need geometry must
+use the `_with_mesh_deform` variants. Offsets are keyed by slot because masks
+are slot-scoped; a mesh attachment shared by several slots resolves its offsets
+per slot.
 
 ## Playback events
 

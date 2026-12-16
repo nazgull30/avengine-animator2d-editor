@@ -64,12 +64,13 @@ pub use angle::{
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
 };
 pub use mesh::{
-    MeshBindingError, MeshDeformSample, MeshDraw, mesh_drawables, sample_mesh_deform_offsets,
-    skin_mesh_slot,
+    MeshBindingError, MeshDeformOverride, MeshDeformSample, MeshDraw, clip_mesh_deform_offsets,
+    mesh_drawables, mesh_drawables_with_deform, sample_mesh_deform_offsets, skin_mesh_slot,
+    skin_mesh_slot_with_deform,
 };
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
-    mix,
+    crossfade_with_mesh_deform, mix, mix_with_mesh_deform,
 };
 pub use motion::{
     ContactSlidingDiagnostic, ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit,

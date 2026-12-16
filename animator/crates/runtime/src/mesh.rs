@@ -170,13 +170,17 @@ pub fn sample_mesh_deform_offsets(clip: Option<&Clip>, time_s: f64) -> Vec<MeshD
 
 /// Interpolated offsets of the track addressing `attachment`, if the clip has
 /// one and the track's own geometry defines the vertex count.
-fn clip_deform_offsets(
-    clip: Option<&Clip>,
+///
+/// `time_s` is normalized exactly like sampling. This is the single-clip source
+/// of truth shared by [`skin_mesh_slot`] and by composed mix/crossfade callers
+/// that need the layer-local offsets before blending.
+#[must_use]
+pub fn clip_mesh_deform_offsets(
+    clip: &Clip,
     attachment: &AttachmentId,
     vertex_count: usize,
     time_s: f64,
 ) -> Option<Vec<Vec2>> {
-    let clip = clip?;
     let track = clip
         .mesh_deform_tracks
         .iter()
@@ -186,6 +190,22 @@ fn clip_deform_offsets(
         vertex_count.max(track.geometry.vertices.len()),
         normalize_time(Some(clip), time_s),
     ))
+}
+
+/// Blended attachment-local offsets for one slot of a composed mix/crossfade
+/// sample.
+///
+/// `offsets` is dense and parallel to the slot's resolved mesh `vertices`. A
+/// composed [`Sample`] has `clip: None`, so callers that already folded the
+/// contributing clips' tracks must pass these offsets into
+/// [`mesh_drawables_with_deform`] instead of letting the binding pass sample a
+/// single clip again (which would also double-apply any deformation).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshDeformOverride {
+    /// Slot whose resolved attachment the offsets address.
+    pub slot: SlotId,
+    /// One offset per resolved mesh vertex, in `vertices` array order.
+    pub offsets: Vec<Vec2>,
 }
 
 /// Compute the bind-pose world matrix of one skeleton node from `Node::rest`.
@@ -239,6 +259,22 @@ pub fn skin_mesh_slot(
     sample: &Sample,
     slot_id: &SlotId,
 ) -> Result<Vec<Vec2>, MeshBindingError> {
+    skin_mesh_slot_with_deform(document, sample, slot_id, None)
+}
+
+/// Resolve a mesh slot's vertices using pre-blended deformation overrides.
+///
+/// With `deform == None` this behaves exactly like [`skin_mesh_slot`] and reads
+/// the sample's own `clip`/`time_s`. With `Some(list)` the matching slot's
+/// dense offsets are used and clip sampling is skipped entirely, so a composed
+/// sample never applies deformation twice and a slot absent from the list has
+/// no deformation.
+pub fn skin_mesh_slot_with_deform(
+    document: &AnimDocument,
+    sample: &Sample,
+    slot_id: &SlotId,
+    deform: Option<&[MeshDeformOverride]>,
+) -> Result<Vec<Vec2>, MeshBindingError> {
     let slot = sample
         .slots
         .iter()
@@ -263,26 +299,33 @@ pub fn skin_mesh_slot(
         });
     };
 
-    let clip = sample
-        .clip
-        .as_ref()
-        .and_then(|id| document.clips.iter().find(|clip| &clip.id == id));
     // Deformation is interpolated in attachment-local rig units and added to the
     // rest vertices before the pivot, bone and skin transforms, exactly as the
     // schema documents. A clip without a track for this attachment leaves the
     // vertices untouched, so ordinary meshes keep their previous results.
-    let deformed = clip
-        .zip(slot.attachment_id.as_ref())
-        .and_then(|(clip, attachment)| {
-            clip_deform_offsets(Some(clip), attachment, vertices.len(), sample.time_s)
-        })
-        .map(|offsets| {
-            vertices
-                .iter()
-                .zip(offsets)
-                .map(|(vertex, offset)| Vec2::new(vertex.x + offset.x, vertex.y + offset.y))
-                .collect::<Vec<_>>()
-        });
+    let deformed = match deform {
+        // A composed sample already folded its contributing layers; never fall
+        // back to `sample.clip` here or offsets could be applied twice.
+        Some(list) => list
+            .iter()
+            .find(|entry| &entry.slot == slot_id)
+            .map(|entry| entry.offsets.clone()),
+        None => sample
+            .clip
+            .as_ref()
+            .and_then(|id| document.clips.iter().find(|clip| &clip.id == id))
+            .zip(slot.attachment_id.as_ref())
+            .and_then(|(clip, attachment)| {
+                clip_mesh_deform_offsets(clip, attachment, vertices.len(), sample.time_s)
+            }),
+    };
+    let deformed = deformed.map(|offsets| {
+        vertices
+            .iter()
+            .zip(offsets)
+            .map(|(vertex, offset)| Vec2::new(vertex.x + offset.x, vertex.y + offset.y))
+            .collect::<Vec<_>>()
+    });
     let rest_vertices: &[Vec2] = deformed.as_deref().unwrap_or(vertices);
 
     if bone_influences.is_empty() {
@@ -405,6 +448,19 @@ pub fn mesh_drawables(
     document: &AnimDocument,
     sample: &Sample,
 ) -> Result<Vec<MeshDraw>, MeshBindingError> {
+    mesh_drawables_with_deform(document, sample, None)
+}
+
+/// Resolve every visible mesh drawable using pre-blended deformation overrides.
+///
+/// `deform == None` is exactly [`mesh_drawables`]. With `Some(list)` positions
+/// come from [`skin_mesh_slot_with_deform`], so composed samples skin the
+/// blended attachment-local offsets without sampling a single clip again.
+pub fn mesh_drawables_with_deform(
+    document: &AnimDocument,
+    sample: &Sample,
+    deform: Option<&[MeshDeformOverride]>,
+) -> Result<Vec<MeshDraw>, MeshBindingError> {
     let mut output = Vec::new();
     for drawable in &sample.drawables {
         let AttachmentKind::Mesh {
@@ -417,7 +473,7 @@ pub fn mesh_drawables(
         else {
             continue;
         };
-        let positions = skin_mesh_slot(document, sample, &drawable.slot)?;
+        let positions = skin_mesh_slot_with_deform(document, sample, &drawable.slot, deform)?;
         output.push(MeshDraw {
             slot: drawable.slot.clone(),
             attachment: drawable.attachment_id.clone(),

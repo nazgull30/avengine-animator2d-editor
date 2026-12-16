@@ -32,14 +32,17 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId, Transform2d, Vec2,
+    AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId,
+    SkinId, SlotId, Transform2d, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
+use super::mesh::MeshDeformOverride;
 use super::{
-    ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, apply_constraints,
-    apply_transform_tracks_masked, forward_kinematics, last_key_at_or_before, mask_allows_slot,
-    normalize_time, resolve_slots, sample_scalar_channel, spring_drive_enabled,
+    ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, SlotSample,
+    apply_constraints, apply_transform_tracks_masked, clip_mesh_deform_offsets, forward_kinematics,
+    last_key_at_or_before, mask_allows_slot, normalize_time, resolve_slots, sample_scalar_channel,
+    spring_drive_enabled,
 };
 
 /// How a clip layer contributes its sampled channels relative to the base pose.
@@ -192,8 +195,23 @@ struct ValidatedLayer<'a> {
 /// order, followed by forward kinematics, slot resolution and drawable sorting.
 /// The input document is never mutated. For the composite result, `Sample`'s
 /// `clip` is `None` and `time_s` is `0.0` (per-layer clips and times are in the
-/// request); `pose` and `skin` are copied from the request.
+/// request); `pose` and `skin` are copied from the request. Mesh deformation is
+/// not part of `Sample`; use [`mix_with_mesh_deform`] when the geometry is
+/// needed from the same evaluation.
 pub fn mix(document: &AnimDocument, request: &MixRequest) -> Result<Sample, MixError> {
+    mix_with_mesh_deform(document, request).map(|(sample, _)| sample)
+}
+
+/// Evaluate a layered mix request plus its blended mesh deformation.
+///
+/// The [`Sample`] is identical to [`mix`]. The returned offsets are keyed by
+/// resolved slot, already folded in layer order with the same weights, masks,
+/// normalized times and discrete attachment selection as the pose channels, so
+/// [`skin_mesh_slot_with_deform`] can skin them without sampling a clip again.
+pub fn mix_with_mesh_deform(
+    document: &AnimDocument,
+    request: &MixRequest,
+) -> Result<(Sample, Vec<MeshDeformOverride>), MixError> {
     let skin = document
         .skins
         .iter()
@@ -346,15 +364,19 @@ pub fn mix(document: &AnimDocument, request: &MixRequest) -> Result<Sample, MixE
         .map_err(|error| MixError::Sampling { error })?;
     let nodes = forward_kinematics(document, &locals);
     let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
-    Ok(Sample {
-        time_s: 0.0,
-        clip: None,
-        pose: request.pose.clone(),
-        skin: request.skin.clone(),
-        nodes,
-        slots,
-        drawables,
-    })
+    let mesh_deform = mixed_mesh_deform(&validated, &slots);
+    Ok((
+        Sample {
+            time_s: 0.0,
+            clip: None,
+            pose: request.pose.clone(),
+            skin: request.skin.clone(),
+            nodes,
+            slots,
+            drawables,
+        },
+        mesh_deform,
+    ))
 }
 
 /// Deterministic two-clip crossfade helper.
@@ -367,6 +389,19 @@ pub fn mix(document: &AnimDocument, request: &MixRequest) -> Result<Sample, MixE
 /// `blend == 0.5` is the exact midpoint. The result is then constrained once
 /// and resolved through the shared sampling path.
 pub fn crossfade(document: &AnimDocument, request: &CrossfadeRequest) -> Result<Sample, MixError> {
+    crossfade_with_mesh_deform(document, request).map(|(sample, _)| sample)
+}
+
+/// Deterministic two-clip crossfade including blended mesh deformation.
+///
+/// The [`Sample`] is identical to [`crossfade`]; the offsets follow the same
+/// `1 - blend` / `blend` weights as the pose channels. Endpoints therefore
+/// exactly select one clip's deformation, and a missing track in one clip only
+/// fades the other's offsets instead of dropping them.
+pub fn crossfade_with_mesh_deform(
+    document: &AnimDocument,
+    request: &CrossfadeRequest,
+) -> Result<(Sample, Vec<MeshDeformOverride>), MixError> {
     if !request.blend.is_finite() || !(0.0..=1.0).contains(&request.blend) {
         return Err(MixError::InvalidBlend);
     }
@@ -391,7 +426,7 @@ pub fn crossfade(document: &AnimDocument, request: &CrossfadeRequest) -> Result<
         ],
         discrete_policy: request.discrete_policy,
     };
-    mix(document, &mix_request)
+    mix_with_mesh_deform(document, &mix_request)
 }
 
 fn base_pose_locals(
@@ -419,6 +454,92 @@ fn base_pose_locals(
         }
     }
     locals
+}
+
+/// The attachment one layer selects for `slot` at its own normalized time, if
+/// that layer keys an allowed attachment track. The outer `None` means the
+/// layer inherits the lower layers' selection, so it does not veto the resolved
+/// attachment; an inner `None` is a keyed hide and always differs.
+fn layer_attachment_selection<'a>(
+    layer: &ValidatedLayer<'a>,
+    slot_id: &SlotId,
+) -> Option<Option<&'a AttachmentId>> {
+    layer
+        .clip
+        .attachment_tracks
+        .iter()
+        .filter(|track| &track.slot == slot_id)
+        .filter(|track| {
+            mask_allows_slot(layer.clip_mask, &track.slot)
+                && mask_allows_slot(layer.layer_mask, &track.slot)
+        })
+        .filter_map(|track| {
+            last_key_at_or_before(&track.keys, layer.time_s, |key| key.time_s)
+                .map(|key| key.attachment.as_ref())
+        })
+        .last()
+}
+
+/// Fold every contributing layer's sparse deformation into dense per-slot
+/// attachment-local offsets.
+///
+/// Only active layers whose clip masks, layer masks and attachment selection
+/// admit the slot's resolved attachment participate; a layer without a track
+/// for that attachment contributes nothing, exactly like an unkeyed transform
+/// channel. `Override` interpolates from the running offsets, `Additive` adds
+/// the layer's delta from the zero rest offsets, and offsets stay in the same
+/// attachment-local frame the single-clip path uses.
+fn mixed_mesh_deform(
+    layers: &[ValidatedLayer<'_>],
+    slots: &[SlotSample],
+) -> Vec<MeshDeformOverride> {
+    let mut output = Vec::new();
+    for slot in slots {
+        let Some(attachment) = slot.attachment_id.as_ref() else {
+            continue;
+        };
+        let Some(AttachmentKind::Mesh { vertices, .. }) = slot.kind.as_ref() else {
+            continue;
+        };
+        let mut current = vec![Vec2::ZERO; vertices.len()];
+        let mut contributed = false;
+        for layer in layers {
+            if layer.request.weight == 0.0 {
+                continue;
+            }
+            if !mask_allows_slot(layer.clip_mask, &slot.id)
+                || !mask_allows_slot(layer.layer_mask, &slot.id)
+            {
+                continue;
+            }
+            if let Some(selected) = layer_attachment_selection(layer, &slot.id) {
+                if selected != Some(attachment) {
+                    continue;
+                }
+            }
+            let Some(offsets) =
+                clip_mesh_deform_offsets(layer.clip, attachment, vertices.len(), layer.time_s)
+            else {
+                continue;
+            };
+            for (current, offset) in current.iter_mut().zip(offsets) {
+                *current = match layer.request.mode {
+                    MixLayerMode::Override => mix_vec2(*current, offset, layer.request.weight),
+                    MixLayerMode::Additive => {
+                        add_delta_vec2(*current, offset, Vec2::ZERO, layer.request.weight)
+                    }
+                };
+            }
+            contributed = true;
+        }
+        if contributed {
+            output.push(MeshDeformOverride {
+                slot: slot.id.clone(),
+                offsets: current,
+            });
+        }
+    }
+    output
 }
 
 fn mixed_discrete_tracks(

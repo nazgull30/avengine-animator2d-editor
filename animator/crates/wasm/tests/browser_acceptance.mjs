@@ -1826,4 +1826,207 @@ console.log(
   "PASS WASM angle modifier and mixed pose mesh envelopes follow the evaluated pose",
 );
 
+// Sparse mesh deformation must survive mix and crossfade: the composed sample
+// has `clip: null`, so the blended attachment-local offsets have to come from
+// the contributing layers and reach skinning exactly once.
+const deformVertices = meshDocument.skins[0].slots[0].attachments[0].kind.vertices;
+const deformGeometry = {
+  vertices: deformVertices,
+  triangles: [[0, 1, 2]],
+};
+const deformClip = (id, offsets) => ({
+  id,
+  name: id,
+  duration_s: 1.0,
+  looping: false,
+  mask: null,
+  transform_tracks: [],
+  attachment_tracks: [],
+  draw_order_tracks: [],
+  events: [],
+  mesh_deform_tracks:
+    offsets === null
+      ? []
+      : [
+          {
+            attachment: "hero_mesh",
+            geometry: deformGeometry,
+            keys: [
+              {
+                time_s: 0.0,
+                offsets: offsets.map((offset, vertex) => ({
+                  vertex,
+                  offset,
+                })),
+                interpolation: { mode: "linear" },
+              },
+            ],
+          },
+        ],
+});
+const deformDocument = JSON.parse(JSON.stringify(meshDocument));
+deformDocument.clips = [
+  deformClip("a", [{ x: 2.0, y: 0.0 }]),
+  deformClip("b", [{ x: 6.0, y: 1.0 }]),
+  deformClip("c", null),
+];
+deformDocument.masks = [
+  {
+    id: "excluding_body",
+    name: "Excluding body",
+    nodes: [],
+    slots: ["body"],
+    invert: true,
+  },
+];
+const deformApi = new Animator();
+assert(
+  parse(deformApi.load_json(JSON.stringify(deformDocument))).ok === true,
+  "deformation document load failed",
+);
+const deformBase = [
+  [5, 7],
+  [7, 7],
+  [5, 9],
+];
+// Single-clip reference: only v0 moves by the authored sparse offset.
+const clippedA = parse(
+  deformApi.mesh_json(
+    JSON.stringify({ clip: "a", pose: null, skin: "default", time_s: 0 }),
+  ),
+);
+assertPoints(meshPoints(clippedA, "mesh_json deform a"), [
+  [7, 7],
+  [7, 7],
+  [5, 9],
+], "mesh_json deform a");
+// One full-weight override layer must reproduce that same single clip.
+const mixedA = parse(
+  deformApi.mesh_mix_json(
+    JSON.stringify({
+      pose: null,
+      skin: "default",
+      discrete_policy: "topmost_active_layer",
+      layers: [{ clip: "a", time_s: 0.0, weight: 1.0, mode: "override" }],
+    }),
+  ),
+);
+assertPoints(meshPoints(mixedA, "mesh_mix_json deform a"), [
+  [7, 7],
+  [7, 7],
+  [5, 9],
+], "mesh_mix_json deform a");
+const crossfadeDeform = (from_clip, to_clip, blend, mask = null) =>
+  parse(
+    deformApi.mesh_crossfade_json(
+      JSON.stringify({
+        from_clip,
+        from_time_s: 0.0,
+        to_clip,
+        to_time_s: 0.0,
+        blend,
+        mask,
+        pose: null,
+        skin: "default",
+        discrete_policy: "topmost_active_layer",
+      }),
+    ),
+  );
+assertPoints(meshPoints(crossfadeDeform("a", "b", 0.0), "crossfade a endpoint"), [
+  [7, 7],
+  [7, 7],
+  [5, 9],
+], "crossfade a endpoint");
+assertPoints(meshPoints(crossfadeDeform("a", "b", 1.0), "crossfade b endpoint"), [
+  [11, 8],
+  [7, 7],
+  [5, 9],
+], "crossfade b endpoint");
+assertPoints(meshPoints(crossfadeDeform("a", "b", 0.5), "crossfade midpoint"), [
+  [9, 7.5],
+  [7, 7],
+  [5, 9],
+], "crossfade midpoint");
+// A missing track in one clip only fades the other's offsets.
+assertPoints(meshPoints(crossfadeDeform("a", "c", 0.5), "crossfade missing track"), [
+  [6, 7],
+  [7, 7],
+  [5, 9],
+], "crossfade missing track");
+assertPoints(meshPoints(crossfadeDeform("a", "c", 1.0), "crossfade untracked endpoint"), deformBase, "crossfade untracked endpoint");
+// A mask that excludes the slot removes both layers' deformation.
+assertPoints(
+  meshPoints(crossfadeDeform("a", "b", 0.5, "excluding_body"), "crossfade masked"),
+  deformBase,
+  "crossfade masked",
+);
+const maskedMix = parse(
+  deformApi.mesh_mix_json(
+    JSON.stringify({
+      pose: null,
+      skin: "default",
+      discrete_policy: "topmost_active_layer",
+      layers: [
+        { clip: "a", time_s: 0.0, weight: 1.0, mode: "override" },
+        {
+          clip: "b",
+          time_s: 0.0,
+          weight: 1.0,
+          mode: "override",
+          mask: "excluding_body",
+        },
+      ],
+    }),
+  ),
+);
+assertPoints(meshPoints(maskedMix, "mesh_mix_json masked layer"), [
+  [7, 7],
+  [7, 7],
+  [5, 9],
+], "mesh_mix_json masked layer");
+// Weighted geometry: bind T(5,7) -> local T(8,7) skins by (3, 0), so the
+// midpoint offset (4, 0.5) lands at (8 + 4, 7 + 0.5) for v0.
+const weightedDeformDocument = JSON.parse(JSON.stringify(deformDocument));
+weightedDeformDocument.skeleton.nodes[0].local.translation.x = 8;
+weightedDeformDocument.skins[0].slots[0].attachments[0].kind.bone_influences = [
+  { bone: "root", weights: [1, 1, 1] },
+];
+const weightedDeformApi = new Animator();
+assert(
+  parse(weightedDeformApi.load_json(JSON.stringify(weightedDeformDocument))).ok ===
+    true,
+  "weighted deformation document load failed",
+);
+const weightedCrossfade = parse(
+  weightedDeformApi.mesh_crossfade_json(
+    JSON.stringify({
+      from_clip: "a",
+      from_time_s: 0.0,
+      to_clip: "b",
+      to_time_s: 0.0,
+      blend: 0.5,
+      mask: null,
+      pose: null,
+      skin: "default",
+      discrete_policy: "topmost_active_layer",
+    }),
+  ),
+);
+assertPoints(
+  meshPoints(weightedCrossfade, "weighted crossfade midpoint"),
+  [
+    [12, 7.5],
+    [10, 7],
+    [8, 9],
+  ],
+  "weighted crossfade midpoint",
+);
+assert(
+  deformApi.revision() === 0 && weightedDeformApi.revision() === 0,
+  "mesh deformation envelopes must not change the revision",
+);
+console.log(
+  "PASS WASM mix and crossfade mesh deformation matches single-clip skinning",
+);
+
 console.log("PASS all browser WASM acceptance checks");
