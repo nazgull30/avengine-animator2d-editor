@@ -65,8 +65,8 @@ pub use angle::{
 };
 pub use mesh::{
     MeshBindingError, MeshDeformOverride, MeshDeformSample, MeshDraw, clip_mesh_deform_offsets,
-    mesh_drawables, mesh_drawables_with_deform, sample_mesh_deform_offsets, skin_mesh_slot,
-    skin_mesh_slot_with_deform,
+    corrective_shape_weight_deg, mesh_drawables, mesh_drawables_with_deform,
+    sample_mesh_deform_offsets, skin_mesh_slot, skin_mesh_slot_with_deform,
 };
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,

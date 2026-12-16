@@ -19,11 +19,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, LayerId, MeshDeformTrack,
-    MeshVertexOffset, NodeId, SlotId, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, LayerId, MeshCorrectiveShape,
+    MeshDeformTrack, MeshVertexOffset, NodeId, SlotId, Vec2,
 };
 
-use crate::{Affine2, Sample, eased_parameter, normalize_time};
+use crate::{Affine2, Sample, angle::smoothstep, eased_parameter, normalize_time};
 
 /// Failure to resolve one mesh slot for binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,6 +243,78 @@ fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
         .collect()
 }
 
+/// Blend weight of one pose-driven corrective shape at one driver angle.
+///
+/// `from_deg` and `to_deg` are authored degrees and define a directed arc:
+/// zero influence at `from_deg`, full influence at `to_deg`, wrapping through
+/// ±180° when `to_deg` is smaller than `from_deg`. The result is the Hermite
+/// smoothstep of the normalized arc progress, and exactly `0.0` everywhere
+/// outside the arc (including the short way back around) or for a non-finite
+/// driver angle or an empty arc. It is therefore safe to call with any sampled
+/// rotation: a document that validates cannot produce a span of zero, and a
+/// defensive caller still gets a neutral shape instead of a panic.
+pub fn corrective_shape_weight_deg(driver_deg: f64, from_deg: f64, to_deg: f64) -> f64 {
+    if !driver_deg.is_finite() || !from_deg.is_finite() || !to_deg.is_finite() {
+        return 0.0;
+    }
+    let span = (to_deg - from_deg).rem_euclid(360.0);
+    if !(span > 0.0) {
+        return 0.0;
+    }
+    let progress = (driver_deg - from_deg).rem_euclid(360.0) / span;
+    if progress > 1.0 {
+        0.0
+    } else {
+        smoothstep(progress.clamp(0.0, 1.0))
+    }
+}
+
+/// Sum the blended sparse corrections of one mesh attachment in one sample.
+///
+/// Returns dense attachment-local offsets parallel to `vertices`, or `None`
+/// when nothing contributes, so a mesh without an active corrective keeps the
+/// previous allocation-free path. A shape whose driver is absent from the
+/// sample or whose weight is exactly zero is skipped, so a neutral shape can
+/// never perturb a rest vertex. Overlapping shapes add, which keeps the result
+/// independent of shape order.
+fn corrective_offsets(
+    shapes: &[MeshCorrectiveShape],
+    sample: &Sample,
+    vertex_count: usize,
+) -> Option<Vec<Vec2>> {
+    if shapes.is_empty() {
+        return None;
+    }
+    let mut offsets = vec![Vec2::ZERO; vertex_count];
+    let mut contributed = false;
+    for shape in shapes {
+        let Some(node) = sample
+            .nodes
+            .iter()
+            .find(|node| node.id == shape.driver)
+        else {
+            continue;
+        };
+        let weight = corrective_shape_weight_deg(
+            node.local.rotation_rad.to_degrees(),
+            shape.from_deg,
+            shape.to_deg,
+        );
+        if weight == 0.0 || !weight.is_finite() {
+            continue;
+        }
+        contributed = true;
+        for entry in &shape.offsets {
+            let Some(target) = offsets.get_mut(usize::from(entry.vertex)) else {
+                continue;
+            };
+            target.x += weight * entry.offset.x;
+            target.y += weight * entry.offset.y;
+        }
+    }
+    contributed.then_some(offsets)
+}
+
 /// Resolve a mesh slot's vertex positions in document space for one real
 /// [`Sample`].
 ///
@@ -291,6 +363,7 @@ pub fn skin_mesh_slot_with_deform(
     let AttachmentKind::Mesh {
         vertices,
         bone_influences,
+        corrective_shapes,
         ..
     } = kind
     else {
@@ -319,14 +392,43 @@ pub fn skin_mesh_slot_with_deform(
                 clip_mesh_deform_offsets(clip, attachment, vertices.len(), sample.time_s)
             }),
     };
-    let deformed = deformed.map(|offsets| {
-        vertices
-            .iter()
-            .zip(offsets)
-            .map(|(vertex, offset)| Vec2::new(vertex.x + offset.x, vertex.y + offset.y))
-            .collect::<Vec<_>>()
-    });
-    let rest_vertices: &[Vec2] = deformed.as_deref().unwrap_or(vertices);
+    let keyed = deformed
+        .as_deref()
+        .map(|offsets| {
+            vertices
+                .iter()
+                .enumerate()
+                .map(|(index, vertex)| match offsets.get(index) {
+                    Some(offset) => Vec2::new(vertex.x + offset.x, vertex.y + offset.y),
+                    None => *vertex,
+                })
+                .collect::<Vec<_>>()
+        });
+    // Pose-driven correctives are independent of clip time and of any composed
+    // deformation override, so they are resolved from this sample's own pose
+    // and added here once, together with the keyed offsets already folded in
+    // above. That is also why a composed sample cannot apply them twice.
+    let correctives = corrective_offsets(corrective_shapes, sample, vertices.len());
+    let rest_owned = match (keyed, correctives) {
+        (None, None) => None,
+        (keyed, correctives) => Some(
+            vertices
+                .iter()
+                .enumerate()
+                .map(|(index, vertex)| {
+                    let keyed = keyed.as_ref().and_then(|list| list.get(index));
+                    let corrective = correctives.as_ref().and_then(|list| list.get(index));
+                    let mut point = keyed.copied().unwrap_or(*vertex);
+                    if let Some(corrective) = corrective {
+                        point.x += corrective.x;
+                        point.y += corrective.y;
+                    }
+                    point
+                })
+                .collect::<Vec<_>>(),
+        ),
+    };
+    let rest_vertices: &[Vec2] = rest_owned.as_deref().unwrap_or(vertices);
 
     if bone_influences.is_empty() {
         let attachment_world =

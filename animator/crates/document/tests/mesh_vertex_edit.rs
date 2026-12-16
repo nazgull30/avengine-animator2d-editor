@@ -108,6 +108,7 @@ fn document_with_root_weights(
             },
         ],
         bone_weight_locks: Vec::new(),
+        corrective_shapes: Vec::new(),
     };
     document
 }

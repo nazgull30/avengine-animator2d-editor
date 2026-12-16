@@ -20,15 +20,16 @@ pub use document::{
     ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack, EventKey,
     FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_MESH_VERTICES,
     MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
-    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
-    MeshVertexOffset, Node, NodeTransformTrack, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey, MeshDeformTrack,
+    MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack, Pose, PoseEntry, SCHEMA_VERSION,
+    SCHEMA_VERSION_V2,
     SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin, Slot, SlotSkin, SpringHistory, SpringSample,
     Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
 pub use id::{
-    AssetId, AttachmentId, ClipId, ConstraintId, EventId, LayerId, MAX_ID_LEN, MaskId, NodeId,
-    PoseId, SkinId, SlotId, is_valid_id,
+    AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MAX_ID_LEN,
+    MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
 pub use validate::ValidationError;
 

@@ -639,6 +639,44 @@ MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
   interpolation, skinning or rendering is specified here: the schema stores the
   data only.
 
+#### Pose corrective shapes (v2)
+
+`AttachmentKind::Mesh::corrective_shapes: Vec<MeshCorrectiveShape>` is additive
+v2 content on an attachment that is already v2-only, so v1 documents stay
+untouched and a mesh without correctives serializes exactly as before. The
+entry is `MeshCorrectiveShape { id: CorrectiveShapeId, name, driver: NodeId,
+from_deg, to_deg, offsets: Vec<MeshVertexOffset> }` and reuses the sparse
+`MeshVertexOffset` of keyed deformation.
+
+- Correctives live on the mesh, not on a clip, because they are driven by the
+  **pose**, not by clip time. `driver` names an existing skeleton node and the
+  blend reads that node's sampled `local.rotation_rad`, so correctives compose
+  with clip overlay, named poses and retargeted poses without a time channel.
+- **Angle arc.** `from_deg`/`to_deg` are authored degrees (+Y up, positive turns
+  counter-clockwise) and define a directed arc with
+  `span = rem_euclid(to_deg - from_deg, 360)` and
+  `progress = rem_euclid(driver_deg - from_deg, 360) / span`. The weight is
+  exactly `0` outside the arc and Hermite `smoothstep(progress) = p*p*(3-2p)`
+  inside it: zero at `from_deg`, one at `to_deg`, zero slope at both ends, and
+  exactly neutral at the arc start. A `to_deg` smaller than `from_deg` wraps
+  through ±180°, so `from_deg: 170, to_deg: -170` is a 20° arc and `180` sits at
+  its midpoint. Influence does not hold past the end of the arc: outside it,
+  including the short way back around, the shape is off.
+- **Offsets.** Sparse additive attachment-local rig units in the same frame as
+  `vertices` and keyed deformation. A weighted shape is added to the rest
+  vertex **once**, on top of any keyed `mesh_deform_tracks` offset, before the
+  pivot, bone and skin transforms, so keyed and pose deformation compose
+  instead of replacing each other and no path applies them twice. Overlapping
+  correctives and overlapping vertex entries add, which makes the result
+  independent of list order.
+- `id` must follow the identifier grammar and be unique within the mesh;
+  `driver` must exist; both degree bounds must be finite, inside
+  `-180..=180` and different, so the arc always has a non-zero span;
+  `offsets` follows the keyed-deformation rules exactly (strictly increasing,
+  unique, in-range vertex indices and finite offsets). Validation reports
+  `UnknownReference` for a missing driver, `InvalidValue` for a bad arc or an
+  out-of-range vertex and `InvalidKeys` for unordered or repeated indices.
+
 ## Validation guarantees
 
 `validate_document` is total and checks:
@@ -660,7 +698,9 @@ MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
 - the sparse mesh deformation rules above: a v2 mesh attachment, one track per
   attachment, a geometry binding exactly matching the attachment's ordered
   vertices and triangles, non-empty strictly increasing keys inside the clip
-  range, strictly increasing unique in-range vertex indices and finite offsets.
+  range, strictly increasing unique in-range vertex indices and finite offsets;
+- the pose corrective rules above: existing driver nodes, finite in-turn degree
+  bounds that differ, unique valid shape ids and the same sparse offset rules.
 
 Errors are `ValidationError` enum variants, not string parsing.
 

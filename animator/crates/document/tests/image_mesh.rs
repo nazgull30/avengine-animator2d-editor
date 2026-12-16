@@ -139,6 +139,7 @@ fn conversion_preserves_identity_pivot_placement_and_size_mapping() {
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes: _,
     } = &attachment.kind
     else {
         panic!("expected a mesh attachment");

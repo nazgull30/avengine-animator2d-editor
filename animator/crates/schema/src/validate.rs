@@ -6,8 +6,8 @@ use std::fmt;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshGeometryBinding, Pose, ScalarKey,
-    Skin, Slot, SpringHistory, Vec2Key,
+    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
+    MeshGeometryBinding, MeshVertexOffset, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{NodeId, is_valid_id};
@@ -577,6 +577,7 @@ fn validate_attachment(
             triangles,
             bone_influences,
             bone_weight_locks,
+            corrective_shapes,
         } => {
             require_version(version, &format!("{path}.kind"), "mesh attachment")?;
             check_id("asset", asset.as_str())?;
@@ -628,6 +629,12 @@ fn validate_attachment(
                 &format!("{path}.kind.bone_weight_locks"),
                 bone_weight_locks,
                 bone_influences,
+                vertices.len(),
+                node_ids,
+            )?;
+            validate_mesh_corrective_shapes(
+                &format!("{path}.kind.corrective_shapes"),
+                corrective_shapes,
                 vertices.len(),
                 node_ids,
             )?;
@@ -1522,36 +1529,106 @@ fn validate_mesh_deform_keys(
         }
         previous_time = Some(key.time_s);
         validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
-        let mut previous_vertex: Option<u16> = None;
-        for (k, entry) in key.offsets.iter().enumerate() {
-            let offset_path = format!("{key_path}.offsets[{k}]");
-            let vertex = usize::from(entry.vertex);
-            if vertex >= vertex_count {
-                return Err(ValidationError::InvalidValue {
-                    path: format!("{offset_path}.vertex"),
-                    message: format!(
-                        "vertex index {vertex} is outside the mesh's {vertex_count} vertices"
-                    ),
+        validate_sparse_mesh_offsets(&key.offsets, &format!("{key_path}.offsets"), vertex_count)?;
+    }
+    Ok(())
+}
+
+/// Validate one sparse attachment-local vertex offset list.
+///
+/// The canonical encoding is strictly increasing, unique vertex indices, so a
+/// reordered list is a different topology claim and is rejected rather than
+/// sorted. Every index must address an existing mesh vertex and every offset
+/// must be finite.
+fn validate_sparse_mesh_offsets(
+    offsets: &[MeshVertexOffset],
+    path: &str,
+    vertex_count: usize,
+) -> Result<(), ValidationError> {
+    let mut previous_vertex: Option<u16> = None;
+    for (k, entry) in offsets.iter().enumerate() {
+        let offset_path = format!("{path}[{k}]");
+        let vertex = usize::from(entry.vertex);
+        if vertex >= vertex_count {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{offset_path}.vertex"),
+                message: format!(
+                    "vertex index {vertex} is outside the mesh's {vertex_count} vertices"
+                ),
+            });
+        }
+        match previous_vertex {
+            Some(prev) if entry.vertex == prev => {
+                return Err(ValidationError::InvalidKeys {
+                    path: offset_path.clone(),
+                    message: "duplicate vertex index".to_owned(),
                 });
             }
-            match previous_vertex {
-                Some(prev) if entry.vertex == prev => {
-                    return Err(ValidationError::InvalidKeys {
-                        path: offset_path.clone(),
-                        message: "duplicate vertex index".to_owned(),
-                    });
-                }
-                Some(prev) if entry.vertex < prev => {
-                    return Err(ValidationError::InvalidKeys {
-                        path: offset_path,
-                        message: "vertex indices must be strictly increasing".to_owned(),
-                    });
-                }
-                _ => {}
+            Some(prev) if entry.vertex < prev => {
+                return Err(ValidationError::InvalidKeys {
+                    path: offset_path,
+                    message: "vertex indices must be strictly increasing".to_owned(),
+                });
             }
-            previous_vertex = Some(entry.vertex);
-            check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+            _ => {}
         }
+        previous_vertex = Some(entry.vertex);
+        check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+    }
+    Ok(())
+}
+
+/// Validate optional pose-driven corrective shapes of one mesh attachment.
+///
+/// Each shape needs a unique, well-formed id, an existing driver node and two
+/// finite degree bounds within `-180..=180` that differ, so the directed arc
+/// always has a non-zero span. Sparse offsets reuse the keyed deformation
+/// rules. An empty list keeps the mesh exactly as it was.
+fn validate_mesh_corrective_shapes(
+    path: &str,
+    shapes: &[MeshCorrectiveShape],
+    vertex_count: usize,
+    node_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    let mut ids = HashSet::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        let item_path = format!("{path}[{i}]");
+        check_id("corrective shape", shape.id.as_str())?;
+        if !ids.insert(shape.id.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "corrective shape",
+                path: format!("{item_path}.id"),
+                target: shape.id.0.clone(),
+            });
+        }
+        let driver_path = format!("{item_path}.driver");
+        check_reference(
+            "node",
+            &driver_path,
+            shape.driver.as_str(),
+            node_ids.contains(shape.driver.as_str()),
+        )?;
+        for (field, value) in [("from_deg", shape.from_deg), ("to_deg", shape.to_deg)] {
+            check_finite(&format!("{item_path}.{field}"), value)?;
+            if !(-180.0..=180.0).contains(&value) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{item_path}.{field}"),
+                    message: "corrective angle bounds must be within -180..=180 degrees"
+                        .to_owned(),
+                });
+            }
+        }
+        if shape.from_deg == shape.to_deg {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{item_path}.to_deg"),
+                message: "corrective angle range must span a non-zero arc".to_owned(),
+            });
+        }
+        validate_sparse_mesh_offsets(
+            &shape.offsets,
+            &format!("{item_path}.offsets"),
+            vertex_count,
+        )?;
     }
     Ok(())
 }
