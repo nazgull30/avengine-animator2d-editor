@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 mod alpha_contours;
 mod angle;
+mod mesh;
 mod mix;
 mod modifier;
 mod motion;
@@ -52,6 +53,7 @@ pub use angle::{
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
 };
+pub use mesh::{MeshBindingError, skin_mesh_slot};
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
     mix,
@@ -160,6 +162,34 @@ impl Affine2 {
             self.m11 * point.x + self.m12 * point.y + self.tx,
             self.m21 * point.x + self.m22 * point.y + self.ty,
         )
+    }
+
+    /// Return `inverse(self)` when the matrix is finite and non-singular.
+    ///
+    /// A non-finite determinant, a zero determinant or a non-finite inverse
+    /// returns `None` so singular binds cannot propagate infinities or NaNs.
+    #[must_use]
+    pub fn try_inverse(self) -> Option<Self> {
+        let determinant = self.m11 * self.m22 - self.m12 * self.m21;
+        if !determinant.is_finite() || determinant == 0.0 {
+            return None;
+        }
+        let scale = 1.0 / determinant;
+        let inverse = Self {
+            m11: self.m22 * scale,
+            m12: -self.m12 * scale,
+            m21: -self.m21 * scale,
+            m22: self.m11 * scale,
+            tx: (self.m12 * self.ty - self.m22 * self.tx) * scale,
+            ty: (self.m21 * self.tx - self.m11 * self.ty) * scale,
+        };
+        (inverse.m11.is_finite()
+            && inverse.m12.is_finite()
+            && inverse.m21.is_finite()
+            && inverse.m22.is_finite()
+            && inverse.tx.is_finite()
+            && inverse.ty.is_finite())
+        .then_some(inverse)
     }
 }
 

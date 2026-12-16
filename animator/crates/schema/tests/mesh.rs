@@ -6,8 +6,8 @@
 //! these tests exercise encoding and validation only.
 
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentKind, ContractError, MAX_MESH_VERTICES, SCHEMA_VERSION,
-    SCHEMA_VERSION_V2, ValidationError, Vec2,
+    AnimDocument, AssetId, AttachmentKind, ContractError, MAX_MESH_VERTICES, MeshBoneInfluence,
+    Node, NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V2, Transform2d, ValidationError, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -103,7 +103,41 @@ fn mesh_document(
         vertices,
         uvs,
         triangles,
+        bone_influences: Vec::new(),
     };
+    doc
+}
+
+/// Valid quad mesh with two transformed skeleton bones and normalized weights.
+fn weighted_quad_document() -> AnimDocument {
+    let mut doc = quad_document();
+    doc.skeleton.nodes.push(Node {
+        id: NodeId::from("tip"),
+        name: "Tip".to_owned(),
+        parent: Some(NodeId::from("root")),
+        rest: Transform2d {
+            translation: Vec2::new(2.0, 1.0),
+            rotation_rad: 0.5,
+            scale: Vec2::ONE,
+        },
+        local: Transform2d::IDENTITY,
+        length: None,
+    });
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        *bone_influences = vec![
+            MeshBoneInfluence {
+                bone: NodeId::from("root"),
+                weights: vec![0.75; 4],
+            },
+            MeshBoneInfluence {
+                bone: NodeId::from("tip"),
+                weights: vec![0.25; 4],
+            },
+        ];
+    }
     doc
 }
 
@@ -149,12 +183,14 @@ fn mesh_roundtrips_through_ron_and_json() {
             vertices,
             uvs,
             triangles,
+            bone_influences,
         } => {
             assert_eq!(asset.as_str(), "hero_body");
             assert_eq!(*region, Some([0, 0, 64, 64]));
             assert_eq!(vertices, &quad_vertices());
             assert_eq!(uvs, &quad_uvs());
             assert_eq!(triangles, &quad_triangles());
+            assert!(bone_influences.is_empty());
         }
         other => panic!("expected mesh attachment, got {other:?}"),
     }
@@ -395,6 +431,183 @@ fn accepts_a_full_u16_index_space_and_rejects_more() {
         &mesh_document(vertices, uvs, quad_triangles(), None),
         &format!("{KIND_PATH}.vertices"),
     );
+}
+
+#[test]
+fn unweighted_mesh_omits_bone_influences_when_serialized() {
+    let doc = quad_document();
+    let ron = doc.to_ron().expect("RON serialization");
+    let json = doc.to_json().expect("JSON serialization");
+    assert!(!ron.contains("bone_influences"), "RON omits empty field");
+    assert!(!json.contains("bone_influences"), "JSON omits empty field");
+    assert_eq!(AnimDocument::from_ron(&ron).expect("RON parses"), doc);
+    assert_eq!(AnimDocument::from_json(&json).expect("JSON parses"), doc);
+}
+
+#[test]
+fn weighted_mesh_roundtrips_through_ron_and_json() {
+    let doc = weighted_quad_document();
+    doc.validate().expect("weighted mesh validates");
+
+    let ron = doc.to_ron().expect("RON serialization");
+    assert!(
+        ron.contains("bone_influences"),
+        "RON carries bone influences"
+    );
+    assert_eq!(AnimDocument::from_ron(&ron).expect("RON parses"), doc);
+
+    let json = doc.to_json().expect("JSON serialization");
+    assert!(
+        json.contains("bone_influences"),
+        "JSON carries bone influences"
+    );
+    let from_json = AnimDocument::from_json(&json).expect("JSON parses");
+    assert_eq!(from_json, doc);
+
+    let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = &from_json.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected mesh attachment");
+    };
+    assert_eq!(bone_influences.len(), 2);
+    assert_eq!(bone_influences[0].bone.as_str(), "root");
+    assert_eq!(bone_influences[0].weights, vec![0.75; 4]);
+    assert_eq!(bone_influences[1].bone.as_str(), "tip");
+    assert_eq!(bone_influences[1].weights, vec![0.25; 4]);
+}
+
+#[test]
+fn documented_bone_influence_aliases_parse_and_serialize_canonically() {
+    let doc = weighted_quad_document();
+
+    let json = doc.to_json().expect("JSON serialization");
+    let alias_json = json
+        .replace("\"bone_influences\"", "\"influences\"")
+        .replace("\"weights\"", "\"vertex_weights\"");
+    assert_ne!(alias_json, json);
+    assert_eq!(
+        AnimDocument::from_json(&alias_json).expect("JSON aliases parse"),
+        doc
+    );
+    let canonical_json = doc.to_json().expect("canonical JSON serialization");
+    assert!(canonical_json.contains("\"bone_influences\""));
+    assert!(canonical_json.contains("\"weights\""));
+    assert!(!canonical_json.contains("\"influences\""));
+    assert!(!canonical_json.contains("\"vertex_weights\""));
+
+    let ron = doc.to_ron().expect("RON serialization");
+    let alias_ron = ron
+        .replace("bone_influences", "influences")
+        .replace("weights:", "vertex_weights:");
+    assert_ne!(alias_ron, ron);
+    assert_eq!(
+        AnimDocument::from_ron(&alias_ron).expect("RON aliases parse"),
+        doc
+    );
+    assert!(
+        !ron.replace("bone_influences", "")
+            .contains("vertex_weights")
+    );
+}
+
+#[test]
+fn rejects_malformed_mesh_bone_influences() {
+    let influences_path = format!("{KIND_PATH}.bone_influences");
+
+    // Unknown bone references are rejected by name.
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_influences[1].bone = NodeId::from("missing");
+    }
+    assert_eq!(
+        doc.validate(),
+        Err(ValidationError::UnknownReference {
+            kind: "node",
+            from: format!("{influences_path}[1].bone"),
+            target: "missing".to_owned(),
+        })
+    );
+
+    // The same bone cannot appear twice.
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_influences[1].bone = NodeId::from("root");
+    }
+    assert_eq!(
+        doc.validate(),
+        Err(ValidationError::DuplicateReference {
+            kind: "node",
+            path: format!("{influences_path}[1].bone"),
+            target: "root".to_owned(),
+        })
+    );
+
+    // One weight per vertex is required per bone.
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_influences[0].weights.pop();
+    }
+    assert_invalid(&doc, &format!("{influences_path}[0].weights"));
+
+    // Weights stay finite and within 0..=1.
+    for (index, weight) in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
+        .into_iter()
+        .enumerate()
+    {
+        let mut doc = weighted_quad_document();
+        if let AttachmentKind::Mesh {
+            bone_influences, ..
+        } = attachment_kind_mut(&mut doc)
+        {
+            bone_influences[0].weights[0] = weight;
+        }
+        assert_eq!(
+            doc.validate(),
+            Err(ValidationError::InvalidNumber {
+                path: format!("{influences_path}[0].weights[0]"),
+            }),
+            "non-finite weight case {index} is rejected"
+        );
+    }
+
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_influences[0].weights[1] = 1.5;
+    }
+    assert_invalid(&doc, &format!("{influences_path}[0].weights[1]"));
+
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_influences[0].weights[2] = -0.25;
+    }
+    assert_invalid(&doc, &format!("{influences_path}[0].weights[2]"));
+
+    // Every vertex's weights across bones sum to 1.
+    let mut doc = weighted_quad_document();
+    if let AttachmentKind::Mesh {
+        bone_influences, ..
+    } = attachment_kind_mut(&mut doc)
+    {
+        bone_influences[0].weights[3] = 0.5;
+        bone_influences[1].weights[3] = 0.25;
+    }
+    assert_invalid(&doc, &influences_path);
 }
 
 #[test]

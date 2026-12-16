@@ -317,8 +317,10 @@ local `Transform2d` replacements for a subset of nodes.
   - `image { asset: AssetId, region: Option<[u16; 4]>, size: Vec2 }` — external
     asset reference; `region` is `[x, y, width, height]` in source pixels;
   - `mesh { asset: AssetId, region: Option<[u16; 4]>, vertices: Vec<Vec2>,
-    uvs: Vec<Vec2>, triangles: Vec<[u16; 3]> }` — external asset reference plus
-    deformable geometry; v2 only, see [Mesh attachments](#mesh-attachments).
+    uvs: Vec<Vec2>, triangles: Vec<[u16; 3]>, bone_influences:
+    Vec<MeshBoneInfluence> }` — external asset reference plus deformable
+    geometry and optional rest-pose bone weights; v2 only, see
+    [Mesh attachments](#mesh-attachments).
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
 
@@ -348,6 +350,48 @@ deforms, samples or draws anything.
 - All vertex coordinates must be finite. Malformed meshes fail validation with
   `ValidationError::InvalidValue { path, .. }` naming the offending member, or
   `InvalidNumber` for non-finite coordinates.
+
+#### Mesh bone influences and rest binding
+
+`bone_influences` is an optional list of `MeshBoneInfluence { bone: NodeId,
+weights: Vec<f64> }` entries. An absent or empty list means the mesh is
+unweighted: it keeps the existing rigid slot-attachment behavior and serializes
+without the field, so existing mesh documents round-trip byte-compatibly.
+
+- `bone` is a stable reference to a skeleton node; unknown or duplicate bones
+  are rejected. `weights` is parallel to `vertices`, so inserting or removing a
+  vertex must update every influence's weights in the same atomic change as the
+  UVs and triangle remap.
+- Accepted deserialization aliases are `influences` for `bone_influences` and
+  `vertex_weights` for `weights`; serialization always writes the canonical
+  names above.
+- Each weight is finite and within `0..=1`. When the influence list is
+  non-empty, the weights for each vertex across all listed bones must sum to 1
+  within `MESH_BONE_INFLUENCE_SUM_TOLERANCE` (`1e-6`), and a vertex with no
+  total weight is rejected.
+
+The schema validates and stores this data; the runtime
+`skin_mesh_slot(document, sample, slot_id)` helper evaluates per-vertex binding
+against a real `runtime::sample` result without painting weights or adding full
+animated rendering. Bind math:
+
+1. `vertices` are attachment-local rest points. Let `W_rest(b)` be the
+   accumulated world matrix of bone `b` from skeleton `Node::rest` transforms
+   (parent first), and let
+   `A_rest = W_rest(slot.bone) * T(pivot.offset) * R(pivot.rotation_rad)` be the
+   attachment's rest world matrix. `Node::rest` is always the bind pose;
+   `Node::local` is only the default sampled pose.
+2. A vertex's rest document point is `p = A_rest * v`.
+3. For a pose with bone world matrix `W_pose(b)` from the sampler, the per-bone
+   skin matrix is `M_b = W_pose(b) * inverse(W_rest(b))` (skipped for a
+   non-finite or singular `W_rest(b)`, and each `M_b` stays in document space).
+4. The skinned document point is
+   `p_skinned = sum_b weight(b, v) * (M_b * p)`. Non-finite weights are skipped;
+   if no influence contributes a finite point, the vertex falls back to `p`.
+5. At rest `W_pose(b) == W_rest(b)` for every bone, so each `M_b` is the
+   identity; a vertex weighted to any number of transformed rest bones stays
+   stationary. Unweighted meshes continue to follow the animated attachment
+   transform `A_pose * v`.
 
 ### Texture references
 
