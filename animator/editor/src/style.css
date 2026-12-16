@@ -460,6 +460,32 @@ h2 small {
   padding: 0 12px;
   border-bottom: 1px solid var(--line);
 }
+.influenceLegend {
+  position: absolute;
+  z-index: 3;
+  left: 10px;
+  top: 52px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.influenceLegend select, .influenceLegend strong {
+  max-width: 155px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.influenceLegend i {
+  width: 90px;
+  height: 8px;
+}
 .toolbar code {
   width: 42px;
   text-align: center;

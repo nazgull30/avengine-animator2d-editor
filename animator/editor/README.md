@@ -221,6 +221,12 @@ The [bridge](src/bridge/README.md) uses the editor’s current session, revision
 
 After `npm run build`, run `node tests/connect.mjs <capture-dir>` with the browser setup below; it starts the bundled Node MCP server by default, and `AVENGINE_ANIMATOR_MCP_BIN` replaces it with an external custom bridge binary. It uses ephemeral loopback ports, a temporary in-memory secret and the production preview. It checks bidirectional edits, shared history, guarded replacement, image reset and disconnect, and saves both editor screenshots and decoded MCP PNGs for the example clip, skeleton overlays, edits, image bindings and the IK fixture. The playhead is read from the Frame slider and the transport readout and must show a real frame and time before and after every preview; canvas assertions decode both captures, require the two control reads of the untouched pre-preview canvas to be bit-identical, and then require the post-preview capture to match them exactly, tolerating only a single one-step pixel at a site the control itself recorded as unstable in that run.
 
+## Bone influence
+
+In a skin with weighted meshes, toggle **Bone influence** beside **Show skeleton**. Choose a mesh in the legend and select a joint in the tree. Each dot follows a sampled vertex: blue means 0%, cyan 25%, yellow 50%, orange 75% and red 100%. A white square marks a locked weight for that bone, not a locked layer. Hidden or inactive meshes show no dots. If the mesh has no weight row for the selected bone, the legend reads **No influence for this bone** and no dots appear. The inspection controls do not edit the project or appear in Preview, exported previews or video.
+
+After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled color and lock checks, and export coverage.
+
 ## Sampled stage
 
 The shell supplies a [runtime Sample](../crates/runtime/README.md) as `sample`, a node ID as `selected` and `select(id: string)`. The older fixture props remain for comparison tests. Camera, grid, bones, pan and preview are shared. `src/sampleStage.ts` uses the supplied world matrices and drawable order directly. [Orbit](demo/README.md) IDs select the illustrated parts; other attachments draw centered rectangles, circles or closed polygons. Non-Orbit joints have point markers because samples omit bone lengths.
