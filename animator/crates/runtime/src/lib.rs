@@ -857,6 +857,8 @@ fn apply_constraints(
                 tip,
                 target,
                 pole,
+                stretch_limit,
+                squash_limit,
             } => {
                 let solved = modifier::solve_two_bone_ik(
                     &solve_context,
@@ -868,6 +870,8 @@ fn apply_constraints(
                     tip,
                     target,
                     *pole,
+                    *stretch_limit,
+                    *squash_limit,
                 )?;
                 for (index, candidate) in solved {
                     locals[index] = blend_transform(pre[index], candidate, weight);

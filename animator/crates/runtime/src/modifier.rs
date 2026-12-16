@@ -274,6 +274,13 @@ pub(crate) fn solve_copy_transform(
 /// rotations are placed on the nearest `2*pi`-equivalent branch to the incoming
 /// locals. Singular parents, non-uniform root/mid scales and degenerate link
 /// lengths leave the chain unchanged instead of producing NaN.
+///
+/// `stretch_limit` and `squash_limit` optionally bound a uniform scale of the
+/// whole chain (applied to the root local scale) so an out-of-reach target
+/// stretches the links and a too-close target squashes them. Each is a fraction
+/// of the chain's rest reach, within `0.0..=1.0` for stretch and `0.0..1.0` for
+/// squash. Without them the solve is rigid, and the configured bounds always cap
+/// the returned scale.
 pub(crate) fn solve_two_bone_ik(
     context: &SolveContext<'_>,
     constraint: &ConstraintId,
@@ -284,6 +291,8 @@ pub(crate) fn solve_two_bone_ik(
     tip: &NodeId,
     target: &NodeId,
     pole: Option<Vec2>,
+    stretch_limit: Option<f64>,
+    squash_limit: Option<f64>,
 ) -> Result<Vec<(usize, Transform2d)>, SampleError> {
     let root_index = context.index(constraint, "two_bone_ik root", root)?;
     let mid_index = context.index(constraint, "two_bone_ik mid", mid)?;
@@ -333,6 +342,23 @@ pub(crate) fn solve_two_bone_ik(
 
     let target_point = inverse_parent.transform_point(world_origin(worlds[target_index]));
     let origin = root_local.translation;
+    let scale = bounded_reach_scale(
+        origin,
+        target_point,
+        first_length,
+        second_length,
+        stretch_limit,
+        squash_limit,
+    );
+    if !scale.is_finite() {
+        return Ok(Vec::new());
+    }
+    let first_length = first_length * scale;
+    let second_length = second_length * scale;
+    let root_local = Transform2d {
+        scale: Vec2::new(root_local.scale.x * scale, root_local.scale.y * scale),
+        ..root_local
+    };
     let current_elbow = Affine2::from_transform(root_local).transform_point(mid_local.translation);
     let pole_local = pole.map(|pole| inverse_parent.transform_point(pole));
     let Some((root_rotation, mid_rotation)) = solve_two_link_rotations(
@@ -944,6 +970,46 @@ pub(crate) fn transform_direction(matrix: Affine2, direction: Vec2) -> Vec2 {
         matrix.m11 * direction.x + matrix.m12 * direction.y,
         matrix.m21 * direction.x + matrix.m22 * direction.y,
     )
+}
+
+/// Uniform chain scale that keeps a two-bone solve inside the configured
+/// stretch and squash bounds.
+///
+/// The rest reach covers `min_reach..=max_reach`. A target outside it asks for
+/// a scale that would reach it exactly; that request is clamped into
+/// `1 - squash_limit ..= 1 + stretch_limit`. Missing limits leave the scale at
+/// `1.0`, and non-finite input also falls back to `1.0` so the caller keeps a
+/// finite pose.
+fn bounded_reach_scale(
+    origin: Vec2,
+    target: Vec2,
+    first_length: f64,
+    second_length: f64,
+    stretch_limit: Option<f64>,
+    squash_limit: Option<f64>,
+) -> f64 {
+    let max_scale = 1.0 + stretch_limit.unwrap_or(0.0).max(0.0);
+    let min_scale = (1.0 - squash_limit.unwrap_or(0.0).max(0.0)).max(f64::MIN_POSITIVE);
+    if !max_scale.is_finite() || !min_scale.is_finite() {
+        return 1.0;
+    }
+    let distance = (target.x - origin.x).hypot(target.y - origin.y);
+    if !distance.is_finite() {
+        return 1.0;
+    }
+    let max_reach = first_length + second_length;
+    let min_reach = (first_length - second_length).abs();
+    let desired = if max_reach > 0.0 && distance > max_reach {
+        distance / max_reach
+    } else if min_reach > 0.0 && distance < min_reach {
+        distance / min_reach
+    } else {
+        1.0
+    };
+    if !desired.is_finite() {
+        return 1.0;
+    }
+    desired.clamp(min_scale, max_scale)
 }
 
 /// Analytic two-link solve shared by `two_bone_ik` and `foot_lock`.

@@ -408,13 +408,28 @@ pub enum ConstraintKind {
     },
     /// Two-bone inverse kinematics over the contiguous chain
     /// `root -> mid -> tip`, solving toward `target`. `pole` is an optional
-    /// document-space pole vector hint. Requires schema v2.
+    /// document-space pole vector hint.
+    ///
+    /// `stretch_limit` and `squash_limit` optionally allow bounded squash and
+    /// stretch of the whole chain by scaling the root link uniformly. Each is
+    /// a fraction of the chain's rest reach: `stretch_limit = 0.2` lets the
+    /// chain scale up to `1.2` of its rest length when the target is farther
+    /// than it can reach, and `squash_limit = 0.2` lets it scale down to `0.8`
+    /// when the target is closer than the folded chain allows. Absent limits
+    /// keep the chain rigid, so the reachable pose is exact and out-of-reach
+    /// targets extend or fold at the rest lengths. The resulting scale never
+    /// exceeds the configured bounds, and non-uniform or non-positive root
+    /// scales still leave the chain unchanged. Requires schema v2.
     TwoBoneIk {
         root: NodeId,
         mid: NodeId,
         tip: NodeId,
         target: NodeId,
         pole: Option<Vec2>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stretch_limit: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        squash_limit: Option<f64>,
     },
     /// Copy `source` transform channels onto `target`, each scaled by a
     /// coefficient in `0..=1`. Requires schema v2.

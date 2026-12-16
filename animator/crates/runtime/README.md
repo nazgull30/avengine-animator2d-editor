@@ -615,26 +615,39 @@ All constraint math is deterministic and platform independent.
   incoming local value for that channel.
 - **Two-bone IK.** `two_bone_ik` solves `root -> mid -> tip` toward the
   `target` node's world origin and writes only the `root` and `mid` local
-  rotations, so `mid` must be the direct child of `root`, `tip` the direct child
-  of `mid`, and `target` outside the chain (several of which document validation
-  already rejects). The end effector is the tip bone end
+  transforms, so `mid` must be the direct child of `root`, `tip` the direct
+  child of `mid`, and `target` outside the chain (several of which document
+  validation already rejects). The end effector is the tip bone end
   `world(tip) * (length.unwrap_or(0), 0)`. In the root parent space the first
   link runs from the root origin to the mid origin and the second from the mid
   origin to the tip bone end, with lengths
   `root_scale * |mid.translation|` and
   `root_scale * mid_scale * |tip_translation + R(tip) * S(tip) * (length, 0)|`
   and directions `root rotation + atan2(...)` and `root rotation + mid rotation
-  + atan2(...)`. Inside the reachable annulus the solve is exact; outside it the
-  chain extends fully toward the target or folds as tightly as the fixed links
-  allow. Because only rotations change, every local translation and scale — and
-  therefore every link length — is preserved exactly; nothing is stretched. The
-  elbow branch follows the document-space `pole` side of the root-target line
-  when a pole off that line exists, otherwise the incoming elbow side with a
+  + atan2(...)`. Inside the reachable annulus the solve is exact. The elbow
+  branch follows the document-space `pole` side of the root-target line when a
+  pole off that line exists, otherwise the incoming elbow side with a
   deterministic positive-side tie. Solved rotations are placed on the nearest
   `2*pi`-equivalent branch to the incoming locals and both candidates are
   blended from the pre-entry locals by the entry's influence. Singular parent
   worlds, non-uniform root/mid scales and degenerate link lengths leave the
   chain unchanged.
+
+  `stretch_limit` and `squash_limit` optionally make the chain squash and
+  stretch instead of stopping at the rest links. Each is a fraction of the rest
+  reach: when the target is farther than `first_length + second_length` the
+  solve asks for a uniform chain scale `distance / rest_reach`, and when the
+  target is closer than `|first_length - second_length|` it asks for
+  `distance / rest_min_reach`; that request is clamped into
+  `1 - squash_limit ..= 1 + stretch_limit`. The scale multiplies both axes of
+  the root local scale, so the chain stretches or squashes uniformly (no volume
+  preservation), link directions stay analytic and every returned link length
+  is the rest length times that scale. Inside the rest annulus the scale stays
+  exactly `1`, so reachable targets never change the incoming scale. Without
+  limits, or with limits and a target beyond the bounded reach, the chain
+  extends or folds at the bounded lengths and no link exceeds the configured
+  scale. `stretch_limit` must be finite and non-negative; `squash_limit` must
+  be finite and within `0..1`.
 - **Foot lock.** `foot_lock` holds a node's world origin at the document-space
   `anchor` while the sampled clip-local time falls inside a half-open
   `start_s..end_s` window (inside from the start until, not including, the end).
