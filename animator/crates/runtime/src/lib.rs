@@ -53,6 +53,7 @@ mod mesh;
 mod mesh_diagnostics;
 mod mesh_self_intersections;
 mod mix;
+mod contact_drift;
 mod modifier;
 mod motion;
 mod motion_filter;
@@ -106,6 +107,9 @@ pub use mesh_self_intersections::{
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
     crossfade_with_mesh_deform, mix, mix_with_mesh_deform,
+};
+pub use contact_drift::{
+    ContactDriftCorrection, ContactDriftError, ContactDriftRequest, correct_contact_drift,
 };
 pub use motion::{
     ContactSlidingDiagnostic, ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit,
