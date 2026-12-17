@@ -373,11 +373,15 @@ for most of that growth; the merged surface measures 22305 B, 801 B over the
 20 KiB ceiling the two branches had each approached separately, and that
 excess is exactly the linked mesh, corrective shape and authored path
 documentation neither branch could share. Deleting the schema documentation to
-win those bytes would make a command undiscoverable, so the ceiling moves to
-the next whole KiB, 22 KiB (22528 B), leaving 223 B of headroom. The additive
-tools keep their 10 KiB budget (measured 8692 B) and the bridge projection
-moves to 41 KiB (41984 B) around the merged surface (measured 41791 B,
-193 B of headroom). The additive patch schema declares the nullable animator
+win those bytes would make a command undiscoverable, so the ceiling moved to
+the next whole KiB. The closed `set_node_inheritance` command and the two
+inheritance boolean fields it shares with `animator_patch` then took the merged
+surface to 22567 B, 39 B over that 22 KiB ceiling, so it moves one more whole
+KiB to 23 KiB (23552 B) with 985 B of headroom: the alternative was dropping
+the rotation/scale independence from discovery. The additive tools keep their
+10 KiB budget (measured 8838 B) and the bridge projection moves to 42 KiB
+(43008 B) for the same shapes in the bridge-only tools (measured 42199 B,
+809 B of headroom). The additive patch schema declares the nullable animator
 ID reference once as `$defs.idOrNull` and reuses it for the parent, mask and
 default-attachment fields instead of repeating that `anyOf` eight times.
 
@@ -404,6 +408,31 @@ against the schema v1 fixture: revision `1` and `2`):
 
 Empty `influence_tracks` are omitted from snapshots and exports, and
 `animator_apply` failure envelopes carry the unchanged store revision.
+
+## Independent inheritance flags
+
+A node may opt out of its parent's rotation, scale, or both. Translation is
+always inherited, so the node origin stays on the parent's world origin, and a
+legacy document that omits both flags samples the exact legacy world. The flags
+are schema fields `inherit_rotation` and `inherit_scale` on each skeleton node;
+the schema omits either while it is `true`, which is what keeps older documents
+byte-compatible.
+
+The typed command sets both flags atomically in one revision, so no solve ever
+sees a half-written pair; an unknown node is `unknown_id`:
+
+```json
+{"base_revision": 3, "command": {"type": "set_node_inheritance", "node": "forearm", "inherit_rotation": false, "inherit_scale": true}}
+```
+
+`animator_select` node targets report the resolved flags as booleans
+(`inherit_rotation`, `inherit_scale`), so an omitted flag reads back as `true`
+instead of disappearing. `animator_patch` accepts the same two booleans on node
+`create` and `update` fields and writes them canonically: `false` is stored,
+`true` removes the field again. The runtime semantics — the filtered parent
+frame shared by the sampler, constraint solvers, bind and rest hierarchies —
+are specified in
+[`../crates/runtime/README.md`](../crates/runtime/README.md).
 
 ## Mesh weight commands
 
@@ -1084,6 +1113,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -1127,7 +1157,7 @@ bone path constraint closed over a contiguous chain, an authored open or
 closed path, positive spacing and a finite start, keeps the corrective shape
 variants and their closed `corrective_shape` payload bounded to the authored
 degree range and the `u16` offset ceiling, and keeps the three size budgets —
-22 KiB standalone, 10 KiB additive, 41 KiB bridge. When
+23 KiB standalone, 10 KiB additive, 42 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

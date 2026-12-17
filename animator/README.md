@@ -324,7 +324,11 @@ local`. Translation is always inherited: a node origin stays attached to its
 parent's world origin. Reflection belongs to the scale, so `inherit_scale:
 false` also removes parent mirroring while `inherit_rotation: false` keeps it on
 document axes. A zero or singular parent scale decomposes to a finite matrix
-rather than NaN.
+rather than NaN. Both flags are authored with the typed
+[`set_node_inheritance`](crates/document/README.md#commands) command, which
+sets the pair in one revision, and the MCP layer reads the resolved pair on
+`animator_select` node targets and edits it through `animator_patch` node
+fields.
 
 ### Slots, skins, attachments and pivots
 

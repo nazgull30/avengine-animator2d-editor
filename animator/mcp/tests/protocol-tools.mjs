@@ -195,6 +195,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_keyframe',
     'move_keyframe',
     'remove_keyframe',
+    'set_node_inheritance',
     'add_constraint',
     'update_constraint',
     'move_constraint',
@@ -226,6 +227,32 @@ test('animator_apply advertises the document command and constraint shapes', () 
     assert.equal(variant.type, 'object', 'command variants must be objects');
     assert.equal(variant.additionalProperties, false, 'command variants must be closed');
     assert.ok(variant.required.includes('type'), 'every command variant requires type');
+  }
+
+  // Independent rotation and scale inheritance are one discoverable, closed
+  // command: both booleans are required so a solve never sees a half-written
+  // pair, and the patch tool exposes the same two fields on nodes.
+  const inheritance = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_node_inheritance',
+  );
+  assert.deepEqual(inheritance.required, [
+    'type',
+    'node',
+    'inherit_rotation',
+    'inherit_scale',
+  ]);
+  assert.deepEqual(Object.keys(inheritance.properties).sort(), [
+    'inherit_rotation',
+    'inherit_scale',
+    'node',
+    'type',
+  ]);
+  assert.deepEqual(inheritance.properties.inherit_rotation, { type: 'boolean' });
+  assert.deepEqual(inheritance.properties.inherit_scale, { type: 'boolean' });
+  const patchDefs = tools.find((tool) => tool.name === 'animator_patch').inputSchema.$defs;
+  for (const name of ['nodeCreate', 'nodeFields']) {
+    assert.deepEqual(patchDefs[name].properties.inherit_rotation, { type: 'boolean' }, name);
+    assert.deepEqual(patchDefs[name].properties.inherit_scale, { type: 'boolean' }, name);
   }
 
   // The alpha command is discoverable: its description names the explicit
@@ -663,21 +690,18 @@ test('the advertised list stays inside its size budget', () => {
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
-  // triangle diagnostic, bone path constraint, authored path and pose
-  // corrective shape families together with the optional two-bone IK stretch
-  // and squash limits. That measures 22305 B, 801 B over the 20 KiB ceiling
-  // the two branches had each approached separately. It stays under the
-  // 22 KiB (22528 B) ceiling the combined linked mesh, corrective shape and
-  // authored path documentation needed: rather than drop a closed variant, its
-  // behaviour description or the nested path validation, the ceiling moved to
-  // the smallest measured whole KiB. The additive projection stays inside
-  // 10 KiB and the bridge projection moves to 41 KiB (41984 B) for the same
-  // shapes in the bridge-only tools. The additive patch schema now declares its
-  // nullable animator ID reference once as `$defs.idOrNull` and reuses it for
-  // the parent, mask and default-attachment fields, which shrank the additive
-  // projection to 8692 B and the bridge projection to 41791 B.
-  const standaloneKiB = 22; // 22528 B, 223 B of headroom
-  const bridgeKiB = 41; // 41984 B, 193 B of headroom
+  // triangle diagnostic, bone path constraint, authored path, pose corrective
+  // shape families, the optional two-bone IK stretch and squash limits and the
+  // independent rotation/scale inheritance flags. After the closed
+  // `set_node_inheritance` command and the patch node fields were added the
+  // merged surface measures 22567 B, 39 B over the previous 22 KiB ceiling, so
+  // the ceiling moves to the next whole KiB, 23 KiB (23552 B, 985 B of
+  // headroom): dropping the flags from discovery would cost more than a KiB.
+  // The additive projection stays inside 10 KiB and the bridge projection
+  // moves to 42 KiB (43008 B) for the same shapes in the bridge-only tools,
+  // where the inheritance command is not repeated and measures 42199 B.
+  const standaloneKiB = 23; // 23552 B, 985 B of headroom
+  const bridgeKiB = 42; // 43008 B, 809 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

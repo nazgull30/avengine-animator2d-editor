@@ -770,6 +770,10 @@ function targetEntry(kind, entry, extra) {
         name: typeof entry.name === "string" ? entry.name : "",
         parent: entry.parent ?? null,
         length: entry.length ?? null,
+        // The schema omits a flag while it is true, so a legacy node reads
+        // back as full inheritance instead of an absent setting.
+        inherit_rotation: entry.inherit_rotation !== false,
+        inherit_scale: entry.inherit_scale !== false,
         rest: entry.rest,
         local: entry.local,
       };
@@ -936,7 +940,7 @@ export function selectTargets(document, query) {
 // --- patchTargets ----------------------------------------------------------
 
 const CREATE_FIELDS = Object.freeze({
-  node: ["id", "name", "parent", "rest", "local", "length"],
+  node: ["id", "name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["id", "name", "duration_s", "looping", "mask"],
   slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order"],
   layer: ["id", "name", "visible", "locked", "mask"],
@@ -944,7 +948,7 @@ const CREATE_FIELDS = Object.freeze({
 });
 
 const UPDATE_FIELDS = Object.freeze({
-  node: ["name", "parent", "rest", "local", "length"],
+  node: ["name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["name", "duration_s", "looping", "mask"],
   slot: ["name", "bone", "layer", "default_attachment", "draw_order"],
   layer: ["name", "visible", "locked", "mask"],
@@ -1085,6 +1089,19 @@ function wouldCycle(document, nodeId, candidateParent) {
   return false;
 }
 
+/// Write one inheritance flag in its canonical document form.
+///
+/// The schema defaults both flags to true and omits them while true, so an
+/// enabling patch removes the key and a legacy node keeps its byte-compatible
+/// shape; only a disabled flag is stored.
+function setInheritanceFlag(node, field, value, path) {
+  if (requireBoolean(value, path)) {
+    delete node[field];
+  } else {
+    node[field] = false;
+  }
+}
+
 function createNode(document, value, path) {
   const fields = requireObject(value, `${path}.value`);
   rejectUnknownKeys(fields, CREATE_FIELDS.node, `${path}.value`);
@@ -1101,6 +1118,11 @@ function createNode(document, value, path) {
   if (Object.hasOwn(fields, "length")) {
     node.length =
       fields.length === null ? null : requireFiniteNumber(fields.length, `${path}.value.length`);
+  }
+  for (const field of ["inherit_rotation", "inherit_scale"]) {
+    if (Object.hasOwn(fields, field)) {
+      setInheritanceFlag(node, field, fields[field], `${path}.value.${field}`);
+    }
   }
   const nodes = writableCollection(document, COLLECTIONS.node);
   nodes.push(node);
@@ -1137,6 +1159,11 @@ function updateNode(document, id, value, path) {
   if (Object.hasOwn(fields, "length")) {
     node.length =
       fields.length === null ? null : requireFiniteNumber(fields.length, `${path}.fields.length`);
+  }
+  for (const field of ["inherit_rotation", "inherit_scale"]) {
+    if (Object.hasOwn(fields, field)) {
+      setInheritanceFlag(node, field, fields[field], `${path}.fields.${field}`);
+    }
   }
   return node;
 }
@@ -2208,6 +2235,8 @@ const TARGETS_DEFS = Object.freeze({
       rest: { $ref: "#/$defs/transform" },
       local: { $ref: "#/$defs/transform" },
       length: { anyOf: [{ type: "number" }, { type: "null" }] },
+      inherit_rotation: { type: "boolean" },
+      inherit_scale: { type: "boolean" },
     },
   },
   nodeFields: {
@@ -2220,6 +2249,8 @@ const TARGETS_DEFS = Object.freeze({
       rest: { $ref: "#/$defs/transform" },
       local: { $ref: "#/$defs/transform" },
       length: { anyOf: [{ type: "number" }, { type: "null" }] },
+      inherit_rotation: { type: "boolean" },
+      inherit_scale: { type: "boolean" },
     },
   },
   clipCreate: {
