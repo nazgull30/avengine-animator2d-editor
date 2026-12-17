@@ -623,11 +623,47 @@ try {
         }),
     `preview callback got normalized explicit request: ${JSON.stringify(previewState2.previewRequests[1])}`,
   );
+  const overlayPreview = await phase1.callTool("animator_preview", {
+    frames: [0, 12],
+    overlays: ["motion_path", "silhouette_balance"],
+    node: "forearm.R",
+    cell_width: 192,
+    cell_height: 192,
+    columns: 2,
+  });
+  check(
+    overlayPreview.result.isError === false &&
+      overlayPreview.envelope.ok === true &&
+      JSON.stringify(overlayPreview.envelope.times_s) === JSON.stringify([0, 0.5]),
+    "preview frames and overlays return derived revision/times text",
+  );
+  const previewState3 = await browserState();
+  check(
+    previewState3.previewRequests.length === 3 &&
+      JSON.stringify(previewState3.previewRequests[2]) ===
+        JSON.stringify({
+          times_s: [0, 0.5],
+          frames: [0, 12],
+          cell_width: 192,
+          cell_height: 192,
+          columns: 2,
+          bones: false,
+          overlays: ["motion_path", "silhouette_balance"],
+          node: "forearm.R",
+        }),
+    `preview callback got frames, overlays and node: ${JSON.stringify(previewState3.previewRequests[2])}`,
+  );
   const invalidPreviews = [
     {},
     { times_s: [] },
     { times_s: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
     { times_s: [-1] },
+    { times_s: [0], frames: [0] },
+    { frames: [] },
+    { frames: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+    { frames: [-1] },
+    { frames: [0.5] },
+    { frames: [1000001] },
     { times_s: [0], cell_width: 63 },
     { times_s: [0], cell_width: 513 },
     { times_s: [0], cell_width: 128.5 },
@@ -635,6 +671,14 @@ try {
     { times_s: [0], columns: 7 },
     { times_s: [0], columns: 0 },
     { times_s: [0], bones: "yes" },
+    { times_s: [0], overlays: [] },
+    { times_s: [0], overlays: ["unknown"] },
+    { times_s: [0], overlays: ["bones", "bones"] },
+    { times_s: [0], overlays: ["bones", "motion_path", "silhouette_balance", "balance", "speed_path"] },
+    { times_s: [0], overlays: "bones" },
+    { times_s: [0], node: "" },
+    { times_s: [0], node: null },
+    { times_s: [0], node: "x".repeat(129) },
     { times_s: [0], clip: null },
     { times_s: [0], extra: true },
   ];
@@ -651,7 +695,7 @@ try {
   }
   const afterInvalidPreviews = await browserState();
   check(
-    afterInvalidPreviews.previewRequests.length === 2,
+    afterInvalidPreviews.previewRequests.length === 3,
     "invalid preview arguments never reached the callback",
   );
   pass("preview normalized defaults, explicit args, text plus PNG content and argument validation verified");

@@ -120,7 +120,12 @@ export function useConnection() {
             throw Error("No active editor");
           const { session, images } = editor;
           const revision = session.revision;
-          const png = await renderPreview(session, images, editor, request);
+          const png = await renderPreview(
+            session,
+            images,
+            { clip: editor.clip, skin: editor.skin, node: editor.view.state.joint },
+            request,
+          );
           // Remote open can reuse the same session and revision, but each
           // mounted project owns a fresh image collection.
           const current = active.current;

@@ -148,6 +148,44 @@ export async function test([orbit, ik]: string[]) {
       cell_width: 64,
       cell_height: 64,
     });
+    const cleanOverlay = await capture("overlays-clean", {});
+    check(
+      captures["overlays-clean"] === captures.single,
+      "default preview changed when overlays were not requested",
+    );
+    const motionPathFrames = await capture("motion-path-overlay", {
+      overlays: ["motion_path"],
+      node: "forearm.R",
+    });
+    check(
+      motionPathFrames.length > 0 &&
+        JSON.stringify(motionPathFrames) !== JSON.stringify(cleanOverlay),
+      "motion path overlay invisible",
+    );
+    const balanceFrames = await capture("balance-overlay", {
+      overlays: ["silhouette_balance"],
+    });
+    check(
+      balanceFrames.length > 0 &&
+        JSON.stringify(balanceFrames) !== JSON.stringify(cleanOverlay) &&
+        JSON.stringify(balanceFrames) !== JSON.stringify(motionPathFrames),
+      "balance overlay invisible or identical to motion path",
+    );
+    let missingNodeFailed = false;
+    try {
+      await renderPreview(session, images, current, {
+        times_s: [0.75],
+        cell_width: 128,
+        cell_height: 128,
+        columns: 1,
+        bones: false,
+        overlays: ["motion_path"],
+        node: "missing-node",
+      });
+    } catch {
+      missingNodeFailed = true;
+    }
+    check(missingNodeFailed, "missing motion path node was not rejected");
     // Reference frames come from read-only motion diagnostics: error issues
     // first, then the other issue peaks and per-node acceleration peaks.
     const report = session.diagnoseMotion({

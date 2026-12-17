@@ -19,6 +19,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES } from '../protocol.mjs';
+import { previewTimesIfValid, validPreviewSuccessText } from '../bridge-validators.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
 
@@ -1048,6 +1049,89 @@ test('the contact point command variants and inspect mode stay closed and discov
   assert.ok(inspect.inputSchema.properties.mode.enum.includes('rig'));
 });
 
+test('animator_preview exposes closed overlay and bounded frame options', () => {
+  const preview = tools.find((tool) => tool.name === 'animator_preview');
+  assert.ok(preview, 'tools.json is missing animator_preview');
+  const schema = preview.inputSchema;
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.anyOf, [{ required: ['times_s'] }, { required: ['frames'] }]);
+  assert.deepEqual(Object.keys(schema.properties).sort(), [
+    'bones',
+    'cell_height',
+    'cell_width',
+    'clip',
+    'columns',
+    'frames',
+    'node',
+    'overlays',
+    'skin',
+    'times_s',
+  ]);
+  const overlays = schema.properties.overlays;
+  assert.deepEqual(overlays.items.enum, [
+    'bones',
+    'motion_path',
+    'speed_path',
+    'speed',
+    'silhouette_balance',
+    'silhouette',
+    'balance',
+  ]);
+  assert.equal(overlays.uniqueItems, true);
+  assert.equal(overlays.minItems, 1);
+  assert.equal(overlays.maxItems, 4);
+  assert.deepEqual(schema.properties.frames.items, {
+    maximum: 1000000,
+    minimum: 0,
+    type: 'integer',
+  });
+  assert.equal(schema.properties.frames.minItems, 1);
+  assert.equal(schema.properties.frames.maxItems, 12);
+  assert.equal(schema.properties.node.minLength, 1);
+  assert.equal(schema.properties.node.maxLength, 128);
+});
+test('bridge preview validation accepts bounded frames and closed diagnostic overlays', () => {
+  assert.deepEqual(previewTimesIfValid({ times_s: [0, 0.5] }), { times_s: [0, 0.5] });
+  assert.deepEqual(previewTimesIfValid({ frames: [0, 12, 24] }), { times_s: [0, 0.5, 1] });
+  assert.deepEqual(
+    previewTimesIfValid({
+      times_s: [0],
+      overlays: ['bones', 'motion_path', 'silhouette_balance'],
+      node: 'forearm.R',
+    }),
+    { times_s: [0] },
+  );
+  assert.deepEqual(previewTimesIfValid({ frames: [24], overlays: ['speed_path', 'balance'] }), { times_s: [1] });
+  for (const invalid of [
+    {},
+    { times_s: [0], frames: [0] },
+    { frames: [] },
+    { frames: new Array(13).fill(0) },
+    { frames: [-1] },
+    { frames: [0.5] },
+    { frames: [1000001] },
+    { frames: ['0'] },
+    { times_s: [0], overlays: [] },
+    { times_s: [0], overlays: ['bones', 'bones'] },
+    { times_s: [0], overlays: ['unknown'] },
+    { times_s: [0], overlays: new Array(5).fill('bones') },
+    { times_s: [0], overlays: 'bones' },
+    { times_s: [0], node: '' },
+    { times_s: [0], node: 'x'.repeat(129) },
+    { times_s: [0], node: null },
+    { times_s: [0], extra: true },
+  ]) {
+    assert.equal(previewTimesIfValid(invalid), null, JSON.stringify(invalid));
+  }
+  const expected = previewTimesIfValid({ frames: [0, 12] });
+  assert.equal(
+    validPreviewSuccessText(
+      JSON.stringify({ ok: true, revision: 3, times_s: [0, 0.5] }),
+      expected.times_s,
+    ),
+    true,
+  );
+});
 test('the advertised list stays inside its size budget', () => {
   const legacyCount = STANDALONE_TOOL_NAMES.length;
   const additiveCount = TARGET_TOOL_NAMES.length;

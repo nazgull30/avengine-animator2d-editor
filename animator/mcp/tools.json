@@ -4022,9 +4022,13 @@
   },
   {
     "name": "animator_preview",
-    "description": "Bridge-only: render the current document at requested times in the browser. Returns revision/times text and an MCP PNG image.",
+    "description": "Bridge-only: render the current document at requested times or frames in the browser, optionally with diagnostic overlays. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {
       "additionalProperties": false,
+      "anyOf": [
+        { "required": ["times_s"] },
+        { "required": ["frames"] }
+      ],
       "properties": {
         "bones": {
           "default": false,
@@ -4047,10 +4051,46 @@
           "type": "string"
         },
         "columns": {
-          "description": "Grid columns; defaults to min(4, times_s.length).",
+          "description": "Grid columns; defaults to min(4, sample count).",
           "maximum": 6,
           "minimum": 1,
           "type": "integer"
+        },
+        "frames": {
+          "description": "One to twelve integer frames 0..1000000 at 24 fps instead of times_s.",
+          "items": {
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        },
+        "node": {
+          "description": "Joint id for a motion_path overlay; defaults to the selected or first node.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "overlays": {
+          "description": "Diagnostic overlays to render; omitted keeps a clean export.",
+          "items": {
+            "enum": [
+              "bones",
+              "motion_path",
+              "speed_path",
+              "speed",
+              "silhouette_balance",
+              "silhouette",
+              "balance"
+            ],
+            "type": "string"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "skin": {
           "description": "Optional skin id.",
@@ -4067,9 +4107,6 @@
           "type": "array"
         }
       },
-      "required": [
-        "times_s"
-      ],
       "type": "object"
     }
   },

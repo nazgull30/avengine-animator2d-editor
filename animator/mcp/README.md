@@ -2042,15 +2042,24 @@ Failure text for a colliding clip id:
 
 `tools/list` advertises `animator_preview` only when the server runs in bridge
 mode. The browser callback receives a validated request with defaults resolved:
-`{ clip?: string, skin?: string, times_s: number[], cell_width: number,
-cell_height: number, columns: number, bones: boolean }`. The tool arguments are
-validated by the browser client:
+`{ clip?: string, skin?: string, times_s: number[], frames?: number[],
+cell_width: number, cell_height: number, columns: number, bones: boolean,
+overlays?: string[], node?: string }`. The tool arguments are validated by the
+browser client and server:
 
-- `times_s` is required with `1..=12` finite nonnegative numbers.
+- `times_s` or `frames` is required (`1..=12` samples, never both); `times_s`
+  holds finite nonnegative seconds while `frames` holds integers `0..=1000000`
+  converted at 24 fps, and the success text echoes the resolved `times_s`.
 - `clip` and `skin`, when present, are strings.
 - `cell_width` and `cell_height` are integers `64..=512` (default `256`).
-- `columns` is an integer `1..=6` (default `min(4, times_s.length)`).
-- `bones` is a boolean (default `false`); no other fields are accepted.
+- `columns` is an integer `1..=6` (default `min(4, sample count)`).
+- `bones` is a boolean (default `false`).
+- `overlays`, when present, holds `1..=4` unique closed names from `bones`,
+  `motion_path`, `speed_path`, `speed`, `silhouette_balance`, `silhouette` and `balance`;
+  omitting it keeps the clean preview unchanged. `node` is an optional `1..128`
+  character joint id for a motion path, defaulting to the selection or first
+  skeleton node.
+- No other fields are accepted.
 
 Success returns two MCP content items: compact text
 `{ "ok": true, "revision": N, "times_s": [...] }` and the standard MCP image
