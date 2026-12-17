@@ -332,7 +332,7 @@ never reads a partial list as the whole change set.
 
 A refusal is the store's own failure envelope at the live revision and the same
 `isError` result a commit returns, so an invalid late command in a batch reports
-its index and message (`parse_error` or `unknown_id`) without a diff, and a stale
+the store's code and message (for example, `unknown_id` and the missing node name) without a diff, and a stale
 `base_revision` reports `stale_revision` with `expected`/`actual`. Omitting
 `preview` or passing `false` keeps the commit path byte-identical to before.
 
