@@ -294,6 +294,7 @@ function failureFromError(error: unknown, fallbackRevision: number): BridgeEnvel
 function summarizeMotion(report: MotionDiagnosticsReport) {
   let velocityPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
   let accelerationPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
+  let jerkPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
   let maxLoopGap: {
     node: MotionDiagnosticsReport["nodes"][number];
     gap: NonNullable<MotionDiagnosticsReport["nodes"][number]["loop_gap"]>;
@@ -311,6 +312,12 @@ function summarizeMotion(report: MotionDiagnosticsReport) {
         accelerationPeak.acceleration_peak_units_per_s2
     ) {
       accelerationPeak = node;
+    }
+    if (
+      jerkPeak === null ||
+      node.jerk_peak_units_per_s3 > jerkPeak.jerk_peak_units_per_s3
+    ) {
+      jerkPeak = node;
     }
     if (
       node.loop_gap !== null &&
@@ -359,6 +366,13 @@ function summarizeMotion(report: MotionDiagnosticsReport) {
           node: accelerationPeak.node,
           units_per_s2: accelerationPeak.acceleration_peak_units_per_s2,
           time_s: accelerationPeak.acceleration_peak_time_s,
+        }
+      : null,
+    jerk_peak: jerkPeak
+      ? {
+          node: jerkPeak.node,
+          units_per_s3: jerkPeak.jerk_peak_units_per_s3,
+          time_s: jerkPeak.jerk_peak_time_s,
         }
       : null,
     loop_gap_count: report.nodes.filter((node) => node.loop_gap !== null).length,

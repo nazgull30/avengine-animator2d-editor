@@ -498,8 +498,9 @@ let report = diagnose_motion(&document, &request)?;
   always within `[2 * sample_dt_s, duration_s - 2 * sample_dt_s]`, because the
   ends have no central acceleration sample. A velocity kink appears as a
   two-lobe jerk signature one grid step on either side of the kink, so the
-  reported peak time is grid-relative and should be read as the spike's
-  neighbourhood rather than an exact event time.
+  reported peak time is grid-relative and carries one sample interval of
+  timing uncertainty; read it as the spike's neighbourhood rather than an
+  exact event time.
 - **Loop gaps.** For looping clips the same uniform samples are taken over the
   authored timeline `[0, duration_s]` without wrapping: a private clone of the
   document with only the diagnosed clip's `looping` flag disabled lets the

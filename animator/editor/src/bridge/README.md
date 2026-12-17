@@ -180,7 +180,8 @@ ever sees these legacy calls:
   runtime `MotionIssueThresholds` names, so the browser rejects unknown,
   negative, non-finite and inconsistent members through the WASM adapter
   instead of the bridge. The summary carries `issue_count`,
-  `issue_error_count`, `issue_warning_count` and `issues_truncated` in place of
+  `issue_error_count`, `issue_warning_count`, `issues_truncated` and the worst
+  `jerk_peak` (node, `units_per_s3`, `time_s`) in place of
   the findings, matching standalone mode, so both modes report the same issue
   totals for the same request. Optional `base_revision` is checked by the WASM
   session (`stale_revision` expected/actual, or `invalid_argument` for a

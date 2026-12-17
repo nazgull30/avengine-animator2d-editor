@@ -44,6 +44,7 @@ const SUMMARY_KEYS = [
   "issue_error_count",
   "issue_warning_count",
   "issues_truncated",
+  "jerk_peak",
   "joint_limit_count",
   "joint_limit_violated_count",
   "loop_gap_count",

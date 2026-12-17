@@ -7,6 +7,7 @@ const checks = [
   ["loop_velocity_units_per_s", "Loop velocity (u/s)"],
   ["speed_units_per_s", "Speed (u/s)"],
   ["rotation_rad_per_s", "Rotation speed (°/s)"],
+  ["jerk_units_per_s3", "Jerk (u/s³)"],
 ] as const;
 
 // A numeric field that is present must parse to a finite number. Blank fields

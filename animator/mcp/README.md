@@ -166,12 +166,16 @@ Stable error codes match the document store: `stale_revision`,
   `invalid_contact_window`, `invalid_issue_threshold`, `unknown_ground_node`,
   `invalid_threshold`, `triangle_budget_exceeded`).
 
-  `target: "motion"` reports the clip header, node count, worst velocity and
-  acceleration peaks, loop-gap count and worst gap, contact and joint-limit
-  counts and worst slide/deviation, plus `issue_count`, `issue_error_count`,
-  `issue_warning_count` and `issues_truncated`; the full report adds per-node
-  peaks/bounds/loop gaps, contact sliding and joint-angle diagnostics, and the
-  bounded `issues` list with its `truncated` flag.
+  `target: "motion"` reports the clip header, node count, worst velocity,
+  acceleration and jerk peaks, loop-gap count and worst gap, contact and
+  joint-limit counts and worst slide/deviation, plus `issue_count`,
+  `issue_error_count`, `issue_warning_count` and `issues_truncated`; the full
+  report adds per-node peaks/bounds/loop gaps, contact sliding and joint-angle
+  diagnostics, and the bounded `issues` list with its `truncated` flag.
+  `jerk_peak` carries `node`, `units_per_s3` in rig units per second cubed and
+  `time_s`; the reported time is a grid sample and is only accurate to one
+  sample interval, because a velocity kink produces a two-lobe jerk signature
+  on either side of the kink.
 
   `target: "mesh"` reports complete evaluation counts (samples, triangle
   evaluations, skipped triangles, collapsed and inverted evaluations) and one
@@ -191,14 +195,19 @@ Stable error codes match the document store: `stale_revision`,
   The motion `thresholds` object is optional and each member is opt-in, using
   exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
   `loop_gap_units`, `loop_velocity_units_per_s`, `speed_units_per_s`,
-  `rotation_rad_per_s`, `ground_y_units` and `ground_nodes`. Omitting the object
+  `rotation_rad_per_s`, `jerk_units_per_s3`, `ground_y_units` and
+  `ground_nodes`. `jerk_units_per_s3` compares world-origin jerk in rig units
+  per second cubed and reports one `jerk_spike` warning per node at its peak
+  grid time, so a spike's timestamp is a sampled neighbourhood accurate to one
+  sample interval rather than an exact event time. Omitting the object
   keeps the measurement-only report, with `issues` present as `[]` and
   `truncated` as `false`. A finding is reported without any threshold only when
   an explicit contact tolerance is exceeded. Unknown threshold members,
   non-finite limits, negative limits other than the signed `ground_y_units`
   floor, a missing `ground_y_units` for listed `ground_nodes` and unknown
   `ground_nodes` ids are rejected. Thresholds never appear in the report; the
-  motion summary carries only the four counts listed above.
+  motion summary carries only the issue counts and the measured peaks listed
+  above.
 - `animator_export { format? }` — `format: "json"` (default) or `"ron"`.
   Returns `{ ok, revision, format, document }` where `document` is the document
   content text; nothing is written to disk. Pass that text to `animator_open`
@@ -474,15 +483,16 @@ ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
 `$defs.blendMode` reference to the slot create and update schemas. The merged
-standalone surface including order inspection measures 25842 B, past the old
-25 KiB ceiling, so that budget moves to the smallest
-whole KiB above it, 26 KiB (26624 B, 782 B of headroom): the alternative was
+standalone surface including order inspection and the jerk threshold measures
+25975 B, past the old 25 KiB ceiling, so that budget moves to the smallest
+whole KiB above it, 26 KiB (26624 B, 649 B of headroom): the alternative was
 dropping the switch command names, the reparent variant, the mask fields or the
 blend mode reference from discovery. The additive tools keep their 10 KiB
 budget. The bridge projection, which repeats the document, switch and mask
-schemas for the bridge-only tools, measures 45661 B, 605 B past its current
-44 KiB ceiling, so that ceiling also moves to the smallest whole KiB, 45 KiB
-(46080 B, 419 B of headroom); every closed variant stays discoverable. The
+schemas for the bridge-only tools, measures 46123 B, 43 B past the 45 KiB
+ceiling, so that ceiling moves to the smallest whole KiB above it, 46 KiB
+(47104 B, 981 B of headroom); every closed variant stays discoverable and the
+jerk threshold stays advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -1505,7 +1515,7 @@ to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
 pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
 node, a nullable parent and nothing else, and keeps the three size budgets —
-26 KiB standalone, 10 KiB additive, 45 KiB bridge. When
+26 KiB standalone, 10 KiB additive, 46 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

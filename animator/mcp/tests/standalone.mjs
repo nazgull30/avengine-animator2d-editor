@@ -823,6 +823,120 @@ describe("standalone surface", () => {
     assert.equal(unknownClip.error.code, "motion_error");
   });
 
+  // Jerk is read from the world-origin acceleration series. The summary carries
+  // the worst peak in rig units per second cubed and a threshold turns that peak
+  // into one warning located at the node and its grid sample time.
+  test("analyze reports jerk peaks and honours the jerk threshold", async () => {
+    const translation = (time_s, value) => ({
+      type: "set_keyframe",
+      clip: "wave",
+      node: "root",
+      channel: "translation",
+      time_s,
+      value,
+      interpolation: { mode: "linear" },
+    });
+    const applyAll = async (surface, keys) => {
+      let revision = envelope(await surface.call("animator_inspect", {})).revision;
+      for (const [time_s, value] of keys) {
+        const applied = envelope(
+          await surface.call("animator_apply", { base_revision: revision, command: translation(time_s, value) }),
+        );
+        assert.equal(applied.ok, true);
+        revision = applied.revision;
+      }
+      return revision;
+    };
+
+    // Constant world velocity 1 unit/s in each axis: acceleration and jerk are
+    // numerically zero, so even a tiny limit surfaces nothing for the root.
+    const smooth = await createStandalone();
+    try {
+      await smooth.call("animator_open", { content: orbitRon });
+      const revision = await applyAll(smooth, [[0, [0, 0]], [2, [2, 2]]]);
+      const full = envelope(
+        await smooth.call("animator_analyze", {
+          clip: "wave",
+          skin: "orbit",
+          sample_count: 21,
+          mode: "full",
+          thresholds: { jerk_units_per_s3: 1e-6 },
+        }),
+      );
+      const body = full.report.nodes.find((node) => node.node === "root");
+      assert.ok(body.jerk_peak_units_per_s3 < 1e-9, String(body.jerk_peak_units_per_s3));
+      // Floating rounding leaves a peak time anywhere on the grid; only the
+      // magnitude is meaningful when nothing jerks.
+      assert.ok(body.jerk_peak_time_s >= 0 && body.jerk_peak_time_s <= 2, String(body.jerk_peak_time_s));
+      assert.equal(full.report.issues.filter((issue) => issue.node === "root").length, 0);
+      // A read-only analysis never moves the revision.
+      assert.equal(full.revision, revision);
+      assert.equal(envelope(await smooth.call("animator_inspect", {})).revision, revision);
+    } finally {
+      await smooth.close();
+    }
+
+    // Piecewise linear 0 -> 1 at 0.5 s -> 0 at 1 s sampled every 0.1 s: the
+    // velocity kink yields a 200 units/s^3 two-lobe jerk signature one grid
+    // step from the kink, so the peak time is asserted within one sample step.
+    const kinked = await createStandalone();
+    try {
+      await kinked.call("animator_open", { content: orbitRon });
+      const revision = await applyAll(kinked, [[0, [0, 0]], [0.5, [0, 1]], [1, [0, 0]]]);
+      const full = envelope(
+        await kinked.call("animator_analyze", {
+          clip: "wave",
+          skin: "orbit",
+          sample_count: 21,
+          mode: "full",
+          thresholds: { jerk_units_per_s3: 1 },
+        }),
+      );
+      const body = full.report.nodes.find((node) => node.node === "root");
+      assert.ok(Math.abs(body.jerk_peak_units_per_s3 - 200) < 1e-6, String(body.jerk_peak_units_per_s3));
+      assert.ok(Math.abs(body.jerk_peak_time_s - 0.5) <= 0.1 + 1e-12, String(body.jerk_peak_time_s));
+      const jerk = full.report.issues.filter((issue) => issue.node === "root");
+      assert.equal(jerk.length, 1);
+      assert.equal(jerk[0].kind, "jerk_spike");
+      assert.equal(jerk[0].severity, "warning");
+      assert.equal(jerk[0].threshold, 1);
+      assert.equal(jerk[0].time_s, body.jerk_peak_time_s);
+      assert.equal(jerk[0].value, body.jerk_peak_units_per_s3);
+      // Bounded output: the issue list never exceeds the runtime cap, and the
+      // summary reports the worst peak with its own timestamp.
+      assert.ok(full.report.issues.length <= 64, String(full.report.issues.length));
+      const summary = envelope(
+        await kinked.call("animator_analyze", {
+          clip: "wave",
+          skin: "orbit",
+          sample_count: 21,
+          thresholds: { jerk_units_per_s3: 1 },
+        }),
+      );
+      const worst = Math.max(...full.report.nodes.map((node) => node.jerk_peak_units_per_s3));
+      assert.equal(summary.summary.jerk_peak.units_per_s3, worst);
+      assert.ok(summary.summary.jerk_peak.time_s >= 0);
+      assert.equal(typeof summary.summary.jerk_peak.node, "string");
+      // An invalid limit is a motion error with the runtime field, and no
+      // analysis touched the store or its revision.
+      const invalid = envelope(
+        await kinked.call("animator_analyze", {
+          clip: "wave",
+          skin: "orbit",
+          sample_count: 21,
+          thresholds: { jerk_units_per_s3: -1 },
+        }),
+      );
+      assert.equal(invalid.error.code, "motion_error");
+      assert.equal(invalid.error.kind, "invalid_issue_threshold");
+      assert.equal(invalid.error.field, "jerk_units_per_s3");
+      assert.equal(invalid.revision, revision);
+      assert.equal(envelope(await kinked.call("animator_inspect", {})).revision, revision);
+    } finally {
+      await kinked.close();
+    }
+  });
+
   // Regression: the adapter deserialises the analyze request itself, so a
   // rejected nested member used to reach the client as the adapter's own
   // `parse request: ... at line 1 column N` text. The Rust server answers
@@ -844,7 +958,7 @@ describe("standalone surface", () => {
       unknownMember.content[0].text,
       '{"ok":false,"revision":1,"error":{"code":"parse_error","message":"parse arguments: unknown field `nope_units`, ' +
         'expected one of `joint_break_units`, `loop_gap_units`, `loop_velocity_units_per_s`, `speed_units_per_s`, ' +
-        '`rotation_rad_per_s`, `ground_y_units`, `ground_nodes`"}}',
+        '`rotation_rad_per_s`, `jerk_units_per_s3`, `ground_y_units`, `ground_nodes`"}}',
     );
 
     const badType = await tools.call("animator_analyze", {
@@ -911,7 +1025,7 @@ describe("standalone surface", () => {
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, base_revision: 99, thresholds: { nope_units: 1 } }),
       "parse arguments: unknown field `nope_units`, expected one of `joint_break_units`, `loop_gap_units`, " +
-        "`loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`, `ground_y_units`, `ground_nodes`",
+        "`loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`, `jerk_units_per_s3`, `ground_y_units`, `ground_nodes`",
     );
     const stale = envelope(
       await tools.call("animator_analyze", { clip: "missing", skin: "orbit", sample_count: 3, base_revision: 99 }),
@@ -962,7 +1076,7 @@ describe("standalone surface", () => {
     assert.equal(
       await parseMessage({ skin: "orbit", sample_count: 3, thresholds: { nope_units: 1 } }),
       "parse arguments: unknown field `nope_units`, expected one of `joint_break_units`, `loop_gap_units`, " +
-        "`loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`, `ground_y_units`, `ground_nodes`",
+        "`loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`, `jerk_units_per_s3`, `ground_y_units`, `ground_nodes`",
     );
     assert.equal(await parseMessage({}), "parse arguments: missing field `clip`");
     assert.equal(await parseMessage({ clip: "wave" }), "parse arguments: missing field `skin`");

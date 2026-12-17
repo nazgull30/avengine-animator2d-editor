@@ -840,19 +840,20 @@ test('the advertised list stays inside its size budget', () => {
   // single-frame two-bone IK/FK switch variants, the closed
   // `set_node_inheritance` and `set_node_parent` commands with the patch node
   // flags, and the `animator_apply` preview switch that proposes a batch
-  // without writing it. Merging the range mask surface, the reparent command
-  // and the preview switch into one list, with each closed definition kept
-  // intact, measures 25928 B, so the standalone ceiling moves from 24 KiB to
-  // 26 KiB (26624 B, 696 B of headroom) rather than dropping the mask variants,
-  // the reparent command, the switch names or the preview switch from
-  // discovery. The additive projection stays inside its 10 KiB ceiling. The
-  // bridge projection, which repeats the document, switch, mask and preview
-  // schemas for the bridge-only tools, measures 45747 B, past the 44 KiB
-  // ceiling by 691 B; reclaiming that from the closed variants was not possible
-  // without dropping one, so the bridge ceiling moves to the smallest whole
-  // KiB, 45 KiB (46080 B, 333 B of headroom).
+  // without writing it. Merging the range mask surface, the reparent command,
+  // the preview switch and the jerk issue threshold into one list, with each
+  // closed definition kept intact, measures 25975 B, so the standalone ceiling
+  // moves from 24 KiB to 26 KiB (26624 B, 649 B of headroom) rather than
+  // dropping the mask variants, the reparent command, the switch names or the
+  // preview switch from discovery. The additive projection stays inside its
+  // 10 KiB ceiling. The bridge projection, which repeats the document, switch,
+  // mask, preview and analyze threshold schemas for the bridge-only tools,
+  // measures 46123 B, 43 B past the 45 KiB ceiling; reclaiming that from the
+  // closed variants was not possible without dropping one, so the bridge
+  // ceiling moves to the smallest whole KiB, 46 KiB (47104 B, 981 B of
+  // headroom), keeping every closed variant discoverable.
   const standaloneKiB = 26;
-  const bridgeKiB = 45;
+  const bridgeKiB = 46;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,
