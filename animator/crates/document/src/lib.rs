@@ -21,6 +21,7 @@ pub mod mesh_vertex_edit;
 pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
+pub mod points;
 
 pub use annotations::{
     AnnotationEditError, find_object_annotation, object_roles, object_tags,
@@ -38,6 +39,10 @@ pub use mesh_vertex_edit::{
 };
 pub use mesh_weight_smoothing::{MeshWeightSmoothingError, smooth_mesh_weights};
 pub use mesh_weights::{MeshWeightNormalizationError, normalize_mesh_weights};
+pub use points::{
+    PointEditError, contact_points_of_node, drop_contact_points_of_node, find_contact_point,
+    remove_contact_point, set_contact_point,
+};
 
 use std::cell::RefCell;
 use std::fmt;

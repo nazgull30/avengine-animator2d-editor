@@ -11,6 +11,7 @@ use crate::id::{
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
 use crate::path::PathSpec;
+use crate::point::ContactPoint;
 
 /// Current schema version accepted by this crate for existing documents.
 ///
@@ -137,6 +138,22 @@ pub struct AnimDocument {
     /// exact RON and JSON bytes. See `animator/README.md` ("Object annotations").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<ObjectAnnotation>,
+    /// Optional user-defined local contact and support points.
+    ///
+    /// Each entry names one skeleton node through a stable [`NodeId`] and
+    /// carries an offset in rig units in that node's local frame, plus the
+    /// authoring intent ([`ContactPointKind`](crate::ContactPointKind)). The
+    /// schema stores and validates the reference only; the runtime resolves the
+    /// document-space position against the node's sampled world matrix, so a
+    /// point follows translation, rotation, scale, mirrored scale, independent
+    /// `inherit_rotation` / `inherit_scale` flags and clip animation.
+    ///
+    /// The list is optional at every supported schema version, omitted while
+    /// empty, and ordered exactly as authored, so documents without contact
+    /// points keep their exact RON and JSON bytes and legacy rigs keep
+    /// validating. See `animator/README.md` ("Contact and support points").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contact_points: Vec<ContactPoint>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the

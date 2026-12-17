@@ -35,6 +35,7 @@ fn make_doc() -> AnimDocument {
         name: "procedural_test_rig".into(),
         textures: Default::default(),
         annotations: Vec::new(),
+        contact_points: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![

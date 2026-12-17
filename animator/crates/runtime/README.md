@@ -594,6 +594,46 @@ let report = diagnose_motion(&document, &request)?;
   finite negative value keeps the same `value` below `threshold` comparison.
   `ground_y_units` is required whenever `ground_nodes` requests a floor test.
 
+## Contact and support points
+
+`AnimDocument::contact_points` stores user-defined local points: an `id`, an
+optional `name`, a stable `NodeId` reference, a `ContactPointKind` (`contact` or
+`support`) and a `local` offset in rig units in the node's local frame. The
+runtime resolves them and nothing else; the schema never stores a world
+position.
+
+- `contact_point_world(node_world, local)` is the single evaluation rule:
+  `node_world.transform_point(local)`. It reuses the shared `Affine2`, so a
+  translated, rotated, uniformly or non-uniformly scaled, mirrored (negative
+  scale) node maps the offset through its full linear part rather than a
+  translation-only shortcut.
+- `contact_points_in(document, nodes)` resolves every point against a slice of
+  already sampled `NodeSample`s, keeping `document.contact_points` order. Passing
+  `sample.nodes` uses the constrained pose; passing `sample_skeleton` output uses
+  the authored pose. A point whose node is not in `nodes` fails with
+  `ContactPointError::UnknownNode { point, node }` instead of being dropped.
+- `contact_points_at(document, clip, time_s)` is the convenience entry point. It
+  reuses `sample_skeleton`, so it applies the base pose, clip transform tracks
+  and forward kinematics (including the independent `inherit_rotation` /
+  `inherit_scale` flags) but stops before the modifier stack, slot and skin
+  resolution. It never needs an active skin. Use `sample` plus
+  `contact_points_in` when the worlds after constraints matter; `foot_lock` in
+  particular can move a node between the two.
+- `ContactPointWorld { id, node, kind, local, world }` is the resolved result:
+  it keeps the authored `local` offset and the authoring `kind` next to the
+  evaluated document-space `world` in rig units, so a consumer can report one
+  without re-reading the document. `is_support()` answers the common filter.
+- Time normalization is the shared `SampleRequest` rule: clamped for a
+  non-looping clip, wrapped into `[0, duration_s)` for a looping one, unchanged
+  without a clip. Sampler failures surface as `ContactPointError::Sample`, whose
+  `Display` prefixes `contact point sampling failed`.
+- Limits: the runtime resolves positions only. Deciding that a world position is
+  planted, sliding or supported, matching points across frames and applying
+  tolerances remain caller concerns; the existing `foot_lock` constraint and
+  `diagnose_motion` contact windows are separate, node-level features. There is
+  no hierarchical point inheritance beyond the node transform, no world-space
+  pin, and no caching between samples.
+
 ## Parent transform inheritance
 
 Each `Node` carries two independent booleans. Both default to `true`, are

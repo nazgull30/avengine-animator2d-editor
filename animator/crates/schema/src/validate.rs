@@ -14,6 +14,7 @@ use crate::document::{
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
 use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
+use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS,
@@ -2393,6 +2394,66 @@ fn validate_annotations(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `contact_points` list.
+///
+/// Contact and support points are version-neutral: every supported schema
+/// version may carry them, a document without any keeps its exact bytes because
+/// the field is skipped while empty, and a legacy rig keeps validating. Each
+/// point must carry an identifier that satisfies the identifier grammar, must be
+/// unique document-wide, must name an existing skeleton node through its stable
+/// [`NodeId`](crate::NodeId) reference and must carry a finite local offset in
+/// rig units. The list order is the authored order and is not normalized.
+fn validate_contact_points(
+    doc: &AnimDocument,
+    node_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, point) in doc.contact_points.iter().enumerate() {
+        let path = format!("contact_points[{i}]");
+        validate_contact_point(point, &path, node_ids, &mut seen)?;
+    }
+    Ok(())
+}
+
+fn validate_contact_point<'a>(
+    point: &'a ContactPoint,
+    path: &str,
+    node_ids: &HashSet<&str>,
+    seen: &mut HashSet<&'a str>,
+) -> Result<(), ValidationError> {
+    let id = point.id.as_str();
+    if !is_valid_id(id) {
+        return Err(ValidationError::InvalidId {
+            kind: "contact point",
+            id: id.to_owned(),
+        });
+    }
+    if !seen.insert(id) {
+        return Err(ValidationError::DuplicateId {
+            kind: "contact point",
+            id: id.to_owned(),
+        });
+    }
+    check_reference(
+        "node",
+        &format!("{path}.node"),
+        point.node.as_str(),
+        node_ids.contains(point.node.as_str()),
+    )?;
+    if !point.local.is_finite() {
+        return Err(ValidationError::InvalidNumber {
+            path: format!("{path}.local"),
+        });
+    }
+    if point.name.chars().any(char::is_control) {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.name"),
+            message: "contact point name must not contain control characters".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn validate_poses(doc: &AnimDocument, node_ids: &HashSet<&str>) -> Result<(), ValidationError> {
     let mut seen = HashSet::new();
     for (i, pose) in doc.poses.iter().enumerate() {
@@ -2501,6 +2562,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         },
     )?;
     validate_poses(doc, &node_ids)?;
+    validate_contact_points(doc, &node_ids)?;
     validate_annotations(doc)?;
     Ok(())
 }

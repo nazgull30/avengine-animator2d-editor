@@ -123,6 +123,40 @@ plain queries for consumers that own a vocabulary. There is no inheritance, no
 hierarchy and no label rename; a changed role is written again through
 `set_object_annotation`.
 
+### Contact and support points
+
+User-defined contact and support points are declared by the schema
+(`ContactPoint`, `ContactPointKind`, `ObjectRef::Point`) and mutated only here,
+so the store, CLI and any future adapter share one edit path. The functions are
+plain `AnimDocument` mutations rather than `Command` variants for now, so they
+are reusable by an adapter that wraps them in its own revisioned edit:
+
+- `set_contact_point(point) -> Result<bool, PointEditError>` — insert or replace
+  one point. `point.node` must be an existing skeleton node
+  (`PointEditError::UnknownNode`), `point.id` must satisfy the identifier
+  grammar (`InvalidId`) and `point.local` must be finite (`NonFiniteLocal`), so
+  a rejected edit never reaches the document. Returns `true` for a new point and
+  `false` for a replacement. The point is inserted at its `ContactPointId` order
+  position, which keeps one canonical list whatever order the edits arrived in.
+- `remove_contact_point(id) -> bool` — drop that point, reporting whether one
+  was present. The node is untouched: a point is metadata, never an owner.
+- `find_contact_point(id)`, `contact_points_of_node(node)`, and
+  `drop_contact_points_of_node(node) -> usize` — queries and the cleanup hook a
+  node-removal command must call in the same revision, so a document never
+  carries a point for a node that no longer exists.
+
+The local offset is authored in rig units in the point's node frame; the
+`document` crate never converts it to document space and never samples. World
+positions come from `runtime::contact_points_at` (authored pose) or
+`runtime::contact_points_in` (any node samples a caller already has). Mid-edit
+validation catches a dangling point reference with `invalid_document` and
+variant `UnknownReference`.
+
+Remaining adapter work: a typed `set_contact_point`/`remove_contact_point`
+command pair, the WASM session methods, the MCP tool schema and the editor
+point-editing UI do not exist yet; today those callers can only carry points
+through `replace_document`.
+
 ### Slot range clipping masks
 
 Two commands author the schema v4 `slot_range_masks` collection. They follow
