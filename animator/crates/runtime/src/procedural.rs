@@ -1,5 +1,5 @@
-//! Pure procedural authoring of editable breathing, walk-cycle and anticipation
-//! clips.
+//! Pure procedural authoring of editable breathing, walk-cycle, anticipation and
+//! follow-through clips.
 //!
 //! Every generator takes a validated schema v1 document, explicit node
 //! bindings and finite authoring parameters. They return a new editable
@@ -24,6 +24,10 @@ use crate::eased_parameter;
 pub const MIN_DURATION_S: f64 = 0.05;
 /// Maximum accepted clip duration in seconds.
 pub const MAX_DURATION_S: f64 = 3600.0;
+/// Minimum accepted number of follow-through oscillation cycles.
+pub const MIN_FOLLOW_THROUGH_CYCLES: u32 = 1;
+/// Maximum accepted number of follow-through oscillation cycles.
+pub const MAX_FOLLOW_THROUGH_CYCLES: u32 = 32;
 /// Largest accepted rotation amplitude magnitude in radians.
 pub const MAX_ROTATION_AMPLITUDE_RAD: f64 = std::f64::consts::PI;
 /// Largest accepted translation/bob amplitude magnitude per component in rig
@@ -177,6 +181,47 @@ pub struct AnticipationRequest {
     /// Local rotation delta at the prepared pose, radians.
     pub rotation_rad: f64,
     /// Cubic easing for the authored segment.
+    pub easing: CubicEasing,
+}
+
+/// Serializable follow-through (damped trailing motion) generator request.
+///
+/// The explicitly bound trailing node starts at its document `local` baseline
+/// and holds it until `lead_stop_s`, the time when the leading node stops.
+/// After that it oscillates around the baseline for `oscillations` full cycles
+/// and settles exactly on the baseline at `duration_s`. The first extremum
+/// adds `translation_units` and `rotation_rad`; each successive opposing
+/// extremum is multiplied by `damping`, so peak amplitudes strictly decrease
+/// while `0 < damping < 1`. The clip is a one-shot (`looping = false`). Only
+/// channels with non-zero amplitude are authored; unkeyed channels keep the
+/// document/pose value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowThroughRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    /// Explicit trailing node that follows through; no name inference is
+    /// performed.
+    pub node: NodeId,
+    /// Clip duration in seconds, `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Time when the leading node stops, in
+    /// `0..=duration_s - MIN_DURATION_S`.
+    pub lead_stop_s: f64,
+    /// Local translation delta at the first extremum, rig units.
+    pub translation_units: Vec2,
+    /// Local rotation delta at the first extremum, radians.
+    pub rotation_rad: f64,
+    /// Number of full damped oscillation cycles after `lead_stop_s`,
+    /// `MIN_FOLLOW_THROUGH_CYCLES..=MAX_FOLLOW_THROUGH_CYCLES`.
+    pub oscillations: u32,
+    /// Amplitude multiplier between successive opposing extrema; strictly
+    /// between `0` and `1` so amplitudes decrease and settle.
+    pub damping: f64,
+    /// Cubic easing for every authored segment.
     pub easing: CubicEasing,
 }
 
@@ -494,6 +539,125 @@ pub fn generate_anticipation_clip(
         id: request.clip.clone(),
         name: request.name.clone(),
         duration_s,
+        looping: false,
+        mask: None,
+        transform_tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Generate an editable one-shot follow-through (damped trailing motion) clip
+/// for one explicitly bound node.
+///
+/// The returned clip is validated against a clone of `document` and uses only
+/// schema v1 keys with cubic Bezier interpolation. The node holds its `local`
+/// baseline through `lead_stop_s`, then oscillates around it with amplitudes
+/// decreasing by `damping` at every successive extremum, and returns exactly to
+/// the baseline at `duration_s`. Zero translation omits the translation
+/// channel, zero rotation omits the rotation channel, and both zero yields a
+/// clip without transform tracks. The caller inserts the returned clip;
+/// `document` is never modified.
+pub fn generate_follow_through_clip(
+    document: &AnimDocument,
+    request: &FollowThroughRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+    let node = node_by_id(document, &request.node).ok_or_else(|| ProceduralError::UnknownNode {
+        node: request.node.clone(),
+    })?;
+    validate_duration(request.duration_s)?;
+    validate_finite("lead_stop_s", request.lead_stop_s)?;
+    let max_lead_stop_s = request.duration_s - MIN_DURATION_S;
+    if !(0.0..=max_lead_stop_s).contains(&request.lead_stop_s) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "lead_stop_s".into(),
+            value: request.lead_stop_s,
+            min: 0.0,
+            max: max_lead_stop_s,
+        });
+    }
+    validate_translation_amplitude("translation_units", request.translation_units)?;
+    validate_rotation_amplitude("rotation_rad", request.rotation_rad)?;
+    if !(MIN_FOLLOW_THROUGH_CYCLES..=MAX_FOLLOW_THROUGH_CYCLES).contains(&request.oscillations) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "oscillations".into(),
+            value: f64::from(request.oscillations),
+            min: f64::from(MIN_FOLLOW_THROUGH_CYCLES),
+            max: f64::from(MAX_FOLLOW_THROUGH_CYCLES),
+        });
+    }
+    validate_finite("damping", request.damping)?;
+    if !(0.0 < request.damping && request.damping < 1.0) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "damping".into(),
+            value: request.damping,
+            min: 0.0,
+            max: 1.0,
+        });
+    }
+    request.easing.validate()?;
+
+    let base = node.local;
+    let interpolation = request.easing.interpolation();
+    let factors = follow_through_factors(
+        request.lead_stop_s,
+        request.duration_s,
+        request.oscillations,
+        request.damping,
+    );
+
+    let translation = if request.translation_units == Vec2::ZERO {
+        Vec::new()
+    } else {
+        factors
+            .iter()
+            .map(|&(time_s, factor)| Vec2Key {
+                time_s,
+                value: Vec2::new(
+                    base.translation.x + request.translation_units.x * factor,
+                    base.translation.y + request.translation_units.y * factor,
+                ),
+                interpolation,
+            })
+            .collect()
+    };
+
+    let rotation = if request.rotation_rad == 0.0 {
+        Vec::new()
+    } else {
+        factors
+            .iter()
+            .map(|&(time_s, factor)| ScalarKey {
+                time_s,
+                value: base.rotation_rad + request.rotation_rad * factor,
+                interpolation,
+            })
+            .collect()
+    };
+
+    let mut transform_tracks = Vec::new();
+    if !translation.is_empty() || !rotation.is_empty() {
+        transform_tracks.push(NodeTransformTrack {
+            node: request.node.clone(),
+            translation,
+            rotation,
+            scale: Vec::new(),
+        });
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s: request.duration_s,
         looping: false,
         mask: None,
         transform_tracks,
@@ -874,6 +1038,34 @@ fn translation_keys(
             }
         })
         .collect()
+}
+
+/// Returns `(time_s, signed_amplitude_factor)` keys for a damped follow-through.
+/// The node holds baseline through `lead_stop_s`, reaches alternating extrema
+/// on quarter-cycle boundaries, and returns to baseline at `duration_s`. Each
+/// successive extremum is multiplied by `damping`.
+fn follow_through_factors(
+    lead_stop_s: f64,
+    duration_s: f64,
+    oscillations: u32,
+    damping: f64,
+) -> Vec<(f64, f64)> {
+    let span_s = duration_s - lead_stop_s;
+    let quarter_s = span_s / (4.0 * f64::from(oscillations));
+    let mut factors = Vec::with_capacity(2 * oscillations as usize + 3);
+    factors.push((0.0, 0.0));
+    if lead_stop_s > 0.0 {
+        factors.push((lead_stop_s, 0.0));
+    }
+    let mut magnitude = 1.0;
+    for peak in 0..(2 * oscillations) {
+        let time_s = lead_stop_s + (2.0 * f64::from(peak) + 1.0) * quarter_s;
+        let sign = if peak % 2 == 0 { 1.0 } else { -1.0 };
+        factors.push((time_s, sign * magnitude));
+        magnitude *= damping;
+    }
+    factors.push((duration_s, 0.0));
+    factors
 }
 
 fn rotation_track(node: &NodeId, rotation: Vec<ScalarKey>) -> NodeTransformTrack {
