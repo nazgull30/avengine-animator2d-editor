@@ -25,13 +25,18 @@ export function mediaKind(file: Pick<File, "type" | "name">) {
 }
 
 // A positive offset starts the editor at a later point in the source.
-export function referenceTime(time_s: number, duration: number,
-  { offset_s, speed, loop }: ReferenceSettings) {
+export function mapSourceTime(time_s: number, duration: number,
+  { offset_s, speed, loop }: Pick<ReferenceSettings, "offset_s" | "speed" | "loop">) {
   const t = time_s * speed + offset_s;
   if (!Number.isFinite(t) || !Number.isFinite(duration) || duration <= 0) return;
   if (!loop) return Math.max(0, Math.min(duration, t));
   const remainder = t % duration;
   return remainder < 0 ? remainder + duration : remainder || 0;
+}
+
+// A positive offset starts the editor at a later point in the source.
+export function referenceTime(time_s: number, duration: number, settings: ReferenceSettings) {
+  return mapSourceTime(time_s, duration, settings);
 }
 
 // Keep at most one decoder seek in flight. `seeked` consumes the newest target,
