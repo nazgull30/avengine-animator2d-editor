@@ -124,6 +124,7 @@ fn make_doc() -> AnimDocument {
             duration_s: 2.0,
             looping: false,
             mask: None,
+        time_map: None,
             transform_tracks: vec![root_track(), hip_track()],
             attachment_tracks: Vec::new(),
             draw_order_tracks: Vec::new(),

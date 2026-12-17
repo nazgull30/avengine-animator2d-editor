@@ -96,6 +96,7 @@ fn fixture() -> AnimDocument {
         duration_s: 2.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: Vec::new(),
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),

@@ -503,8 +503,8 @@ struct RetargetSuccess<'a> {
     clip: &'a Clip,
     /// Minimum document `schema_version` the target must declare after
     /// inserting `clip`. It is the target's own version unless the clip carries
-    /// influence tracks (the `suppress` target-stack mode), which are schema v2
-    /// content. A scratch document staged for preview must use this value.
+    /// influence tracks (v2) or a preserved clip time map (v5). A scratch
+    /// document staged for preview must use this value.
     schema_version: u32,
 }
 

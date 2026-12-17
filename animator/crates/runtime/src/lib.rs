@@ -44,12 +44,14 @@ use avengine_animator_schema::{
     ScalarKey, SkinId, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
+use clip_time::source_time;
 
 mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod balance;
 mod chain_phase;
+mod clip_time;
 mod loop_seam;
 mod contact;
 mod mass;
@@ -99,6 +101,7 @@ pub use balance::{
 pub use chain_phase::{
     ChainPhaseError, ChainPhaseRequest, generate_chain_phase_clip,
 };
+pub use clip_time::{map_playback_to_source, map_source_to_playback};
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
 };
@@ -539,7 +542,7 @@ pub fn sample_skeleton(
         ),
         None => None,
     };
-    let time_s = normalize_time(clip, time_s);
+    let time_s = source_time(clip, time_s);
     let mut locals: Vec<Transform2d> = document
         .skeleton
         .nodes
@@ -618,7 +621,8 @@ impl Sample {
             None => None,
         };
 
-        let time_s = normalize_time(clip, request.time_s);
+        let normalized_time = normalize_time(clip, request.time_s);
+        let time_s = source_time(clip, normalized_time);
 
         // Base local pose: node defaults, then named pose replacements.
         let mut locals: Vec<Transform2d> = document
@@ -681,7 +685,7 @@ impl Sample {
         let discrete = clip_discrete_tracks(clip, clip_mask, time_s);
         let (slots, drawables, slot_clips) = resolve_slots(document, skin, &nodes, &discrete);
         Ok(Sample {
-            time_s,
+            time_s: normalized_time,
             clip: request.clip.clone(),
             pose: request.pose.clone(),
             skin: request.skin.clone(),

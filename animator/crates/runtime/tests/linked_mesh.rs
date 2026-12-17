@@ -119,6 +119,7 @@ fn fixture() -> AnimDocument {
         duration_s: 1.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![],
         attachment_tracks: vec![AttachmentTrack {
             slot: "body".into(),
@@ -265,6 +266,7 @@ fn deform_clip(id: &str, select: Option<&str>, x: f64, y: f64) -> Clip {
         duration_s: 1.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![],
         attachment_tracks: select
             .map(|attachment| {

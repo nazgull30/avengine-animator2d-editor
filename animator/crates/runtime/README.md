@@ -1348,6 +1348,18 @@ Contract:
   event time, so `2.0` plays the motion twice as fast in half the time. Values
   outside the range are `SpeedOutOfRange`; `speed` and `amplitude` must be
   finite (`NonFiniteSpeed` / `NonFiniteAmplitude`).
+- **Time map.** A source clip's optional playback-to-source `time_map` is
+  preserved instead of dropped, because dropping it would sample a different
+  authored key at each playback time. With an unchanged duration its points are
+  copied verbatim. A `speed` change scales **both** axes by the same factor as
+  every key time and the duration, so the old tie `playback -> source` becomes
+  `playback / speed -> source / speed` and authored keys still sample at the
+  retargeted playback times. A conversion that no longer forms a finite,
+  strictly increasing full-range map is rejected with `UnsupportedTimeMap`
+  rather than written or silently discarded. A time map is schema v5 content:
+  the staged result is validated against `max(target.schema_version, 5)` and
+  `required_schema_version(&target, &clip)` reports v5, while a clip without a
+  map keeps the legacy target version.
 - **Timing, easing and events.** Key times (after `speed`), interpolation
   (stepped, linear, cubic Bezier including control points), looping, clip name
   and all event keys (ids, times, payloads) are copied; event order is
@@ -1427,8 +1439,9 @@ Contract:
   `RetargetError` values.
 
 Limitations: retargeting covers transform key channels plus mapped discrete
-attachment/draw-order tracks, clip metadata, clip masks and events. It does
-not retarget named poses, constraints, slots/skins/layers/attachments, or
+attachment/draw-order tracks, clip metadata, clip masks, events and the clip
+time map. It does not retarget named poses, constraints,
+slots/skins/layers/attachments, or
 rest-pose geometry; it assumes compatible skeletons with the same mapped
 hierarchy and does not rescale rotations or interpret shear. Attachment and
 draw-order discrete changes are copied as discrete keys, not resampled. A

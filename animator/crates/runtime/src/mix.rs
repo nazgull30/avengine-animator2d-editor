@@ -49,10 +49,10 @@ use serde::{Deserialize, Serialize};
 use super::mesh::{MeshDeformOverride, canonical_mesh_geometry};
 use super::{
     ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, SlotSample,
-    apply_constraints, apply_transform_tracks_masked, clip_mesh_deform_offsets, forward_kinematics,
-    last_key_at_or_before, mask_allows_slot, normalize_time, resolve_slots, sample_scalar_channel,
-    spring_drive_enabled,
+    apply_constraints, apply_transform_tracks_masked, forward_kinematics, last_key_at_or_before,
+    mask_allows_slot, resolve_slots, sample_scalar_channel, source_time, spring_drive_enabled,
 };
+use super::mesh::clip_mesh_deform_offsets_at_source_time;
 
 /// How a clip layer contributes its sampled channels relative to the base pose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,7 +292,7 @@ pub fn mix_with_mesh_deform(
             .mask
             .as_ref()
             .and_then(|id| document.masks.iter().find(|mask| &mask.id == id));
-        let time_s = normalize_time(Some(clip), layer_spec.time_s);
+        let time_s = source_time(Some(clip), layer_spec.time_s);
         validated.push(ValidatedLayer {
             request: layer_spec,
             clip,
@@ -554,9 +554,12 @@ fn mixed_mesh_deform(
                     continue;
                 }
             }
-            let Some(offsets) =
-                clip_mesh_deform_offsets(layer.clip, source, vertex_count, layer.time_s)
-            else {
+            let Some(offsets) = clip_mesh_deform_offsets_at_source_time(
+                layer.clip,
+                source,
+                vertex_count,
+                layer.time_s,
+            ) else {
                 continue;
             };
             for (current, offset) in current.iter_mut().zip(offsets) {
