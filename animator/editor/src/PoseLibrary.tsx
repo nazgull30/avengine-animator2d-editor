@@ -8,7 +8,14 @@ import {
   PoseOpsError,
   renamePose,
   stampPose,
+  type StampChannel,
 } from "./poses";
+
+const STAMP_CHANNELS: readonly StampChannel[] = [
+  "translation",
+  "rotation",
+  "scale",
+];
 
 type Props = {
   doc: AnimDocument;
@@ -69,6 +76,9 @@ function LibraryDialog({
   const [title, setTitle] = useState(current?.name ?? "");
   const [error, report] = useState("");
   const [confirm, ask] = useState<"delete" | "replace" | null>(null);
+  const [channels, setChannels] = useState<StampChannel[]>([
+    ...STAMP_CHANNELS,
+  ]);
   const blocked = doc.constraints.some((c) => c.enabled);
   function reset() {
     report("");
@@ -229,16 +239,44 @@ function LibraryDialog({
                   {confirm === "delete" ? "Confirm delete" : "Delete"}
                 </button>
               </div>
+              <fieldset className="poseChannels">
+                <legend>Channels to stamp</legend>
+                {STAMP_CHANNELS.map((channel) => (
+                  <label key={channel}>
+                    <input
+                      type="checkbox"
+                      checked={channels.includes(channel)}
+                      onChange={(e) => {
+                        reset();
+                        const on = e.currentTarget.checked;
+                        setChannels((chosen) =>
+                          on
+                            ? STAMP_CHANNELS.filter(
+                                (item) => item === channel || chosen.includes(item),
+                              )
+                            : chosen.filter((item) => item !== channel),
+                        );
+                      }}
+                    />
+                    {channel[0].toUpperCase() + channel.slice(1)}
+                  </label>
+                ))}
+                {!channels.length && (
+                  <small>Choose at least one channel to stamp.</small>
+                )}
+              </fieldset>
               <button
                 className="posePrimary"
-                disabled={!clip}
+                disabled={!clip || !channels.length}
                 onClick={() =>
                   clip &&
+                  channels.length > 0 &&
                   apply(() =>
                     stampPose(doc, {
                       pose: current.id,
                       clip: clip.id,
                       time_s: time,
+                      channels,
                       collision: confirm === "replace" ? "replace" : "reject",
                     }),
                   )

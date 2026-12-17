@@ -57,16 +57,18 @@ try {
   await page.locator(".stage canvas").waitFor();
   const fixture = await save("orbit");
   const time = 0.987654;
+  const channelTime = 0.55;
   const tracks = (doc) => doc.clips[0].transform_tracks;
   const root = tracks(fixture).find((t) => t.node === "root");
   root.rotation.splice(1, 0, { ...root.rotation[0], time_s: time });
+  root.rotation.splice(1, 0, { ...root.rotation[0], time_s: channelTime });
   await open("fractional", fixture);
   const original = await save("original");
   const arm = "upper_arm.R";
   const selectArm = () =>
     page.locator(".tree").getByText("Upper arm.R").click();
   await selectArm();
-  await page.locator('[aria-label$="key at 0.75s"]').first().click();
+  await page.locator('[aria-label="Rotation key at 0.75s"]').click();
   await capture("entry");
   await library();
   await field("Pose name").fill("Reach");
@@ -90,7 +92,7 @@ try {
     original.skeleton.nodes.map((n) => n.id),
   );
   await page.locator(".tree").getByText("Root", { exact: true }).click();
-  await page.locator(`[aria-label$="key at ${time}s"]`).click();
+  await page.locator(`[aria-label="Rotation key at ${time}s"]`).click();
   await library();
   await field("Saved poses").selectOption(subset.poses[0].id);
   await capture("stamp");
@@ -104,11 +106,53 @@ try {
       subset.poses[0].nodes[0].transform[c === "rotation" ? "rotation_rad" : c],
     );
   await history("stamp", both, stamped);
+  // Rotation-only stamp keys one channel and keeps the others as they were.
+  await page.locator(".tree").getByText("Root", { exact: true }).click();
+  await page.locator(`[aria-label="Rotation key at ${channelTime}s"]`).click();
+  const alert = page.locator(".poseLibrary [role=alert]");
   await selectArm();
-  await page.locator('[aria-label$="key at 0.25s"]').first().click();
+  await library();
+  await field("Saved poses").selectOption(subset.poses[0].id);
+  const channelBox = (name) => page.getByRole("checkbox", { name, exact: true });
+  await channelBox("Translation").uncheck();
+  await channelBox("Scale").uncheck();
+  await capture("channels");
+  await click("Stamp at playhead");
+  const rotationOnly = await save("rotation-only");
+  assert.deepEqual(
+    key(rotationOnly, "rotation", channelTime).value,
+    rotation,
+  );
+  for (const c of ["translation", "scale"])
+    assert.deepEqual(
+      armTrack(rotationOnly)[c],
+      armTrack(stamped)[c],
+    );
+  await click("Undo");
+  assert.deepEqual(await save("channels-undo"), stamped);
+  // A locked bone refuses pose edits in one undoable document.
+  await selectArm();
+  await btn("Lock selected bone").click();
+  const lockedBase = await save("locked-base");
+  assert.deepEqual(lockedBase.locked_bones, [arm]);
+  await library();
+  await field("Saved poses").selectOption(subset.poses[0].id);
+  await channelBox("Translation").check();
+  await channelBox("Scale").check();
+  await click("Stamp at playhead");
+  assert.match(
+    await page.locator(".poseLibrary [role=alert]").innerText(),
+    /is locked/,
+  );
+  await capture("locked");
+  await close();
+  assert.deepEqual(await save("lock-guard"), lockedBase);
+  await btn("Unlock bone Upper arm.R").click();
+  assert.deepEqual(await save("unlock-guard"), stamped);
+  await selectArm();
+  await page.locator('[aria-label="Rotation key at 0.25s"]').click();
   await library();
   await click("Stamp at playhead");
-  const alert = page.locator(".poseLibrary [role=alert]");
   assert.match(await alert.innerText(), /already exists on upper_arm.R/);
   await capture("collision");
   await close();
@@ -189,7 +233,7 @@ try {
   assert.deepEqual(await save("constraint-guard"), guarded);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS sampled subset and whole rig, exact fractional stamp, collision rejection and replacement, rename/delete, history, stale draft, reopen, mask and constraint guards",
+    "PASS sampled subset and whole rig, exact fractional stamp, collision rejection and replacement, channel-selected stamp with the other channels preserved, locked-bone refusal, rename/delete, history, stale draft, reopen, mask and constraint guards",
   );
 } finally {
   await browser?.close();
