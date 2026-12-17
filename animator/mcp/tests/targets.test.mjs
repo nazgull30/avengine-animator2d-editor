@@ -703,6 +703,44 @@ describe("patchTargets", () => {
     assert.equal(result.counts.node, 2);
   });
 
+  test("multiple node pose targets apply atomically and roll back a late refusal", () => {
+    const doc = tinyDocument();
+    const before = clone(doc);
+    const rootPose = {
+      translation: { x: 3, y: -2 },
+      rotation_rad: 0.25,
+      scale: { x: 1, y: 1 },
+    };
+    const armPose = {
+      translation: { x: 14, y: 6 },
+      rotation_rad: -0.5,
+      scale: { x: 1.5, y: 0.75 },
+    };
+    const result = patchTargets(doc, [
+      { op: "update", kind: "node", id: "root", fields: { local: rootPose } },
+      { op: "update", kind: "node", id: "arm", fields: { local: armPose } },
+    ]);
+    assert.deepEqual(doc, before);
+    assert.deepEqual(result.applied, [
+      { index: 0, op: "update", kind: "node", id: "root" },
+      { index: 1, op: "update", kind: "node", id: "arm" },
+    ]);
+    assert.deepEqual(result.document.skeleton.nodes[0].local, rootPose);
+    assert.deepEqual(result.document.skeleton.nodes[1].local, armPose);
+
+    // The first valid target must not leak when a later target is unknown.
+    assert.equal(
+      codeOf(() =>
+        patchTargets(doc, [
+          { op: "update", kind: "node", id: "root", fields: { local: rootPose } },
+          { op: "update", kind: "node", id: "missing", fields: { local: armPose } },
+        ]),
+      ),
+      "not_found",
+    );
+    assert.deepEqual(doc, before);
+  });
+
   test("creates, updates, duplicates and deletes every supported kind", () => {
     const doc = tinyDocument();
     const result = patchTargets(doc, [

@@ -182,6 +182,35 @@ order, an empty pair or `remove_annotation` deletes the entry, and a patch that
 deletes an annotated object drops its annotation in the same document, so the
 result is never dangling.
 
+Pose multiple nodes with one `update` operation per node target, each carrying
+its complete replacement `local` transform (and optionally `rest`). The whole
+operation list becomes one `replace_document` at the caller's `base_revision`, so
+all targets commit together and one `animator_undo` restores every node:
+
+```json
+{
+  "base_revision": 3,
+  "operations": [
+    { "op": "update", "kind": "node", "id": "chest",
+      "fields": { "local": {
+        "translation": { "x": 4, "y": 3 },
+        "rotation_rad": 0.25,
+        "scale": { "x": 1, "y": 1 } } } },
+    { "op": "update", "kind": "node", "id": "head",
+      "fields": { "local": {
+        "translation": { "x": 12, "y": 0 },
+        "rotation_rad": -0.5,
+        "scale": { "x": 1.5, "y": 0.75 } } } }
+  ]
+}
+```
+
+`animator_select` node targets return the stored `rest` and `local` transforms,
+so a read-then-patch cycle needs no snapshot. A stale `base_revision` is refused
+with `revision_conflict` before any write, and an unknown or invalid later target
+returns its error (for example `not_found`) while discarding every earlier update
+in the same request. Neither case advances the revision or changes history.
+
 ### Skeleton construction from anchors and links
 `build_skeleton` constructs skeleton nodes from explicit rest-space coordinates,
 without reading an image, attachment geometry or any recognition result. It is

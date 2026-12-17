@@ -1209,6 +1209,19 @@ visible in the `animator_inspect` snapshot, which is the canonical whole
 document, and the whole-document parser still rejects a dangling or duplicate
 annotation on `animator_open` and on a raw `replace_document`.
 
+## Multiple node pose targets
+
+Posing several nodes in one undoable edit needs no new command or tool. Send one
+`animator_patch` whose `operations` list contains one `update` with `kind: "node"`
+per target, each with a complete `local` transform (and optionally `rest`). The
+composed patch commits the whole list as one `replace_document` at the caller's
+`base_revision`, so all targets apply together and one `animator_undo` restores
+them; a stale revision or an invalid later target writes nothing and leaves the
+document and history unchanged. `animator_select` node targets carry `local` and
+`rest`, so the same two additive tools read and write multi-node poses in both
+standalone and bridged sessions. The request shape and refusal rules are in
+[tests/targets.md](tests/targets.md#patchtargets).
+
 ## Skeleton construction from anchors and links
 `animator_patch` also accepts one `build_skeleton` operation that constructs
 skeleton nodes from explicit rest-space anchors and parent/child links. It needs
