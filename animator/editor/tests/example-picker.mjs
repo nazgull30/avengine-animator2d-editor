@@ -31,7 +31,9 @@ const fixtures = fileURLToPath(new URL("./fixtures/textured/rig.json", import.me
  * and its axis lines are stage decorations rather than rig, so the measurement
  * turns **Show grid** off for the capture, treats the four corner patches as the
  * backdrop colour, and restores the toggle afterwards. `bounds` is
- * `[left, right, top, bottom]`.
+ * `[left, right, top, bottom]` and `hash` is a cheap FNV-1a digest of the
+ * captured RGBA pixels, which lets a caller compare two captures of the same
+ * static stage.
  */
 async function stageSubject(page, canvas, path) {
   const grid = page.getByRole("button", { name: "Show grid", exact: true });
@@ -60,18 +62,26 @@ async function stageSubject(page, canvas, path) {
       Math.abs(pixels[index + 2] - backdrop[2]) <= 12;
     let count = 0;
     const bounds = [width, -1, height, -1];
+    let hash = 0x811c9dc5;
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const index = at(x, y);
-        if (near(index)) continue;
-        count++;
-        bounds[0] = Math.min(bounds[0], x);
-        bounds[1] = Math.max(bounds[1], x);
-        bounds[2] = Math.min(bounds[2], y);
-        bounds[3] = Math.max(bounds[3], y);
+        if (!near(index)) {
+          count++;
+          bounds[0] = Math.min(bounds[0], x);
+          bounds[1] = Math.max(bounds[1], x);
+          bounds[2] = Math.min(bounds[2], y);
+          bounds[3] = Math.max(bounds[3], y);
+        }
+        hash ^= pixels[index];
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+        hash ^= pixels[index + 1];
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+        hash ^= pixels[index + 2];
+        hash = Math.imul(hash, 0x01000193) >>> 0;
       }
     }
-    return { width, height, area: width * height, count, bounds, backdrop };
+    return { width, height, area: width * height, count, bounds, backdrop, hash };
   }, `data:image/png;base64,${png.toString("base64")}`);
 }
 
@@ -342,19 +352,22 @@ try {
         await settle();
       }
       if (pack.id === "mix-and-match") {
-        // The outfits are skins, not clips. The format resolves a slot through
-        // the slot's `default_attachment`, and an attachment id is unique in the
-        // whole document, so only the `default_skin` draws without an attachment
-        // track. What the menu must guarantee is that every skin is listed, that
-        // selecting one keeps the document valid and that the pack's art stays
-        // bound: the default outfit draws, and switching never reports a missing
-        // image or a page error.
+        // The outfits are skins, not clips. A slot's selection names an
+        // attachment id from one skin, so the runtime re-resolves the same
+        // named part inside the selected skin: every outfit draws on its own,
+        // switching back restores the default look, and reopening the pack
+        // starts from that same default again.
         const skin = page.getByRole("combobox", { name: "Skin", exact: true });
+        // Every capture below shares one clip and frame so the digest compares
+        // the outfit, not the pose.
+        await clip.selectOption(pack.opens);
+        await settle();
         const outfits = await skin.locator("option").evaluateAll((items) =>
           items.map((item) => item.value));
         assert.equal(outfits.length, 12, `expected 12 outfits, found ${outfits.length}`);
         assert.ok(outfits.includes("mix-and-match:boy"), "the backpack outfit is a skin");
         assert.ok(outfits.includes("mix-and-match:girl"), "the bag outfit is a skin");
+        const drawn = new Map();
         for (const outfit of outfits) {
           await skin.selectOption(outfit);
           await settle();
@@ -364,21 +377,44 @@ try {
             0,
             `${outfit} reports a missing image`,
           );
-          const drawn = await stageSubject(page, canvas, `${dir}/outfit-${outfit.replaceAll(":", "-")}.png`);
-          if (outfit === pack.skin) {
-            assert.ok(
-              drawn.count > drawn.area * 0.02,
-              `${outfit}: ${drawn.count} visible pixels of ${drawn.area}`,
-            );
-          } else {
-            assert.ok(
-              drawn.count < drawn.area * 0.01,
-              `${outfit} drew a body (${drawn.count} pixels) although only the default skin resolves its slots`,
-            );
-          }
+          const subject = await stageSubject(
+            page, canvas, `${dir}/outfit-${outfit.replaceAll(":", "-")}.png`,
+          );
+          assert.ok(
+            subject.count > subject.area * 0.02,
+            `${outfit}: ${subject.count} visible pixels of ${subject.area}`,
+          );
+          drawn.set(outfit, subject.hash);
         }
+        assert.equal(
+          new Set(drawn.values()).size,
+          outfits.length,
+          "every outfit paints distinct pixels",
+        );
         await skin.selectOption(pack.skin);
         await settle();
+        assert.equal(
+          (await stageSubject(page, canvas, `${dir}/outfit-default-again.png`)).hash,
+          drawn.get(pack.skin),
+          "switching back restores the default outfit",
+        );
+        // Reopening the pack from the menu starts on its chosen clip and the
+        // default outfit again; selecting another clip first proves the reload.
+        await clip.selectOption(pack.first);
+        await settle();
+        expectedConfirmations++;
+        await trigger.click();
+        await items.nth(index).click();
+        await page.waitForFunction((state) =>
+          document.querySelector('select[aria-label="Skin"]')?.value === state.skin &&
+          document.querySelector('select[aria-label="Clip"]')?.value === state.clip,
+        { skin: pack.skin, clip: pack.opens }, { timeout: 60000 });
+        assert.equal(await clip.inputValue(), pack.opens);
+        assert.equal(
+          (await stageSubject(page, canvas, `${dir}/outfit-reopened.png`)).hash,
+          drawn.get(pack.skin),
+          "reopening the pack restores the default outfit",
+        );
       }
       await button("Setup").click();
       // Binding declared art is covered by bundled-images.mjs; here only the

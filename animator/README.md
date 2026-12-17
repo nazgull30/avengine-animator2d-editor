@@ -382,8 +382,10 @@ fields.
   The mode applies to the slot's whole attachment, not to a sub-region, and it
   does not change draw order or layer masks.
 - `Skin { id, name, slots: Vec<SlotSkin> }` groups `Attachment`s by slot.
-  `default_skin` must resolve; `slot.default_attachment`, when present, must be
-  an attachment of that slot in the default skin.
+  Each skin owns distinct attachment IDs for the same artwork, so a slot's
+  selection is matched by ID first and then by attachment `name` inside the
+  active skin. `default_skin` must resolve; `slot.default_attachment`, when
+  present, must be an attachment of that slot in the default skin.
 - `Attachment` has a document-unique `id`, `pivot: Pivot { offset, rotation_rad }`
   and `kind`:
   - `rect { size: Vec2 }` — centered at the pivot;
@@ -1123,7 +1125,9 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
   Events are not required to be sorted. For looping clips event times must be
   strictly less than `duration_s`.
 - All referenced nodes, slots, masks and attachments must exist. Attachment IDs
-  in tracks may belong to any skin; resolution uses the active skin.
+  in tracks may belong to any skin; resolution uses the active skin, falling
+  back to the attachment `name` when the active skin carries a different ID for
+  the same part.
 
 #### Sparse mesh deformation tracks (v2)
 
@@ -1372,7 +1376,10 @@ pose_id?, time_s)` and must not mutate the document.
 7. **Attachment resolution and slots.** Effective attachment is the last
    attachment key with `time_s <= t` (wrapped time; no key uses
    `slot.default_attachment`); `None` hides the slot. Resolve the attachment ID
-   in the active skin for that slot; if absent, hide the slot (not an error).
+   in the active skin for that slot. Each skin owns its own attachment IDs, so
+   when the selected ID belongs to another skin, resolve the attachment with
+   the same non-empty `name` in the active skin; if neither an ID nor a name
+   matches, hide the slot (not an error).
    Attachment matrix is `bone_world * T(pivot.offset) * R(pivot.rotation_rad)`;
    primitive geometry is drawn in that space. `image` pivot and size are in rig
    units per `units`.

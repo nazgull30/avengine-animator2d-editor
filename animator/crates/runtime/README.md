@@ -77,6 +77,13 @@ Implemented in this slice:
   onto another, with one writer per parameter and an acyclic writer graph (see
   the constraint conventions below).
 
+Slot attachment resolution reads the effective attachment ID (the selected
+track key or `slot.default_attachment`, `None` hiding the slot) and looks it up
+in the active skin. Skins own distinct IDs for the same artwork, so an ID that
+the active skin does not contain falls back to the attachment with the same
+non-empty `name` in that slot; without a match the slot stays hidden. An exact
+ID always wins, which keeps a track keyed to the active skin unchanged.
+
 Not implemented in this slice (separate follow-ups):
 
 - document store/revision, WASM/MCP and UI adapters.

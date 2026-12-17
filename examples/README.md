@@ -108,15 +108,10 @@ folder** and choose the `mix-and-match` folder containing `animator.ron`.
   again.
 - The **Skin** menu lists all twelve outfits, from **Blue Cape** through
   **Spring Dress** to **Boy Backpack** and **Girl Bag**. Every skin is a complete
-  set of slot attachments, so the document stays valid and the pack's art stays
-  bound whichever outfit is selected.
-- Only the document's `default_skin`, **Blue Cape**, draws on its own. The format
-  resolves each slot through the slot's `default_attachment`, and an attachment
-  id is unique in the whole document, so an outfit other than the default skin
-  is drawn only where a clip's attachment track names one of its ids. This pack's
-  clips carry no attachment tracks, so selecting another outfit leaves the stage
-  empty by that rule; author an attachment track for a costume-change clip to
-  switch outfits inside the timeline.
+  set of slot attachments, so selecting one repaints the whole character: each
+  slot's selected attachment is matched by name inside the active skin, because
+  every outfit gives the same part its own document-unique ID. Switching back
+  restores the default outfit, and the pack's art stays bound either way.
 - The **Setup** panel lists every outfit's images through the document's
   `textures` map, so replacing one PNG swaps that part for whichever outfit uses
   it.
