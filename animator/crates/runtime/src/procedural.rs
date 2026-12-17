@@ -68,7 +68,7 @@ impl CubicEasing {
         }
     }
 
-    fn validate(self) -> Result<(), ProceduralError> {
+    pub(crate) fn validate(self) -> Result<(), ProceduralError> {
         validate_easing_component("easing.control1.x", self.control1.x, true)?;
         validate_easing_component("easing.control1.y", self.control1.y, false)?;
         validate_easing_component("easing.control2.x", self.control2.x, true)?;
@@ -1281,7 +1281,7 @@ fn fraction_to_time(fraction: f64, duration_s: f64) -> f64 {
 /// `-amplitude` at `phase + 0.5`, with the configured cubic easing on each
 /// half-cycle. Returned pairs are `(fraction in 0..=1, delta)` sorted by time,
 /// including explicit equal-valued keys at `0` and `1`.
-fn cyclic_scalar_keyframes(
+pub(crate) fn cyclic_scalar_keyframes(
     amplitude: f64,
     phase_cycles: f64,
     interpolation: Interpolation,
