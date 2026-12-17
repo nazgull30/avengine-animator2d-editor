@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Application, Bounds } from "pixi.js";
+import { destroyApp } from "../pixiApp";
 import { scene, type Camera } from "../Stage";
 import type { ImageAssets } from "../imageAssets";
 import { toStageSample } from "../session";
@@ -68,7 +69,7 @@ export function Monitor({ images, samples, group, bones }: {
     let disposed = false, ready = false;
     const observer = new ResizeObserver(() => redraw.current());
     const unsubscribe = images.subscribe(() => redraw.current());
-    const destroy = () => app.destroy(true, { children: true });
+    const destroy = () => destroyApp(app);
     app.init({ preference: "webgl", autoStart: false, antialias: true, backgroundAlpha: 0, resolution: 1 })
       .then(() => {
         if (disposed) return destroy();
