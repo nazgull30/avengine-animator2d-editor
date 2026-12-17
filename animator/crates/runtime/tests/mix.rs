@@ -33,6 +33,7 @@ fn layer(clip: &str, time_s: f64, weight: f64, mode: MixLayerMode) -> MixLayer {
         time_s,
         weight,
         mode,
+        enabled: true,
         mask: None,
     }
 }
@@ -200,6 +201,7 @@ fn override_preserves_unkeyed_and_masked_channels() {
             time_s: 0.4,
             weight: 1.0,
             mode: MixLayerMode::Override,
+            enabled: true,
             mask: Some("body_only".into()),
         }],
         discrete_policy: DiscreteTrackPolicy::TopmostActiveLayer,
@@ -431,6 +433,7 @@ fn discrete_tracks_respect_policy_weight_mask_times_and_drawables() {
                     time_s: 0.1,
                     weight: 1.0,
                     mode: MixLayerMode::Override,
+                    enabled: true,
                     mask: Some("no_slots".into()),
                 },
             ])
@@ -607,6 +610,7 @@ fn errors_are_explicit_and_serializable() {
                     time_s: 0.0,
                     weight: 1.0,
                     mode: MixLayerMode::Override,
+                    enabled: true,
                     mask: Some("missing".into()),
                 }],
                 ..mix_request(vec![])
@@ -675,6 +679,7 @@ fn requests_roundtrip_and_document_is_not_mutated() {
                 time_s: 2.4,
                 weight: 0.25,
                 mode: MixLayerMode::Additive,
+                enabled: true,
                 mask: Some("upper".into()),
             },
         ],

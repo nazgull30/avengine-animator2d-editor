@@ -601,6 +601,7 @@ fn layer(clip: &str, weight: f64, mode: MixLayerMode, mask: Option<&str>) -> Mix
         time_s: 0.0,
         weight,
         mode,
+        enabled: true,
         mask: mask.map(Into::into),
     }
 }
