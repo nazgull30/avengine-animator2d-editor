@@ -90,6 +90,7 @@ try {
           const ys = hits.map(({ y }) => y);
           result[name] = {
             count: hits.length,
+            points: hits,
             bounds: hits.length && {
               minX: Math.min(...xs),
               maxX: Math.max(...xs),
@@ -179,6 +180,11 @@ try {
   const expectedHull = { x: midpoint.x + 20 * scale, y: midpoint.y - 140 * scale };
   const hullError = Math.hypot(hullCenter.x - expectedHull.x, hullCenter.y - expectedHull.y);
   assert(hullError <= 4, `silhouette center off reference by ${hullError}px`);
+  const notch = { x: midpoint.x - 20 * scale, y: midpoint.y - 220 * scale };
+  const notchGap = Math.min(
+    ...found.silhouette.points.map(({ x, y }) => Math.hypot(x - notch.x, y - notch.y)),
+  );
+  assert(notchGap > 8, `silhouette bridged the concave notch by ${notchGap.toFixed(2)}px`);
 
   await button("Silhouette and balance").click();
   assert.equal(await legend.count(), 0);
@@ -219,7 +225,7 @@ try {
   assert.match(await legend.innerText(), /document assigns no segment masses/);
   await shot("orbit-missing-data");
   console.log(
-    `Synthetic fixture: COM within ${comError.toFixed(2)}px, silhouette within ${hullError.toFixed(2)}px; missing masses, speed coexistence, restore and preview passed`,
+    `Synthetic fixture: COM within ${comError.toFixed(2)}px, silhouette within ${hullError.toFixed(2)}px, concave notch gap ${notchGap.toFixed(1)}px; missing masses, speed coexistence, restore and preview passed`,
   );
   assert.deepEqual(errors, []);
 } finally {

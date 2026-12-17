@@ -7,7 +7,7 @@ import {
   convexHull,
   formatBalanceDistance,
   formatOverlayPoint,
-  silhouetteOutline,
+  outlineFromPixels,
 } from "../src/silhouetteBalance.ts";
 
 const identity = { m11: 1, m12: 0, m21: 0, m22: 1, tx: 0, ty: 0 };
@@ -24,13 +24,6 @@ const sample = {
         kind: "rect",
         size: { x: 120, y: 160 },
       },
-    },
-    {
-      slot: "slot",
-      attachment_id: "arm",
-      attachment_world: { ...identity, tx: 60, ty: 100 },
-      pivot: { offset: { x: 0, y: 0 } },
-      kind: { kind: "rect", size: { x: 80, y: 80 } },
     },
   ],
 };
@@ -50,22 +43,70 @@ const report = {
   signed_distance: 20,
 };
 
-test("convex hull matches the synthetic fixture reference outline", () => {
-  const hull = silhouetteOutline(sample);
-  assert.deepEqual(hull, [
-    { x: -60, y: -100 },
-    { x: 60, y: -100 },
-    { x: 100, y: 60 },
-    { x: 100, y: 140 },
-    { x: 20, y: 140 },
-    { x: -60, y: 60 },
-  ]);
-  assert.deepEqual(convexHull([]), []);
-  assert.deepEqual(convexHull([{ x: NaN, y: 0 }]), []);
-  assert.deepEqual(convexHull([{ x: 2, y: 0 }, { x: 0, y: 0 }, { x: 1, y: 0 }]), [
-    { x: 0, y: 0 },
-    { x: 2, y: 0 },
-  ]);
+function area(contour) {
+  let total = 0;
+  for (let index = 0; index < contour.length; index++) {
+    const a = contour[index];
+    const b = contour[(index + 1) % contour.length];
+    total += a.x * b.y - b.x * a.y;
+  }
+  return total / 2;
+}
+
+function raster(width, height, filled) {
+  const pixels = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const alpha = filled(x, y) ?? 0;
+      const at = (y * width + x) * 4;
+      pixels[at] = 240;
+      pixels[at + 1] = 240;
+      pixels[at + 2] = 240;
+      pixels[at + 3] = alpha;
+    }
+  }
+  return pixels;
+}
+
+test("rendered outline respects separation, concavity, holes and transparency", () => {
+  const width = 16;
+  const height = 12;
+  // Left block with a one-cell hole, a separated translucent right block, and
+  // an almost transparent island that must not appear in the silhouette.
+  const pixels = raster(width, height, (x, y) => {
+    if (x >= 1 && x <= 4 && y >= 1 && y <= 7)
+      return x === 2 && y === 3 ? 0 : 200;
+    if (x >= 9 && x <= 12 && y >= 2 && y <= 4) return 24;
+    if (x === 14 && y === 9) return 8;
+    return 0;
+  });
+  const contours = outlineFromPixels(pixels, width, height, {
+    x: 0,
+    y: 0,
+    width,
+    height,
+  });
+  assert.equal(contours.length, 3, "expected two outer rings and one hole");
+  const outers = contours.filter((contour) => area(contour) > 0);
+  const holes = contours.filter((contour) => area(contour) < 0);
+  assert.equal(outers.length, 2);
+  assert.equal(holes.length, 1);
+  assert.equal(area(outers[0]) + area(outers[1]), 40);
+  assert.equal(area(holes[0]), -1);
+  const left = outers.find((contour) => Math.min(...contour.map((p) => p.x)) < 5);
+  const right = outers.find((contour) => contour !== left);
+  assert(Math.max(...left.map((p) => p.x)) <= 5, "left block leaked into the gap");
+  assert(Math.min(...right.map((p) => p.x)) >= 9, "right block bridged the gap");
+  const all = contours.flat();
+  assert.equal(Math.min(...all.map((p) => p.x)), 1);
+  assert.equal(Math.max(...all.map((p) => p.x)), 13);
+  assert.equal(Math.min(...all.map((p) => p.y)), -8);
+  assert.equal(Math.max(...all.map((p) => p.y)), -1);
+
+  // The support hull helper stays a separate convex operation and does bridge.
+  const hull = convexHull(all);
+  assert(hull.length >= 4);
+  assert(area(hull) > 40, "convex hull should remain a separate convex operation");
 });
 
 test("hidden slots and missing geometry are excluded and reported honestly", () => {
@@ -73,11 +114,10 @@ test("hidden slots and missing geometry are excluded and reported honestly", () 
     ...sample,
     slots: [{ id: "slot", bone: "root", visible: false }],
   };
-  assert.deepEqual(silhouetteOutline(hidden), []);
-  const overlay = buildBalanceOverlay(hidden, () => report);
-  assert.deepEqual(overlay.silhouette, []);
-  assert.match(overlay.silhouetteError, /no visible geometry/);
-  assert.equal(overlay.report, report);
+  const hiddenOverlay = buildBalanceOverlay(hidden, () => report);
+  assert.deepEqual(hiddenOverlay.silhouette, []);
+  assert.match(hiddenOverlay.silhouetteError, /no visible geometry/);
+  assert.equal(hiddenOverlay.report, report);
 
   const meshSample = {
     nodes: [],
@@ -90,7 +130,11 @@ test("hidden slots and missing geometry are excluded and reported honestly", () 
       kind: { kind: "mesh", asset: "hero", region: null, vertices: [], uvs: [], triangles: [], bone_influences: [] },
     }],
   };
-  assert.deepEqual(silhouetteOutline(meshSample), []);
+  const meshOverlay = buildBalanceOverlay(meshSample, () => report);
+  assert.deepEqual(meshOverlay.silhouette, []);
+  assert.match(meshOverlay.silhouetteError, /no visible geometry/);
+  const visibleOverlay = buildBalanceOverlay(sample, () => report);
+  assert.equal(visibleOverlay.silhouetteError, undefined);
 });
 
 test("balance failures never fabricate a center or supports", () => {
@@ -99,7 +143,7 @@ test("balance failures never fabricate a center or supports", () => {
   });
   assert.equal(overlay.report, undefined);
   assert.match(overlay.balanceError, /no segment masses/);
-  assert.equal(overlay.silhouette.length, 6);
+  assert.deepEqual(overlay.silhouette, []);
   assert.equal(balanceRelationLabel("inside"), "Inside");
   assert.equal(balanceRelationLabel("boundary"), "Boundary");
   assert.equal(balanceRelationLabel("outside"), "Outside");

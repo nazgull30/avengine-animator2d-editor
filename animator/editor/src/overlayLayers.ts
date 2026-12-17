@@ -85,38 +85,49 @@ export function overlayLayers(art: (index: number) => Graphics) {
         .stroke({ width: 1 / scale, color: 0x18202d, alpha: 0.85 });
     });
   }
+  function contourArea(points: { x: number; y: number }[]) {
+    let area = 0;
+    for (let index = 0; index < points.length; index++) {
+      const a = points[index];
+      const b = points[(index + 1) % points.length];
+      area += a.x * b.y - b.x * a.y;
+    }
+    return area / 2;
+  }
   function drawBalance(overlay: BalanceOverlay | undefined, scale: number) {
     balance.clear();
     if (!overlay) return;
-    const points = overlay.silhouette;
-    if (points.length === 1) {
-      const point = points[0];
-      balance
-        .circle(point.x, -point.y, 3 / scale)
-        .fill({ color: 0x74d8ff, alpha: 0.95 });
-    } else if (points.length === 2) {
-      balance
-        .moveTo(points[0].x, -points[0].y)
-        .lineTo(points[1].x, -points[1].y)
-        .stroke({
-          width: 2.5 / scale,
-          color: 0x74d8ff,
-          alpha: 0.95,
-          cap: "round",
-        });
-    } else if (points.length > 2) {
-      balance.moveTo(points[0].x, -points[0].y);
-      for (const point of points.slice(1))
-        balance.lineTo(point.x, -point.y);
-      balance
-        .closePath()
-        .fill({ color: 0x74d8ff, alpha: 0.06 })
-        .stroke({
+    for (const points of overlay.silhouette) {
+      if (points.length === 1) {
+        const point = points[0];
+        balance
+          .circle(point.x, -point.y, 3 / scale)
+          .fill({ color: 0x74d8ff, alpha: 0.95 });
+      } else if (points.length === 2) {
+        balance
+          .moveTo(points[0].x, -points[0].y)
+          .lineTo(points[1].x, -points[1].y)
+          .stroke({
+            width: 2.5 / scale,
+            color: 0x74d8ff,
+            alpha: 0.95,
+            cap: "round",
+          });
+      } else if (points.length > 2) {
+        balance.moveTo(points[0].x, -points[0].y);
+        for (const point of points.slice(1))
+          balance.lineTo(point.x, -point.y);
+        balance.closePath();
+        // Outer rings are counter-clockwise; leave clockwise holes unfilled.
+        if (contourArea(points) > 0)
+          balance.fill({ color: 0x74d8ff, alpha: 0.05 });
+        balance.stroke({
           width: 2.5 / scale,
           color: 0x74d8ff,
           alpha: 0.95,
           join: "round",
         });
+      }
     }
     const report = overlay.report;
     if (!report) return;

@@ -58,8 +58,11 @@ use std::fmt;
 use std::rc::Rc;
 
 use avengine_animator_runtime::{
-    Affine2, NodeSample, Sample, SampleError, SampleRequest, clip_mask_allows_node, compose_world,
-    reparent_local, rest_skeleton, sample_skeleton,
+    Affine2, DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH,
+    DEFAULT_MOTION_FILTER_TOLERANCE, DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN,
+    DEFAULT_MOTION_SIMPLIFY_TOLERANCE, MotionFilterOptions, MotionSimplifyOptions, NodeSample,
+    Sample, SampleError, SampleRequest, clip_mask_allows_node, compose_world, filter_clip_motion,
+    repair_clip_loop_seam, reparent_local, rest_skeleton, sample_skeleton, simplify_clip_motion,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
@@ -668,12 +671,81 @@ pub enum Command {
         attachment: AttachmentId,
         edge: [u16; 2],
     },
+    /// Filter high-frequency jitter out of one clip's transform keys using the
+    /// shared runtime filter. Endpoints and every `anchor_times` key stay
+    /// bit-exact; key times, easing and all non-transform clip data are copied
+    /// unchanged. Options use the runtime defaults when omitted, and an invalid
+    /// clip or option rejects the whole command before any write.
+    FilterClipMotion {
+        clip: ClipId,
+        #[serde(default = "motion_filter_default_passes")]
+        passes: u32,
+        #[serde(default = "motion_filter_default_strength")]
+        strength: f64,
+        #[serde(default = "motion_filter_default_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        anchor_times: Vec<f64>,
+    },
+    /// Remove interior transform keys whose removal keeps every channel within
+    /// the runtime's sampled pose-error tolerance. Endpoints and kept keys keep
+    /// their exact times, values and interpolation; an invalid option rejects
+    /// the whole command before any write.
+    SimplifyClipMotion {
+        clip: ClipId,
+        #[serde(default = "motion_simplify_default_tolerance")]
+        tolerance: f64,
+        #[serde(default = "motion_simplify_default_samples_per_span")]
+        samples_per_span: u32,
+    },
+    /// Repair pose and velocity discontinuities at one looping clip's seam by
+    /// rewriting only the first and last value of each transform channel.
+    RepairClipLoopSeam { clip: ClipId },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
 }
 
+/// Measured change reported by one motion-correction command in a successful
+/// apply. A batch reports one entry per correction in execution order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CommandMetricDetail {
+    /// Number of transform keys whose value changed during filtering.
+    FilterClipMotion { filtered_keys: usize },
+    /// Keys before and after simplification, keys removed and worst sampled
+    /// channel error among accepted removals.
+    SimplifyClipMotion {
+        keys_before: usize,
+        keys_after: usize,
+        removed_keys: usize,
+        max_error: f64,
+    },
+    /// Number of boundary transform keys rewritten at the loop seam.
+    RepairClipLoopSeam { repaired_keys: usize },
+}
+
 fn default_blend() -> f64 {
     DEFAULT_BLEND
+}
+
+fn motion_filter_default_passes() -> u32 {
+    DEFAULT_MOTION_FILTER_PASSES
+}
+
+fn motion_filter_default_strength() -> f64 {
+    DEFAULT_MOTION_FILTER_STRENGTH
+}
+
+fn motion_filter_default_tolerance() -> f64 {
+    DEFAULT_MOTION_FILTER_TOLERANCE
+}
+
+fn motion_simplify_default_tolerance() -> f64 {
+    DEFAULT_MOTION_SIMPLIFY_TOLERANCE
+}
+
+fn motion_simplify_default_samples_per_span() -> u32 {
+    DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN
 }
 
 /// Command failure carried by Rust results and the JSON failure envelope.
@@ -780,6 +852,10 @@ pub struct ApplyRequest {
 pub struct SuccessResponse {
     pub ok: bool,
     pub revision: u64,
+    /// Measured motion-correction changes, omitted when the command was not a
+    /// correction so every existing success envelope keeps its exact shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<CommandMetricDetail>,
 }
 
 /// Failure response envelope `{ ok: false, revision, error }`.
@@ -922,18 +998,31 @@ impl DocumentStore {
     /// the v2 modifier-stack extensions upgrades a v1 document to schema v2
     /// inside the same revision.
     pub fn apply(&mut self, base_revision: u64, command: Command) -> Result<u64, CommandError> {
+        self.apply_with_metrics(base_revision, command)
+            .map(|(revision, _)| revision)
+    }
+
+    /// Apply one command exactly like [`DocumentStore::apply`] and also return
+    /// the measured change of every motion-correction command in execution
+    /// order.
+    pub fn apply_with_metrics(
+        &mut self,
+        base_revision: u64,
+        command: Command,
+    ) -> Result<(u64, Vec<CommandMetricDetail>), CommandError> {
         if base_revision != self.revision {
             return Err(CommandError::stale(base_revision, self.revision));
         }
         let required_version = command_required_schema_version(&command);
         let mut staged = self.document.clone();
-        apply_command(&mut staged, command)?;
+        let mut metrics = Vec::new();
+        apply_command(&mut staged, command, &mut metrics)?;
         if staged.schema_version < required_version {
             staged.schema_version = required_version;
         }
         staged.validate().map_err(CommandError::from_validation)?;
         self.commit(staged);
-        Ok(self.revision)
+        Ok((self.revision, metrics))
     }
 
     /// Undo the last accepted mutation, incrementing the revision.
@@ -981,8 +1070,14 @@ impl DocumentStore {
                 });
             }
         };
-        match self.apply(request.base_revision, request.command) {
-            Ok(revision) => ApplyResponse::Success(SuccessResponse { ok: true, revision }),
+        match self
+            .apply_with_metrics(request.base_revision, request.command)
+        {
+            Ok((revision, metrics)) => ApplyResponse::Success(SuccessResponse {
+                ok: true,
+                revision,
+                metrics,
+            }),
             Err(error) => ApplyResponse::Failure(FailureResponse {
                 ok: false,
                 revision: self.revision,
@@ -1057,7 +1152,11 @@ pub(crate) fn check_finite_time(name: &str, value: f64) -> Result<(), CommandErr
     }
 }
 
-fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), CommandError> {
+fn apply_command(
+    document: &mut AnimDocument,
+    command: Command,
+    metrics: &mut Vec<CommandMetricDetail>,
+) -> Result<(), CommandError> {
     match command {
         Command::ReplaceDocument {
             document: replacement,
@@ -1482,9 +1581,77 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             attachment,
             time_s,
         } => crate::mesh_deform_edit::remove_mesh_deform_key(document, &clip, &attachment, time_s),
+        Command::FilterClipMotion {
+            clip,
+            passes,
+            strength,
+            tolerance,
+            anchor_times,
+        } => {
+            let index = document
+                .clips
+                .iter()
+                .position(|entry| entry.id == clip)
+                .ok_or_else(|| CommandError::unknown_id("clip", clip.as_str()))?;
+            let filtered = filter_clip_motion(
+                &document.clips[index],
+                &MotionFilterOptions {
+                    passes,
+                    strength,
+                    tolerance,
+                    anchor_times,
+                },
+            )
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+            metrics.push(CommandMetricDetail::FilterClipMotion {
+                filtered_keys: filtered.filtered_keys,
+            });
+            document.clips[index] = filtered.clip;
+            Ok(())
+        }
+        Command::SimplifyClipMotion {
+            clip,
+            tolerance,
+            samples_per_span,
+        } => {
+            let index = document
+                .clips
+                .iter()
+                .position(|entry| entry.id == clip)
+                .ok_or_else(|| CommandError::unknown_id("clip", clip.as_str()))?;
+            let simplified = simplify_clip_motion(
+                &document.clips[index],
+                &MotionSimplifyOptions {
+                    tolerance,
+                    samples_per_span,
+                },
+            )
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+            metrics.push(CommandMetricDetail::SimplifyClipMotion {
+                keys_before: simplified.keys_before,
+                keys_after: simplified.keys_after,
+                removed_keys: simplified.removed_keys,
+                max_error: simplified.max_error,
+            });
+            document.clips[index] = simplified.clip;
+            Ok(())
+        }
+        Command::RepairClipLoopSeam { clip } => {
+            let index = document
+                .clips
+                .iter()
+                .position(|entry| entry.id == clip)
+                .ok_or_else(|| CommandError::unknown_id("clip", clip.as_str()))?;
+            let repaired = repair_clip_loop_seam(&document.clips[index]);
+            metrics.push(CommandMetricDetail::RepairClipLoopSeam {
+                repaired_keys: repaired.repaired_keys,
+            });
+            document.clips[index] = repaired.clip;
+            Ok(())
+        }
         Command::Batch { commands } => {
             for command in commands {
-                apply_command(document, command)?;
+                apply_command(document, command, metrics)?;
             }
             Ok(())
         }

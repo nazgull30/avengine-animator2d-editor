@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Application, Circle, Container, Graphics } from "pixi.js";
+import { Application, Circle, Container, Graphics, Rectangle } from "pixi.js";
 import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
@@ -12,6 +12,7 @@ import type { Brush } from "./weightStroke";
 import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
+import { outlineFromPixels } from "./silhouetteBalance";
 
 const ink = 0x192331,
   ivory = 0xffefcf,
@@ -211,6 +212,30 @@ type Props = (
   previewBones?: boolean;
   mirrored?: boolean;
 };
+function renderedSilhouette(app: Application, body: Container) {
+  const bounds = body.getLocalBounds();
+  if (!bounds.isValid || !body.children.length) return [];
+  const x = Math.floor(bounds.minX) - 1;
+  const y = Math.floor(bounds.minY) - 1;
+  const frameWidth = Math.max(1, Math.ceil(bounds.maxX) + 1 - x);
+  const frameHeight = Math.max(1, Math.ceil(bounds.maxY) + 1 - y);
+  const resolution = Math.min(
+    4,
+    Math.max(0.03125, 512 / Math.max(frameWidth, frameHeight)),
+  );
+  const extracted = app.renderer.extract.pixels({
+    target: body,
+    frame: new Rectangle(x, y, frameWidth, frameHeight),
+    resolution,
+  });
+  return outlineFromPixels(extracted.pixels, extracted.width, extracted.height, {
+    x,
+    y,
+    width: frameWidth,
+    height: frameHeight,
+  });
+}
+
 function marker(m: Graphics, length: number, active: boolean) {
   const c = active ? 0x65ffcf : 0xdef4ff;
   m.clear();
@@ -276,13 +301,7 @@ export function scene(app: Application) {
     sampled.body.visible = !!p.sample;
     sampled.overlay.visible = !!p.sample && (p.preview ? !!p.previewBones : p.bones);
     const overlays = p.sample && !p.preview ? p.overlays : undefined;
-    motion.update(
-      overlays,
-      p.sample ? p.selected : "",
-      p.sample,
-      scale,
-      p.sample ? p.images : undefined,
-    );
+    if (!p.sample) motion.update(undefined, "", undefined, scale, undefined);
     influence.clear();
     if (p.sample) {
       if (!p.preview && p.influenceMesh) {
@@ -308,10 +327,42 @@ export function scene(app: Application) {
         },
         p.images,
       );
+      let drawnOverlays = overlays;
+      let renderedSilhouetteError: string | undefined;
+      if (overlays?.balance && !overlays.balance.silhouetteError) {
+        try {
+          const silhouette = renderedSilhouette(app, sampled.body);
+          if (!silhouette.length)
+            renderedSilhouetteError = "Silhouette unavailable: no rendered pixels";
+          drawnOverlays = {
+            ...overlays,
+            balance: {
+              ...overlays.balance,
+              silhouette,
+              silhouetteError: renderedSilhouetteError,
+            },
+          };
+        } catch (error) {
+          renderedSilhouetteError = `Silhouette unavailable: ${
+            error instanceof Error ? error.message : String(error)
+          }`;
+          drawnOverlays = {
+            ...overlays,
+            balance: {
+              ...overlays.balance,
+              silhouette: [],
+              silhouetteError: renderedSilhouetteError,
+            },
+          };
+        }
+      }
+      motion.update(drawnOverlays, p.selected, p.sample, scale, p.images);
       if (overlays?.error) diagnostics.push(overlays.error);
       if (overlays?.path?.error) diagnostics.push(overlays.path.error);
       if (overlays?.balance?.silhouetteError)
         diagnostics.push(overlays.balance.silhouetteError);
+      if (renderedSilhouetteError)
+        diagnostics.push(renderedSilhouetteError);
       if (overlays?.balance?.balanceError)
         diagnostics.push(overlays.balance.balanceError);
       if (p.camera.fit && width && height) {

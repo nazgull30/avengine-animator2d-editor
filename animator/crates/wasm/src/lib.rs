@@ -1904,8 +1904,12 @@ impl AnimatorWasm {
             }
         };
         match operation(store, base_revision) {
-            Ok(revision) => serde_json::to_string(&SuccessResponse { ok: true, revision })
-                .expect("success envelope serializes"),
+            Ok(revision) => serde_json::to_string(&SuccessResponse {
+                ok: true,
+                revision,
+                metrics: Vec::new(),
+            })
+            .expect("success envelope serializes"),
             Err(error) => serde_json::to_string(&FailureResponse {
                 ok: false,
                 revision: store.revision(),

@@ -265,12 +265,41 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'remove_mesh_corrective_shape',
     'switch_two_bone_ik_to_fk',
     'switch_two_bone_fk_to_ik',
+    'filter_clip_motion',
+    'simplify_clip_motion',
+    'repair_clip_loop_seam',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
     assert.equal(variant.type, 'object', 'command variants must be objects');
     assert.equal(variant.additionalProperties, false, 'command variants must be closed');
     assert.ok(variant.required.includes('type'), 'every command variant requires type');
+  }
+  const motionFilter = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'filter_clip_motion',
+  );
+  assert.deepEqual(motionFilter.required, ['type', 'clip']);
+  assert.deepEqual(motionFilter.properties.strength, { $ref: '#/$defs/unit' });
+  assert.deepEqual(motionFilter.properties.anchor_times, {
+    items: { type: 'number' },
+    type: 'array',
+  });
+  const motionSimplify = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'simplify_clip_motion',
+  );
+  assert.deepEqual(motionSimplify.required, ['type', 'clip']);
+  assert.deepEqual(motionSimplify.properties.samples_per_span, {
+    maximum: 256,
+    minimum: 1,
+    type: 'integer',
+  });
+  const loopSeam = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'repair_clip_loop_seam',
+  );
+  assert.deepEqual(loopSeam.required, ['type', 'clip']);
+  assert.deepEqual(Object.keys(loopSeam.properties).sort(), ['clip', 'type']);
+  for (const tag of ['filter_clip_motion', 'simplify_clip_motion', 'repair_clip_loop_seam']) {
+    assert.match(apply.description, new RegExp(tag));
   }
 
   // Independent rotation and scale inheritance are one discoverable, closed
