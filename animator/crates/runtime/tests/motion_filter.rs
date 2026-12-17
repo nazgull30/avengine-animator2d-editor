@@ -70,6 +70,7 @@ fn request() -> MotionDiagnosticsRequest {
         sample_count: 33,
         contact_windows: vec![],
         joint_limits: vec![],
+        stretch_tolerances: vec![],
         thresholds: MotionIssueThresholds::default(),
     }
 }
