@@ -92,8 +92,8 @@ use avengine_animator_schema::{
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
     NodeTransformTrack, ObjectRef, Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask,
-    SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, ScalarKey, SkinId, SlotId, SlotRange,
+    SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -2664,6 +2664,7 @@ fn find_slot_attachment<'a>(
 fn constraint_kind_required_version(kind: &ConstraintKind) -> u32 {
     match kind {
         ConstraintKind::ParameterDriver { .. } => SCHEMA_VERSION_V3,
+        ConstraintKind::WeightedPath { .. } => SCHEMA_VERSION_V6,
         ConstraintKind::LookAt { .. }
         | ConstraintKind::RotationLimit { .. }
         | ConstraintKind::SpringBone { .. }

@@ -330,6 +330,24 @@ export type BonePath = {
   };
 };
 
+export type PathInfluence = { node: NodeId; weight: number };
+export type WeightedPathPoint = { point: Vec2; influences?: PathInfluence[] };
+export type WeightedPathSegment =
+  | { kind: "line"; to: WeightedPathPoint }
+  | { kind: "cubic"; control1: WeightedPathPoint; control2: WeightedPathPoint; to: WeightedPathPoint };
+
+export type WeightedPath = {
+  kind: "weighted_path";
+  chain: NodeId[];
+  spacing: number;
+  start: number;
+  path: {
+    start: WeightedPathPoint;
+    closed?: boolean;
+    segments: WeightedPathSegment[];
+  };
+};
+
 export type ConstraintKind =
   | BonePath
   | ModifierKind

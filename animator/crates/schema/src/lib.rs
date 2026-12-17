@@ -39,7 +39,8 @@ pub use document::{
     Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
     MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
     ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SUPPORTED_SCHEMA_VERSIONS, ScalarKey,
+    Skeleton, Skin,
     Slot, SlotRange,
     SlotRangeMask, SlotSkin, SpringHistory, SpringSample, TransformChannel, Vec2Key,
 };
@@ -50,7 +51,10 @@ pub use id::{
 };
 pub use kinematic_chain::{KinematicChain, KinematicChainError, enumerate_kinematic_chains};
 pub use mass::SegmentMass;
-pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
+pub use path::{
+    MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathPointInfluence, PathSegment, PathSpec,
+    WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
+};
 pub use point::{ContactPoint, ContactPointKind};
 pub use symmetry::{
     CounterpartResolution, PairSource, SymmetricPair, SymmetryEditError, SymmetryIndex,

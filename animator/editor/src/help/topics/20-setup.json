@@ -205,6 +205,19 @@
         "tips": [
           "A two joint chain has a closed form solution, so it reaches a sensible answer with few iterations. Longer chains need more iterations and a pole to stay stable."
         ]
+      },
+      {
+        "title": "Drive a path with weighted bones",
+        "steps": [
+          "Open **Modifier stack**, choose **Weighted path** under **Modifier type** and click **+**. Adding it upgrades the project to schema v6.",
+          "Set the comma-separated **Chain** to a contiguous root-to-tip joint list, then set **Spacing** and **Start length**.",
+          "Expand each path point and press **+ driver** to bind it to a joint. **Weight** splits the point between its drivers and **Normalize** restores equal shares. Add line or cubic segments to author endpoints and Bezier handles.",
+          "Scrub in **Animate**. Moving a driver joint deforms the live curve before the chain is seated on it."
+        ],
+        "tips": [
+          "Weights on one point always sum to one, so the bind pose reproduces the authored shape exactly. A driver that sits in the chain or below it is rejected as a cycle without changing the document.",
+          "Toggle **Closed path** for a loop. An open path clamps the last joints and a closed one wraps them."
+        ]
       }
     ]
   }
