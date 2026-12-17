@@ -11,7 +11,7 @@ export type ModifierKind =
   | { kind: "spring_bone"; node: string; stiffness: number; damping: number; mass?: number; gravity: Point;
       max_offset: number; history: { capacity: number; samples: { time_s: number; offset: Point; velocity: Point }[] } }
   | { kind: "foot_lock"; node: string; anchor: Point; windows: LockWindow[] }
-  | ({ kind: "two_bone_ik"; target: string; pole: Point | null } & Chain)
+  | ({ kind: "two_bone_ik"; target: string; pole: Point | null; stretch_limit?: number; squash_limit?: number } & Chain)
   | { kind: "copy_transform"; source: string; target: string; coefficients: Coefficients };
 
 export type ModifierType = ModifierKind["kind"];

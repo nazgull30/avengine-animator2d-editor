@@ -567,10 +567,21 @@ v2 kinds, each requiring `schema_version: 2`:
   end after the longest `clip.duration_s` in the document. Window times are
   evaluated against the sampled clip's own time, so one constraint is shared by
   every clip that uses it.
-- `two_bone_ik { root, mid, tip, target, pole? }` — two-bone IK over a
-  contiguous chain: `mid.parent == root` and `tip.parent == mid`; `root`, `mid`
-  and `tip` are distinct, `target` is a node outside the solved chain, and
-  `pole` is an optional document-space `Vec2`.
+- `two_bone_ik { root, mid, tip, target, pole?, stretch_limit?, squash_limit? }`
+  — two-bone IK over a contiguous chain: `mid.parent == root` and
+  `tip.parent == mid`; `root`, `mid` and `tip` are distinct, `target` is a node
+  outside the solved chain, and `pole` is an optional document-space `Vec2`.
+  Both limits default to absent, which keeps the chain rigid. `stretch_limit`
+  is a non-negative fraction of the chain's rest reach that lets an
+  out-of-reach target scale the chain uniformly up to `1 + stretch_limit`;
+  `squash_limit` is a fraction within `0..1` that lets a too-close target scale
+  it down to `1 - squash_limit`. The scale is applied to both axes of `root`'s
+  local scale, so links stretch or squash uniformly: the chain gains or loses
+  volume instead of preserving area. A singular parent world or non-uniform
+  local scale on `root` or `mid` leaves the chain unchanged. An invertible
+  non-uniform parent is supported: the solver measures reach in parent space,
+  so the resulting world-space lengths can depend on direction. Reachable
+  targets and documents that omit the fields sample exactly as before.
 - `copy_transform { source, target, coefficients }` — copies transform channels
   from `source` onto `target`, each scaled by a coefficient in `0..=1`.
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,

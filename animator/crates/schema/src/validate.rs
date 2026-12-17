@@ -1329,6 +1329,8 @@ fn validate_constraint<'a>(
             tip,
             target,
             pole,
+            stretch_limit,
+            squash_limit,
         } => {
             require_version(version, &format!("{path}.kind"), "two_bone_ik constraint")?;
             for (field, node) in [("root", root), ("mid", mid), ("tip", tip), ("target", target)] {
@@ -1367,6 +1369,25 @@ fn validate_constraint<'a>(
             }
             if let Some(pole) = pole {
                 check_vec2(&format!("{path}.kind.pole"), *pole)?;
+            }
+            if let Some(limit) = stretch_limit {
+                check_finite(&format!("{path}.kind.stretch_limit"), *limit)?;
+                if *limit < 0.0 {
+                    return Err(ValidationError::InvalidValue {
+                        path: format!("{path}.kind.stretch_limit"),
+                        message: "two_bone_ik stretch_limit must be non-negative".to_owned(),
+                    });
+                }
+            }
+            if let Some(limit) = squash_limit {
+                check_finite(&format!("{path}.kind.squash_limit"), *limit)?;
+                if !(0.0..1.0).contains(limit) {
+                    return Err(ValidationError::InvalidValue {
+                        path: format!("{path}.kind.squash_limit"),
+                        message: "two_bone_ik squash_limit must be within 0..1"
+                            .to_owned(),
+                    });
+                }
             }
         }
         ConstraintKind::CopyTransform {

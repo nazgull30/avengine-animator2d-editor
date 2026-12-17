@@ -208,6 +208,99 @@ try {
       assert.equal((await save("transfer")).clips.at(-1).id, "copy");
     }
   }
+  // Use unequal links so the folded chain has a nonzero inner reach.
+  const rig = structuredClone(blank);
+  rig.schema_version = 2;
+  rig.skeleton.nodes[2].length = null; // Measure the tip origin, not a further bone end.
+  // Keep the goal outside the scaled subtree.
+  rig.skeleton.nodes.push({ ...structuredClone(rig.skeleton.nodes[0]), id: "base", name: "Base" });
+  rig.skeleton.nodes[0].parent = rig.skeleton.nodes[3].parent = "base";
+  rig.constraints = [{ id: "reach", name: "Reach limits", enabled: true, blend: 1,
+    kind: { kind: "two_bone_ik", root: "root", mid: "joint_1", tip: "joint_2", target: "joint_3", pole: null } }];
+  const control = name => entry.getByLabel(name, { exact: true });
+  async function load(doc) {
+    await page.reload();
+    await page.locator(".stage canvas").waitFor();
+    await open({ name: "reach.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
+    await page.locator(".documentName").filter({ hasText: doc.name }).waitFor();
+    await click("Setup");
+    await toggle();
+    await click("Reach limits");
+  }
+  async function reach() {
+    // Normalize by the target distance on screen to cancel stage zoom.
+    return page.locator(".setupBones svg").evaluate((svg, x) => {
+      const [root, , tip, goal] = [...svg.querySelectorAll("g > g")].map(g => new DOMPoint().matrixTransform(g.getCTM()));
+      const distance = p => Math.hypot(p.x - root.x, p.y - root.y);
+      return distance(tip) * x / distance(goal);
+    }, rig.skeleton.nodes[3].local.translation.x);
+  }
+  for (const [label, key, x, rigid, scaled] of [
+    ["Stretch", "stretch_limit", 200, 120, 150],
+    ["Squash", "squash_limit", 10, 40, 30],
+  ]) {
+    rig.name = `${label} test`;
+    for (const pose of ["rest", "local"]) {
+      rig.skeleton.nodes[2][pose].translation.x = 40;
+      rig.skeleton.nodes[3][pose].translation = { x, y: 0 };
+    }
+    await load(rig);
+    const enable = control(`Limit ${label.toLowerCase()}`);
+    const input = control(`${label} limit`);
+    assert.equal(await enable.isChecked(), false);
+    const before = await reach();
+    assert(Math.abs(before - rigid) < 0.01, `${label} rigid: ${before}`);
+    await enable.check();
+    for (const invalid of label === "Squash" ? ["-1", "1.1"] : ["-1"]) {
+      await input.fill(invalid);
+      assert.equal(await input.getAttribute("aria-invalid"), "true");
+      await input.press("Tab");
+      assert.equal(await input.inputValue(), "0");
+    }
+    await input.fill("0.25");
+    await input.press("Enter");
+    const saved = await save(label);
+    assert.equal(saved.constraints[0].kind[key], 0.25);
+    const after = await reach();
+    console.log(label, { before, after });
+    assert(Math.abs(after - scaled) < 0.01);
+    await capture(label);
+    await click("Undo");
+    assert.equal(await input.inputValue(), "0");
+    await click("Redo");
+    assert.equal(await input.inputValue(), "0.25");
+    await load(saved);
+    assert.equal(await input.inputValue(), "0.25");
+    assert(Math.abs(await reach() - scaled) < 0.01);
+    await enable.uncheck();
+    assert.deepEqual((await save(`${label}-reset`)).constraints, rig.constraints);
+    assert(Math.abs(await reach() - rigid) < 0.01);
+  }
+  // The solve runs in parent space unless the parent cannot be inverted.
+  rig.constraints[0].kind.squash_limit = 0.25;
+  for (const [y, expected] of [[2, 30], [0, 120]]) {
+    rig.name = `Parent scale ${y}`;
+    for (const pose of ["rest", "local"]) rig.skeleton.nodes[4][pose].scale.y = y;
+    await load(rig);
+    assert(Math.abs(await reach() - expected) < 0.01);
+  }
+  await page.reload();
+  await page.locator(".documentName").filter({ hasText: "Orbit" }).waitFor();
+  await click("Setup");
+  await toggle();
+  await control("Modifier type").selectOption("two_bone_ik");
+  await click("Add modifier");
+  await entry.locator(".ms-title").last().click();
+  for (const label of ["Stretch", "Squash"]) {
+    await control(`Limit ${label.toLowerCase()}`).check();
+    const input = control(`${label} limit`);
+    await input.fill("0.2");
+    await input.press("Enter");
+  }
+  const orbit = (await save("orbit-limits")).constraints.at(-1).kind;
+  assert.equal(orbit.stretch_limit, 0.2);
+  assert.equal(orbit.squash_limit, 0.2);
+  await capture("orbit-limits");
   assert.deepEqual(errors, []);
   console.log("IK setup OK");
 } catch (error) {
