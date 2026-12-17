@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
+mod balance;
 mod contact;
 mod mass;
 mod mesh;
@@ -75,6 +76,10 @@ pub use angle::{
     ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
+};
+pub use balance::{
+    BALANCE_BOUNDARY_EPSILON, BalanceError, BalanceRelation, BalanceReport, evaluate_balance,
+    evaluate_balance_at,
 };
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
