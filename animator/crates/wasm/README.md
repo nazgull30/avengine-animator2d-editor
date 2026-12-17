@@ -618,3 +618,38 @@ longer matches the addressed mesh (`geometry.vertices`, `geometry.triangles` or
 the vertex count) is rejected with `invalid_document`, and that a rejected load
 leaves the handle unloaded. Nothing is interpolated or skinned there; offsets
 are carried, not sampled.
+
+## Native and browser frame parity
+
+The host Rust runtime and the committed browser module are the same sampler
+compiled for two targets, so their resampled frames must agree. Two checks share
+one fixture, [`frame_parity.json`](tests/fixtures/frame_parity.json), which names
+the documents and `SampleRequest`s; it covers plain transforms, `rig_v2`'s IK,
+look-at, rotation-limit, spring and foot-lock constraints, the reference
+projects, and a weighted mesh clamped by a `rotation_limit`:
+
+```sh
+# Native runtime: samples every request and compares with the committed snapshot
+cargo test --locked -p avengine-animator-wasm --test frame_parity
+# Browser module loaded in Node: samples the same requests, same snapshot
+node --test animator/crates/wasm/tests/frame_parity.mjs
+```
+
+[`frame_parity_native.json`](tests/fixtures/frame_parity_native.json) is the
+native snapshot that bridges the two: the Rust test regenerates it and the Node
+test compares the WebAssembly frames against it. Every node local and world
+affine (six matrix members), and every resolved mesh `positions`, `uvs` and
+`indices`, is compared with `1e-9` absolute tolerance in rig units or radians.
+Observed divergence is at most `1.4e-14`, one ulp of a large world translation,
+because only the platform libm behind `sin`, `cos` and `atan2` differs between
+`wasm32` and the host. Regenerate the snapshot after an intended runtime change
+and commit it with that change:
+
+```sh
+UPDATE_FRAME_PARITY=1 cargo test --locked -p avengine-animator-wasm --test frame_parity
+```
+
+The Node check loads the module the editor loads but does not render it, so it
+covers sampling and mesh binding, not GPU rasterisation or the PixiJS stage.
+Angle-modifier samples (`sample_angle_json`), mixed and crossfaded frames and
+linked-mesh geometry are not in the fixture set yet.

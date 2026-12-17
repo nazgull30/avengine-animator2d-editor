@@ -1,0 +1,125 @@
+(
+    schema_version: 2,
+    name: "frame_parity_mesh",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (x: 10.0, y: -4.0),
+                    rotation_rad: 1.5707963267948966,
+                    scale: (x: 2.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: -2.0, y: 5.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+            (
+                id: "arm",
+                name: "Arm",
+                parent: Some("root"),
+                rest: (
+                    translation: (x: 3.0, y: 1.0),
+                    rotation_rad: -1.5707963267948966,
+                    scale: (x: 1.0, y: 2.0),
+                ),
+                local: (
+                    translation: (x: 1.0, y: 1.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 2.0, y: 1.0),
+                ),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [(
+        id: "body",
+        name: "Body",
+        bone: "arm",
+        layer: "base",
+        default_attachment: Some("skin"),
+        draw_order: 0,
+    )],
+    skins: [(
+        id: "default",
+        name: "Default",
+        slots: [(
+            slot: "body",
+            attachments: [(
+                id: "skin",
+                name: "Skin",
+                pivot: (
+                    offset: (x: 1.0, y: -2.0),
+                    rotation_rad: 1.5707963267948966,
+                ),
+                kind: (
+                    kind: "mesh",
+                    asset: "hero",
+                    region: None,
+                    vertices: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                    ],
+                    triangles: [[0, 1, 2]],
+                    bone_influences: [
+                        (bone: "root", weights: [0.25, 0.5, 0.75]),
+                        (bone: "arm", weights: [0.75, 0.5, 0.25]),
+                    ],
+                ),
+            )],
+        )],
+    )],
+    default_skin: "default",
+    constraints: [(
+        id: "bend_limit",
+        name: "Bend Limit",
+        enabled: true,
+        blend: 1.0,
+        kind: (
+            kind: "rotation_limit",
+            node: "arm",
+            min_rad: -1.2,
+            max_rad: 1.2,
+        ),
+    )],
+    layers: [(
+        id: "base",
+        name: "Base",
+        visible: true,
+        locked: false,
+        mask: None,
+    )],
+    clips: [(
+        id: "bend",
+        name: "Bend",
+        duration_s: 1.0,
+        looping: false,
+        mask: None,
+        transform_tracks: [(
+            node: "arm",
+            translation: [],
+            rotation: [
+                (time_s: 0.0, value: 0.0, interpolation: (mode: "linear")),
+                (time_s: 1.0, value: 2.0, interpolation: (mode: "linear")),
+            ],
+            scale: [],
+        )],
+        attachment_tracks: [],
+        draw_order_tracks: [],
+        influence_tracks: [],
+        mesh_deform_tracks: [],
+        events: [],
+    )],
+)

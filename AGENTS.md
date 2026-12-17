@@ -59,6 +59,7 @@ node --test animator/mcp/tests/standalone-checkpoint.mjs
 node --test animator/mcp/tests/standalone-variants.mjs
 node --test animator/mcp/tests/bridge-simulated-peer.mjs
 node --test reference/projects.test.mjs
+node --test animator/crates/wasm/tests/frame_parity.mjs
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo test --locked --manifest-path animator/Cargo.toml
 npm --prefix animator/editor ci
