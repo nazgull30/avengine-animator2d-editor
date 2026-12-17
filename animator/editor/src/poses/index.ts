@@ -120,6 +120,14 @@ export type StampPoseInput = {
    * out keep their existing keys and values untouched.
    */
   channels?: readonly StampChannel[] | null;
+  /**
+   * Apply the pose as rest-relative offsets on top of `sample` instead of as
+   * absolute locals. Translation and rotation are added to the evaluated
+   * local, while scale is multiplied by the saved/rest ratio.
+   */
+  relative?: boolean;
+  /** Evaluated current pose that relative offsets start from. */
+  sample?: Sample;
 };
 
 const MAX_ID_LEN = 128;
@@ -597,6 +605,40 @@ function stampVec2(
   insertVec2Key(keys, input.time_s, value, interpolation);
 }
 
+function relativePoseTransform(
+  document: AnimDocument,
+  current: Transform2d,
+  saved: Transform2d,
+  node: NodeId,
+): Transform2d {
+  const rest = document.skeleton.nodes.find((item) => item.id === node);
+  if (!rest) {
+    fail("unknown_node", `Node "${node}" does not exist in the rig.`, { node });
+  }
+  const base = rest.rest;
+  if (base.scale.x === 0 || base.scale.y === 0) {
+    fail(
+      "invalid_transform",
+      `Node "${node}" has a zero rest scale, so a relative pose has no scale ratio.`,
+      { node },
+    );
+  }
+  const relative: Transform2d = {
+    translation: {
+      x: current.translation.x + saved.translation.x - base.translation.x,
+      y: current.translation.y + saved.translation.y - base.translation.y,
+    },
+    rotation_rad:
+      current.rotation_rad + saved.rotation_rad - base.rotation_rad,
+    scale: {
+      x: current.scale.x * (saved.scale.x / base.scale.x),
+      y: current.scale.y * (saved.scale.y / base.scale.y),
+    },
+  };
+  assertTransform(relative, node);
+  return relative;
+}
+
 /**
  * Stamp a named pose into a clip as editable local transform keys at the exact
  * playhead. Keys at other times and their interpolation are preserved.
@@ -670,6 +712,20 @@ export function stampPose(
   const transforms = new Map(
     pose.nodes.map((entry) => [entry.node, entry.transform] as const),
   );
+  const relative = input.relative === true;
+  let currentLocals: Map<NodeId, Transform2d> | null = null;
+  if (relative) {
+    if (!input.sample) {
+      fail(
+        "invalid_argument",
+        "A relative stamp needs the evaluated current sample.",
+        { pose: pose.id, clip: clip.id },
+      );
+    }
+    currentLocals = new Map(
+      input.sample.nodes.map((entry) => [entry.id, entry.local] as const),
+    );
+  }
   const tracks = clip.transform_tracks.map(cloneTrack);
   const trackByNode = new Map(tracks.map((track) => [track.node, track] as const));
 
@@ -682,6 +738,16 @@ export function stampPose(
       });
     }
     assertTransform(transform, node);
+    let stamped = transform;
+    if (currentLocals) {
+      const current = currentLocals.get(node);
+      if (!current) {
+        fail("missing_sample_node", `Sample does not contain node "${node}".`, {
+          node,
+        });
+      }
+      stamped = relativePoseTransform(document, current, transform, node);
+    }
     let track = trackByNode.get(node);
     if (!track) {
       track = { node, translation: [], rotation: [], scale: [] };
@@ -694,7 +760,7 @@ export function stampPose(
         input,
         node,
         "translation",
-        transform.translation,
+        stamped.translation,
         interpolation,
       );
     if (writes.rotation)
@@ -703,7 +769,7 @@ export function stampPose(
         input,
         node,
         "rotation",
-        transform.rotation_rad,
+        stamped.rotation_rad,
         interpolation,
       );
     if (writes.scale)
@@ -712,7 +778,7 @@ export function stampPose(
         input,
         node,
         "scale",
-        transform.scale,
+        stamped.scale,
         interpolation,
       );
   }

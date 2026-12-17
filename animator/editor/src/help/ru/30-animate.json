@@ -234,6 +234,7 @@
         "paragraphs": [
           "**Stamp at playhead** пишет локальные position, rotation и scale Pose в активный Clip ровно на текущее время. Новые key получаются stepped, поэтому значение штампа держится до следующего key на каждом канале.",
           "**Channels to stamp** выбирает translation, rotation и scale по отдельности. Канал без отметки сохраняет свои key и текущее sample-значение, поэтому штамп только rotation не затрагивает key position и scale.",
+          "**Relative to current pose** добавляет rest-относительные смещения translation и rotation к вычисленной Pose на playhead и умножает scale на отношение saved/rest, поэтому ненулевая база сохраняет своё движение.",
           "Удаление Pose оставляет штампованные key на месте. После записи это обычные данные Clip, и от Pose они больше не зависят."
         ]
       },

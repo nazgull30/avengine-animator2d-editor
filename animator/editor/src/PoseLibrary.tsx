@@ -79,6 +79,7 @@ function LibraryDialog({
   const [channels, setChannels] = useState<StampChannel[]>([
     ...STAMP_CHANNELS,
   ]);
+  const [relative, setRelative] = useState(false);
   const blocked = doc.constraints.some((c) => c.enabled);
   function reset() {
     report("");
@@ -265,9 +266,21 @@ function LibraryDialog({
                   <small>Choose at least one channel to stamp.</small>
                 )}
               </fieldset>
+              <label className="poseRelative">
+                <input
+                  type="checkbox"
+                  checked={relative}
+                  disabled={!sample}
+                  onChange={(e) => {
+                    reset();
+                    setRelative(e.currentTarget.checked);
+                  }}
+                />
+                Relative to current pose
+              </label>
               <button
                 className="posePrimary"
-                disabled={!clip || !channels.length}
+                disabled={!clip || !channels.length || (relative && !sample)}
                 onClick={() =>
                   clip &&
                   channels.length > 0 &&
@@ -277,6 +290,8 @@ function LibraryDialog({
                       clip: clip.id,
                       time_s: time,
                       channels,
+                      relative,
+                      sample,
                       collision: confirm === "replace" ? "replace" : "reject",
                     }),
                   )
