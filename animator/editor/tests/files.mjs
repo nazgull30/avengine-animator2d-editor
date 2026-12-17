@@ -62,8 +62,8 @@ try {
     );
     return message;
   };
-  const json = (doc) => ({
-    name: "rig.json",
+  const json = (doc, name = "rig.json") => ({
+    name,
     mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify(doc)),
   });
@@ -141,9 +141,11 @@ try {
           .parentElement.querySelector("code").textContent !== "100%",
     );
   };
-  // A canvas screenshot includes the SVG handles above it. Measure the
-  // symmetric outer mint bounds: the amber target covers the marker's core
-  // and biases a centroid of the remaining pixels. The tip is along local +X.
+  // A canvas screenshot includes the SVG handles and the grid above it. The
+  // selected marker is a mint ring around the joint. Its integer bounds are
+  // biased by up to a pixel where the grid and amber target clip the cardinal
+  // pixels, so fit the visible outer ring to a circle and return the fitted
+  // center in CSS pixels. The tip is along local +X.
   const markerCenter = async () =>
     page.evaluate(async (png) => {
       const image = await createImageBitmap(new Blob([png]));
@@ -152,8 +154,8 @@ try {
       ctx.drawImage(image, 0, 0);
       image.close();
       const { data } = ctx.getImageData(0, 0, width, height);
+      const points = [];
       let left = width, right = 0, top = height, bottom = 0;
-      let count = 0;
       for (let i = 0; i < data.length; i += 4) {
         if (data[i] === 101 && data[i + 1] === 255 && data[i + 2] === 207) {
           const x = (i / 4) % width, y = Math.floor(i / 4 / width);
@@ -161,11 +163,35 @@ try {
           right = Math.max(right, x);
           top = Math.min(top, y);
           bottom = Math.max(bottom, y);
-          count++;
+          points.push([x, y]);
         }
       }
-      if (count < 40) throw new Error("Missing selected joint marker");
-      return { x: (left + right) / 2, y: (top + bottom) / 2 };
+      if (points.length < 40) throw new Error("Missing selected joint marker");
+      const seedX = (left + right) / 2, seedY = (top + bottom) / 2;
+      const ring = points.filter(([x, y]) => {
+        const distance = Math.hypot(x - seedX, y - seedY);
+        return distance >= 9.5 && distance <= 12.5;
+      });
+      if (ring.length < 20) throw new Error("Marker ring is too clipped to measure");
+      // Kasa circle fit: x^2 + y^2 = a*x + b*y + c, center (a/2, b/2).
+      let Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0, Sxz = 0, Syz = 0, Sz = 0;
+      for (const [x, y] of ring) {
+        const z = x * x + y * y;
+        Sx += x; Sy += y; Sxx += x * x; Syy += y * y; Sxy += x * y;
+        Sxz += x * z; Syz += y * z; Sz += z;
+      }
+      const n = ring.length;
+      const matrix = [[Sxx, Sxy, Sx], [Sxy, Syy, Sy], [Sx, Sy, n]];
+      const rhs = [Sxz, Syz, Sz];
+      const det = (m) =>
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+        m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+        m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+      const scale = det(matrix);
+      if (!scale) throw new Error("Degenerate marker ring fit");
+      const solve = (column) =>
+        det(matrix.map((row, i) => row.map((v, j) => (j === column ? rhs[i] : v)))) / scale;
+      return { x: solve(0) / 2 + 0.5, y: solve(1) / 2 + 0.5 };
     }, new Uint8Array(await stage.screenshot()));
   const selectJoint = (name) =>
     page.locator(".tree").getByText(name, { exact: true }).click();
@@ -324,7 +350,7 @@ try {
   assert(Math.abs((scaledZoom * 32) / initialZoom - 1) < 0.01);
   // A 1000x parent transform should change the zoom, not handle size.
   scaled.skeleton.nodes[0].local.scale = { x: 1000, y: 1000 };
-  await open(json(scaled));
+  await open(json(scaled, "large.json"), { as: "large.json" });
   await waitFit();
   const largeZoom = parseFloat(await zoom.innerText());
   assert(Math.abs((largeZoom * 1000) / scaledZoom - 1) < 0.01);
