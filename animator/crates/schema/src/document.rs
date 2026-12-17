@@ -179,6 +179,16 @@ pub struct AnimDocument {
     /// `animator/README.md` ("Segment masses").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segment_masses: Vec<SegmentMass>,
+    /// Optional authoring locks for skeleton bones.
+    ///
+    /// Each entry names one existing skeleton node whose authored state - its
+    /// `Node` record, its transform track in every clip and its transform entry
+    /// in every named pose - is protected from document commands. The list is
+    /// version-neutral and omitted while empty, so documents without locks keep
+    /// their exact RON and JSON bytes and legacy rigs keep validating. See
+    /// `animator/README.md` ("Bone locks").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_bones: Vec<NodeId>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the

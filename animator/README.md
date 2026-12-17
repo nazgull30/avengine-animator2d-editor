@@ -270,9 +270,10 @@ suites live in `animator/mcp/tests` and are listed in the
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
-  `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)) and
-  `contact_points` (see [Contact and support points](#contact-and-support-points)).
-  All five are optional fields accepted at every supported version and skipped
+  `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)),
+  `contact_points` (see [Contact and support points](#contact-and-support-points))
+  and `locked_bones` (see [Bone locks](#bone-locks)).
+  All six are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -283,8 +284,9 @@ suites live in `animator/mcp/tests` and are listed in the
   `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures`, `annotations`, `contact_points` and a normal `Slot::blend_mode`,
-  which are skipped when empty or at their default so older output is unchanged.
+  `textures`, `annotations`, `contact_points`, `locked_bones` and a normal
+  `Slot::blend_mode`, which are skipped when empty or at their default so older
+  output is unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -312,7 +314,8 @@ suites live in `animator/mcp/tests` and are listed in the
 `AnimDocument` contains `schema_version`, `name`, `units`, `skeleton`, `slots`,
 `skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses`, the
 optional v4 `slot_range_masks` list, the optional `textures` map described
-next, the optional `annotations` list and the optional `symmetric_pairs` list.
+next, the optional `annotations` list, the optional `symmetric_pairs` list,
+the optional `contact_points` list and the optional `locked_bones` list.
 
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
@@ -750,6 +753,44 @@ sampled result.
   `contact_points_json` method and MCP `animator_inspect { mode:
   "contact_points" }` mode resolve world positions read-only. Editor
   point-editing UI remains separate.
+
+### Bone locks
+
+`locked_bones` is an optional top-level list of skeleton node ids whose authored
+state is protected from document commands. It is a list of stable `NodeId`
+references, never skeleton array indices, and its order is the authored order:
+`set_locked_bones` replaces the whole list and an empty list unlocks every bone.
+
+```json
+{ "locked_bones": ["chest", "head"] }
+```
+
+- A protected bone's authored state is its `Node` record (name, `parent`,
+  `rest`, `local`, inheritance flags and `length`), its transform track in every
+  clip (including creating or removing one) and its transform entry in every
+  named pose. Any command that changes one of those is rejected atomically as
+  `invalid_argument` naming the bone, and the document, revision and both
+  history stacks stay untouched.
+- The check compares state before and after each command on the staged clone,
+  so no command bypasses it by a side effect: `set_node_parent` compensating
+  ancestor keys, `bake_modifiers` sampling every node, a clip-wide motion
+  correction, or a whole `replace_document`. A replacement is compared with the
+  document it replaces, so it cannot move a protected bone even while removing
+  the lock in the same step.
+- Unlocking is always possible because `set_locked_bones` is the one command the
+  guard never refuses. A batch guards each command against the staged clone, so
+  `set_locked_bones []`, an edit and `set_locked_bones [bone]` commit as one
+  revision, while an edit followed by an unlock in the same batch is rejected.
+- Validation rejects a lock naming a missing node
+  (`UnknownReference { kind: "node", .. }`) and a repeated node
+  (`DuplicateReference { kind: "locked bone", .. }`).
+- The list is version-neutral: every supported `schema_version` may carry it,
+  it is omitted while empty, and a document without locks round-trips exactly,
+  so legacy rigs keep validating and keep their bytes.
+- Limitations: a lock is an authoring gate only. It does not change sampling,
+  does not stop a constraint from posing the bone, and does not protect slot,
+  attachment or annotation metadata that merely references the bone. Individual
+  key and track protection are separate authoring locks.
 
 ### Constraints, IK and the modifier stack
 

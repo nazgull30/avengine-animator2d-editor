@@ -90,6 +90,7 @@ fn make_doc() -> AnimDocument {
         symmetric_pairs: Vec::new(),
         contact_points: Vec::new(),
         segment_masses: Vec::new(),
+        locked_bones: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![
