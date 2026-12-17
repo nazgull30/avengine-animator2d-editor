@@ -22,6 +22,9 @@ import {
   Grid2X2,
   Ghost,
   Spline,
+  Pin,
+  Eye,
+  EyeOff,
   Hand,
   Layers,
   Minus,
@@ -46,6 +49,12 @@ import { Stage, zoomBy, type Camera } from "./Stage";
 import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler, speedPathSampler } from "./overlays";
+import {
+  pinPose,
+  pinnedPoseLabel,
+  pinnedStageSample,
+  type PinnedPose,
+} from "./pinnedPose";
 import { formatSpeed, speedGradientCss } from "./motionPath";
 import {
   balanceRelationLabel,
@@ -69,6 +78,7 @@ import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
 import { ClipLibrary } from "./ClipLibrary";
+import { VariantsDialog } from "./VariantsDialog";
 import { EditingLocks } from "./EditingLocks";
 import { PoseLibrary } from "./PoseLibrary";
 import { LayerManager } from "./LayerManager";
@@ -92,6 +102,7 @@ import {
   RecentEvents,
   usePlayback,
 } from "./Events";
+import { NoteEditor, NoteLabel, NoteMarkers } from "./Notes";
 import type { SetMeshVertexWeights, TransformChannel } from "./session/commands";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
@@ -277,7 +288,9 @@ function AnimatorEditor({
   const { playing, play } = playback;
   const pauseForHelp = React.useCallback(() => play(false), [play]);
   const [eventIndex, editEvent] = useState<number | null>(null);
+  const [noteIndex, editNote] = useState<number | null>(null);
   React.useLayoutEffect(() => editEvent(null), [revision, clipIndex]);
+  React.useLayoutEffect(() => editNote(null), [revision, clipIndex]);
   const [camera, setCamera] = useState(origin),
     [grid, setGrid] = useState(true),
     [bones, setBones] = useState(!project.images),
@@ -289,6 +302,8 @@ function AnimatorEditor({
     [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
     [trail, setTrail] = useState(false),
+    [pinned, setPinned] = useState<PinnedPose>(),
+    [pinnedShown, showPinned] = useState(true),
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
@@ -309,9 +324,12 @@ function AnimatorEditor({
     setFrame(0);
     setExact(null);
   }, [clip?.id, clip?.duration_s]);
+  // A pinned pose belongs to one opened rig, so another project starts clean.
+  React.useLayoutEffect(() => setPinned(undefined), [project.filename]);
   React.useLayoutEffect(() => setLoop(clip?.looping ?? false), [clip?.id, clip?.looping]);
   const time_s = clip ? Math.min(exact ?? frame / fps, clip.duration_s) : 0;
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
+  const [variantsOpen, openVariants] = React.useState(false);
   const library = (
     <ClipLibrary
       key={JSON.stringify([revision, clip?.id, selected, skin])}
@@ -319,6 +337,7 @@ function AnimatorEditor({
       clips={doc.clips}
       clip={clip}
       pause={() => play(false)}
+      variants={() => openVariants(true)}
       commit={(clips, selectedId, schema_version = doc.schema_version) => {
         session.apply(revision, {
           type: "replace_document",
@@ -548,6 +567,7 @@ function AnimatorEditor({
     const key = (e: KeyboardEvent) => {
       if (
         eventIndex !== null ||
+        noteIndex !== null ||
         document.querySelector(".helpGuide[open], .videoDialog[open]") ||
         (e.target instanceof Element && e.target.closest(".helpLaunch, .videoLaunch, .ghostControls")) ||
         (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch")) ||
@@ -576,7 +596,7 @@ function AnimatorEditor({
           e.target.closest(".project, .connection"))
       )
         return;
-      if (mode === "Animate" && multi.shortcut(e)) return;
+      if ((mode === "Animate" || graph) && multi.shortcut(e)) return;
       if (e.code === "Space") {
         e.preventDefault();
         if (!e.repeat) toggle();
@@ -626,6 +646,19 @@ function AnimatorEditor({
       setExact(time);
     }
   }
+  const clipNotes = React.useMemo(
+    () => (doc.clip_notes ?? []).filter((note) => note.clip === clip?.id),
+    [doc.clip_notes, clip?.id],
+  );
+  function selectNote(index: number) {
+    playback.reset();
+    editNote(index);
+    if (index >= 0) {
+      const time = clipNotes[index].time_s;
+      setFrame(Math.round(keyFrame(time)));
+      setExact(time);
+    }
+  }
   function choose(channel: TransformChannel, time: number) {
     playback.reset();
     activate(channel);
@@ -635,7 +668,7 @@ function AnimatorEditor({
   }
   const multi = useMultiKeys({
     doc, session, revision, mutate, fps, choose, node: selected, time_s,
-    clip: mode === "Animate" ? clip?.id : undefined,
+    clip: mode === "Animate" || graph ? clip?.id : undefined,
   });
   const selection = {
     track: j?.track,
@@ -948,6 +981,31 @@ function AnimatorEditor({
                       active={balanceOn}
                       onClick={() => setBalanceOn(!balanceOn)}
                     />
+                    <Tool
+                      label="Pin reference pose"
+                      icon={Pin}
+                      active={!!pinned}
+                      onClick={() => {
+                        if (!sample || sampleError) return;
+                        setPinned(pinPose(sample, clip.id, skin, time_s));
+                        showPinned(true);
+                      }}
+                    />
+                    {pinned && (
+                      <>
+                        <Tool
+                          label="Show pinned pose"
+                          icon={pinnedShown ? Eye : EyeOff}
+                          active={pinnedShown}
+                          onClick={() => showPinned(!pinnedShown)}
+                        />
+                        <Tool
+                          label="Clear pinned pose"
+                          icon={X}
+                          onClick={() => setPinned(undefined)}
+                        />
+                      </>
+                    )}
                   </>
                 )}
               </>
@@ -1046,6 +1104,7 @@ function AnimatorEditor({
               {...{
                 sample: meshPreview ?? sample,
                 overlays,
+                pinned: pinnedStageSample(pinned, pinnedShown),
                 selected,
                 select,
                 images,
@@ -1062,6 +1121,11 @@ function AnimatorEditor({
             />
           ) : (
             <p role="alert">{sampleError}</p>
+          )}
+          {!preview && pinned && pinnedShown && (
+            <div className="pinnedLegend" role="group" aria-label="Pinned pose">
+              {pinnedPoseLabel(pinned)}
+            </div>
           )}
           {!preview && j && speedPath && (
             <div
@@ -1446,12 +1510,14 @@ function AnimatorEditor({
               <em />
               <code>F {pad(frame)}</code>
             </div>
-            {mode === "Animate" && <KeyToolbar multi={multi} />}
+            {(mode === "Animate" || graph) && <KeyToolbar multi={multi} />}
             {graph ? (
               <CurveEditor
                 {...selection}
                 activate={activate}
                 name={j.name}
+                multi={multi}
+                fps={fps}
                 duration={clip.duration_s}
                 identity={JSON.stringify([revision, clip.id, selected])}
                 pause={() => play(false)}
@@ -1478,6 +1544,9 @@ function AnimatorEditor({
                   <h4>Joint tracks</h4>
                   {!preview && (
                     <EventLabel events={clip.events} select={selectEvent} />
+                  )}
+                  {!preview && (
+                    <NoteLabel notes={clipNotes} select={selectNote} />
                   )}
                   {!preview &&
                     tracks.map((i) => (
@@ -1538,6 +1607,13 @@ function AnimatorEditor({
                       select={selectEvent}
                     />
                   )}
+                  {!preview && (
+                    <NoteMarkers
+                      notes={clipNotes}
+                      position={(t) => at(keyFrame(t))}
+                      select={selectNote}
+                    />
+                  )}
                   {!preview &&
                     tracks.map((i) => (
                       <React.Fragment key={i}>
@@ -1582,6 +1658,39 @@ function AnimatorEditor({
           </section>
         </>
       )}
+      {noteIndex !== null && clip && (
+        <NoteEditor
+          key={`note:${noteIndex}`}
+          clip={clip}
+          notes={clipNotes}
+          index={noteIndex}
+          time={time_s}
+          select={selectNote}
+          close={() => editNote(null)}
+          save={(note) => {
+            const all = (doc.clip_notes ?? []).slice();
+            const positions = all.flatMap((entry, i) =>
+              entry.clip === clip.id ? [i] : [],
+            );
+            const target = noteIndex >= 0 ? positions[noteIndex] : -1;
+            if (!note) all.splice(target, 1);
+            else if (target < 0) all.push(note);
+            else all[target] = note;
+            session.apply(revision, {
+              type: "replace_document",
+              document: { ...doc, clip_notes: all.length ? all : undefined },
+            });
+            if (note) {
+              setFrame(Math.round(keyFrame(note.time_s)));
+              setExact(note.time_s);
+            }
+            editNote(null);
+            report("");
+            refresh(session.snapshot());
+          }}
+        />
+      )}
+
       {eventIndex !== null && clip && (
         <EventEditor
           key={eventIndex}
@@ -1609,6 +1718,22 @@ function AnimatorEditor({
             report("");
             refresh(session.snapshot());
           }}
+        />
+      )}
+      {variantsOpen && !preview && (
+        <VariantsDialog
+          session={session}
+          revision={revision}
+          doc={doc}
+          clip={clip}
+          skin={skin}
+          apply={(command) => {
+            play(false);
+            const { metrics } = session.applyWithMetrics(revision, command);
+            refresh(session.snapshot());
+            return metrics;
+          }}
+          close={() => openVariants(false)}
         />
       )}
       <footer>
