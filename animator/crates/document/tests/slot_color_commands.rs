@@ -8,7 +8,7 @@
 use avengine_animator_document::{Command, DocumentStore, ErrorCode};
 use avengine_animator_runtime::{SampleRequest, sample};
 use avengine_animator_schema::{
-    AnimDocument, Interpolation, SCHEMA_VERSION, SCHEMA_VERSION_V6, SlotColor,
+    AnimDocument, Interpolation, SCHEMA_VERSION, SCHEMA_VERSION_V7, SlotColor,
 };
 
 const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -65,7 +65,7 @@ fn setting_a_tint_upgrades_a_legacy_document_to_v6() {
     let color = SlotColor::new(0.25, 0.5, 0.75, 0.5);
     assert_eq!(store.document().schema_version, SCHEMA_VERSION);
     store.apply(revision, tin(color)).expect("tint applies");
-    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V6);
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V7);
     assert_eq!(store.document().slots[0].tint, color);
     assert_eq!(store.revision(), revision + 1);
 }
@@ -82,7 +82,7 @@ fn undo_and_redo_replay_the_tint_and_the_version_upgrade() {
     assert_eq!(store.document().slots[0].tint, SlotColor::WHITE);
     let undone = store.revision();
     store.redo(undone).expect("redo");
-    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V6);
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V7);
     assert_eq!(store.document().slots[0].tint, color);
 }
 
@@ -94,7 +94,7 @@ fn color_keys_upsert_into_one_track_and_prune_when_empty() {
         .apply(revision, set_key(0.5, SlotColor::new(1.0, 0.0, 0.0, 0.5)))
         .expect("first key");
     let created = store.document().schema_version;
-    assert_eq!(created, SCHEMA_VERSION_V6, "keying upgrades to v6");
+    assert_eq!(created, SCHEMA_VERSION_V7, "keying upgrades to v6");
     assert_eq!(track(store.document(), "arm_slot").expect("track").keys.len(), 1);
 
     revision = store

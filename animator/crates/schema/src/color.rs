@@ -1,4 +1,4 @@
-//! Per-slot RGBA tint and opacity (schema v6).
+//! Per-slot RGBA tint and opacity (schema v7).
 //!
 //! A tint is a straight (non-premultiplied) RGBA multiplier applied to the
 //! source pixels of one slot before compositing:

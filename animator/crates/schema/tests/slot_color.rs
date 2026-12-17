@@ -6,7 +6,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, ContractError, Interpolation, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SlotColor, SlotColorKey, SlotColorTrack,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SlotColor,
+    SlotColorKey, SlotColorTrack,
     ValidationError,
 };
 
@@ -19,7 +20,7 @@ fn fixture() -> AnimDocument {
 
 fn v6() -> AnimDocument {
     let mut document = fixture();
-    document.schema_version = SCHEMA_VERSION_V6;
+    document.schema_version = SCHEMA_VERSION_V7;
     document
 }
 
@@ -117,6 +118,7 @@ fn tint_and_color_tracks_require_schema_v6() {
         SCHEMA_VERSION_V3,
         SCHEMA_VERSION_V4,
         SCHEMA_VERSION_V5,
+        SCHEMA_VERSION_V6,
     ] {
         let mut tinted = fixture();
         tinted.schema_version = version;
@@ -125,7 +127,7 @@ fn tint_and_color_tracks_require_schema_v6() {
             matches!(
                 tinted.validate(),
                 Err(ValidationError::VersionRestricted { minimum_version, .. })
-                    if minimum_version == SCHEMA_VERSION_V6
+                    if minimum_version == SCHEMA_VERSION_V7
             ),
             "tint must be rejected at v{version}"
         );
@@ -140,7 +142,7 @@ fn tint_and_color_tracks_require_schema_v6() {
             matches!(
                 keyed.validate(),
                 Err(ValidationError::VersionRestricted { minimum_version, .. })
-                    if minimum_version == SCHEMA_VERSION_V6
+                    if minimum_version == SCHEMA_VERSION_V7
             ),
             "color tracks must be rejected at v{version}"
         );
@@ -228,7 +230,7 @@ fn color_keys_must_be_ordered_inside_the_clip_and_unit_range() {
 fn unknown_tint_fields_are_rejected() {
     let mut value: serde_json::Value =
         serde_json::from_str(FIXTURE_JSON).expect("fixture JSON parses");
-    value["schema_version"] = serde_json::json!(SCHEMA_VERSION_V6);
+    value["schema_version"] = serde_json::json!(SCHEMA_VERSION_V7);
     value["slots"][0]["tint"] = serde_json::json!({ "r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0, "x": 0.0 });
     assert!(matches!(
         AnimDocument::from_json(&value.to_string()),

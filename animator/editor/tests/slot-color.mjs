@@ -40,7 +40,7 @@ const rect = (id, size) => ({
   kind: { kind: "rect", size: { x: size, y: size } },
 });
 const document = () => ({
-  schema_version: 6,
+  schema_version: 7,
   name: "slot_color",
   units: { pixels_per_unit: 1 },
   skeleton: { nodes: [node("root", null, 0, 0), node("over_bone", "root", 0.5, 0.5)] },
@@ -276,7 +276,7 @@ try {
   await tintGroup.getByLabel("Opacity").fill("0.75");
   await tintGroup.getByRole("button", { name: "Key tint" }).click();
   const saved = await save("authored");
-  assert.equal(saved.schema_version, 6);
+  assert.equal(saved.schema_version, 7);
   assert.deepEqual(saved.slots.find((slot) => slot.id === "over").tint, {
     r: 0, g: 1, b: 0, a: 0.5,
   });

@@ -8,7 +8,7 @@ import { ImageBindings, meshArtworkRegions } from "./assets/ImageBindings";
 import type { ImageAssets } from "./imageAssets";
 import type { AnimDocument, Attachment, Slot } from "./session/types";
 
-const TINT_VERSION = 6;
+const TINT_VERSION = 7;
 
 function tintHex(color: { r: number; g: number; b: number }) {
   const channel = (value: number) =>

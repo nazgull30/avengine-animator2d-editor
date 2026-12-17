@@ -92,9 +92,9 @@ use avengine_animator_schema::{
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
     NodeTransformTrack, ObjectRef, Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, ScalarKey, SkinId, SlotColor,
-    SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask,
-    SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, ScalarKey, SkinId,
+    SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
+    ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -414,14 +414,14 @@ pub enum Command {
     /// Set one slot's static RGBA tint (the base multiplier a keyed color track
     /// overrides). Every channel must be finite and within `0..=1`;
     /// `SlotColor::WHITE` with alpha 1 is the identity and is stored by
-    /// omission. Requires schema v6 and upgrades an older document in the same
+    /// omission. Requires schema v7 and upgrades an older document in the same
     /// revision, because only a v6 document may carry the field.
     SetSlotTint { slot: SlotId, tint: SlotColor },
     /// Upsert one continuous slot tint key in a clip, creating the clip's color
     /// track for that slot when absent. `time_s` must lie inside the clip's
     /// `0..=duration_s`; the color channels are finite and within `0..=1`.
     /// An existing key at the exact same time is replaced with its new color
-    /// and interpolation. Requires schema v6.
+    /// and interpolation. Requires schema v7.
     SetSlotColorKey {
         clip: ClipId,
         slot: SlotId,
@@ -2581,7 +2581,7 @@ fn command_required_schema_version(command: &Command) -> u32 {
         // upgrades nothing: the document keeps the version it already carries.
         Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
         // Per-slot RGBA tint and color keys are a v6 clip/slot extension.
-        Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V6,
+        Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V7,
         Command::Batch { commands } => commands
             .iter()
             .map(command_required_schema_version)
@@ -2762,6 +2762,7 @@ fn find_slot_attachment<'a>(
 fn constraint_kind_required_version(kind: &ConstraintKind) -> u32 {
     match kind {
         ConstraintKind::ParameterDriver { .. } => SCHEMA_VERSION_V3,
+        ConstraintKind::WeightedPath { .. } => SCHEMA_VERSION_V6,
         ConstraintKind::LookAt { .. }
         | ConstraintKind::RotationLimit { .. }
         | ConstraintKind::SpringBone { .. }

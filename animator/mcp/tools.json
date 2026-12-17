@@ -2319,6 +2319,40 @@
                 "target_to"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Seat a contiguous chain on a path whose points are driven by weighted skeleton bones. Requires schema v6.",
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "weighted_path"
+                },
+                "path": {
+                  "$ref": "#/$defs/weighted_path"
+                },
+                "spacing": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "start": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "path",
+                "spacing",
+                "start"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -2942,6 +2976,116 @@
             "channels",
             "start_s",
             "end_s"
+          ],
+          "type": "object"
+        },
+        "weighted_influence": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "weight": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "node",
+            "weight"
+          ],
+          "type": "object"
+        },
+        "weighted_point": {
+          "additionalProperties": false,
+          "description": "Authored path point; optional driver-bone influences renormalize to one and the bind pose reproduces the point.",
+          "properties": {
+            "influences": {
+              "items": {
+                "$ref": "#/$defs/weighted_influence"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "point": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "point"
+          ],
+          "type": "object"
+        },
+        "weighted_path_segment": {
+          "description": "One authored weighted line or cubic path segment.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "line"
+                },
+                "to": {
+                  "$ref": "#/$defs/weighted_point"
+                }
+              },
+              "required": [
+                "kind",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/weighted_point"
+                },
+                "control2": {
+                  "$ref": "#/$defs/weighted_point"
+                },
+                "kind": {
+                  "const": "cubic"
+                },
+                "to": {
+                  "$ref": "#/$defs/weighted_point"
+                }
+              },
+              "required": [
+                "kind",
+                "control1",
+                "control2",
+                "to"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "weighted_path": {
+          "additionalProperties": false,
+          "description": "Path whose start and Bezier points may be driven by weighted skeleton bones.",
+          "properties": {
+            "closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "segments": {
+              "items": {
+                "$ref": "#/$defs/weighted_path_segment"
+              },
+              "maxItems": 4096,
+              "minItems": 1,
+              "type": "array"
+            },
+            "start": {
+              "$ref": "#/$defs/weighted_point"
+            }
+          },
+          "required": [
+            "start",
+            "segments"
           ],
           "type": "object"
         }

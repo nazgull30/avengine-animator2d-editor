@@ -936,6 +936,16 @@ path tangent. The same open or closed path is rejected when it is finite-empty
 or collapses to a single point, so validation never weakens for a closed cubic
 that bulges out and back.
 
+`weighted_path` is the schema v6 payload of the same three commands and needs
+no dedicated tool. It is `{kind: "weighted_path", chain, path, spacing,
+start}` where `path` is `{start: weighted_point, segments, closed?}` and a
+`weighted_point` is `{point, influences?}` with `0..=16` distinct
+`{node, weight}` entries whose weights sum to `1` within `1e-6`. Each point is
+mapped through its drivers' bind-local frames, so the bind pose reproduces the
+authored curve; the live curve is resolved before the chain is seated with the
+same spacing, clamping and wrapping rules as `bone_path`. Unknown or duplicate
+drivers, unnormalized weights, and a driver that is a chain member or a
+descendant of one (a cycle) are all refused atomically without a revision.
 `parameter_driver` is another payload of the same three commands, so a schema v3
 driver is authored, replaced and removed without a new tool. It maps one sampled
 local channel of `driver` onto one local channel of `target` over
@@ -1336,13 +1346,13 @@ A slot may carry a straight RGBA multiplier, `Slot::tint { r, g, b, a }`,
 with every channel in `0..=1`; white with alpha 1 is the identity and is
 stored by omission. `animator_patch` accepts `tint` on slot `create` and
 `update`, and `null` or an identity white clears it. A tinted document is
-upgraded to schema v6 by that patch in one revision. `animator_select` slot
+upgraded to schema v7 by that patch in one revision. `animator_select` slot
 targets report `tint` (`null` when absent) and clip targets report
 `color_track_count`; `animator_sample` reports the evaluated multiplier on
 `slots` and `drawables`, omitting it at the identity. Continuous keys are
 authored through `animator_apply` with `set_slot_color_key` and
 `remove_slot_color_key`; the last key removal prunes the track. Both commands
-require schema v6 and upgrade an older document in the same revision. The
+require schema v7 and upgrade an older document in the same revision. The
 `animator_variants` slot comparison includes `tint`.
 
 ## Symmetric pairs
@@ -2651,6 +2661,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM

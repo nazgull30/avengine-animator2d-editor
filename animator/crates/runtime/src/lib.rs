@@ -1246,6 +1246,26 @@ fn apply_constraints(
                     locals[index] = blend_transform(pre[index], candidate, weight);
                 }
             }
+            ConstraintKind::WeightedPath {
+                chain,
+                path,
+                spacing,
+                start,
+            } => {
+                let solved = modifier::solve_weighted_path(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    &worlds,
+                    chain,
+                    path,
+                    *spacing,
+                    *start,
+                )?;
+                for (index, candidate) in solved {
+                    locals[index] = blend_transform(pre[index], candidate, weight);
+                }
+            }
             ConstraintKind::TwoBoneIk {
                 root,
                 mid,

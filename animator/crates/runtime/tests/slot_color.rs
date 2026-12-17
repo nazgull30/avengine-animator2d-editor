@@ -7,7 +7,7 @@
 
 use avengine_animator_runtime::{Sample, SampleRequest, crossfade, sample};
 use avengine_animator_schema::{
-    AnimDocument, BlendMode, Interpolation, SCHEMA_VERSION_V6, SlotColor, SlotColorKey,
+    AnimDocument, BlendMode, Interpolation, SCHEMA_VERSION_V7, SlotColor, SlotColorKey,
     SlotColorTrack,
 };
 
@@ -15,7 +15,7 @@ const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron")
 
 fn fixture() -> AnimDocument {
     let mut document = AnimDocument::from_ron(FIXTURE_RON).expect("fixture parses");
-    document.schema_version = SCHEMA_VERSION_V6;
+    document.schema_version = SCHEMA_VERSION_V7;
     for constraint in &mut document.constraints {
         constraint.enabled = false;
     }

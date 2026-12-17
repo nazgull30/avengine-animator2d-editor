@@ -278,11 +278,11 @@ const { main } = await import(pathToFileURL(launcherPath).href);
 process.exitCode = await main(argv);
 `;
 
-function sha256(data) {
+export function sha256(data) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-function portableError(message) {
+export function portableError(message) {
   const error = new Error(message);
   error.code = "portable_layout";
   return error;
@@ -337,7 +337,7 @@ async function readShippedFile(context, relativePath, why) {
 }
 
 /** Reject denied names, private absolute paths and private key material. */
-function validateShippedBytes(context, relativePath, data) {
+export function validateShippedBytes(context, relativePath, data) {
   const base = path.basename(relativePath);
   if (DENIED_FILES.has(base)) {
     throw portableError(`refusing to ship ${relativePath}: denied file name`);
@@ -583,7 +583,7 @@ export function portablePackageJson(rootManifest = {}) {
   )}\n`;
 }
 
-function bufferFile(relativePath, text) {
+export function bufferFile(relativePath, text) {
   const data = Buffer.from(text, "utf8");
   return { path: relativePath, data, mode: DEFAULT_MODE, sha256: sha256(data) };
 }
@@ -598,7 +598,7 @@ function bufferFile(relativePath, text) {
  * @param {Array<string | undefined | null>} candidates Directories to protect.
  * @returns {Promise<string[]>} Deduplicated absolute paths.
  */
-async function candidatePrivatePaths(candidates) {
+export async function candidatePrivatePaths(candidates) {
   const paths = new Set();
   for (const candidate of candidates) {
     if (typeof candidate !== "string" || candidate.length <= 3 || !path.isAbsolute(candidate)) continue;
@@ -758,10 +758,10 @@ export async function buildPortableArchive({ root, level = 9 }) {
  * path, length, SHA-256 and Unix mode. Throws on the first difference instead
  * of reporting a partially correct archive.
  */
-export function verifyArchive(buffer, expectedFiles) {
+export function verifyArchive(buffer, expectedFiles, folder = PORTABLE_FOLDER) {
   const entries = readZip(buffer);
   const expected = new Map(
-    expectedFiles.map((file) => [`${PORTABLE_FOLDER}/${file.path}`, file]),
+    expectedFiles.map((file) => [`${folder}/${file.path}`, file]),
   );
   for (const entry of entries) {
     const file = expected.get(entry.name);

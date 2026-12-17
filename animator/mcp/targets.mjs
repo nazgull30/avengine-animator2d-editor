@@ -2664,7 +2664,7 @@ export function patchTargets(document, operations) {
 
 /// Smallest schema version that can carry the RGBA tint constructs this patch
 /// may author. A patch that only edits older fields leaves the version alone.
-const TINT_SCHEMA_VERSION = 6;
+const TINT_SCHEMA_VERSION = 7;
 
 function tintRequiredVersion(document) {
   const tinted = entriesOf(document, "slot").some(

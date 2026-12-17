@@ -16,7 +16,7 @@ use avengine_animator_document::{Command, DocumentStore, ErrorCode};
 use avengine_animator_schema::{
     AnimDocument, ClipId, ClipMaskId, ConstraintId, ConstraintKind, Interpolation, NodeId,
     ParameterChannel, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4,
-    SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SlotId, ValidationError, Vec2,
+    SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SlotId, ValidationError, Vec2,
 };
 
 const LEGACY_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -242,7 +242,7 @@ fn unsupported_version_replacement_preserves_the_document_and_history() {
     let before_ron = store.document().to_ron().expect("ron");
 
     let mut unsupported = store.document().clone();
-    unsupported.schema_version = SCHEMA_VERSION_V6 + 1;
+    unsupported.schema_version = SCHEMA_VERSION_V7 + 1;
     let error = store
         .apply(
             1,
@@ -260,11 +260,11 @@ fn unsupported_version_replacement_preserves_the_document_and_history() {
     assert_eq!(store.document().to_ron().expect("ron"), before_ron);
 
     // The caller's rejected copy is preserved rather than half-migrated.
-    assert_eq!(unsupported.schema_version, SCHEMA_VERSION_V6 + 1);
+    assert_eq!(unsupported.schema_version, SCHEMA_VERSION_V7 + 1);
     assert!(matches!(
         unsupported.validate(),
         Err(ValidationError::UnsupportedVersion { found, supported })
-            if found == SCHEMA_VERSION_V6 + 1 && supported == SCHEMA_VERSION_V6
+            if found == SCHEMA_VERSION_V7 + 1 && supported == SCHEMA_VERSION_V7
     ));
 
     // Both history stacks survive the refusal: undo still reaches the loaded
@@ -279,23 +279,23 @@ fn unsupported_version_replacement_preserves_the_document_and_history() {
 #[test]
 fn a_store_refuses_an_unsupported_version_and_keeps_the_source_openable() {
     let mut unsupported = legacy_document();
-    unsupported.schema_version = SCHEMA_VERSION_V6 + 1;
+    unsupported.schema_version = SCHEMA_VERSION_V7 + 1;
 
     let error = DocumentStore::new(unsupported.clone()).expect_err("unknown version rejected");
     assert!(matches!(
         error,
-        ValidationError::UnsupportedVersion { found, .. } if found == SCHEMA_VERSION_V6 + 1
+        ValidationError::UnsupportedVersion { found, .. } if found == SCHEMA_VERSION_V7 + 1
     ));
 
     // The source document is still the same document; correcting only the
     // declared version opens it unchanged.
     let mut corrected = unsupported;
-    assert_eq!(corrected.schema_version, SCHEMA_VERSION_V6 + 1);
-    corrected.schema_version = SCHEMA_VERSION_V6;
-    corrected.validate().expect("v1 content is valid at v5");
+    assert_eq!(corrected.schema_version, SCHEMA_VERSION_V7 + 1);
+    corrected.schema_version = SCHEMA_VERSION_V7;
+    corrected.validate().expect("v1 content is valid at v7");
     let store = DocumentStore::new(corrected.clone()).expect("corrected version opens");
     assert_eq!(store.document(), &corrected);
-    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V6);
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V7);
 }
 
 #[test]

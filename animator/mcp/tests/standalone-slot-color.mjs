@@ -124,7 +124,7 @@ describe("standalone slot tint", () => {
     assert.equal(tinted.revision, 1);
 
     const saved = await snapshot();
-    assert.equal(saved.schema_version, 6);
+    assert.equal(saved.schema_version, 7);
     assert.deepEqual(saved.slots[0].tint, RED_HALF);
     assert.deepEqual((await selectedSlot()).tint, RED_HALF);
 
@@ -204,7 +204,7 @@ describe("standalone slot tint", () => {
     assert.ok((await sample(0.999)).slots[0].tint.a > 0.99);
 
     const saved = await snapshot();
-    assert.equal(saved.schema_version, 6);
+    assert.equal(saved.schema_version, 7);
     assert.equal(saved.clips[0].color_tracks[0].keys.length, 3);
     const clip = envelopeOf(await tools.call("animator_select", { kinds: ["clip"] }));
     assert.equal(clip.targets[0].color_track_count, 1);

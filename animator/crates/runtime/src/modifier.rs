@@ -36,8 +36,9 @@
 use std::collections::HashMap;
 
 use avengine_animator_schema::{
-    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId, PathSpec,
-    SpringHistory, Transform2d, Vec2,
+    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId, PathSegment,
+    PathSpec, SpringHistory, Transform2d, Vec2, WeightedPathPoint, WeightedPathSegment,
+    WeightedPathSpec,
 };
 
 use super::{
@@ -438,15 +439,43 @@ pub(crate) fn solve_bone_path(
     spacing: f64,
     start: f64,
 ) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    let indices = chain_indices(context, constraint, chain, spacing, start, "bone_path")?;
+    let path = PathGeometry::resolve(spec).map_err(|error| SampleError::InvalidConstraint {
+        constraint: constraint.clone(),
+        reason: format!("bone_path path is invalid: {error}"),
+    })?;
+    place_chain_on_path(
+        context,
+        constraint,
+        locals,
+        worlds,
+        &indices,
+        &path,
+        spacing,
+        start,
+        "bone_path",
+    )
+}
+
+/// Validate and resolve the contiguous chain and spacing shared by the path
+/// solvers.
+fn chain_indices(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    chain: &[NodeId],
+    spacing: f64,
+    start: f64,
+    kind: &str,
+) -> Result<Vec<usize>, SampleError> {
     if chain.is_empty() {
         return Err(SampleError::InvalidConstraint {
             constraint: constraint.clone(),
-            reason: "bone_path chain must not be empty".to_owned(),
+            reason: format!("{kind} chain must not be empty"),
         });
     }
     let mut indices = Vec::with_capacity(chain.len());
     for node in chain {
-        indices.push(context.index(constraint, "bone_path", node)?);
+        indices.push(context.index(constraint, kind, node)?);
     }
     for (position, pair) in indices.windows(2).enumerate() {
         let actual = context.document.skeleton.nodes[pair[1]].parent.as_ref();
@@ -454,7 +483,7 @@ pub(crate) fn solve_bone_path(
             return Err(SampleError::InvalidConstraint {
                 constraint: constraint.clone(),
                 reason: format!(
-                    "bone_path chain must be contiguous parent-to-child root-to-tip; {:?} is not a child of {:?}",
+                    "{kind} chain must be contiguous parent-to-child root-to-tip; {:?} is not a child of {:?}",
                     chain[position + 1], chain[position]
                 ),
             });
@@ -463,14 +492,25 @@ pub(crate) fn solve_bone_path(
     if !spacing.is_finite() || spacing <= 0.0 || !start.is_finite() {
         return Err(SampleError::InvalidConstraint {
             constraint: constraint.clone(),
-            reason: "bone_path spacing must be positive and start must be finite".to_owned(),
+            reason: format!("{kind} spacing must be positive and start must be finite"),
         });
     }
-    let path = PathGeometry::resolve(spec).map_err(|error| SampleError::InvalidConstraint {
-        constraint: constraint.clone(),
-        reason: format!("bone_path path is invalid: {error}"),
-    })?;
+    Ok(indices)
+}
 
+/// Place the contiguous chain `indices` along an already resolved path.
+#[allow(clippy::too_many_arguments)]
+fn place_chain_on_path(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    indices: &[usize],
+    path: &PathGeometry,
+    spacing: f64,
+    start: f64,
+    kind: &str,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
     let nodes = &context.document.skeleton.nodes;
     let mut solved = Vec::with_capacity(indices.len());
     // World of the previous chain entry, or the first entry's inherited parent
@@ -487,13 +527,13 @@ pub(crate) fn solve_bone_path(
         let Ok(sample) = path.sample_at_length(distance) else {
             return Err(SampleError::InvalidConstraint {
                 constraint: constraint.clone(),
-                reason: format!("bone_path distance {distance} cannot be sampled"),
+                reason: format!("{kind} distance {distance} cannot be sampled"),
             });
         };
         let Some(inverse_parent) = affine_inverse(frame) else {
             return Err(SampleError::InvalidConstraint {
                 constraint: constraint.clone(),
-                reason: "bone_path parent world is singular".to_owned(),
+                reason: format!("{kind} parent world is singular"),
             });
         };
         let translation = inverse_parent.transform_point(sample.position);
@@ -505,7 +545,7 @@ pub(crate) fn solve_bone_path(
         if !translation.x.is_finite() || !translation.y.is_finite() || !rotation_rad.is_finite() {
             return Err(SampleError::InvalidConstraint {
                 constraint: constraint.clone(),
-                reason: "bone_path produced a non-finite transform".to_owned(),
+                reason: format!("{kind} produced a non-finite transform"),
             });
         }
         let candidate = Transform2d {
@@ -517,6 +557,107 @@ pub(crate) fn solve_bone_path(
         solved.push((index, candidate));
     }
     Ok(solved)
+}
+
+/// Place the contiguous `chain` along a weighted path evaluated at the current
+/// pose.
+///
+/// Each weighted point is mapped through every driver bone's bind-local frame
+/// and averaged by its normalized influence, so the bind pose reproduces the
+/// authored shape exactly. A singular or non-finite influence is skipped and
+/// the remaining weights renormalize; a point with no usable influence keeps
+/// its authored rest position. The live curve is resolved before the chain is
+/// placed, and validation rejects a driver that is a chain member or a
+/// descendant of one so the live curve never depends on the written pose.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_weighted_path(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    chain: &[NodeId],
+    spec: &WeightedPathSpec,
+    spacing: f64,
+    start: f64,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    let indices = chain_indices(context, constraint, chain, spacing, start, "weighted_path")?;
+    let rest = crate::mesh::rest_worlds(context.document);
+    let mut segments = Vec::with_capacity(spec.segments.len());
+    for segment in &spec.segments {
+        segments.push(match segment {
+            WeightedPathSegment::Line { to } => PathSegment::Line {
+                to: live_weighted_point(to, context, worlds, &rest),
+            },
+            WeightedPathSegment::Cubic {
+                control1,
+                control2,
+                to,
+            } => PathSegment::Cubic {
+                control1: live_weighted_point(control1, context, worlds, &rest),
+                control2: live_weighted_point(control2, context, worlds, &rest),
+                to: live_weighted_point(to, context, worlds, &rest),
+            },
+        });
+    }
+    let live_start = live_weighted_point(&spec.start, context, worlds, &rest);
+    let path = PathGeometry::new(live_start, &segments, spec.closed).map_err(|error| {
+        SampleError::InvalidConstraint {
+            constraint: constraint.clone(),
+            reason: format!("weighted_path live path is invalid: {error}"),
+        }
+    })?;
+    place_chain_on_path(
+        context,
+        constraint,
+        locals,
+        worlds,
+        &indices,
+        &path,
+        spacing,
+        start,
+        "weighted_path",
+    )
+}
+
+/// Evaluate one weighted path point at the current pose.
+fn live_weighted_point(
+    point: &WeightedPathPoint,
+    context: &SolveContext<'_>,
+    worlds: &[Affine2],
+    rest: &HashMap<&str, Affine2>,
+) -> Vec2 {
+    if point.influences.is_empty() {
+        return point.point;
+    }
+    let mut x = 0.0_f64;
+    let mut y = 0.0_f64;
+    let mut total = 0.0_f64;
+    for influence in &point.influences {
+        let Some(&index) = context.node_index.get(influence.node.as_str()) else {
+            continue;
+        };
+        let Some(bind) = rest.get(influence.node.as_str()) else {
+            continue;
+        };
+        let Some(inverse_bind) = affine_inverse(*bind) else {
+            continue;
+        };
+        let local = inverse_bind.transform_point(point.point);
+        let live = worlds[index].transform_point(local);
+        if !live.x.is_finite() || !live.y.is_finite() {
+            continue;
+        }
+        x += influence.weight * live.x;
+        y += influence.weight * live.y;
+        total += influence.weight;
+    }
+    if total > 0.0 && total.is_finite() {
+        let scaled = Vec2::new(x / total, y / total);
+        if scaled.is_finite() {
+            return scaled;
+        }
+    }
+    point.point
 }
 
 /// Pin the `node` world origin to a document-space `anchor` during the

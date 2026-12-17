@@ -127,7 +127,7 @@ export type SymmetricPair = {
 export type AnimDocument = {
   annotations?: ObjectAnnotation[];
   symmetric_pairs?: SymmetricPair[];
-  schema_version: 1 | 2 | 3 | 4 | 5 | 6;
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   name: string;
   units: Units;
   skeleton: Skeleton;
@@ -339,6 +339,24 @@ export type BonePath = {
     closed?: boolean;
     segments: ({ kind: "line"; to: Vec2 } |
       { kind: "cubic"; control1: Vec2; control2: Vec2; to: Vec2 })[];
+  };
+};
+
+export type PathInfluence = { node: NodeId; weight: number };
+export type WeightedPathPoint = { point: Vec2; influences?: PathInfluence[] };
+export type WeightedPathSegment =
+  | { kind: "line"; to: WeightedPathPoint }
+  | { kind: "cubic"; control1: WeightedPathPoint; control2: WeightedPathPoint; to: WeightedPathPoint };
+
+export type WeightedPath = {
+  kind: "weighted_path";
+  chain: NodeId[];
+  spacing: number;
+  start: number;
+  path: {
+    start: WeightedPathPoint;
+    closed?: boolean;
+    segments: WeightedPathSegment[];
   };
 };
 

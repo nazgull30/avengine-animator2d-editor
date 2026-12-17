@@ -244,9 +244,9 @@ suites live in `animator/mcp/tests` and are listed in the
   absent options and internally tagged enums (`kind` for attachment/constraint
   kinds, `mode` for interpolation).
 - `schema_version` is an integer. `1` is the default and legacy version; `2`
-  is the opt-in extension version, `3` adds linked mesh attachments, `4`
-  adds slot range clipping masks, `5` adds clip time maps and `6` adds
-  per-slot RGBA tint; any other value is rejected
+  is the opt-in extension version, `3` adds linked mesh attachments, `4` adds
+  slot range clipping masks, `5` adds clip time maps, `6` adds the weighted path
+  constraint and `7` adds the per-slot RGBA tint; any other value is rejected
   (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
   are rejected (`deny_unknown_fields`).
 - v1 is preserved unchanged: every v1 document parses, validates and serializes
@@ -269,14 +269,20 @@ suites live in `animator/mcp/tests` and are listed in the
   It is skipped when empty, so every earlier document serializes byte-
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
-- v5 is strictly additive and adds the optional `clip.time_map` described under
-  [Clips, keys, events and discrete tracks](#clips-keys-events-and-discrete-tracks);
-  an older document that carries one is rejected with
-  `VersionRestricted { minimum_version: 5, .. }`.
-- v6 is strictly additive and adds `Slot::tint` and `Clip::color_tracks`,
-  described under [Slot tint and color tracks](#slot-tint-and-color-tracks).
-  Both are skipped at their default, and an older document that carries either
-  is rejected with `VersionRestricted { minimum_version: 6, .. }`.
+- v5 is strictly additive over v1 to v4 and adds the optional `clip.time_map`
+  described under [Clip time maps](#clip-time-maps). It is skipped when
+  absent, so every earlier document serializes byte-compatibly.
+- v6 is strictly additive over v1 to v5 and adds the `weighted_path`
+  constraint kind described under [Constraints](#constraints). Every earlier
+  document keeps parsing, validating and serializing unchanged, and a
+  document declaring `schema_version: 1` to `5` that carries a
+  `weighted_path` is rejected with `VersionRestricted { minimum_version: 6,
+  .. }`.
+- v7 is strictly additive over v1 to v6 and adds `Slot::tint` and
+  `Clip::color_tracks`, described under
+  [Slot tint and color tracks](#slot-tint-and-color-tracks). Both are skipped
+  at their default, and an older document that carries either is rejected with
+  `VersionRestricted { minimum_version: 7, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are ten deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -400,7 +406,7 @@ fields.
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
 
-#### Slot tint and color tracks (v6)
+#### Slot tint and color tracks (v7)
 
 `Slot::tint: SlotColor { r, g, b, a }` is a straight (non-premultiplied)
 RGBA multiplier applied to one slot's source pixels:
@@ -437,7 +443,7 @@ Native sampling carries the evaluated multiplier as `SlotSample::tint` and
 evaluates and interpolates the value, so a native consumer needs no renderer.
 `set_slot_tint`, `set_slot_color_key` and `remove_slot_color_key` author the
 same values as undoable document commands and upgrade a legacy document to
-schema v6 in the same revision; `remove_slot_color_key` prunes a track once
+schema v7 in the same revision; `remove_slot_color_key` prunes a track once
 its last key is gone.
 
 ### Mesh attachments
@@ -1072,6 +1078,32 @@ v3 kind, requiring `schema_version: 3`:
   message). Together they guarantee the entries have a topological order, so no
   sampling call ever iterates.
 
+v6 kind, requiring `schema_version: 6`:
+
+- `weighted_path { chain, path, spacing, start }` — same placement as
+  `bone_path`, but every path point may be driven by weighted skeleton bones.
+  `path` is `{ start: weighted_point, segments, closed = false }`; a
+  `weighted_point` is `{ point: Vec2, influences = [] }` and each influence is
+  `{ node, weight }` with a known `node` and a finite `weight` in `(0, 1]`.
+  `segments` holds `1..=4096` `{ kind: "line", to }` or `{ kind: "cubic",
+  control1, control2, to }` weighted segments. A point carries `0..=16`
+  distinct influences whose weights sum to `1` within `1e-6`, so the point is a
+  convex combination and the bind pose reproduces the authored curve exactly.
+
+  The live point maps each `point` through its driver's bind-local frame,
+  `world_pose(node) * inverse(world_rest(node))`, and sums the results weighted
+  by their normalized influences; singular or non-finite contributions are
+  skipped and the remaining weights renormalize, and a point with no usable
+  influence keeps its authored position. The live curve is resolved **before**
+  the chain is seated, using the same arc-length placement, spacing, clamping
+  and `rem_euclid` wrapping as `bone_path`.
+
+  A driver location that the constraint itself writes would make the curve
+  depend on the pose it produces. Validation walks each driver's ancestors and
+  rejects, atomically, any driver that is a chain member or a descendant of
+  one, alongside unknown or duplicate drivers, non-positive or unnormalized
+  weights, and a path that collapses to a point.
+
 Per-clip influence (v2):
 
 - `Clip.influence_tracks: Vec<InfluenceTrack>` is `#[serde(default)]` and
@@ -1112,7 +1144,7 @@ Per-clip influence (v2):
 
 A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 `transform_tracks`, `attachment_tracks`, `draw_order_tracks`,
-`color_tracks` (v6, see [Slot tint and color tracks](#slot-tint-and-color-tracks))
+`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks))
 and `events`.
 
 - `NodeTransformTrack` targets one node (at most one track per node per clip)
