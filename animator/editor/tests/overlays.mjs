@@ -79,8 +79,22 @@ try {
           )
             stable[at / 4] = 1;
         const sides = {
-          past: { count: 0, colour: [0, 0, 0], delta: [0, 0, 0], covered: 0 },
-          future: { count: 0, colour: [0, 0, 0], delta: [0, 0, 0], covered: 0 },
+          past: {
+            count: 0,
+            colour: [0, 0, 0],
+            delta: [0, 0, 0],
+            covered: 0,
+            alphaSum: 0,
+            alphaCount: 0,
+          },
+          future: {
+            count: 0,
+            colour: [0, 0, 0],
+            delta: [0, 0, 0],
+            covered: 0,
+            alphaSum: 0,
+            alphaCount: 0,
+          },
         };
         let changed = 0,
           neutral = 0,
@@ -112,7 +126,30 @@ try {
             entry.colour[channel] += onionImage.data[at + channel];
             entry.delta[channel] += delta[channel];
           }
-          if (changes[side][at / 4]) entry.covered++;
+          if (changes[side][at / 4]) {
+            entry.covered++;
+            // Rebuild the reference pose through this side's tint and solve
+            // the blend factor from the backdrop to the ghost pixel, so the
+            // measured value is the ghost's own opacity, not its hue.
+            const ref = side === "past" ? pastRef.data : futureRef.data;
+            const tint = tints[side];
+            const direction = [0, 1, 2].map(
+              (channel) =>
+                (ref[at + channel] * tint[channel]) / 255 - data[at + channel],
+            );
+            const square =
+              direction[0] ** 2 + direction[1] ** 2 + direction[2] ** 2;
+            if (square < 900) continue;
+            const alpha =
+              (delta[0] * direction[0] +
+                delta[1] * direction[1] +
+                delta[2] * direction[2]) /
+              square;
+            if (alpha > 0 && alpha <= 1.5) {
+              entry.alphaSum += alpha;
+              entry.alphaCount++;
+            }
+          }
         }
         const summary = {};
         for (const [name, entry] of Object.entries(sides))
@@ -125,6 +162,8 @@ try {
               Math.round(value / Math.max(1, entry.count)),
             ),
             covered: entry.covered,
+            alpha: entry.alphaSum / Math.max(1, entry.alphaCount),
+            alphaCount: entry.alphaCount,
           };
         return { changed, neutral, onStable, sides: summary };
       },
@@ -165,7 +204,8 @@ try {
     const ghosts = await shot(`${prefix}-onion`);
     assert(!off.equals(ghosts), `${prefix}: ghosts missing`);
     // Each ghost must render the pose of the frame it steps from, tinted apart
-    // from the other side and translucent, while the active pose stays as it was.
+    // from the other side, translucent and at its own opacity, while the active
+    // pose and the stage backdrop stay exactly as they were.
     await click(onion);
     for (let index = 0; index < 4; index++) await click("Previous frame");
     const pastRef = await shot(`${prefix}-past-reference`);
@@ -174,7 +214,7 @@ try {
     for (let index = 0; index < 4; index++) await click("Previous frame");
     await click(onion);
     const report = await ghostReport(off, ghosts, pastRef, futureRef);
-    const tints = { past: [0x56, 0xca, 0xff], future: [0xff, 0x79, 0x9e] };
+    const opacities = {};
     for (const side of ["past", "future"]) {
       const ghost = report.sides[side];
       assert(
@@ -185,20 +225,25 @@ try {
         ghost.covered / ghost.count >= 0.9,
         `${prefix}: ${side} ghost is not the neighbouring pose (${JSON.stringify(ghost)})`,
       );
-      // Ghosts blend a tint over the stage instead of painting a pose over it.
-      const tint = tints[side];
-      const strength =
-        Math.hypot(...ghost.delta) /
-        Math.hypot(...tint.map((value, index) => value - ghost.colour[index]));
+      // Ghosts blend a tint over the stage instead of painting a pose over it,
+      // so the measured blend factor must stay below opaque and above nothing.
+      const opacity = ghost.alpha;
+      opacities[side] = opacity;
       assert(
-        strength > 0.02 && strength < 0.8,
-        `${prefix}: ${side} ghost opacity ${strength.toFixed(3)} is not translucent`,
+        ghost.alphaCount >= 150 && opacity > 0.03 && opacity < 0.8,
+        `${prefix}: ${side} ghost opacity ${opacity.toFixed(3)} is not translucent (${JSON.stringify(ghost)})`,
       );
     }
     assert(
       report.sides.future.colour[0] - report.sides.past.colour[0] >= 10 &&
         report.sides.past.colour[2] - report.sides.future.colour[2] >= 10,
       `${prefix}: past and future ghosts are not tinted apart (${JSON.stringify(report.sides)})`,
+    );
+    // Tint alone must not carry the distinction: the two sides also blend at
+    // their own opacities, so a shared alpha would make one side a hue swap.
+    assert(
+      Math.abs(opacities.past - opacities.future) >= 0.06,
+      `${prefix}: past and future ghosts share one opacity (${JSON.stringify(opacities)})`,
     );
     // One anti-aliased pixel can stay unstable between captures; anything more
     // means a ghost painted where no neighbouring frame differs.
@@ -210,6 +255,7 @@ try {
       prefix,
       `ghosts past ${report.sides.past.count} future ${report.sides.future.count}`,
       `stable ${report.onStable} neutral ${report.neutral}`,
+      `opacity past ${opacities.past.toFixed(3)} future ${opacities.future.toFixed(3)}`,
     );
     await click(trail);
     const both = await shot(`${prefix}-both`);
