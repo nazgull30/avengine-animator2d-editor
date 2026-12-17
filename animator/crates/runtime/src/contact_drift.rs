@@ -509,11 +509,11 @@ fn node_origin(sample: &Sample, node: &NodeId, index: usize) -> Vec2 {
     Vec2::new(node_sample.world.tx, node_sample.world.ty)
 }
 
-fn node_point(sample: &Sample, node: &NodeId, index: usize, local: Vec2) -> Vec2 {
+pub(crate) fn node_point(sample: &Sample, node: &NodeId, index: usize, local: Vec2) -> Vec2 {
     node_world(sample, node, index).transform_point(local)
 }
 
-fn node_world(sample: &Sample, node: &NodeId, index: usize) -> crate::Affine2 {
+pub(crate) fn node_world(sample: &Sample, node: &NodeId, index: usize) -> crate::Affine2 {
     sample
         .nodes
         .iter()
@@ -522,14 +522,14 @@ fn node_world(sample: &Sample, node: &NodeId, index: usize) -> crate::Affine2 {
         .world
 }
 
-fn relative_point(target_world: crate::Affine2, world_point: Vec2) -> Vec2 {
+pub(crate) fn relative_point(target_world: crate::Affine2, world_point: Vec2) -> Vec2 {
     match target_world.try_inverse() {
         Some(inverse) => inverse.transform_point(world_point),
         None => Vec2::new(world_point.x - target_world.tx, world_point.y - target_world.ty),
     }
 }
 
-fn is_descendant_or_self(document: &AnimDocument, node: &NodeId, root: &NodeId) -> bool {
+pub(crate) fn is_descendant_or_self(document: &AnimDocument, node: &NodeId, root: &NodeId) -> bool {
     let mut cursor = Some(node);
     while let Some(current) = cursor {
         if current == root {

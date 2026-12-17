@@ -215,7 +215,7 @@ pub fn generate_noise_motion_clip(
 
 /// Author one key at `0`, every whole interval inside the open duration and at
 /// `duration`, rejecting requests that would exceed the key cap.
-fn noise_key_times(duration_s: f64, key_interval_s: f64) -> Result<Vec<f64>, ProceduralError> {
+pub(crate) fn noise_key_times(duration_s: f64, key_interval_s: f64) -> Result<Vec<f64>, ProceduralError> {
     let mut times = Vec::new();
     times.push(0.0);
     let mut step = 1_u64;
@@ -245,7 +245,7 @@ fn noise_key_times(duration_s: f64, key_interval_s: f64) -> Result<Vec<f64>, Pro
 
 /// Seeded offsets in `[-1, 1)` for each key; the last repeats the first so the
 /// loop seam is exact.
-fn noise_series(seed: u64, channel_index: usize, stream: u64, count: usize) -> Vec<f64> {
+pub(crate) fn noise_series(seed: u64, channel_index: usize, stream: u64, count: usize) -> Vec<f64> {
     let mut state = stream_state(seed, channel_index, stream);
     let mut values: Vec<f64> = (0..count).map(|_| signed_unit(&mut state)).collect();
     if let Some(first) = values.first().copied()
@@ -257,7 +257,7 @@ fn noise_series(seed: u64, channel_index: usize, stream: u64, count: usize) -> V
 }
 
 /// Derive an independent stream state from the seed, channel and component.
-fn stream_state(seed: u64, channel_index: usize, stream: u64) -> u64 {
+pub(crate) fn stream_state(seed: u64, channel_index: usize, stream: u64) -> u64 {
     seed ^ GOLDEN_GAMMA
         .wrapping_mul(channel_index as u64 + 1)
         .wrapping_add(STREAM_SALT.wrapping_mul(stream))

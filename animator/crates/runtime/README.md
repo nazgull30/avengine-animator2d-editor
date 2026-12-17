@@ -1633,6 +1633,55 @@ requests produce no partial clip and leave the document unchanged.
   oscillation per cycle; adjust duration, amplitudes, phases and easing to tune
   proportions and overlap.
 
+## Motion variants
+
+`generate_motion_variants(&AnimDocument, &MotionVariantsRequest) ->
+Result<Vec<MotionVariant>, MotionVariantError>` builds `count` distinct
+deterministic overlays of one existing base clip. A variant is not a new clip:
+it samples the base clip, adds seeded local translation or rotation offsets to
+its explicitly bound `NoiseChannel`s, and then removes the resulting
+world-space error at one `SupportPoint` by translating the whole sampled pose
+rigidly. The base clip, its duration, its authored keys and the input document
+are never mutated, and no variant authors keys or changes the base duration.
+
+The support point is the support node's sampled world matrix applied to its
+`local` offset, or that point expressed in the moving `target` frame when one
+is named. Because the correction is one rigid world translation, the support
+point keeps the base clip's evaluated world position (or target-relative
+position) at every sampled time, including when the support node's parents are
+animated by the base clip. Offsets are authored on the noise-motion key grid
+at `0`, every whole `key_interval_s` inside the open interval and at the clip
+duration, then replayed at any time with a bounded smoothstep so interpolated
+offsets stay between their keys.
+
+Each variant derives its own SplitMix64 seed from the request `seed` and its
+index through the shared noise-motion stream helper, so identical documents and
+requests always reproduce identical variants while distinct indices draw
+distinct streams. Generation compares the amplitude-scaled offsets of every
+variant and rejects a request whose derived seed would reproduce an earlier
+pose (`degenerate_variant`); a request whose every amplitude is zero is rejected
+earlier as `no_effective_channels`. `sample_count` sets the
+`support_drift` verification grid in `MIN_VARIANT_SAMPLES..=MAX_VARIANT_SAMPLES`,
+and a request may build at most `MAX_MOTION_VARIANTS` variants. Distinct
+variants are expected to report zero support drift up to floating-point noise.
+
+`MotionVariantError` is serde-tagged by `kind` and reuses `ProceduralError`
+for channel, amplitude and key-interval validation, so both generators reject
+the same channel requests. It wraps that reused error as `procedural` next to
+`invalid_document`, and additionally reports `unknown_clip`, `unknown_skin`,
+`unknown_pose`, `invalid_duration`, `invalid_variant_count`,
+`invalid_sample_count`, `unknown_support_node`, `unknown_support_target`,
+`no_effective_channels`, `degenerate_variant`, `invalid_time`,
+`non_finite_correction` and `sampling`. Invalid requests build nothing and
+leave the document unchanged.
+
+Limitations: variants are evaluated overlays, not serialized clips, so they
+cannot be inserted into a document as-is. Offsets are applied to the bound
+nodes and their descendants, whose world matrices are recomposed from their
+locals; the overlay does not re-solve constraints inside an offset subtree.
+Only translation and rotation are offset, and no scale, event, discrete or
+mask animation is generated.
+
 ## Weight-shift clips
 
 `generate_weight_shift_clip(&AnimDocument, &WeightShiftRequest) -> Result<Clip,
@@ -2067,3 +2116,13 @@ the v1 version gate, empty, over-long, unknown, duplicate and non-contiguous
 chains, non-positive or non-finite spacing and start, empty or non-finite
 paths, a path that collapses to one point, a bulging closed cubic that stays
 valid, and `PathSpec` JSON roundtrips.
+
+`motion_variants` checks cover identical regeneration for the same request,
+preserved base-clip duration and verification grid, zero world-space support
+drift under a base clip that both translates and rotates the support node's
+parents, distinct evaluated channel poses per variant, a moving-target support
+frame, rejection of non-finite sample times, and unknown clips, skins, support
+nodes and targets, empty or duplicate channels, zero amplitudes, invalid key
+intervals, out-of-range variant and sample counts, non-finite support offsets
+and out-of-range amplitudes, with the document unchanged after generation and
+sampling.
