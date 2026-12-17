@@ -37,8 +37,8 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
-    ConstraintId,
-    ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId,
+    ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
+    Pivot, PoseId,
     ScalarKey, SkinId, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,8 @@ use serde::{Deserialize, Serialize};
 mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
+mod contact;
+mod mass;
 mod mesh;
 mod mesh_diagnostics;
 mod mix;
@@ -74,6 +76,10 @@ pub use angle::{
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
 };
+pub use contact::{
+    ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
+};
+pub use mass::{CenterOfMass, CenterOfMassError, SegmentCenterOfMass, evaluate_center_of_mass};
 pub use mesh::{
     MeshBindingError, MeshDeformOverride, MeshDeformSample, MeshDraw, clip_mesh_deform_offsets,
     corrective_shape_weight_deg, mesh_drawables, mesh_drawables_with_deform,

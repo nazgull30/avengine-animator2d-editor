@@ -154,6 +154,54 @@ own candidates (explicit pairs always win, and a tie is reported as ambiguous
 rather than chosen). Annotations and pairs are independent: neither command
 touches the other list.
 
+### Contact and support points
+
+User-defined contact and support points are declared by the schema
+(`ContactPoint`, `ContactPointKind`, `ObjectRef::Point`) and mutated only here,
+so the store, CLI, WASM and MCP surfaces share one edit path. The plain
+`AnimDocument` mutations are reusable helpers:
+
+- `set_contact_point(point) -> Result<bool, PointEditError>` — insert or replace
+  one point. `point.node` must be an existing skeleton node
+  (`PointEditError::UnknownNode`), `point.id` must satisfy the identifier
+  grammar (`InvalidId`) and `point.local` must be finite (`NonFiniteLocal`), so
+  a rejected edit never reaches the document. Returns `true` for a new point and
+  `false` for a replacement. The point is inserted at its `ContactPointId` order
+  position, which keeps one canonical list whatever order the edits arrived in.
+- `remove_contact_point(id) -> bool` — drop that point, reporting whether one
+  was present. The node is untouched: a point is metadata, never an owner.
+- `find_contact_point(id)`, `contact_points_of_node(node)`, and
+  `drop_contact_points_of_node(node) -> usize` — queries and the cleanup hook a
+  node-removal command must call in the same revision, so a document never
+  carries a point for a node that no longer exists.
+
+The local offset is authored in rig units in the point's node frame; the
+`document` crate never converts it to document space and never samples. World
+positions come from `runtime::contact_points_at` (authored pose) or
+`runtime::contact_points_in` (any node samples a caller already has). Mid-edit
+validation catches a dangling point reference with `invalid_document` and
+variant `UnknownReference`.
+
+Two revisioned commands route those helpers through the ordinary store
+contract (one staged clone, whole-document validation, one revision, one undo
+step and atomic batches):
+
+- `set_contact_point { id, name?, node, kind, local }` — insert or replace one
+  point by id. `name` defaults to `""`; an unknown node is `unknown_id`, a
+  malformed id or non-finite local offset is `invalid_argument`, and the list
+  stays in canonical id order. The command is version-neutral and never changes
+  `schema_version`.
+- `remove_contact_point { id }` — remove exactly that point; an unknown id is
+  `unknown_id`.
+
+The WASM adapter exposes both commands through `apply_command_json` plus a
+read-only `contact_points_json` world query, and the standalone MCP server
+exposes the same through `animator_apply` and `animator_inspect { mode:
+"contact_points" }`. Editor point-editing UI remains separate.
+
+A future node-removal command must call `drop_contact_points_of_node` in the
+same revision, because the store has no node-removal command yet.
+
 ### Slot range clipping masks
 
 Two commands author the schema v4 `slot_range_masks` collection. They follow

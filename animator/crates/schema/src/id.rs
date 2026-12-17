@@ -119,3 +119,8 @@ define_id!(
     /// Pose-driven corrective shape identifier, unique within one mesh.
     CorrectiveShapeId
 );
+define_id!(
+    /// User-defined local contact or support point identifier, unique across
+    /// the document.
+    ContactPointId
+);

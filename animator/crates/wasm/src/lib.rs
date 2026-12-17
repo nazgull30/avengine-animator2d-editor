@@ -12,19 +12,18 @@ use avengine_animator_document::{
 use std::collections::BTreeMap;
 
 use avengine_animator_runtime::{
-    AngleModifierPreset, BreathingRequest, ContactWindow, ConstraintEvaluationOrder,
-    CrossfadeRequest, CubicEasing,
-    DiscreteTrackPolicy, EventBatch, JointAngleLimit, MeshDeformOverride,
-    MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
+    AngleModifierPreset, BreathingRequest, ConstraintEvaluationOrder, ContactPointError,
+    ContactWindow, CrossfadeRequest, CubicEasing, DiscreteTrackPolicy, EventBatch, JointAngleLimit,
+    MeshDeformOverride, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
     MixLayer, MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
-    TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
-    crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion, effective_rotation_limits,
-    effective_rotation_limits_at, evaluation_order, generate_breathing_clip,
-    generate_walk_cycle_clip, mesh_drawables_with_deform, mix, mix_with_mesh_deform,
-    required_schema_version, retarget_clip, rotation_limit_accepts, sample,
+    TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events,
+    contact_points_at, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
+    diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluation_order,
+    generate_breathing_clip, generate_walk_cycle_clip, mesh_drawables_with_deform, mix,
+    mix_with_mesh_deform, required_schema_version, retarget_clip, rotation_limit_accepts, sample,
     sample_angle_modifier, start_events,
 };
 use avengine_animator_schema::{
@@ -105,6 +104,28 @@ struct RotationLimitsJsonRequest {
     time_s: Option<f64>,
     #[serde(default)]
     rotation_rad: Option<f64>,
+}
+
+/// One `contact_points_json` request. `clip` and `time_s` must be supplied
+/// together; omitting both resolves the authored base pose.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContactPointsJsonRequest {
+    #[serde(default)]
+    clip: Option<ClipId>,
+    #[serde(default)]
+    time_s: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct ContactPointsSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<&'a ClipId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_s: Option<f64>,
+    points: Vec<avengine_animator_runtime::ContactPointWorld>,
 }
 
 #[derive(Serialize)]
@@ -803,6 +824,72 @@ impl AnimatorWasm {
             resolution,
         })
         .expect("symmetry envelope serializes")
+    }
+
+    /// Resolve every user-defined contact and support point to document space.
+    ///
+    /// The request is `{ clip?, time_s? }`; the pair is optional but must be
+    /// supplied together. With both, points are resolved at that clip-local
+    /// time through the authored animation path (`sample_skeleton`, so before
+    /// the modifier stack and without an active skin); with neither, at the
+    /// authored base pose. Success returns `{ ok, revision, clip?, time_s?,
+    /// points }` with each point carrying `id`, `node`, `kind`, authored
+    /// `local` and evaluated `world` in rig units. Read-only: revision and
+    /// history are unchanged.
+    pub fn contact_points_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: ContactPointsJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if request.clip.is_some() != request.time_s.is_some() {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                "clip and time_s must be provided together".to_owned(),
+                None,
+            );
+        }
+        match contact_points_at(
+            store.document(),
+            request.clip.as_ref(),
+            request.time_s.unwrap_or(0.0),
+        ) {
+            Ok(points) => serde_json::to_string(&ContactPointsSuccess {
+                ok: true,
+                revision,
+                clip: request.clip.as_ref(),
+                time_s: request.time_s,
+                points,
+            })
+            .expect("contact points envelope serializes"),
+            Err(ContactPointError::Sample(error)) => {
+                let mut body = serde_json::to_value(&error).expect("sample error serializes");
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("code".into(), "sample_error".into());
+                    object.insert("message".into(), error.to_string().into());
+                }
+                serde_json::to_string(&DetailedFailure {
+                    ok: false,
+                    revision,
+                    error: body,
+                })
+                .expect("contact points failure envelope serializes")
+            }
+            Err(error @ ContactPointError::UnknownNode { .. }) => {
+                failure_json(revision, ErrorCode::UnknownId, error.to_string(), None)
+            }
+        }
     }
 
     /// Apply `{ base_revision, command }` JSON through the shared store.

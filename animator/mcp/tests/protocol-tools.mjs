@@ -197,10 +197,31 @@ test('animator_apply advertises the document command and constraint shapes', () 
   // The preview switch is the only argument that changes nothing when present:
   // it returns a bounded diff of the same payload instead of committing it.
   assert.equal(apply.inputSchema.properties.preview.type, 'boolean');
+  // The variant comparison adds two closed arguments: exactly two proposed
+  // batches and one bounded sample request over the same original animation.
+  assert.deepEqual(apply.inputSchema.properties.variants, {
+    items: { items: { $ref: '#/$defs/command' }, type: 'array' },
+    maxItems: 2,
+    minItems: 2,
+    type: 'array',
+  });
+  assert.deepEqual(apply.inputSchema.properties.sample, {
+    additionalProperties: false,
+    properties: {
+      clip: { type: ['string', 'null'] },
+      nodes: { items: { type: 'string' }, maxItems: 32, type: 'array' },
+      pose: { type: ['string', 'null'] },
+      skin: { type: 'string' },
+      times_s: { items: { type: 'number' }, maxItems: 16, type: 'array' },
+    },
+    required: ['skin', 'times_s'],
+    type: 'object',
+  });
   assert.deepEqual(apply.inputSchema.required, ['base_revision']);
   assert.deepEqual(apply.inputSchema.anyOf, [
     { required: ['command'] },
     { required: ['commands'] },
+    { required: ['variants'] },
   ]);
 
   const tags = defs.command.oneOf.map((variant) => variant.properties.type.const);
@@ -219,6 +240,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'remove_symmetric_pair',
     'set_slot_range_mask',
     'remove_slot_range_mask',
+    'set_contact_point',
+    'remove_contact_point',
     'set_influence_key',
     'remove_influence_key',
     'bake_modifiers',
@@ -890,6 +913,7 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'snapshot',
     'order',
     'limits',
+    'contact_points',
     'symmetry',
   ]);
   assert.deepEqual(inspect.inputSchema.properties.target, { $ref: '#/$defs/objectRef' });
@@ -910,6 +934,41 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
   });
   assert.equal(inspect.inputSchema.additionalProperties, false);
   assert.match(inspect.description, /symmetric pairs/);
+});
+
+test('the contact point command variants and inspect mode stay closed and discoverable', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const set = variants.get('set_contact_point');
+  const remove = variants.get('remove_contact_point');
+  assert.ok(set !== undefined, 'tools.json is missing the set_contact_point command variant');
+  assert.ok(remove !== undefined, 'tools.json is missing the remove_contact_point command variant');
+  // `name` defaults to empty in Rust; id, node, kind and local are required.
+  assert.deepEqual(set.required, ['type', 'id', 'node', 'kind', 'local']);
+  assert.equal(set.additionalProperties, false);
+  assert.deepEqual(Object.keys(set.properties).sort(), [
+    'id',
+    'kind',
+    'local',
+    'name',
+    'node',
+    'type',
+  ]);
+  assert.deepEqual(set.properties.name, { default: '', type: 'string' });
+  assert.deepEqual(set.properties.kind, {
+    enum: ['contact', 'support'],
+    type: 'string',
+  });
+  assert.deepEqual(set.properties.local, { $ref: '#/$defs/vec2' });
+  assert.ok(Object.hasOwn(defs, 'vec2'), 'the local point reference needs $defs.vec2');
+  assert.deepEqual(remove.required, ['type', 'id']);
+  assert.equal(remove.additionalProperties, false);
+  assert.deepEqual(Object.keys(remove.properties).sort(), ['id', 'type']);
+  assert.match(apply.description, /set_contact_point/);
+  assert.match(apply.description, /remove_contact_point/);
+  const inspect = tools.find((tool) => tool.name === 'animator_inspect');
+  assert.ok(inspect.inputSchema.properties.mode.enum.includes('contact_points'));
 });
 
 test('the advertised list stays inside its size budget', () => {
@@ -937,12 +996,15 @@ test('the advertised list stays inside its size budget', () => {
   // carries the slot range mask variants, the reparent command, the switch
   // names, the annotation read kind and patch operations, the jerk threshold,
   // the preview switch and the read-only `animator_inspect` `limits` mode, with
-  // each closed definition kept intact. Adding the two closed symmetric pair
-  // commands plus the shared typed `objectRef` definition reused by the
-  // read-only `symmetry` inspection mode measures 30473 B inside 30 KiB
-  // (30720 B, 247 B of headroom) rather than dropping any definition from
-  // discovery. The additive projection measures 10189 B inside 10 KiB (51 B of
-  // headroom against 10240 B), so the next addition there must reclaim bytes.
+  // each closed definition kept intact, now including the two closed symmetric
+  // pair commands, the shared typed `objectRef` definition, the read-only
+  // `symmetry` inspection mode, the two closed contact point commands and the
+  // optional two-variant comparison arguments. Compact shared descriptions keep
+  // the merged list at 30691 B inside 30 KiB (30720 B, 29 B of headroom),
+  // rather than dropping any definition from discovery; the next addition must
+  // reclaim bytes. The additive projection measures 10189 B inside 10 KiB (51 B
+  // of headroom against 10240 B), so the next addition there must also reclaim
+  // bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
@@ -952,15 +1014,17 @@ test('the advertised list stays inside its size budget', () => {
   // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, preview, analyze threshold, limit-reading and symmetry schemas
-  // for the bridge-only tools, measures 51365 B for the seventeen original
-  // names inside 51 KiB (52224 B, 859 B of headroom). Adding the shared
-  // checkpoint entry appends the same 1856 B, so the bridge list is 53221 B:
-  // 51 KiB plus the documented 2 KiB incremental listing cap, not a raised
-  // blanket ceiling.
-  const legacyKiB = 30; // 30720 B, 247 B of headroom over 30473 B
+  // annotation, preview, analyze threshold, limit-reading, symmetry and
+  // contact-point schemas for the bridge-only tools, measures 51583 B for the
+  // seventeen original names inside 51 KiB (52224 B, 641 B of headroom). Adding
+  // the shared checkpoint entry appends the same 1856 B, so the bridge list is
+  // 53439 B: 51 KiB plus the documented 2 KiB incremental listing cap, not a
+  // raised blanket ceiling. Both ceilings are unchanged from the symmetric pair
+  // branch; merging contact points and variant comparison fit by compacting the
+  // shared descriptions, so no budget increase is needed.
+  const legacyKiB = 30; // 30720 B, 29 B of headroom over 30691 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 51; // 52224 B, 859 B of headroom over 51365 B
+  const bridgeKiB = 51; // 52224 B, 641 B of headroom over 51583 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

@@ -278,6 +278,11 @@ pub struct ContactSlidingDiagnostic {
     pub max_slide_units: f64,
     /// Earliest time attaining the maximum slide.
     pub max_slide_time_s: f64,
+    /// World-origin distance between the exact `start_s` and `end_s` samples.
+    /// Unlike `max_slide_units`, a path that returns to its anchor by the end
+    /// of the interval reports zero displacement.
+    #[serde(default)]
+    pub displacement_units: f64,
     pub tolerance_units: Option<f64>,
     /// `Some(true)` when `max_slide_units` exceeds the supplied tolerance.
     pub exceeds_tolerance: Option<bool>,
@@ -804,7 +809,8 @@ pub fn diagnose_motion(
         )
         .map_err(map_sample_error)?;
         let end_origin = node_world_origin(&end_sample, &window.node, node_index);
-        let end_slide = origin_distance(end_origin, anchor);
+        let displacement = origin_distance(end_origin, anchor);
+        let end_slide = displacement;
         if end_slide > max_slide {
             max_slide = end_slide;
             max_slide_time = window.end_s;
@@ -817,6 +823,7 @@ pub fn diagnose_motion(
             anchor_units: anchor,
             max_slide_units: max_slide,
             max_slide_time_s: max_slide_time,
+            displacement_units: displacement,
             tolerance_units: window.max_slide_units,
             exceeds_tolerance: window.max_slide_units.map(|limit| max_slide > limit),
         });

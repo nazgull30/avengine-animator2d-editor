@@ -10,7 +10,9 @@ use crate::id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
+use crate::mass::SegmentMass;
 use crate::path::PathSpec;
+use crate::point::ContactPoint;
 use crate::symmetry::SymmetricPair;
 
 /// Current schema version accepted by this crate for existing documents.
@@ -152,6 +154,31 @@ pub struct AnimDocument {
     /// JSON bytes. See `animator/README.md` ("Symmetric pairs").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symmetric_pairs: Vec<SymmetricPair>,
+    /// Optional user-defined local contact and support points.
+    ///
+    /// Each entry names one skeleton node through a stable [`NodeId`] and
+    /// carries an offset in rig units in that node's local frame, plus the
+    /// authoring intent ([`ContactPointKind`](crate::ContactPointKind)). The
+    /// schema stores and validates the reference only; the runtime resolves the
+    /// document-space position against the node's sampled world matrix, so a
+    /// point follows translation, rotation, scale, mirrored scale, independent
+    /// `inherit_rotation` / `inherit_scale` flags and clip animation.
+    ///
+    /// The list is optional at every supported schema version, omitted while
+    /// empty, and ordered exactly as authored, so documents without contact
+    /// points keep their exact RON and JSON bytes and legacy rigs keep
+    /// validating. See `animator/README.md` ("Contact and support points").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contact_points: Vec<ContactPoint>,
+    /// Optional per-segment mass assignments (one positive finite mass per
+    /// existing skeleton node).
+    ///
+    /// The list is version-neutral and omitted while empty, so documents
+    /// without masses keep their exact RON and JSON bytes. Validation rejects
+    /// unknown or duplicate nodes and non-positive or non-finite masses. See
+    /// `animator/README.md` ("Segment masses").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segment_masses: Vec<SegmentMass>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the

@@ -266,12 +266,13 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are four deliberate exceptions: `textures`
+  versions they do not know. There are five deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
-  `annotations` (see [Object annotations](#object-annotations)) and
-  `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)).
-  All four are optional fields accepted at every supported version and skipped
+  `annotations` (see [Object annotations](#object-annotations)),
+  `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)) and
+  `contact_points` (see [Contact and support points](#contact-and-support-points)).
+  All five are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -282,8 +283,8 @@ suites live in `animator/mcp/tests` and are listed in the
   `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures` and a normal `Slot::blend_mode`, which are skipped when empty or
-  at their default so v1 and v2 output are unchanged.
+  `textures`, `annotations`, `contact_points` and a normal `Slot::blend_mode`,
+  which are skipped when empty or at their default so older output is unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -685,6 +686,65 @@ layout.
   transform is the caller's job: this layer only records and resolves which
   objects mirror each other, preserving each object's roles, tags and legacy
   bytes.
+
+### Contact and support points
+
+`contact_points` is an optional top-level list of user-defined local points on
+skeleton nodes. A point states one authored location and what it is for; it does
+not state where that location is in the world, because the world position is a
+sampled result.
+
+```json
+{
+  "contact_points": [
+    { "id": "toe.R", "node": "shin.R", "kind": "contact",
+      "local": { "x": 0.0, "y": -0.9 } },
+    { "id": "heel.R", "name": "Heel", "node": "shin.R", "kind": "support",
+      "local": { "x": 0.0, "y": -0.2 } }
+  ]
+}
+```
+
+- `node` is a stable `NodeId` reference, never a skeleton array index, so a
+  point keeps describing the same node when nodes are reordered. A point whose
+  node does not exist fails validation with `UnknownReference`, and duplicate
+  `id` values fail with `DuplicateId { kind: "contact point", .. }`.
+- `local` is measured in **rig units** in that node's local frame, the same
+  units as `Node::rest`/`Node::local` translation and `Pivot::offset`.
+  `(0, 0)` is the node origin, `+X` is node-local right and `+Y` node-local up,
+  and the offset is read before the node's own transform. `Units::pixels_per_unit`
+  maps a resolved position to presentation pixels; the document never applies
+  that mapping itself. A non-finite component fails validation with
+  `InvalidNumber`.
+- `kind` is authoring intent only: `contact` marks a spot expected to touch the
+  environment (a fingertip, a knee), `support` marks a spot that carries the
+  rig's weight (a planted foot, a hand on a rail). The schema and the sampler
+  apply no behavior to either kind, and a consumer that only needs positions may
+  ignore it.
+- `name` is optional free-form text for tools, omitted while empty. It must not
+  contain control characters and has no effect on sampling.
+- Evaluation is the node's sampled world matrix applied to `local`:
+  `world = node.world * local`. Points therefore follow translation, rotation,
+  uniform and non-uniform scale, a mirrored (negative) scale, the independent
+  `inherit_rotation` / `inherit_scale` flags and every clip track that animates
+  the node. Sampling is the runtime's job (`runtime::contact_points_at`,
+  `runtime::contact_points_in`, `runtime::contact_point_world`); the schema never
+  stores a world position and the document never recomputes one.
+- Points are version-neutral and additive: every supported `schema_version` may
+  carry them, the field is omitted while empty, and a document without points
+  serializes exactly as before.
+- Points are annotatable objects too: `ObjectRef::Point { point }` is a valid
+  `annotations` target, so a tool can attach roles such as `planted` to a point
+  without inventing a second metadata list.
+- Limitations: a point is a local offset only — there is no world-space pin, no
+  ground line, no tolerance, no locked interval and no solver behavior attached
+  to it. Those remain the caller's or a constraint's concern (`foot_lock` pins a
+  node with its own windows and anchor). Editing is exposed through the
+  revisioned `set_contact_point` and `remove_contact_point` commands on the
+  shared store, WASM and standalone MCP surfaces; the WASM
+  `contact_points_json` method and MCP `animator_inspect { mode:
+  "contact_points" }` mode resolve world positions read-only. Editor
+  point-editing UI remains separate.
 
 ### Constraints, IK and the modifier stack
 

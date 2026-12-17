@@ -374,6 +374,7 @@ fn relabel(target: &ObjectRef, id: &str) -> Option<ObjectRef> {
             event: id.into(),
         },
         ObjectRef::Texture { .. } => ObjectRef::Texture { asset: id.into() },
+        ObjectRef::Point { .. } => ObjectRef::Point { point: id.into() },
     };
     Some(candidate)
 }

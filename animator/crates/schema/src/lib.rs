@@ -17,7 +17,10 @@ pub mod annotation;
 pub mod document;
 pub mod geometry;
 pub mod id;
+pub mod kinematic_chain;
+pub mod mass;
 pub mod path;
+pub mod point;
 pub mod symmetry;
 pub mod validate;
 
@@ -27,21 +30,24 @@ pub use annotation::{
 };
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
-    Constraint, ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack, EventKey,
-    FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
-    MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
-    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
-    MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
-    ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin, Slot, SlotRange,
-    SlotRangeMask, SlotSkin, SpringHistory, SpringSample, Vec2Key,
+    Constraint, ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack,
+    EventKey, FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_BONE_PATH_CHAIN,
+    MAX_MESH_VERTICES, MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
+    MIN_SPRING_HISTORY_CAPACITY, Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape,
+    MeshDeformKey, MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node,
+    NodeTransformTrack, ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin,
+    Slot, SlotRange, SlotRangeMask, SlotSkin, SpringHistory, SpringSample, Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
 pub use id::{
-    AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
-    MAX_ID_LEN, MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
+    AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, ContactPointId, CorrectiveShapeId,
+    EventId, LayerId, MAX_ID_LEN, MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
+pub use kinematic_chain::{KinematicChain, KinematicChainError, enumerate_kinematic_chains};
+pub use mass::SegmentMass;
 pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
+pub use point::{ContactPoint, ContactPointKind};
 pub use symmetry::{
     CounterpartResolution, PairSource, SymmetricPair, SymmetryEditError, SymmetryIndex,
     infer_name_suffix_candidates,

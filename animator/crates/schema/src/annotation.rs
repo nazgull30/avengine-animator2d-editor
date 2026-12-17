@@ -26,8 +26,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{
-    AssetId, AttachmentId, ClipId, ConstraintId, EventId, LayerId, MaskId, NodeId, PoseId, SkinId,
-    SlotId,
+    AssetId, AttachmentId, ClipId, ConstraintId, ContactPointId, EventId, LayerId, MaskId, NodeId,
+    PoseId, SkinId, SlotId,
 };
 
 /// Longest accepted role or tag, in bytes.
@@ -70,6 +70,8 @@ pub enum ObjectKind {
     Event,
     /// External image asset declared in `textures`.
     Texture,
+    /// User-defined local contact or support point.
+    Point,
 }
 
 impl ObjectKind {
@@ -88,6 +90,7 @@ impl ObjectKind {
             Self::Pose => "pose",
             Self::Event => "event",
             Self::Texture => "texture",
+            Self::Point => "point",
         }
     }
 }
@@ -168,6 +171,11 @@ pub enum ObjectRef {
         /// Asset id.
         asset: AssetId,
     },
+    /// A user-defined local contact or support point.
+    Point {
+        /// Contact point id, unique document-wide.
+        point: ContactPointId,
+    },
 }
 
 impl ObjectRef {
@@ -186,6 +194,7 @@ impl ObjectRef {
             Self::Pose { .. } => ObjectKind::Pose,
             Self::Event { .. } => ObjectKind::Event,
             Self::Texture { .. } => ObjectKind::Texture,
+            Self::Point { .. } => ObjectKind::Point,
         }
     }
 
@@ -207,6 +216,7 @@ impl ObjectRef {
             Self::Pose { pose } => pose.as_str(),
             Self::Event { event, .. } => event.as_str(),
             Self::Texture { asset } => asset.as_str(),
+            Self::Point { point } => point.as_str(),
         }
     }
 
@@ -258,6 +268,10 @@ impl ObjectRef {
                 .filter(|entry| entry.id == *clip)
                 .any(|entry| entry.events.iter().any(|key| key.id == *event)),
             Self::Texture { asset } => document.textures.contains_key(asset),
+            Self::Point { point } => document
+                .contact_points
+                .iter()
+                .any(|entry| entry.id == *point),
         }
     }
 }

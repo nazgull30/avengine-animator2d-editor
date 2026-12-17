@@ -44,7 +44,13 @@ import {
   type BackendAnimator,
   type InitInput,
 } from "./runtime";
-import { previewCommand, type PreviewEnvelope } from "./preview";
+import {
+  previewCommand,
+  previewVariants,
+  type PreviewEnvelope,
+  type VariantPreviewEnvelope,
+  type VariantRequest,
+} from "./preview";
 import type {
   AnimDocument,
   EffectiveRotationLimits,
@@ -621,6 +627,28 @@ export class AnimatorSession {
       live: this.alive(),
       base_revision: baseRevision,
       command,
+    });
+  }
+
+  /**
+   * Compare two proposed batches against one throwaway baseline and one
+   * throwaway store per proposal, without writing this session.
+   *
+   * Each copy runs through the same WASM deserializer, revision check, atomic
+   * batch commit and sampler as a real write, while the live document, revision,
+   * undo/redo stacks and staged entries stay untouched on every path.
+   */
+  previewVariants(
+    baseRevision: number,
+    variants: unknown[][],
+    sample: VariantRequest["sample"],
+  ): VariantPreviewEnvelope {
+    return previewVariants({
+      create: createBackendAnimator,
+      live: this.alive(),
+      base_revision: baseRevision,
+      variants,
+      sample,
     });
   }
 

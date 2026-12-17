@@ -320,6 +320,83 @@ test("a preview request is forwarded as a proposal, never committed locally", as
   assert.deepEqual(await commit, committed);
 });
 
+test("a two-variant comparison is forwarded verbatim and its envelope echoed", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const first = [
+    {
+      type: "set_keyframe",
+      clip: "wave",
+      node: "pelvis",
+      channel: "rotation",
+      time_s: 0.25,
+      value: 0.4,
+      interpolation: { mode: "linear" },
+    },
+  ];
+  const second = [{ ...first[0], value: 0.9 }];
+  const args = {
+    base_revision: 2,
+    preview: true,
+    variants: [first, second],
+    sample: { skin: "orbit", clip: "wave", times_s: [0, 0.25], nodes: ["pelvis"] },
+  };
+  const pending = bridge.call("animator_apply", args);
+  const request = await peer.nextJson();
+  assert.deepEqual(request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_apply",
+    arguments: args,
+  });
+  const compared = textResult(
+    {
+      ok: true,
+      revision: 2,
+      preview: true,
+      variants: [
+        { index: 0, next_revision: 3, change_count: 1, truncated: false, changed_node_ids: ["pelvis"], clips: [] },
+        { index: 1, next_revision: 3, change_count: 1, truncated: false, changed_node_ids: ["pelvis"], clips: [] },
+      ],
+      sample: {
+        clip: "wave",
+        pose: null,
+        skin: "orbit",
+        times_s: [0, 0.25],
+        times: [
+          { time_s: 0, difference_count: 0, truncated: false, nodes: [], slots: [] },
+          { time_s: 0.25, difference_count: 0, truncated: false, nodes: [], slots: [] },
+        ],
+        difference_count: 0,
+        truncated: false,
+      },
+    },
+    false,
+  );
+  peer.sendText({ type: "tool_result", id: "1", result: compared });
+  assert.deepEqual(await pending, compared);
+
+  // A refused proposal keeps its store error body and variant index.
+  const refusedArgs = {
+    ...args,
+    variants: [first, [{ type: "not_a_command" }]],
+  };
+  const refusedPending = bridge.call("animator_apply", refusedArgs);
+  const refusedRequest = await peer.nextJson();
+  assert.deepEqual(refusedRequest.arguments, refusedArgs);
+  const refusal = textResult(
+    {
+      ok: false,
+      revision: 2,
+      variant: 1,
+      error: { code: "parse_error", message: "parse arguments: variants[1].commands[0]" },
+    },
+    true,
+  );
+  peer.sendText({ type: "tool_result", id: refusedRequest.id, result: refusal });
+  assert.deepEqual(await refusedPending, refusal);
+});
+
 test("a forwarded preview refusal keeps the store's error body", async (t) => {
   const { bridge } = await startBridge(t);
   const peer = await authenticatedPeer(bridge);
