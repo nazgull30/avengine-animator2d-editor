@@ -1,0 +1,531 @@
+//! Chromium metrics for the large project fixture.
+//!
+//! Complements `run.mjs`: this measures the same bounded fixture inside a real
+//! Chromium. Two measurements run in separate contexts:
+//!
+//! - the production editor bundle (`animator/editor/dist`) plays the fixture and
+//!   records presented frame intervals with `requestAnimationFrame`, the latency
+//!   from a rotation edit to the next painted frames, the JS heap through CDP and
+//!   the RSS of the whole Chromium process tree;
+//! - a plain page loads the committed WebAssembly package directly, which is the
+//!   same Rust store the bundle uses, and records exact linear memory before and
+//!   after a load, edits and history states plus in-browser sampling and edit
+//!   latency.
+//!
+//! WASM numbers are always labelled: `capacity` is the reserved linear memory
+//! (`memory.buffer.byteLength`), `increment` is the growth a load or a history
+//! state forced, and `snapshot_bytes` is the live document payload. Process RSS
+//! and JS heap are reported separately and are never called WASM usage.
+//!
+//! Prerequisites (both exist in this repository's ignored `runs/` on the host
+//! that produced the recorded results):
+//!
+//!   npm --prefix animator/editor ci
+//!   npm --prefix animator/editor run build
+//!   mkdir -p runs/pw && cd runs/pw && npm i playwright
+//!
+//! Usage:
+//!   node animator/bench/browser-metrics.mjs [--json] [--frames 180] [--modes swiftshader,gpu]
+
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cpus, loadavg, totalmem } from "node:os";
+import { dirname, extname, join, normalize, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+import { buildLargeProject } from "./project.mjs";
+
+const execFileAsync = promisify(execFile);
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "../..");
+const editorRoot = join(repoRoot, "animator/editor");
+const distRoot = join(editorRoot, "dist");
+const runDir = join(repoRoot, "runs");
+const fixturePath = join(runDir, "bench-fixture.json");
+
+const now = () => performance.now();
+const round = (value, digits = 2) => Number(value.toFixed(digits));
+
+function percentile(sorted, fraction) {
+  if (sorted.length === 0) return 0;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1));
+  return sorted[index];
+}
+
+function summarize(samples) {
+  const sorted = [...samples].sort((left, right) => left - right);
+  return {
+    count: samples.length,
+    median_ms: round(percentile(sorted, 0.5)),
+    p95_ms: round(percentile(sorted, 0.95)),
+    max_ms: round(sorted[sorted.length - 1]),
+  };
+}
+
+async function existing(path) {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/// Resolve Playwright from the ignored local install, then from the editor.
+async function resolvePlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_MODULE,
+    join(runDir, "pw/package.json"),
+    join(editorRoot, "package.json"),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      const require = createRequire(candidate.endsWith("package.json") ? candidate : join(candidate, "package.json"));
+      return require("playwright");
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  throw new Error("Playwright is missing; install it under runs/pw as documented in the bench README.");
+}
+
+async function loadVite() {
+  const require = createRequire(join(editorRoot, "package.json"));
+  return import(pathToFileURL(require.resolve("vite")).href);
+}
+
+/// Minimal static server for the repository: the WASM harness needs the
+/// committed package and the fixture over HTTP, and nothing else.
+function serveRepository() {
+  const types = {
+    ".js": "text/javascript",
+    ".mjs": "text/javascript",
+    ".wasm": "application/wasm",
+    ".json": "application/json",
+    ".html": "text/html",
+  };
+  const server = createServer(async (request, response) => {
+    const pathname = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+    if (pathname === "/blank.html") {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<!doctype html><meta charset=\"utf-8\"><title>bench</title>");
+      return;
+    }
+    const target = normalize(join(repoRoot, pathname));
+    if (!target.startsWith(repoRoot + "/")) {
+      response.writeHead(403);
+      response.end("forbidden");
+      return;
+    }
+    try {
+      const body = await readFile(target);
+      response.writeHead(200, { "content-type": types[extname(target)] ?? "application/octet-stream" });
+      response.end(body);
+    } catch {
+      response.writeHead(404);
+      response.end("missing");
+    }
+  });
+  return new Promise((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen({ server, port: server.address().port }));
+  });
+}
+
+/// RSS of this launch's whole Chromium process tree, in bytes.
+///
+/// Only the browser process carries the marker switch; renderers, GPU and
+/// utility processes are found by walking parent links, so the number is the
+/// real memory cost of the page rather than one process's share.
+async function processTreeMemory(marker) {
+  const { stdout } = await execFileAsync("ps", ["-axo", "pid=,ppid=,rss=,command="], { maxBuffer: 16 * 1024 * 1024 });
+  const processes = new Map();
+  for (const line of stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!match) continue;
+    processes.set(Number(match[1]), { parent: Number(match[2]), rss: Number(match[3]) * 1024, command: match[4] });
+  }
+  const children = new Map();
+  for (const [pid, entry] of processes) {
+    if (!children.has(entry.parent)) children.set(entry.parent, []);
+    children.get(entry.parent).push(pid);
+  }
+  const roots = [...processes].filter(([, entry]) => entry.command.includes(marker)).map(([pid]) => pid);
+  const seen = new Set();
+  const pending = [...roots];
+  while (pending.length > 0) {
+    const pid = pending.pop();
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    pending.push(...(children.get(pid) ?? []));
+  }
+  let rss = 0;
+  for (const pid of seen) rss += processes.get(pid)?.rss ?? 0;
+  return { rss_bytes: rss, process_count: seen.size };
+}
+
+async function jsHeap(cdp) {
+  const { metrics } = await cdp.send("Performance.getMetrics");
+  const byName = Object.fromEntries(metrics.map((metric) => [metric.name, metric.value]));
+  return {
+    used_bytes: Math.round(byName.JSHeapUsedSize ?? 0),
+    total_bytes: Math.round(byName.JSHeapTotalSize ?? 0),
+    nodes: Math.round(byName.Nodes ?? 0),
+    task_duration_s: round(byName.TaskDuration ?? 0, 3),
+  };
+}
+
+/// Renderer string and API of the stage canvas, for hardware vs software.
+async function rendererInfo(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector(".stage canvas");
+    if (!canvas) return { canvas: false };
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    return {
+      canvas: true,
+      width: canvas.width,
+      height: canvas.height,
+      renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null,
+      vendor: info ? gl.getParameter(info.UNMASKED_VENDOR_WEBGL) : null,
+      version: gl ? gl.getParameter(gl.VERSION) : null,
+      webgpu: typeof navigator.gpu,
+    };
+  });
+}
+
+const launchModes = {
+  swiftshader: {
+    label: "headless (SwiftShader)",
+    args: ["--enable-unsafe-swiftshader"],
+  },
+  gpu: {
+    label: "headless (GPU attempt)",
+    args: ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader"],
+  },
+};
+
+/// Production bundle: playback intervals, UI edit latency and memory.
+async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
+  const args = [...launchModes[mode].args, `--benchmark-run=${marker}`, "--enable-precise-memory-info", "--disable-dev-shm-usage"];
+  const browser = await chromium.launch({ args });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    page.setDefaultTimeout(120000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Performance.enable");
+
+    const beforePage = await processTreeMemory(marker);
+    await page.goto(previewUrl);
+    await page.locator(".stage canvas").waitFor();
+    const afterPage = await processTreeMemory(marker);
+    const baseHeap = await jsHeap(cdp);
+
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    const loadStarted = now();
+    await (await picker).setFiles(fixturePath);
+    await page.waitForFunction(
+      () => (document.querySelector(".documentName")?.textContent ?? "").startsWith("Large Project"),
+      null,
+      { timeout: 180000 },
+    );
+    const loadMs = now() - loadStarted;
+    const documentName = await page.locator(".documentName").innerText();
+    const afterLoad = await processTreeMemory(marker);
+    const loadHeap = await jsHeap(cdp);
+    const renderer = await rendererInfo(page);
+
+    // Playback: play the active clip and record presented frame intervals over
+    // three runs, so one slow frame of this shared host cannot set the result.
+    await page.getByRole("button", { name: "Animate", exact: true }).click();
+    const playbackRuns = [];
+    for (let run = 0; run < 3; run += 1) {
+      await page.getByRole("button", { name: "Play", exact: true }).click();
+      playbackRuns.push(
+        await page.evaluate(async (count) => {
+          const stamps = [];
+          const ruler = document.querySelector(".ruler");
+          const startFrame = ruler?.getAttribute("aria-valuenow");
+          await new Promise((resolveFrames) => {
+            const tick = (stamp) => {
+              stamps.push(stamp);
+              if (stamps.length >= count) resolveFrames();
+              else requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+          });
+          return { stamps, startFrame, endFrame: ruler?.getAttribute("aria-valuenow") };
+        }, frames),
+      );
+      await page.getByRole("button", { name: "Pause", exact: true }).click();
+      await page.getByRole("button", { name: "First frame", exact: true }).click();
+    }
+    const intervals = [];
+    for (const playback of playbackRuns) {
+      for (let index = 1; index < playback.stamps.length; index += 1) {
+        intervals.push(playback.stamps[index] - playback.stamps[index - 1]);
+      }
+    }
+    const longFrames = intervals.filter((interval) => interval > 25).length;
+    const afterPlayback = await processTreeMemory(marker);
+    const playbackHeap = await jsHeap(cdp);
+
+    // UI edit latency: the same rotation edit a user makes, timed twice. The
+    // synchronous number is the store apply plus the React commit; the painted
+    // number is dominated by the display cadence of the next two frames.
+    await page.locator(".tree").getByText("Gen Bone 0", { exact: true }).click();
+    const rotate = page.getByRole("spinbutton", { name: "Rotation" });
+    const startValue = Number(await rotate.inputValue());
+    const syncEdits = [];
+    const paintedEdits = [];
+    for (let index = 0; index < 5; index += 1) {
+      const latency = await page.evaluate(async (delta) => {
+        const input = [...document.querySelectorAll("input")].find(
+          (candidate) => candidate.getAttribute("aria-label") === "Rotation",
+        );
+        const footer = document.querySelector("footer");
+        if (!input || !footer) throw new Error("rotation field or footer missing");
+        const revisionOf = () => Number(/r(\d+)/.exec(footer.textContent ?? "")?.[1] ?? -1);
+        const before = revisionOf();
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        input.focus();
+        const started = performance.now();
+        setter.call(input, String(Number(input.value) + delta));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        // The footer renders the store revision, so its text change is the exact
+        // commit marker: the store applied the edit and React rendered it.
+        await new Promise((resolveCommit, rejectCommit) => {
+          const timer = setTimeout(() => rejectCommit(new Error("edit did not commit")), 2000);
+          const observer = new MutationObserver(() => {
+            if (revisionOf() === before) return;
+            clearTimeout(timer);
+            observer.disconnect();
+            resolveCommit();
+          });
+          observer.observe(footer, { subtree: true, childList: true, characterData: true });
+          if (revisionOf() !== before) {
+            clearTimeout(timer);
+            observer.disconnect();
+            resolveCommit();
+          }
+        });
+        const sync = performance.now() - started;
+        await new Promise((resolvePaint) => requestAnimationFrame(() => requestAnimationFrame(resolvePaint)));
+        return { sync, painted: performance.now() - started, revision: revisionOf() };
+      }, 1 + index);
+      syncEdits.push(latency.sync);
+      paintedEdits.push(latency.painted);
+    }
+    const dirty = (await page.locator("footer").innerText()).includes("Unsaved changes");
+    const endValue = Number(await rotate.inputValue());
+    const revisionNow = Number(/r(\d+)/.exec(await page.locator("footer").innerText())?.[1] ?? -1);
+    const afterEdits = await processTreeMemory(marker);
+    const editHeap = await jsHeap(cdp);
+
+    await browser.close();
+    return {
+      mode,
+      label: launchModes[mode].label,
+      document_name: documentName,
+      load_ms: round(loadMs),
+      renderer,
+      playback: {
+        frames: intervals.length + 1,
+        runs: playbackRuns.length,
+        intervals: summarize(intervals),
+        frames_per_second_at_median: round(1000 / Math.max(percentile([...intervals].sort((a, b) => a - b), 0.5), 0.001), 1),
+        long_frames: longFrames,
+        long_frame_ratio: round(longFrames / Math.max(intervals.length, 1), 4),
+        advanced: playbackRuns.every((run) => run.startFrame !== run.endFrame),
+      },
+      ui_edit: {
+        sync: summarize(syncEdits),
+        painted: summarize(paintedEdits),
+        committed: dirty && endValue !== startValue,
+        start_value: startValue,
+        end_value: endValue,
+        revision: revisionNow,
+      },
+      memory: {
+        js_heap_before_load: baseHeap,
+        js_heap_after_load: loadHeap,
+        js_heap_after_playback: playbackHeap,
+        js_heap_after_edits: editHeap,
+        process_before_page: beforePage,
+        process_after_page: afterPage,
+        process_after_load: afterLoad,
+        process_after_playback: afterPlayback,
+        process_after_edits: afterEdits,
+      },
+      page_errors: errors.slice(0, 5),
+    };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/// Plain page: exact WebAssembly capacity, growth and in-browser store latency.
+async function measureWasm({ chromium, staticUrl, contentUrl, mode, marker }) {
+  const args = [...launchModes[mode].args, `--benchmark-run=${marker}-wasm`, "--disable-dev-shm-usage"];
+  const browser = await chromium.launch({ args });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(120000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`${staticUrl}/blank.html`);
+    const store = await page.evaluate(async ({ moduleUrl, fixtureUrl }) => {
+      const module = await import(moduleUrl);
+      return module.measureStore(fixtureUrl, 120);
+    }, { moduleUrl: `${staticUrl}/animator/bench/wasm-browser.mjs`, fixtureUrl: contentUrl });
+    const history = [];
+    for (const depth of [8, 64]) {
+      const historyPage = await browser.newPage();
+      historyPage.on("pageerror", (error) => errors.push(error.message));
+      await historyPage.goto(`${staticUrl}/blank.html`);
+      history.push(
+        await historyPage.evaluate(async ({ moduleUrl, fixtureUrl, wanted }) => {
+          const module = await import(moduleUrl);
+          return module.measureHistory(fixtureUrl, wanted);
+        }, { moduleUrl: `${staticUrl}/animator/bench/wasm-browser.mjs`, fixtureUrl: contentUrl, wanted: depth }),
+      );
+      await historyPage.close();
+    }
+    return { mode, store, history, page_errors: errors.slice(0, 5) };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+function environmentReport() {
+  return {
+    node: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    cpu: cpus()[0]?.model ?? "unknown",
+    cpu_count: cpus().length,
+    total_memory_bytes: totalmem(),
+    load_average_1m: round(loadavg()[0], 2),
+  };
+}
+
+function formatTable(report) {
+  const lines = [];
+  lines.push(`node ${report.environment.node} ${report.environment.platform}/${report.environment.arch}, load ${report.environment.load_average_1m}`);
+  lines.push(`fixture ${report.fixture.name}: ${report.fixture.clips} clips, ${report.fixture.nodes} nodes, ${(report.fixture.bytes / 1048576).toFixed(2)} MiB JSON`);
+  for (const app of report.apps) {
+    lines.push("");
+    lines.push(`## ${app.label}`);
+    lines.push(`renderer ${app.renderer.renderer ?? "unknown"} (WebGL ${app.renderer.webgpu === "object" ? "and WebGPU available" : "only"})`);
+    lines.push(`open to first stage paint ${app.load_ms} ms`);
+    lines.push("");
+    lines.push("| Cost | Median | p95 | Max |");
+    lines.push("| --- | --- | --- | --- |");
+    lines.push(`| playback frame interval (${app.playback.frames - 1} intervals) | ${app.playback.intervals.median_ms} ms | ${app.playback.intervals.p95_ms} ms | ${app.playback.intervals.max_ms} ms |`);
+    lines.push(`| UI edit, store and React commit | ${app.ui_edit.sync.median_ms} ms | ${app.ui_edit.sync.p95_ms} ms | ${app.ui_edit.sync.max_ms} ms |`);
+    lines.push(`| UI edit to painted frames | ${app.ui_edit.painted.median_ms} ms | ${app.ui_edit.painted.p95_ms} ms | ${app.ui_edit.painted.max_ms} ms |`);
+    lines.push(`playback runs ${app.playback.runs}, frames over 25 ms ${app.playback.long_frames} of ${app.playback.frames - 1} (${(app.playback.long_frame_ratio * 100).toFixed(1)}%), frame advanced ${app.playback.advanced}`);
+    lines.push("");
+    const mib = (value) => `${(value / 1048576).toFixed(2)} MiB`;
+    const rss = (entry) => `${mib(entry.rss_bytes)} (${entry.process_count} procs)`;
+    lines.push(`process RSS before page ${rss(app.memory.process_before_page)}, after load ${rss(app.memory.process_after_load)}, after playback ${rss(app.memory.process_after_playback)}, after edits ${rss(app.memory.process_after_edits)}`);
+    lines.push(`JS heap after load used ${mib(app.memory.js_heap_after_load.used_bytes)}, reserved ${mib(app.memory.js_heap_after_load.total_bytes)}; after edits used ${mib(app.memory.js_heap_after_edits.used_bytes)}, reserved ${mib(app.memory.js_heap_after_edits.total_bytes)}`);
+  }
+  if (report.wasm) {
+    const { store, history } = report.wasm;
+    const mib = (value) => `${(value / 1048576).toFixed(2)} MiB`;
+    lines.push("");
+    lines.push("## WebAssembly store in Chromium");
+    lines.push("| Cost | Median | p95 | Max |");
+    lines.push("| --- | --- | --- | --- |");
+    lines.push(`| in-store frame sample | ${store.frame.median_ms} ms | ${store.frame.p95_ms} ms | ${store.frame.max_ms} ms |`);
+    lines.push(`| store edit | ${store.edit.median_ms} ms | ${store.edit.p95_ms} ms | ${store.edit.max_ms} ms |`);
+    lines.push(`| snapshot serialize | ${store.snapshot_ms} ms | | |`);
+    lines.push("");
+    lines.push(`capacity reserved before load ${mib(store.capacity_before_bytes)}, after load ${mib(store.capacity_after_load_bytes)} (increment ${mib(store.load_increment_bytes)}), after 32 edits ${mib(store.capacity_after_edits_bytes)} (increment ${mib(store.edits_increment_bytes)})`);
+    lines.push(`live document ${mib(store.sizes.snapshot_bytes)}, RON ${mib(store.sizes.export_ron_bytes)}`);
+    lines.push("");
+    lines.push("| History depth | Capacity after edits | History increment | Per state | Released by undo |");
+    lines.push("| --- | --- | --- | --- | --- |");
+    for (const entry of history) {
+      lines.push(`| ${entry.depth} | ${mib(entry.capacity_after_edits_bytes)} | ${mib(entry.history_increment_bytes)} | ${mib(entry.per_state_bytes)} | ${mib(entry.undo_release_bytes)} |`);
+    }
+  }
+  return lines.join("\n");
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const valueOf = (flag) => {
+    const index = argv.indexOf(flag);
+    return index === -1 ? undefined : argv[index + 1];
+  };
+  const frames = Number(valueOf("--frames") ?? 180);
+  const modes = (valueOf("--modes") ?? "swiftshader,gpu").split(",").filter((mode) => mode in launchModes);
+  await mkdir(runDir, { recursive: true });
+  if (!(await existing(distRoot))) throw new Error("editor dist is missing; run npm --prefix animator/editor run build");
+  if (!(await existing(fixturePath))) {
+    const built = buildLargeProject();
+    await writeFile(fixturePath, built.content);
+  }
+  const fixture = JSON.parse(await readFile(fixturePath, "utf8"));
+  const fixtureSummary = {
+    name: fixture.name,
+    clips: fixture.clips.length,
+    nodes: fixture.skeleton.nodes.length,
+    bytes: (await readFile(fixturePath)).length,
+  };
+
+  const { chromium } = await resolvePlaywright();
+  const playwrightVersion = JSON.parse(await readFile(join(runDir, "pw/package.json"), "utf8")).dependencies?.playwright ?? "unknown";
+  const { preview } = await loadVite();
+  const previewServer = await preview({
+    root: editorRoot,
+    preview: { host: "127.0.0.1", port: 0, open: false },
+  });
+  const { server: staticServer, port: staticPort } = await serveRepository();
+  const staticUrl = `http://127.0.0.1:${staticPort}`;
+  try {
+    const report = {
+      generated_at: new Date().toISOString(),
+      environment: { ...environmentReport(), playwright: playwrightVersion, chromium: chromium.executablePath() },
+      fixture: fixtureSummary,
+      apps: [],
+      wasm: null,
+    };
+    for (const mode of modes) {
+      report.apps.push(
+        await measureApp({
+          chromium,
+          previewUrl: previewServer.resolvedUrls.local[0],
+          mode,
+          frames,
+          marker: `bench-${mode}-${Date.now()}`,
+        }),
+      );
+    }
+    report.wasm = await measureWasm({
+      chromium,
+      staticUrl,
+      contentUrl: `${staticUrl}/runs/bench-fixture.json`,
+      mode: modes[0] ?? "swiftshader",
+      marker: `bench-wasm-${Date.now()}`,
+    });
+    if (argv.includes("--json")) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatTable(report)}\n\n${JSON.stringify({ apps: report.apps, wasm: report.wasm })}\n`);
+    }
+  } finally {
+    await staticServer.close();
+    await previewServer.close();
+  }
+}
+
+await main();
