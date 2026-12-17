@@ -228,7 +228,7 @@ suites live in `animator/mcp/tests` and are listed in the
   module over the store and sampler, with one Rust store per JS `Animator`.
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
   standalone WebAssembly store and an optional loopback browser bridge, plus its
-  test suites and the nineteen `tools/list` definitions.
+  test suites and the twenty `tools/list` definitions.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.

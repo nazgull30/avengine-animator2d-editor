@@ -1336,7 +1336,7 @@ Symmetric pairs declare that two existing objects mirror each other. The
 format, typed `ObjectRef` references, validation and resolution order are
 specified in [`../README.md#symmetric-pairs`](../README.md#symmetric-pairs);
 the MCP and WASM surfaces expose the existing document commands and a bounded
-read-only inspection without adding a nineteenth tool or changing any legacy
+read-only inspection without adding another tool or changing any legacy
 envelope.
 
 `animator_apply` accepts the two closed commands with typed references in

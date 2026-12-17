@@ -114,7 +114,7 @@ See the [editor guide](animator/editor/README.md) for the full workflow, includi
 
 ## Developer tools
 
-The editor, the local MCP server and the batch command line share one document store and animation sampler: the Rust crates, compiled to WebAssembly for the first two. Start with the [format and sampling contract](animator/README.md) or the [development guide](AGENTS.md).
+The editor, the local MCP server and the batch command line share one document store and animation sampler: the Rust crates, compiled to WebAssembly for the first two. Start with the [format and sampling contract](animator/README.md) or the [development guide](AGENTS.md), and read the [release readiness audit](docs/release-readiness.md) for what this release delivers, what blocks it and the checks behind those claims.
 
 <details>
 <summary>Launcher options and troubleshooting</summary>
