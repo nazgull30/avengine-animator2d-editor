@@ -125,6 +125,7 @@ export type Command =
   | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand
+  | { type: "set_node_inheritance"; node: NodeId; inherit_rotation: boolean; inherit_scale: boolean }
   | SetKeyframeCommand
   | MoveKeyframeCommand
   | RemoveKeyframeCommand

@@ -762,6 +762,12 @@ h3 {
 .ikSetup small { font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .ikSetup [role=alert], .ikSetup .deleteIK { color: #ffa191; background: none; }
 .constraintRow { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.rigSetup .inheritance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
 .rigSetup form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -775,13 +781,13 @@ h3 {
   font-size: 12px;
   color: #bfc6d1;
 }
-.rigSetup label:nth-child(-n+2),
-.rigSetup label:last-of-type,
+.rigSetup form label:nth-child(-n+2),
+.rigSetup form label:last-of-type,
 .rigSetup form small,
 .rigSetup form button {
   grid-column: 1 / -1;
 }
-.rigSetup label:nth-child(-n+2) { display: grid; grid-template-columns: 44px 1fr; }
+.rigSetup form label:nth-child(-n+2) { display: grid; grid-template-columns: 44px 1fr; }
 .rigSetup input:not([type=checkbox]), .rigSetup select {
   width: 100%;
   min-width: 0;

@@ -235,6 +235,30 @@
               "type": "object"
             },
             {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "node",
+                "inherit_rotation",
+                "inherit_scale"
+              ],
+              "properties": {
+                "inherit_rotation": {
+                  "type": "boolean"
+                },
+                "inherit_scale": {
+                  "type": "boolean"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "set_node_inheritance"
+                }
+              }
+            },
+            {
               "additionalProperties": false,
               "properties": {
                 "blend": {
@@ -2734,6 +2758,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },
@@ -2763,6 +2793,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },

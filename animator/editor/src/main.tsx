@@ -1065,7 +1065,11 @@ function AnimatorEditor({
                     })}
                   >
                     <RigSetup
-                      key={revision}
+                      setInheritance={(inherit_rotation, inherit_scale) => mutate(() => {
+                        session.apply(revision, {
+                          type: "set_node_inheritance", node: selected, inherit_rotation, inherit_scale,
+                        });
+                      })}
                       doc={doc}
                       node={doc.skeleton.nodes.find((n) => n.id === selected)!}
                       nextNumber={() => nextJoint.current++}

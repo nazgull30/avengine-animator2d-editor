@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use avengine_animator_runtime::Affine2;
+use avengine_animator_runtime::{Affine2, compose_world};
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, MeshBoneInfluence, Node, NodeId, Pivot, SlotId,
     Vec2,
@@ -398,7 +398,7 @@ fn rest_world(
 
     let mut world = Affine2::IDENTITY;
     for node in chain.into_iter().rev() {
-        world = world.mul(Affine2::from_transform(node.rest));
+        world = compose_world(Some(world), node, node.rest);
     }
     if !affine_is_finite(world) {
         return Err(AutomaticWeightError::InvalidRig {

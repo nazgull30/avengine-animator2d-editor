@@ -409,3 +409,107 @@ fn a_document_without_drivers_samples_exactly_as_before() {
     close_to(local(&sample, "b").translation.x, 1.0, 0.0, "base local");
     close_to(local(&sample, "c").translation.x, 2.0, 0.0, "base local");
 }
+
+#[test]
+fn a_driver_and_independent_inheritance_compose_on_the_same_rig() {
+    // `a` turns 0.5 rad while `b` drops its parent's rotation and is driven on
+    // its own rotation: the driver must land on the sampled local, and the world
+    // must use the filtered parent frame rather than `a`'s full frame.
+    let mut document = base();
+    document.skeleton.nodes[1].inherit_rotation = false;
+    let mut entry = driver(
+        "a_to_b",
+        "a",
+        ParameterChannel::Rotation,
+        "b",
+        ParameterChannel::Rotation,
+    );
+    if let ConstraintKind::ParameterDriver { target_to, .. } = &mut entry.kind {
+        *target_to = 0.8;
+    }
+    document.constraints.push(entry);
+    document
+        .validate()
+        .expect("a driver and an independent inheritance flag coexist");
+
+    let driven = sample(&document, &clip_request(1.0)).expect("samples");
+    // progress = (0.5 + 1) / 2 = 0.75, mapped onto 0..0.8 rad, in document axes.
+    close_to(
+        local(&driven, "b").rotation_rad,
+        0.6,
+        1e-12,
+        "driven rotation",
+    );
+    let b = driven
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "b")
+        .expect("node present");
+    // Dropping the parent rotation keeps `b` at its local offset instead of
+    // swinging it onto `a`'s 0.5 rad arc.
+    close_to(b.world.tx, 1.0, 1e-12, "b world x");
+    close_to(b.world.ty, 0.0, 1e-12, "b world y");
+    close_to(b.world.m11, 0.6f64.cos(), 1e-12, "b world m11");
+    close_to(b.world.m21, 0.6f64.sin(), 1e-12, "b world m21");
+
+    // The same document with full inheritance still composes the driven local
+    // onto the parent rotation, so the two features stay independent.
+    document.skeleton.nodes[1].inherit_rotation = true;
+    document.validate().expect("full inheritance is valid");
+    let mirrored = sample(&document, &clip_request(1.0)).expect("samples");
+    close_to(
+        local(&mirrored, "b").rotation_rad,
+        0.6,
+        1e-12,
+        "driven rotation is flag-independent",
+    );
+    let mirrored_b = mirrored
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "b")
+        .expect("node present");
+    close_to(mirrored_b.world.tx, 0.5f64.cos(), 1e-12, "inherited world x");
+    close_to(mirrored_b.world.ty, 0.5f64.sin(), 1e-12, "inherited world y");
+}
+
+#[test]
+fn a_driver_on_a_scale_channel_survives_dropped_parent_scale() {
+    // `a` keeps scale 1; `b` drops the parent scale and is driven on scale x,
+    // so the sampled world must carry the driven scale and no parent stretch.
+    let mut document = base();
+    document.skeleton.nodes[0].local.scale = avengine_animator_schema::Vec2::new(2.0, 2.0);
+    document.skeleton.nodes[1].inherit_scale = false;
+    document.skeleton.nodes[1].inherit_rotation = false;
+    let mut entry = driver(
+        "a_to_b",
+        "a",
+        ParameterChannel::Rotation,
+        "b",
+        ParameterChannel::ScaleX,
+    );
+    if let ConstraintKind::ParameterDriver {
+        target_from,
+        target_to,
+        ..
+    } = &mut entry.kind
+    {
+        *target_from = 1.0;
+        *target_to = 3.0;
+    }
+    document.constraints.push(entry);
+    document.validate().expect("driver and dropped parent scale coexist");
+
+    let driven = sample(&document, &clip_request(1.0)).expect("samples");
+    // progress 0.75 over 1..3 gives 2.5 on `b`'s own scale.
+    close_to(local(&driven, "b").scale.x, 2.5, 1e-12, "driven scale");
+    let b = driven
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "b")
+        .expect("node present");
+    // The parent's 2x scale is dropped alongside its rotation, so the world
+    // linear part is the driven 2.5, not 5, and the origin stays at the offset.
+    close_to(b.world.m11, 2.5, 1e-12, "b world scale x");
+    close_to(b.world.m21, 0.0, 1e-12, "b world rotation is dropped");
+    close_to(b.world.tx, 1.0, 1e-12, "b world x");
+}

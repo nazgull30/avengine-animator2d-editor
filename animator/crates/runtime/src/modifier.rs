@@ -15,8 +15,10 @@
 //!
 //! Conventions shared with the v1 solvers:
 //!
-//! - parent space is `inverse(parent_world)`, so rotated, translated and
-//!   non-uniformly scaled parent hierarchies are handled exactly;
+//! - parent space is the frame the node actually inherits (see
+//!   [`inherited_parent_frame`]), so rotated, translated and non-uniformly
+//!   scaled parent hierarchies are handled exactly under independent rotation
+//!   and scale inheritance too;
 //! - rotations stay raw counter-clockwise radians and are placed on the nearest
 //!   `2*pi`-equivalent branch to the incoming local before blending, so direct
 //!   and partial influence never flip by a full turn;
@@ -39,8 +41,9 @@ use avengine_animator_schema::{
 };
 
 use super::{
-    Affine2, PathGeometry, SampleError, affine_inverse, apply_transform_tracks, copy_ratio,
-    decompose_world, forward_worlds, normalize_time, world_origin, wrap_angle,
+    affine_inverse, apply_transform_tracks, copy_ratio, decompose_world, forward_worlds,
+    inherited_parent_frame, normalize_time, world_origin, wrap_angle, Affine2, PathGeometry,
+    SampleError,
 };
 
 /// Resolved document context shared by the modifier solvers of one constraint
@@ -73,14 +76,20 @@ impl<'a> SolveContext<'a> {
             })
     }
 
+    /// Parent frame in which this node's local transform is expressed.
+    ///
+    /// This applies the node's independent rotation and scale inheritance flags
+    /// to the raw parent world, so solvers never assume full inheritance.
     pub(crate) fn parent_world(&self, worlds: &[Affine2], index: usize) -> Affine2 {
-        match &self.document.skeleton.nodes[index].parent {
-            Some(parent) => {
+        let node = &self.document.skeleton.nodes[index];
+        match &node.parent {
+            Some(parent) => inherited_parent_frame(
                 worlds[*self
                     .node_index
                     .get(parent.as_str())
-                    .expect("validated document parent must exist")]
-            }
+                    .expect("validated document parent must exist")],
+                node,
+            ),
             None => Affine2::IDENTITY,
         }
     }
@@ -463,9 +472,17 @@ pub(crate) fn solve_bone_path(
         reason: format!("bone_path path is invalid: {error}"),
     })?;
 
+    let nodes = &context.document.skeleton.nodes;
     let mut solved = Vec::with_capacity(indices.len());
+    // World of the previous chain entry, or the first entry's inherited parent
+    // frame before the loop starts; each entry filters it by its own flags.
     let mut parent_world = context.parent_world(worlds, indices[0]);
     for (position, &index) in indices.iter().enumerate() {
+        let frame = if position == 0 {
+            parent_world
+        } else {
+            inherited_parent_frame(parent_world, &nodes[index])
+        };
         let pre = locals[index];
         let distance = start + position as f64 * spacing;
         let Ok(sample) = path.sample_at_length(distance) else {
@@ -474,20 +491,19 @@ pub(crate) fn solve_bone_path(
                 reason: format!("bone_path distance {distance} cannot be sampled"),
             });
         };
-        let Some(inverse_parent) = affine_inverse(parent_world) else {
+        let Some(inverse_parent) = affine_inverse(frame) else {
             return Err(SampleError::InvalidConstraint {
                 constraint: constraint.clone(),
                 reason: "bone_path parent world is singular".to_owned(),
             });
         };
         let translation = inverse_parent.transform_point(sample.position);
-        let parent_rotation = decompose_world(parent_world).rotation_rad;
+        let parent_rotation = decompose_world(frame).rotation_rad;
         let rotation_rad = nearest_equivalent(
             sample.tangent.y.atan2(sample.tangent.x) - parent_rotation,
             pre.rotation_rad,
         );
-        if !translation.x.is_finite() || !translation.y.is_finite() || !rotation_rad.is_finite()
-        {
+        if !translation.x.is_finite() || !translation.y.is_finite() || !rotation_rad.is_finite() {
             return Err(SampleError::InvalidConstraint {
                 constraint: constraint.clone(),
                 reason: "bone_path produced a non-finite transform".to_owned(),
@@ -498,7 +514,7 @@ pub(crate) fn solve_bone_path(
             rotation_rad,
             scale: pre.scale,
         };
-        parent_world = parent_world.mul(Affine2::from_transform(candidate));
+        parent_world = frame.mul(Affine2::from_transform(candidate));
         solved.push((index, candidate));
     }
     Ok(solved)
@@ -591,6 +607,24 @@ pub(crate) fn solve_foot_lock(
     };
 
     let grandparent_local = locals[grandparent_index];
+    // The analytic two-link solve below treats `parent_local` as fully
+    // inheriting the grandparent world. A parent that opts out of the parent
+    // rotation or scale composes through a filtered frame instead, so solve
+    // that pose directly in the frames the nodes actually inherit.
+    if !context.document.skeleton.nodes[parent_index].inherit_rotation
+        || !context.document.skeleton.nodes[parent_index].inherit_scale
+    {
+        return Ok(solve_foot_lock_flagged(
+            context,
+            worlds,
+            locals,
+            grandparent_index,
+            parent_index,
+            foot_index,
+            anchor,
+        )
+        .unwrap_or_default());
+    }
     let (Some(grandparent_scale), Some(parent_scale)) = (
         uniform_positive_scale(grandparent_local.scale),
         uniform_positive_scale(parent_local.scale),
@@ -634,6 +668,119 @@ pub(crate) fn solve_foot_lock(
                 ..parent_local
             },
         ),
+    ])
+}
+
+/// Solve the two-link foot pin in the frames the chain actually inherits.
+///
+/// The analytic solver assumes `parent` fully inherits the grandparent world.
+/// With either inheritance flag disabled the parent's local transform lives in
+/// a filtered frame, so the document-space foot origin is not the legacy
+/// two-link product. This bounded cyclic-coordinate descent rotates the
+/// grandparent and the parent around their own world origins toward the anchor
+/// using the exact composition, so it converges for reachable anchors and
+/// folds as far as the filtered chain allows otherwise. It returns `None` when
+/// a needed frame is singular or a candidate rotation is non-finite.
+fn solve_foot_lock_flagged(
+    context: &SolveContext<'_>,
+    worlds: &[Affine2],
+    locals: &[Transform2d],
+    grandparent_index: usize,
+    parent_index: usize,
+    foot_index: usize,
+    anchor: Vec2,
+) -> Option<Vec<(usize, Transform2d)>> {
+    const MAX_PASSES: usize = 48;
+    const TOLERANCE_SQUARED: f64 = 1e-18;
+
+    let nodes = &context.document.skeleton.nodes;
+    let parent = &nodes[parent_index];
+    let foot = &nodes[foot_index];
+    let grandparent_frame = context.parent_world(worlds, grandparent_index);
+    let foot_local = locals[foot_index];
+    let mut grandparent_local = locals[grandparent_index];
+    let mut parent_local = locals[parent_index];
+
+    // World origin of the foot for the current candidate rotations.
+    let foot_origin = |grandparent_local: &Transform2d, parent_local: &Transform2d| {
+        let grandparent_world = grandparent_frame.mul(Affine2::from_transform(*grandparent_local));
+        let parent_frame = inherited_parent_frame(grandparent_world, parent);
+        let parent_world = parent_frame.mul(Affine2::from_transform(*parent_local));
+        let foot_frame = inherited_parent_frame(parent_world, foot);
+        let foot_world = foot_frame.mul(Affine2::from_transform(foot_local));
+        Vec2::new(foot_world.tx, foot_world.ty)
+    };
+
+    for _ in 0..MAX_PASSES {
+        let mut moved = false;
+        // Rotate the grandparent, then the parent, each measured in the frame
+        // that node's own local transform is expressed in.
+        for joint in [grandparent_index, parent_index] {
+            let current = foot_origin(&grandparent_local, &parent_local);
+            if !current.x.is_finite() || !current.y.is_finite() {
+                return None;
+            }
+            let dx = anchor.x - current.x;
+            let dy = anchor.y - current.y;
+            if dx * dx + dy * dy <= TOLERANCE_SQUARED {
+                continue;
+            }
+            let node = &nodes[joint];
+            let frame = if joint == grandparent_index {
+                grandparent_frame
+            } else {
+                let grandparent_world =
+                    grandparent_frame.mul(Affine2::from_transform(grandparent_local));
+                inherited_parent_frame(grandparent_world, node)
+            };
+            let Some(inverse_frame) = affine_inverse(frame) else {
+                return None;
+            };
+            let origin = if joint == grandparent_index {
+                grandparent_local.translation
+            } else {
+                parent_local.translation
+            };
+            let current = inverse_frame.transform_point(current);
+            let target = inverse_frame.transform_point(anchor);
+            let current_vector = Vec2::new(current.x - origin.x, current.y - origin.y);
+            let target_vector = Vec2::new(target.x - origin.x, target.y - origin.y);
+            if current_vector.x.hypot(current_vector.y) == 0.0
+                || target_vector.x.hypot(target_vector.y) == 0.0
+            {
+                continue;
+            }
+            let delta = wrap_angle(
+                target_vector.y.atan2(target_vector.x) - current_vector.y.atan2(current_vector.x),
+            );
+            if !delta.is_finite() || delta == 0.0 {
+                continue;
+            }
+            if joint == grandparent_index {
+                grandparent_local.rotation_rad += delta;
+            } else {
+                parent_local.rotation_rad += delta;
+            }
+            if !grandparent_local.rotation_rad.is_finite() || !parent_local.rotation_rad.is_finite()
+            {
+                return None;
+            }
+            moved = true;
+        }
+        let current = foot_origin(&grandparent_local, &parent_local);
+        if !current.x.is_finite() || !current.y.is_finite() {
+            return None;
+        }
+        let dx = anchor.x - current.x;
+        let dy = anchor.y - current.y;
+        if !moved || dx * dx + dy * dy <= TOLERANCE_SQUARED {
+            break;
+        }
+    }
+
+    Some(vec![
+        (grandparent_index, grandparent_local),
+        (parent_index, parent_local),
     ])
 }
 
