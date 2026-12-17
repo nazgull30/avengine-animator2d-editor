@@ -19,9 +19,14 @@ export type StageMeasure = {
   diagnostics: readonly string[];
 };
 
+/** Square edge, or an explicit rectangle for non-square sheet cells. */
+export type StageSize = number | { readonly width: number; readonly height: number };
+
 export type StageRenderer = {
-  /** The encoder frame source; size x size, transparent background. */
+  /** The encoder frame source; transparent background. */
   readonly canvas: HTMLCanvasElement;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
   setCamera(camera: Camera): void;
   measure(sample: StageSample): StageMeasure;
   paint(sample: StageSample): readonly string[];
@@ -30,16 +35,21 @@ export type StageRenderer = {
 
 const IDENTITY: Camera = { x: 0, y: 0, zoom: 1 };
 
-/** Open one offscreen stage at `size` for the whole export. */
+/**
+ * Open one offscreen stage for the whole export. A number opens a square
+ * stage; `{ width, height }` opens a rectangular one for non-square cells.
+ */
 export async function openStage(
-  size: number,
+  size: StageSize,
   images: ImageAssets,
 ): Promise<StageRenderer> {
+  const width = typeof size === "number" ? size : size.width;
+  const height = typeof size === "number" ? size : size.height;
   const app = new Application();
   try {
     await app.init({
-      width: size,
-      height: size,
+      width,
+      height,
       resolution: 1,
       preference: "webgl",
       antialias: true,
@@ -75,6 +85,8 @@ export async function openStage(
 
   return {
     canvas: app.canvas,
+    frameWidth: width,
+    frameHeight: height,
     setCamera(next: Camera) {
       camera = next;
     },
