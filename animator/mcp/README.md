@@ -133,7 +133,10 @@ Stable error codes match the document store: `stale_revision`,
   revision and history untouched. Because the alpha arrives in the command, the
   standalone server needs no bound texture. A mismatch returns
   `stale_revision` with `expected` and `actual`; any failed batch rolls back
-  completely and keeps the revision.
+  completely, keeps the revision, and leaves both history stacks untouched, so a
+  redo staged before the failed batch still applies. A committed batch is one
+  history step: one `animator_undo` reverts every command it contained and one
+  `animator_redo` restores them all.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — pure runtime
@@ -1328,9 +1331,12 @@ covers `initialize` negotiation, the full JSON-RPC error set, notification and
 blank-line silence, framing across chunk boundaries, the opt-in request bound
 and a clean EOF exit with stdout carrying JSON-RPC only. `standalone.mjs`
 exercises the factory directly, asserting on the rendered `CallToolResult` text,
-envelope shape and revision behaviour. `bridge-simulated-peer.mjs` runs one
+envelope shape and revision behaviour, including a batch that fails on its last
+command: the document and revision stay put, a redo staged before the failure
+still applies, and a committed batch is one undo step. `bridge-simulated-peer.mjs` runs one
 ephemeral listener with a simulated browser peer: exact-Origin and secret
 authentication, verbatim `animator_generate` forwarding and result passthrough,
+a batch `animator_apply` forwarded as one request with its refusal echoed back,
 correlated success and `isError` proxying, preview text-plus-image results,
 invalid and oversized results, the full `animator_export_video`
 begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
