@@ -109,8 +109,9 @@ try {
   }, angle);
   assert(mirrored === flipped, "Mirror must reflect the frame once; Joints must not export");
   await button("Mixer").click();
-  await combo("Second clip").selectOption(other);
-  await page.getByRole("slider", { name: "Blend weight" }).fill("1");
+  await button("Add layer").click();
+  await combo("Layer 1 clip").selectOption(other);
+  await page.getByRole("slider", { name: "Layer 1 weight" }).fill("1");
   const mixed = await render("mixed", true, "WebM");
   assert(mixed !== raw && mixed !== angle, "Mixer must change the exported frame");
   assert(await render("default", false, "WebM") === raw, "Both formats must retain raw frames");

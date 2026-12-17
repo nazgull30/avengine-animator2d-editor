@@ -74,7 +74,14 @@ import { LayerManager } from "./LayerManager";
 import { layerDocumentCommand } from "./layers";
 import { poseDocumentCommand } from "./poses";
 import { MotionPanel } from "./MotionPanel";
-import { Mixer, mixSample, solo } from "./Mixer";
+import { Mixer, mixSample } from "./Mixer";
+import {
+  browserMixStorage,
+  loadMix,
+  pruneMix,
+  saveMix,
+  type MixState,
+} from "./mixer/store";
 import { AnglePanel, useAngle } from "./Angle";
 import { KeyLabels, KeyLanes } from "./KeyLanes";
 import {
@@ -318,16 +325,22 @@ function AnimatorEditor({
   const [pathId, selectPath] = useState<string | null>(null);
   const pathKind = doc.constraints.find(c => c.id === pathId)?.kind;
   const [poseId, setPoseId] = useState("");
-  const [mix, setMix] = useState(solo);
+  // The animation layer stack is preview-only editor data: it persists per
+  // project in browser storage and never enters the document or its history.
+  const mixStorage = React.useMemo(browserMixStorage, []);
+  const [mix, setMix] = React.useState<MixState>(() =>
+    loadMix(mixStorage, project.filename, doc),
+  );
   const angle = useAngle(doc, clip?.id, preview);
   React.useLayoutEffect(() => {
-    if (
-      !preview ||
-      mix.second === clip?.id ||
-      (mix.second && !doc.clips.some((c) => c.id === mix.second)) ||
-      (mix.mask && !doc.masks.some((m) => m.id === mix.mask))
-    ) setMix(solo);
-  }, [preview, mix, doc, clip]);
+    // A layer whose clip or mask disappeared (undo, delete, another project)
+    // is dropped instead of asking the runtime for an unknown id.
+    const next = pruneMix(mix, doc);
+    if (next !== mix) setMix(next);
+  }, [doc, mix]);
+  React.useLayoutEffect(() => {
+    saveMix(mixStorage, project.filename, mix);
+  }, [mixStorage, project.filename, mix]);
   // Scrubbing and export share this render's immutable Preview settings. Only
   // the sample time and chosen skin vary; stage overlays are not pose inputs.
   const previewPose = React.useMemo(() => {
@@ -342,7 +355,7 @@ function AnimatorEditor({
         const request = { clip: id, pose: null, skin, time_s };
         if (preset?.joints.length)
           return angleForStage(session, request, preset, degrees);
-        if (!active && mix.second) return mixSample(session, id, skin, time_s, mix);
+        if (!active && mix.layers.length) return mixSample(session, id, skin, time_s, mix);
         return sampleForStage(session, request);
       },
     };

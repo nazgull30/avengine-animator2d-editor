@@ -219,43 +219,46 @@
   {
     "id": "clip-mixer",
     "title": "Preview clip mixer",
-    "summary": "Blending a second clip over the primary timeline in Preview, with four modes and no writes to the document.",
+    "summary": "An ordered stack of clip layers over the primary timeline in Preview, with per-layer weight, offset, mask and visibility, persisted in the editor.",
     "sections": [
       {
-        "title": "Set up two clips",
+        "title": "Build a layer stack",
         "image": "mixer.png",
-        "caption": "With Wave as the second clip, a 50% crossfade gives both clips equal weight.",
+        "caption": "With Wave as one layer, a 50% crossfade gives both clips equal weight.",
         "steps": [
           "Open **Preview** and choose the primary clip in the transport.",
-          "Choose a distinct clip in the **Second clip** field of the mixer.",
-          "Set a signed offset in seconds and a blend weight.",
+          "Choose **Add layer**, then pick a distinct clip for that layer.",
+          "Set the signed offset in seconds, the blend weight and, when the project has masks, a mask.",
+          "Add more layers, reorder them with the arrow buttons, and hide one with its eye button.",
           "Scrub or play the primary timeline and watch the composite."
         ],
         "paragraphs": [
-          "The second sample uses the primary time plus the offset. Each clip loops or clamps according to its own authored settings, so a looping second clip and a one shot primary can disagree near the end without any error."
+          "Each layer samples its own clip at the primary time plus its own offset. Every clip loops or clamps according to its own authored settings, so a looping layer and a one shot primary can disagree near the end without any error.",
+          "Order is meaningful: later layers act after earlier ones, so the topmost layer contributes last on the channels it keys."
         ]
       },
       {
-        "title": "The four modes",
+        "title": "Weights, masks and visibility",
         "paragraphs": [
-          "**Crossfade** blends both clips and applies the optional mask to both. **Override** and **Additive** keep the primary at full weight and apply the weight and mask only to the second clip. Additive uses the delta from the base pose, so it adds movement rather than replacing it.",
+          "**Crossfade** is offered while the stack holds one layer; it blends both clips and applies that layer's mask to both. **Override** and **Additive** keep the primary at full weight and apply the weight and mask only to that layer. Additive uses the delta from the base pose, so it adds movement rather than replacing it.",
+          "A layer mask keeps the channels it excludes at the pose underneath, so a mask over the legs leaves the legs to the layers below. Hiding a layer with its eye button keeps its authored weight and restores the pose underneath; showing it again restores the exact previous composite.",
           "Discrete tracks such as attachments and draw order use the topmost active layer rather than blending, because a discrete value cannot be averaged meaningfully."
         ]
       },
       {
-        "title": "What is not written",
+        "title": "What is persisted, what is not",
         "paragraphs": [
-          "Choose **Off** to return to the primary clip alone. Leaving **Preview** or opening another project clears the mix entirely.",
-          "The mixer never writes keys, history or export data. It is a preview instrument, and nothing you blend there appears in a saved project."
+          "Remove every layer to return to the primary clip alone. The stack - order, clips, weights, offsets, masks and visibility - is kept in the editor's own browser storage for each project file name, so leaving **Preview**, undoing an edit or reopening the project restores the same mix. A stack saved by an earlier single-layer mixer opens as one layer.",
+          "The mixer never writes keys, history or a saved project: it is a preview instrument, and nothing you blend there appears in the document, in undo or in a saved file. A layer whose clip or mask no longer exists is dropped when the project opens."
         ]
       },
       {
         "title": "Exercise",
         "steps": [
           "Blend the Idle clip over the start of Jump with a small crossfade and find the offset that removes the pop.",
-          "Switch to Additive and confirm the second clip now adds movement instead of replacing it.",
-          "Apply a mask that excludes the legs and observe which part of the mix disappears.",
-          "Set the mixer to Off and save the project to confirm no mix data was written."
+          "Add a second layer in Additive mode and confirm the topmost layer no longer replaces the one below.",
+          "Apply a mask that excludes the legs, hide the layer, and confirm the pose underneath comes back with the same weight.",
+          "Save and reopen the project: the stack is still there, and the saved project still contains no mix data."
         ]
       }
     ]

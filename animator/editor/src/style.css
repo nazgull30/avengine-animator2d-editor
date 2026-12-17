@@ -948,6 +948,109 @@ dd {
   margin-top: -12px;
   font-variant-numeric: tabular-nums;
 }
+.mixLayers {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 0;
+  overflow: auto;
+  align-content: start;
+}
+.mixLayer {
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  background: #191c23;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.mixLayer label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.mixLayer select, .mixLayer input[type="number"] {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  color: #d9dce4;
+  accent-color: var(--mint);
+  padding: 5px 7px;
+  background: #10131a;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.mixLayer input[type="range"] {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: 0;
+  accent-color: var(--mint);
+}
+.mixLayer output {
+  color: var(--mint);
+  font-variant-numeric: tabular-nums;
+}
+.mixLayer small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.mixLayerBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.mixLayerBar strong {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.mixLayerBar strong small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mixLayerBar button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: #232a35;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: #b6c3d2;
+  cursor: pointer;
+}
+.mixLayerBar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.mixLayerBar button[aria-pressed="false"] {
+  color: #8a94a3;
+}
+.mixAdd {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 10px 12px;
+  padding: 6px;
+  background: #232a35;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: #d9dce4;
+  cursor: pointer;
+}
+.mixAdd:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .transport {
   background: var(--panel);
   height: 47px;
