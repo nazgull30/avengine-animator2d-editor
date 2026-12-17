@@ -6,7 +6,10 @@
 
 use avengine_animator_document::{Command, DocumentStore, ErrorCode};
 use avengine_animator_runtime::{sample, Affine2, SampleRequest};
-use avengine_animator_schema::{AnimDocument, ClipId, Node, NodeId, Transform2d, Vec2};
+use avengine_animator_schema::{
+    AnimDocument, Clip, ClipId, ContractError, Interpolation, Node, NodeId, NodeTransformTrack,
+    ScalarKey, Transform2d, Vec2, Vec2Key,
+};
 
 const ORBIT_JSON: &str = include_str!("../../../editor/demo/orbit.json");
 const EPSILON: f64 = 1e-12;
@@ -59,6 +62,54 @@ fn world_at(document: &AnimDocument, clip: Option<&str>, time_s: f64, id: &str) 
         .find(|node| node.id.as_str() == id)
         .expect("node sampled")
         .world
+}
+
+fn clip(id: &str, duration_s: f64, tracks: Vec<NodeTransformTrack>) -> Clip {
+    Clip {
+        id: ClipId::from(id),
+        name: String::new(),
+        duration_s,
+        looping: false,
+        mask: None,
+        transform_tracks: tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+fn rotation_track(node: &str, times: &[f64]) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: NodeId::from(node),
+        translation: Vec::new(),
+        rotation: times
+            .iter()
+            .map(|&time_s| ScalarKey {
+                time_s,
+                value: time_s * 0.4,
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        scale: Vec::new(),
+    }
+}
+
+fn translation_track(node: &str, times: &[f64]) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: NodeId::from(node),
+        translation: times
+            .iter()
+            .map(|&time_s| Vec2Key {
+                time_s,
+                value: Vec2::new(time_s, -time_s),
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        rotation: Vec::new(),
+        scale: Vec::new(),
+    }
 }
 
 fn reference_times(document: &AnimDocument, node: &str) -> Vec<f64> {
@@ -135,13 +186,19 @@ fn reparent_preserves_world_at_base_and_clip_keys() {
     let after = store.document().clone();
 
     assert_worlds_match(&before, &after, None, &[0.0], &["upper_arm.L", "forearm.L"]);
+    // Reference frames are the union of the moved subtree's keys (the arm and
+    // forearm, five each) and both ancestor chains (chest has nine, pelvis
+    // five, root three), so the animated chest cannot shift the arm between
+    // its own keys.
     let times = reference_times(&before, "upper_arm.L");
     assert_eq!(times.len(), 5, "orbit keeps five arm rotation keys");
+    let expected = reference_times(&before, "chest");
+    assert_eq!(expected.len(), 9, "orbit keeps nine chest keys");
     assert_worlds_match(
         &before,
         &after,
         Some("wave"),
-        &times,
+        &expected,
         &["upper_arm.L", "forearm.L"],
     );
 
@@ -158,16 +215,16 @@ fn reparent_preserves_world_at_base_and_clip_keys() {
         .iter()
         .find(|track| track.node.as_str() == "upper_arm.L")
         .expect("arm track");
-    assert_eq!(track.rotation.len(), 5);
-    assert_eq!(track.translation.len(), 5);
-    assert_eq!(track.scale.len(), 5);
+    assert_eq!(track.rotation.len(), 9);
+    assert_eq!(track.translation.len(), 9);
+    assert_eq!(track.scale.len(), 9);
     assert_eq!(
         track
             .rotation
             .iter()
             .map(|key| key.time_s)
             .collect::<Vec<_>>(),
-        times
+        expected
     );
 }
 
@@ -190,7 +247,7 @@ fn reparent_honors_independent_inheritance_flags() {
         .expect("flagged reparent succeeds");
 
     assert_worlds_match(&before, store.document(), None, &[0.0], &["upper_arm.L"]);
-    let times = reference_times(&before, "upper_arm.L");
+    let times = reference_times(&before, "chest");
     assert_worlds_match(
         &before,
         store.document(),
@@ -283,4 +340,160 @@ fn reparent_is_one_undo_step_and_redo_replays_it() {
     assert_eq!(store.document(), &before);
     assert_eq!(store.redo(2).expect("redo"), 3);
     assert_eq!(store.document(), &after);
+}
+
+#[test]
+fn reparent_preserves_worlds_when_only_ancestors_are_keyed() {
+    let mut document = orbit_document();
+    pose_root(&mut document, Vec2::new(1.7, 1.7));
+    document.clips.push(clip(
+        "ancestor_sway",
+        1.0,
+        vec![
+            rotation_track("root", &[0.0, 0.5, 1.0]),
+            translation_track("chest", &[0.0, 0.25, 0.75, 1.0]),
+        ],
+    ));
+    document.validate().expect("ancestor fixture validates");
+    let before = document.clone();
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetNodeParent {
+                node: NodeId::from("upper_arm.L"),
+                parent: Some(NodeId::from("root")),
+            },
+        )
+        .expect("reparent succeeds");
+    let after = store.document();
+
+    let times = [0.0, 0.25, 0.5, 0.75, 1.0];
+    assert_worlds_match(
+        &before,
+        after,
+        Some("ancestor_sway"),
+        &times,
+        &["upper_arm.L", "forearm.L"],
+    );
+
+    // The unkeyed arm gains a full local track at exactly those frames instead
+    // of silently keeping only its base-pose compensation.
+    let track = after
+        .clips
+        .iter()
+        .find(|clip| clip.id.as_str() == "ancestor_sway")
+        .and_then(|clip| {
+            clip.transform_tracks
+                .iter()
+                .find(|track| track.node.as_str() == "upper_arm.L")
+        })
+        .expect("compensated ancestor track");
+    assert_eq!(
+        track
+            .translation
+            .iter()
+            .map(|key| key.time_s)
+            .collect::<Vec<_>>(),
+        times
+    );
+    assert_eq!(
+        track
+            .rotation
+            .iter()
+            .map(|key| key.time_s)
+            .collect::<Vec<_>>(),
+        times
+    );
+    assert_eq!(
+        track.scale.iter().map(|key| key.time_s).collect::<Vec<_>>(),
+        times
+    );
+}
+
+#[test]
+fn reparent_includes_descendant_key_times_in_each_clip() {
+    let mut document = orbit_document();
+    pose_root(&mut document, Vec2::new(1.7, 1.7));
+    document.clips.push(clip(
+        "forearm_only",
+        1.0,
+        vec![translation_track("forearm.L", &[0.1, 0.9])],
+    ));
+    document.validate().expect("descendant fixture validates");
+    let before = document.clone();
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetNodeParent {
+                node: NodeId::from("upper_arm.L"),
+                parent: Some(NodeId::from("root")),
+            },
+        )
+        .expect("reparent succeeds");
+
+    assert_worlds_match(
+        &before,
+        store.document(),
+        Some("forearm_only"),
+        &[0.1, 0.9],
+        &["upper_arm.L", "forearm.L"],
+    );
+}
+
+#[test]
+fn reparent_survives_json_and_ron_persistence() {
+    let mut document = orbit_document();
+    pose_root(&mut document, Vec2::new(1.7, 1.7));
+    let before = document.clone();
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetNodeParent {
+                node: NodeId::from("upper_arm.L"),
+                parent: Some(NodeId::from("root")),
+            },
+        )
+        .expect("reparent succeeds");
+    let after = store.document().clone();
+
+    let times = reference_times(&before, "chest");
+    let restorers: [(&str, fn(&str) -> Result<AnimDocument, ContractError>); 2] = [
+        ("json", AnimDocument::from_json),
+        ("ron", AnimDocument::from_ron),
+    ];
+    for (label, restored) in restorers {
+        let encoded = match label {
+            "json" => after.to_json().expect("serializes"),
+            _ => after.to_ron().expect("serializes"),
+        };
+        let reparsed = restored(&encoded).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let moved = reparsed
+            .skeleton
+            .nodes
+            .iter()
+            .find(|node| node.id.as_str() == "upper_arm.L")
+            .expect("moved node persisted");
+        assert_eq!(moved.parent, Some(NodeId::from("root")), "{label} parent");
+        assert_eq!(
+            moved.local,
+            after
+                .skeleton
+                .nodes
+                .iter()
+                .find(|node| node.id.as_str() == "upper_arm.L")
+                .expect("moved node")
+                .local,
+            "{label} local"
+        );
+        assert_worlds_match(
+            &before,
+            &reparsed,
+            Some("wave"),
+            &times,
+            &["upper_arm.L", "forearm.L"],
+        );
+    }
 }

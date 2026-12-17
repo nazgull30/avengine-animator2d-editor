@@ -39,8 +39,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use avengine_animator_runtime::{
-    Affine2, NodeSample, SampleError, SampleRequest, compose_world, reparent_local, rest_skeleton,
-    sample_skeleton,
+    Affine2, NodeSample, Sample, SampleError, SampleRequest, clip_mask_allows_node, compose_world,
+    reparent_local, rest_skeleton, sample_skeleton,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, Constraint,
@@ -64,6 +64,16 @@ pub const MAX_BAKE_FRAMES: usize = 12_000;
 
 /// Upper bound on `frames * skeleton nodes` locals a single bake may solve.
 pub const MAX_BAKE_NODE_SAMPLES: usize = 120_000;
+
+/// Largest world-joint movement, in rig units, tolerated when a two-bone IK/FK
+/// switch re-samples the requested frame.
+///
+/// The switching commands sample the chain before the edit and again after it,
+/// then compare the root, mid and tip world origins plus the tip bone end. Any
+/// discrepancy above this distance rejects the edit instead of committing a
+/// pose that moved. Exact bakes reproduce the frame bit for bit; an IK solve
+/// reproduces the FK end effector within floating-point noise far below it.
+pub const TWO_BONE_SWITCH_TOLERANCE: f64 = 1e-9;
 
 /// Stable wire error codes for command failures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,16 +144,16 @@ pub enum Command {
     /// independent rotation or scale keeps the exact world it had before.
     ///
     /// Reference frames are the base pose (`local`), the bind pose (`rest`) and
-    /// every transform-key time of the moved node in every clip. At those times
-    /// the node's world is preserved to within
+    /// every transform-key time in each unmasked clip of the moved node, its
+    /// whole subtree, its old ancestor chain and the new parent's ancestor
+    /// chain. At those times the node's world is preserved to within
     /// [`avengine_animator_runtime::AFFINE_TRS_TOLERANCE`]; missing channels of
-    /// an existing track get a key at that time so the whole local transform,
-    /// not only the channel that had a key, is compensated. A clip without a
-    /// transform track for the moved node keeps the base-pose compensation and
-    /// can therefore drift while its new parent animates, and interpolation
-    /// between reference frames is not re-solved. Constraints run after the
-    /// compensated locals and are not inverted, and a named pose is not a
-    /// reference frame.
+    /// an existing track, and a clip that had no track for the moved node, get
+    /// keys at every reference time so the whole local transform, not only the
+    /// channel that had a key, is compensated. A clip whose mask excludes the
+    /// moved node cannot animate it and is skipped. Interpolation between
+    /// reference frames is not re-solved, constraints run after the compensated
+    /// locals and are not inverted, and a named pose is not a reference frame.
     ///
     /// The whole edit is atomic: a self-parent, a missing parent, a cycle, a
     /// singular new parent frame or a local that would need shear is rejected
@@ -230,6 +240,54 @@ pub enum Command {
     /// this clip so the solved pose is never re-modified. This introduces
     /// per-clip influence tracks, so it upgrades a v1 document to schema v2.
     BakeModifiers { clip: ClipId, fps: u32 },
+    /// Switch a two-bone IK chain to FK at one frame, preserving world joints.
+    ///
+    /// The chain is sampled at the clip-local `time_s` with its current stack,
+    /// and the solved `root` and `mid` local transforms are written as ordinary
+    /// `linear` keys at exactly that time. `tip` keeps its own local keys because
+    /// the two-bone solver never rotates it. The entry's influence then steps to
+    /// `0` at `time_s`, so the chain is FK-driven from that frame on while every
+    /// earlier sample keeps its authored influence curve.
+    ///
+    /// The chain's world root, mid and tip origins and the tip bone end are
+    /// measured before and after the edit. The command fails with
+    /// `invalid_argument` when any of them moves more than
+    /// [`TWO_BONE_SWITCH_TOLERANCE`] rig units, so an unreachable or degenerate
+    /// solve is captured exactly instead of silently changing the pose. The
+    /// solver treats a target within rounding noise of the rest reach as full
+    /// extension, so an exactly extended pose re-solves onto itself instead of
+    /// being nudged off the line.
+    ///
+    /// Nothing is committed when `constraint` is unknown, is not a
+    /// `two_bone_ik` entry, is disabled, has no influence at `time_s`, or when
+    /// its influence curve is still easing into `time_s`. A stepped or flat
+    /// segment is required there, because rewriting the tail of an easing
+    /// segment would change samples before the switch.
+    SwitchTwoBoneIkToFk {
+        clip: ClipId,
+        constraint: ConstraintId,
+        time_s: f64,
+    },
+    /// Switch a two-bone chain from FK to IK at one frame, preserving joints.
+    ///
+    /// The chain must be inert at `time_s`. The current FK tip bone end becomes
+    /// the IK target: the `target` node gets a `linear` translation key at
+    /// `time_s` that places its world origin exactly on that point. The entry's
+    /// influence then steps to its constant `blend` at `time_s`, so the chain is
+    /// IK-driven from that frame on while every earlier sample keeps its
+    /// authored influence curve. `blend` must be greater than `0`, because a
+    /// zero blend could not reproduce the FK pose.
+    ///
+    /// The same world-joint remeasurement and [`TWO_BONE_SWITCH_TOLERANCE`]
+    /// check as [`Command::SwitchTwoBoneIkToFk`] applies. An existing target
+    /// translation key exactly at `time_s` is accepted when it already maps to
+    /// the same world point and is otherwise rejected, so a switch never
+    /// silently overwrites authored target animation.
+    SwitchTwoBoneFkToIk {
+        clip: ClipId,
+        constraint: ConstraintId,
+        time_s: f64,
+    },
     /// Replace the complete weight distribution of the selected mesh vertices.
     ///
     /// `vertices` are mesh vertex indices and must be non-empty, distinct and
@@ -1244,6 +1302,16 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             Ok(())
         }
         Command::BakeModifiers { clip, fps } => bake_modifiers(document, &clip, fps),
+        Command::SwitchTwoBoneIkToFk {
+            clip,
+            constraint,
+            time_s,
+        } => switch_two_bone_ik_to_fk(document, &clip, &constraint, time_s),
+        Command::SwitchTwoBoneFkToIk {
+            clip,
+            constraint,
+            time_s,
+        } => switch_two_bone_fk_to_ik(document, &clip, &constraint, time_s),
         Command::ConvertImageAttachmentToMesh {
             slot,
             attachment,
@@ -1304,6 +1372,51 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
     }
 }
 
+/// Nodes whose animation can move the sampled world of a reparented node.
+///
+/// The moved node itself, both ancestor chains (its old one and the new
+/// parent's) and its whole subtree are reference-node candidates. Their key
+/// times become reference frames, so a clip that animates only an ancestor
+/// cannot silently shift the moved node between its own keys.
+fn reparent_reference_nodes(
+    document: &AnimDocument,
+    node_index: usize,
+    parent_index: Option<usize>,
+) -> Vec<NodeId> {
+    let nodes = &document.skeleton.nodes;
+    let index_of = |id: &NodeId| nodes.iter().position(|node| &node.id == id);
+    let mut related = vec![nodes[node_index].id.clone()];
+    let mut starts = vec![nodes[node_index].parent.clone()];
+    if let Some(index) = parent_index {
+        starts.push(Some(nodes[index].id.clone()));
+    }
+    for start in starts {
+        let mut cursor = start;
+        for _ in 0..nodes.len() {
+            let Some(id) = cursor else { break };
+            if !related.contains(&id) {
+                related.push(id.clone());
+            }
+            cursor = index_of(&id).and_then(|index| nodes[index].parent.clone());
+        }
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        if index == node_index {
+            continue;
+        }
+        let mut cursor = node.parent.as_ref().and_then(index_of);
+        for _ in 0..nodes.len() {
+            let Some(parent) = cursor else { break };
+            if parent == node_index {
+                related.push(node.id.clone());
+                break;
+            }
+            cursor = nodes[parent].parent.as_ref().and_then(index_of);
+        }
+    }
+    related
+}
+
 /// Move one node under `parent` while keeping its sampled world poses.
 ///
 /// Every reference frame is solved against the unedited document first. Only
@@ -1325,18 +1438,23 @@ fn reparent_node(
             "node {node_id:?} cannot parent itself"
         )));
     }
-    if let Some(parent_id) = &parent {
-        let parent_index = document
-            .skeleton
-            .nodes
-            .iter()
-            .position(|entry| &entry.id == parent_id)
-            .ok_or_else(|| CommandError::unknown_id("node", parent_id.as_str()))?;
+    let parent_index = match &parent {
+        Some(parent_id) => Some(
+            document
+                .skeleton
+                .nodes
+                .iter()
+                .position(|entry| &entry.id == parent_id)
+                .ok_or_else(|| CommandError::unknown_id("node", parent_id.as_str()))?,
+        ),
+        None => None,
+    };
+    if let Some(parent_index) = parent_index {
         let mut cursor = Some(parent_index);
         while let Some(index) = cursor {
             if index == node_index {
                 return Err(CommandError::invalid_argument(format!(
-                    "moving {node_id:?} under {parent_id:?} would create a hierarchy cycle"
+                    "moving {node_id:?} under {parent:?} would create a hierarchy cycle"
                 )));
             }
             let ancestor = document.skeleton.nodes[index].parent.clone();
@@ -1359,19 +1477,25 @@ fn reparent_node(
     let rest_nodes = rest_skeleton(document);
     let rest = compensated_local(&rest_nodes, node_id, parent.as_ref(), &node, "bind pose")?;
 
+    let reference_nodes = reparent_reference_nodes(document, node_index, parent_index);
     let mut clip_references: Vec<(usize, Vec<f64>)> = Vec::new();
     for (index, clip) in document.clips.iter().enumerate() {
-        let Some(track) = clip
-            .transform_tracks
-            .iter()
-            .find(|track| &track.node == node_id)
-        else {
+        // A clip whose mask excludes the moved node cannot animate it, so its
+        // key times are not reference frames for this edit.
+        if !clip_mask_allows_node(document, clip, node_id) {
             continue;
-        };
+        }
         let mut times: Vec<f64> = Vec::new();
-        times.extend(track.translation.iter().map(|key| key.time_s));
-        times.extend(track.rotation.iter().map(|key| key.time_s));
-        times.extend(track.scale.iter().map(|key| key.time_s));
+        for track in &clip.transform_tracks {
+            if !reference_nodes.contains(&track.node)
+                || !clip_mask_allows_node(document, clip, &track.node)
+            {
+                continue;
+            }
+            times.extend(track.translation.iter().map(|key| key.time_s));
+            times.extend(track.rotation.iter().map(|key| key.time_s));
+            times.extend(track.scale.iter().map(|key| key.time_s));
+        }
         if times.is_empty() {
             continue;
         }
@@ -1558,6 +1682,11 @@ fn command_required_schema_version(command: &Command) -> u32 {
         // Baking writes per-clip influence tracks. A v1 document cannot carry
         // them, so the bake upgrades the document in the same revision.
         Command::BakeModifiers { .. } => SCHEMA_VERSION_V2,
+        // Both switch directions write per-clip influence keys, and a
+        // `two_bone_ik` entry already requires schema v2.
+        Command::SwitchTwoBoneIkToFk { .. } | Command::SwitchTwoBoneFkToIk { .. } => {
+            SCHEMA_VERSION_V2
+        }
         // The mesh attachment kind requires schema v2.
         Command::ConvertImageAttachmentToMesh { .. } => SCHEMA_VERSION_V2,
         // Mesh deformation tracks are a v2 clip extension.
@@ -1932,6 +2061,484 @@ fn bake_zero_influence_tracks(document: &AnimDocument) -> Vec<InfluenceTrack> {
 
 fn bake_sample_error(error: SampleError) -> CommandError {
     CommandError::invalid_argument(format!("bake sampling failed: {error}"))
+}
+
+/// Resolved two-bone chain and its stack entry index.
+struct TwoBoneSwitch {
+    constraint_index: usize,
+    root: NodeId,
+    mid: NodeId,
+    tip: NodeId,
+    target: NodeId,
+}
+
+fn two_bone_switch(
+    document: &AnimDocument,
+    constraint: &ConstraintId,
+) -> Result<TwoBoneSwitch, CommandError> {
+    let constraint_index = document
+        .constraints
+        .iter()
+        .position(|entry| &entry.id == constraint)
+        .ok_or_else(|| CommandError::unknown_id("constraint", constraint.as_str()))?;
+    let ConstraintKind::TwoBoneIk {
+        root,
+        mid,
+        tip,
+        target,
+        ..
+    } = &document.constraints[constraint_index].kind
+    else {
+        return Err(CommandError::invalid_argument(format!(
+            "constraint {:?} is not a two_bone_ik entry",
+            constraint.as_str()
+        )));
+    };
+    Ok(TwoBoneSwitch {
+        constraint_index,
+        root: root.clone(),
+        mid: mid.clone(),
+        tip: tip.clone(),
+        target: target.clone(),
+    })
+}
+
+/// Validate the switch time against one clip and return that clip's index.
+///
+/// The range is the set of `time_s` values sampling resolves to themselves: a
+/// looping clip excludes its duration (that time wraps to frame zero) and a
+/// non-looping clip includes its exact end.
+fn switch_clip_index(
+    document: &AnimDocument,
+    clip: &ClipId,
+    time_s: f64,
+) -> Result<usize, CommandError> {
+    let index = document
+        .clips
+        .iter()
+        .position(|entry| &entry.id == clip)
+        .ok_or_else(|| CommandError::unknown_id("clip", clip.as_str()))?;
+    let entry = &document.clips[index];
+    if !time_s.is_finite() || time_s < 0.0 {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch time_s must be finite and non-negative, got {time_s}"
+        )));
+    }
+    let in_range = if entry.looping {
+        time_s < entry.duration_s
+    } else {
+        time_s <= entry.duration_s
+    };
+    if !in_range {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch time_s {time_s} is outside clip {:?} (looping: 0.0 <= time_s < {}; non-looping: 0.0 <= time_s <= {})",
+            clip.as_str(),
+            entry.duration_s,
+            entry.duration_s
+        )));
+    }
+    Ok(index)
+}
+
+fn switch_sample(
+    document: &AnimDocument,
+    clip: &ClipId,
+    time_s: f64,
+) -> Result<Sample, CommandError> {
+    let request = SampleRequest {
+        clip: Some(clip.clone()),
+        pose: None,
+        skin: document.default_skin.clone(),
+        time_s,
+    };
+    avengine_animator_runtime::sample(document, &request).map_err(|error| {
+        CommandError::invalid_argument(format!("two-bone switch sampling failed: {error}"))
+    })
+}
+
+/// Reject a switch whose new keys the clip mask would filter out.
+fn require_switch_keys_apply(
+    document: &AnimDocument,
+    clip_index: usize,
+    nodes: &[&NodeId],
+) -> Result<(), CommandError> {
+    let clip = &document.clips[clip_index];
+    for node in nodes {
+        if !avengine_animator_runtime::clip_mask_allows_node(document, clip, node) {
+            return Err(CommandError::invalid_argument(format!(
+                "two-bone switch would key node {:?}, but clip {:?} mask {:?} excludes it, so the key would not apply",
+                node.as_str(),
+                clip.id.as_str(),
+                clip.mask.as_ref().map_or("", |mask| mask.as_str())
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn switch_local(sample: &Sample, node: &NodeId) -> Result<Transform2d, CommandError> {
+    sample
+        .nodes
+        .iter()
+        .find(|entry| &entry.id == node)
+        .map(|entry| entry.local)
+        .ok_or_else(|| CommandError::unknown_id("node", node.as_str()))
+}
+
+/// World `root` origin, `mid` origin, `tip` origin and tip bone end.
+fn switch_joint_points(
+    sample: &Sample,
+    document: &AnimDocument,
+    chain: &TwoBoneSwitch,
+) -> Result<[Vec2; 4], CommandError> {
+    let world = |id: &NodeId| -> Result<Affine2, CommandError> {
+        sample
+            .nodes
+            .iter()
+            .find(|entry| &entry.id == id)
+            .map(|entry| entry.world)
+            .ok_or_else(|| CommandError::unknown_id("node", id.as_str()))
+    };
+    let root = world(&chain.root)?;
+    let mid = world(&chain.mid)?;
+    let tip = world(&chain.tip)?;
+    let length = document
+        .skeleton
+        .nodes
+        .iter()
+        .find(|entry| entry.id == chain.tip)
+        .and_then(|entry| entry.length)
+        .unwrap_or(0.0);
+    let origin = |matrix: Affine2| Vec2::new(matrix.tx, matrix.ty);
+    Ok([
+        origin(root),
+        origin(mid),
+        origin(tip),
+        tip.transform_point(Vec2::new(length, 0.0)),
+    ])
+}
+
+/// Re-sample the switched frame and reject any joint that moved.
+fn verify_two_bone_switch(
+    document: &AnimDocument,
+    clip: &ClipId,
+    time_s: f64,
+    chain: &TwoBoneSwitch,
+    before: &[Vec2; 4],
+) -> Result<(), CommandError> {
+    let after_sample = switch_sample(document, clip, time_s)?;
+    let after = switch_joint_points(&after_sample, document, chain)?;
+    let labels = ["root origin", "mid origin", "tip origin", "tip bone end"];
+    let mut worst = 0.0f64;
+    let mut worst_label = labels[0];
+    for (index, label) in labels.iter().enumerate() {
+        let delta = (after[index].x - before[index].x).hypot(after[index].y - before[index].y);
+        if !delta.is_finite() {
+            return Err(CommandError::invalid_argument(format!(
+                "two-bone switch produced a non-finite {label} at time_s {time_s}"
+            )));
+        }
+        if delta > worst {
+            worst = delta;
+            worst_label = label;
+        }
+    }
+    if worst > TWO_BONE_SWITCH_TOLERANCE {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch moved the {worst_label} by {worst} rig units at time_s {time_s}, above the {TWO_BONE_SWITCH_TOLERANCE} tolerance; the edit was not committed"
+        )));
+    }
+    Ok(())
+}
+
+/// Hold the influence curve on every sample below `time_s`, then step to
+/// `value` at `time_s`.
+///
+/// Only the segment that ends at `time_s` is touched: a stepped segment is
+/// already a hold, a flat linear segment becomes stepped without changing any
+/// value it produced, and a segment that is still easing into `time_s` is
+/// rejected because rewriting its endpoint would change earlier samples.
+fn step_constraint_influence(
+    clip: &mut Clip,
+    constraint: &ConstraintId,
+    blend: f64,
+    time_s: f64,
+    value: f64,
+) -> Result<(), CommandError> {
+    let value = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let track = find_or_create_influence_track(clip, constraint);
+    let keys = &mut track.keys;
+    if keys.is_empty() {
+        // The constant `blend` is the whole curve; hold it from zero so the
+        // switch is a hard step rather than a ramp.
+        if time_s > 0.0 {
+            keys.push(ScalarKey {
+                time_s: 0.0,
+                value: if blend.is_finite() {
+                    blend.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                interpolation: Interpolation::Stepped,
+            });
+        }
+        upsert_scalar_key(
+            keys,
+            ScalarKey {
+                time_s,
+                value,
+                interpolation: Interpolation::Stepped,
+            },
+        );
+        return Ok(());
+    }
+    let at = keys.iter().position(|key| key.time_s == time_s);
+    let previous = keys.iter().rposition(|key| key.time_s < time_s);
+    let easing_error = |target: f64| {
+        CommandError::invalid_argument(format!(
+            "two-bone switch needs a stepped or flat influence segment ending at time_s {time_s}; the entry is still easing toward {target} there. Hold the influence with a stepped key at {time_s} first"
+        ))
+    };
+    let below = match (previous, at) {
+        (Some(left), Some(existing)) => {
+            let key = &keys[left];
+            let flat = key.interpolation == Interpolation::Stepped
+                || (key.interpolation == Interpolation::Linear
+                    && key.value == keys[existing].value);
+            if !flat {
+                return Err(easing_error(keys[existing].value));
+            }
+            key.value
+        }
+        (Some(left), None) => match keys.iter().position(|key| key.time_s > time_s) {
+            Some(next) => {
+                let key = &keys[left];
+                let flat = key.interpolation == Interpolation::Stepped
+                    || (key.interpolation == Interpolation::Linear
+                        && key.value == keys[next].value);
+                if !flat {
+                    return Err(easing_error(keys[next].value));
+                }
+                key.value
+            }
+            // Past the last key the curve already holds its last value.
+            None => keys[left].value,
+        },
+        // A first key at or after `time_s` is held backwards to zero.
+        (None, Some(existing)) => keys[existing].value,
+        (None, None) => keys[0].value,
+    };
+    if let Some(left) = previous {
+        keys[left].interpolation = Interpolation::Stepped;
+    } else if time_s > 0.0 {
+        keys.push(ScalarKey {
+            time_s: 0.0,
+            value: below,
+            interpolation: Interpolation::Stepped,
+        });
+        keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
+    upsert_scalar_key(
+        keys,
+        ScalarKey {
+            time_s,
+            value,
+            interpolation: Interpolation::Stepped,
+        },
+    );
+    Ok(())
+}
+
+fn switch_two_bone_ik_to_fk(
+    document: &mut AnimDocument,
+    clip_id: &ClipId,
+    constraint_id: &ConstraintId,
+    time_s: f64,
+) -> Result<(), CommandError> {
+    let clip_index = switch_clip_index(document, clip_id, time_s)?;
+    let chain = two_bone_switch(document, constraint_id)?;
+    require_switch_keys_apply(document, clip_index, &[&chain.root, &chain.mid])?;
+    let entry = &document.constraints[chain.constraint_index];
+    let enabled = entry.enabled;
+    let blend = entry.blend;
+    if !enabled {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch constraint {:?} is disabled",
+            constraint_id.as_str()
+        )));
+    }
+    let influence = avengine_animator_runtime::constraint_influence_at(
+        document,
+        Some(clip_id),
+        time_s,
+        constraint_id,
+    )
+    .unwrap_or(0.0);
+    if influence <= 0.0 {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch constraint {:?} has no influence at time_s {time_s}, so there is no IK pose to bake",
+            constraint_id.as_str()
+        )));
+    }
+    let before_sample = switch_sample(document, clip_id, time_s)?;
+    let before_points = switch_joint_points(&before_sample, document, &chain)?;
+    let root_local = switch_local(&before_sample, &chain.root)?;
+    let mid_local = switch_local(&before_sample, &chain.mid)?;
+    {
+        let clip = &mut document.clips[clip_index];
+        for (node, local) in [(&chain.root, root_local), (&chain.mid, mid_local)] {
+            let track = find_or_create_track(clip, node);
+            upsert_vec2_key(
+                &mut track.translation,
+                Vec2Key {
+                    time_s,
+                    value: local.translation,
+                    interpolation: Interpolation::Linear,
+                },
+            );
+            upsert_scalar_key(
+                &mut track.rotation,
+                ScalarKey {
+                    time_s,
+                    value: local.rotation_rad,
+                    interpolation: Interpolation::Linear,
+                },
+            );
+            upsert_vec2_key(
+                &mut track.scale,
+                Vec2Key {
+                    time_s,
+                    value: local.scale,
+                    interpolation: Interpolation::Linear,
+                },
+            );
+        }
+    }
+    step_constraint_influence(
+        &mut document.clips[clip_index],
+        constraint_id,
+        blend,
+        time_s,
+        0.0,
+    )?;
+    verify_two_bone_switch(document, clip_id, time_s, &chain, &before_points)
+}
+
+fn switch_two_bone_fk_to_ik(
+    document: &mut AnimDocument,
+    clip_id: &ClipId,
+    constraint_id: &ConstraintId,
+    time_s: f64,
+) -> Result<(), CommandError> {
+    let clip_index = switch_clip_index(document, clip_id, time_s)?;
+    let chain = two_bone_switch(document, constraint_id)?;
+    require_switch_keys_apply(document, clip_index, &[&chain.target])?;
+    let entry = &document.constraints[chain.constraint_index];
+    let enabled = entry.enabled;
+    let blend = if entry.blend.is_finite() {
+        entry.blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if !enabled {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch constraint {:?} is disabled",
+            constraint_id.as_str()
+        )));
+    }
+    if blend <= 0.0 {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch constraint {:?} has blend {blend}; a positive blend is required to keep the FK pose after switching to IK",
+            constraint_id.as_str()
+        )));
+    }
+    let influence = avengine_animator_runtime::constraint_influence_at(
+        document,
+        Some(clip_id),
+        time_s,
+        constraint_id,
+    )
+    .unwrap_or(0.0);
+    if influence > 0.0 {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch constraint {:?} already has influence {influence} at time_s {time_s}; it is not in an FK state there",
+            constraint_id.as_str()
+        )));
+    }
+    let before_sample = switch_sample(document, clip_id, time_s)?;
+    let before_points = switch_joint_points(&before_sample, document, &chain)?;
+    let target_point = before_points[3];
+    let target_parent_world = {
+        let target = document
+            .skeleton
+            .nodes
+            .iter()
+            .find(|entry| entry.id == chain.target)
+            .ok_or_else(|| CommandError::unknown_id("node", chain.target.as_str()))?;
+        match &target.parent {
+            Some(parent) => before_sample
+                .nodes
+                .iter()
+                .find(|entry| &entry.id == parent)
+                .map(|entry| entry.world)
+                .ok_or_else(|| CommandError::unknown_id("node", parent.as_str()))?,
+            None => Affine2::IDENTITY,
+        }
+    };
+    let parent_inverse = target_parent_world.try_inverse().ok_or_else(|| {
+        CommandError::invalid_argument(format!(
+            "two-bone switch target {:?} has a singular parent world at time_s {time_s}",
+            chain.target.as_str()
+        ))
+    })?;
+    let local = parent_inverse.transform_point(target_point);
+    if !local.x.is_finite() || !local.y.is_finite() {
+        return Err(CommandError::invalid_argument(format!(
+            "two-bone switch target {:?} resolves to a non-finite local translation at time_s {time_s}",
+            chain.target.as_str()
+        )));
+    }
+    if let Some(track) = document.clips[clip_index]
+        .transform_tracks
+        .iter()
+        .find(|track| track.node == chain.target)
+    {
+        if let Some(key) = track.translation.iter().find(|key| key.time_s == time_s) {
+            let existing_world = target_parent_world.transform_point(key.value);
+            let delta =
+                (existing_world.x - target_point.x).hypot(existing_world.y - target_point.y);
+            if delta > TWO_BONE_SWITCH_TOLERANCE {
+                return Err(CommandError::invalid_argument(format!(
+                    "two-bone switch would overwrite the target {:?} translation key at time_s {time_s}: it maps to {existing_world:?} but the FK tip end is {target_point:?}. Move or remove that key first",
+                    chain.target.as_str()
+                )));
+            }
+        }
+    }
+    {
+        let clip = &mut document.clips[clip_index];
+        let track = find_or_create_track(clip, &chain.target);
+        upsert_vec2_key(
+            &mut track.translation,
+            Vec2Key {
+                time_s,
+                value: local,
+                interpolation: Interpolation::Linear,
+            },
+        );
+    }
+    step_constraint_influence(
+        &mut document.clips[clip_index],
+        constraint_id,
+        blend,
+        time_s,
+        blend,
+    )?;
+    verify_two_bone_switch(document, clip_id, time_s, &chain, &before_points)
 }
 
 fn check_constraint_exists(
