@@ -372,4 +372,3 @@ export function evaluateReachSample(sample, request, edit) {
     reached: residual <= request.tolerance,
   };
 }
-
