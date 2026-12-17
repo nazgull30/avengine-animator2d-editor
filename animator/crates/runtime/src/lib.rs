@@ -55,6 +55,7 @@ mod mesh_self_intersections;
 mod mix;
 mod modifier;
 mod motion;
+mod motion_filter;
 mod parameter;
 mod path;
 mod playback;
@@ -113,6 +114,11 @@ pub use motion::{
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
     MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, SegmentStretchDiagnostic,
     SegmentStretchTolerance, Vec2Bounds, diagnose_motion,
+};
+pub use motion_filter::{
+    DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH, DEFAULT_MOTION_FILTER_TOLERANCE,
+    FilteredMotion, MIN_MOTION_FILTER_SEGMENT_KEYS, MotionFilterError, MotionFilterOptions,
+    filter_clip_motion,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
