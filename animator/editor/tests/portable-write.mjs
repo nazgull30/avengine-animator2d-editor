@@ -444,6 +444,60 @@ test("a ZIP that inflates beyond the total bound is refused", async () => {
   );
 });
 
+test("an interrupted document write reports every texture and keeps the previous project", async () => {
+  const root = openedProject();
+  const source = await io.openProjectDirectory(root);
+  const previous = await source.readDocumentText();
+  const plan = await io.planProjectWrite(source, {
+    documentText: V1_DOCUMENT,
+    textures: { body: "parts/body.png", head: "parts/head.webp" },
+  });
+  root.failWritesFor(["animator.ron"]);
+  const error = await io
+    .writeProjectDirectory(root, plan, { confirm: async () => true })
+    .catch((failure) => failure);
+  assert.equal(error.code, "write_failed");
+  assert.equal(error.path, "animator.ron");
+  assert.deepEqual(error.partial, ["parts/body.png", "parts/head.webp"]);
+  assert.equal(
+    root.writes.some((write) => write.path.endsWith("animator.ron")),
+    false,
+    "a document that failed to close must not be recorded as written",
+  );
+  const reopened = await io.openProjectDirectory(root);
+  assert.equal(await reopened.readDocumentText(), previous);
+});
+
+test("a document write cut off partway is refused when the project is reopened", async () => {
+  const root = openedProject();
+  const plan = await io.planProjectWrite(null, { documentText: V2_DOCUMENT });
+  const confirm = async () => true;
+
+  // A stream truncates the file when it opens, so a process killed before the
+  // first chunk lands leaves an empty document rather than the older one.
+  root.interruptWritesFor(["animator.ron"], 0);
+  await rejectWith(
+    io.writeProjectDirectory(root, plan, { confirm }),
+    "write_failed",
+    /animator\.ron/,
+  );
+  const emptied = await io.openProjectDirectory(root);
+  await rejectWith(emptied.readDocument(), "document_empty");
+
+  // Killed inside a multi-byte character: the prefix is on disk, but it must
+  // never decode as a whole project.
+  const text = V2_DOCUMENT.replace('name: "v2 project"', 'name: "v2 caf\u00e9"');
+  const cut = bytesOf(text).indexOf(0xc3) + 1;
+  assert.ok(cut > 0, "the fixture must contain the two-byte character");
+  const utfPlan = await io.planProjectWrite(null, { documentText: text });
+  root.interruptWritesFor(["animator.ron"], cut);
+  await rejectWith(
+    io.writeProjectDirectory(root, utfPlan, { confirm }),
+    "write_failed",
+  );
+  const partial = await io.openProjectDirectory(root);
+  await rejectWith(partial.readDocumentText(), "document_invalid_utf8");
+});
 test("isPortableIoError recognises this module's failures only", () => {
   assert.equal(io.isPortableIoError(new io.PortableIoError("read_failed", "x")), true);
   assert.equal(io.isPortableIoError(new Error("x")), false);
