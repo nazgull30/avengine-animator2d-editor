@@ -10,7 +10,9 @@
 //   1. inspect the rig: 24 nodes, five constraints, two clips, and the rest
 //      positions of the two IK foot targets;
 //   2. create a clip with `animator_generate` (`walk_cycle`), whose default
-//      binding keys the leg bones `thigh_l` and `thigh_r`;
+//      binding keys the leg bones `thigh_l` and `thigh_r`, and read the
+//      `feedback` entries that name the four erased bindings and the IK
+//      targets `foot_target_l`/`foot_target_r`/`hand_target_l`/`hand_target_r`;
 //   3. evaluate the sampled motion: the clip holds three rotation keys per
 //      thigh, yet neither foot moves over the whole cycle (maximum world
 //      displacement 0.0 units, velocity peak 0.95 units/s) because the enabled
@@ -20,7 +22,9 @@
 //   5. correct the clip by keying the IK targets instead of the solved bones,
 //      and re-evaluate: each foot lifts 12 units and strides 10 units, the
 //      stance window slides 0 units, and the seam still closes (0 loop gap);
-//   6. confirm one undo restores the inert clip and one redo replays the fix.
+//   6. confirm one undo restores the inert clip and one redo replays the fix;
+//   7. check that the feedback stays empty for a rig without constraints, for
+//      bindings that avoid every IK chain, and for disabled IK entries.
 //
 // Text metrics only: no browser, no rendered frame and no Cargo build.
 
@@ -35,6 +39,7 @@ import { createStandalone } from "../animator/mcp/standalone.mjs";
 
 const referenceRoot = dirname(fileURLToPath(import.meta.url));
 const rigPath = join(referenceRoot, "marionette/animator.ron");
+const chainPath = join(referenceRoot, "chain/animator.ron");
 const SKIN = "marionette";
 const CLIP = "walk_agent";
 const FEET = ["foot_l", "foot_r", "shin_l", "shin_r", "thigh_l", "thigh_r"];
@@ -46,6 +51,31 @@ const TARGETS = {
   foot_target_l: { stance: [0, 0.5], keys: [[0, -20, 25], [0.5, -20, 25], [0.75, -30, 37], [1, -20, 25]] },
   foot_target_r: { stance: [0.5, 1], keys: [[0, 20, 25], [0.25, 30, 37], [0.5, 20, 25], [1, 20, 25]] },
 };
+
+/** The four enabled IK chains the default leg and arm bindings land on. */
+const EXPECTED_FEEDBACK = [
+  ["left_leg", "thigh_l", "leg_ik_l", "foot_target_l"],
+  ["right_leg", "thigh_r", "leg_ik_r", "foot_target_r"],
+  ["left_arm", "upper_arm_l", "arm_ik_l", "hand_target_l"],
+  ["right_arm", "upper_arm_r", "arm_ik_r", "hand_target_r"],
+];
+
+/** The walk request used by the main flow and the false-positive checks. */
+const walkRequest = (clip, bindings) => ({
+  clip,
+  name: clip,
+  bindings,
+  duration_s: 1.0,
+  leg_swing_rad: 0.5,
+  arm_swing_rad: 0.3,
+  torso_bob_units: { x: 0.0, y: 0.0 },
+  phases: {
+    leg_phase_offset_cycles: 0.5,
+    arm_phase_offset_cycles: 0.5,
+    torso_phase_offset_cycles: 0.0,
+  },
+  easing: { control1: { x: 0.37, y: 0.0 }, control2: { x: 0.63, y: 1.0 } },
+});
 
 const bodyOf = (result) => JSON.parse(result.content[0].text);
 const envelopeOf = (result) => {
@@ -180,6 +210,22 @@ describe("marionette motion agent", () => {
     assert.equal(generated.revision, 1);
     assert.equal(generated.clip, CLIP);
     assert.equal(generated.key_count, 15);
+    // The generation still succeeds and stays editable, so the correction
+    // workflow below is unchanged; the feedback names each erased binding and
+    // the IK target to key instead.
+    assert.deepEqual(
+      generated.feedback.map((entry) => [entry.binding, entry.node, entry.constraint, entry.target]),
+      EXPECTED_FEEDBACK,
+    );
+    for (const entry of generated.feedback) {
+      assert.equal(entry.code, "ik_overrides_generated_binding");
+      assert.equal(entry.severity, "warning");
+      assert.deepEqual(entry.channels, ["rotation"]);
+      assert.ok(
+        entry.message.includes(`key ${entry.target} instead`),
+        JSON.stringify(entry.message),
+      );
+    }
 
     const snapshot = envelopeOf(await call("animator_inspect", { mode: "snapshot" })).document;
     const clip = snapshot.clips.find((entry) => entry.id === CLIP);
@@ -203,10 +249,90 @@ describe("marionette motion agent", () => {
     assert.ok(summary.velocity_peak.units_per_s < 1, JSON.stringify(summary.velocity_peak));
     assert.equal(summary.contact_exceeded_count, 0);
     assert.ok(summary.max_contact_slide.max_slide_units < 1e-9);
-    // The generator reports success and the diagnostics stay silent about the
-    // dead channels, so nothing in the tool output flags this rig as unsupported.
+    // The analyzed clip itself is still defensible: the sampler reports no
+    // error or warning, so the generation feedback above is the only signal.
     assert.equal(summary.issue_error_count, 0);
-    assert.equal(summary.issue_warning_count, 0);
+    assert.ok(summary.issue_warning_count === 0);
+  });
+
+  test("stays silent for disabled, unrelated or absent IK", async () => {
+    const isolated = await createStandalone();
+    const generate = async (content, request) => {
+      const opened = envelopeOf(await isolated.call("animator_open", { content }));
+      const generated = envelopeOf(
+        await isolated.call("animator_generate", {
+          base_revision: opened.revision,
+          kind: "walk_cycle",
+          request,
+        }),
+      );
+      assert.equal(generated.ok, true, JSON.stringify(generated));
+      return generated.feedback;
+    };
+    try {
+      const rig = await readFile(rigPath, "utf8");
+      // An ordinary walk on a rig without constraints reports no feedback.
+      assert.deepEqual(
+        await generate(
+          await readFile(chainPath, "utf8"),
+          walkRequest("plain_walk", {
+            left_leg: "link_a",
+            right_leg: "link_b",
+            left_arm: "link_c",
+            right_arm: "tip",
+          }),
+        ),
+        [],
+      );
+      // Enabled IK on the marionette stays silent when the clip keys no chain
+      // node, even though every leg and arm chain is live.
+      assert.deepEqual(
+        await generate(
+          rig,
+          walkRequest("off_chain_walk", {
+            left_leg: "hips",
+            right_leg: "chest",
+            left_arm: "neck",
+            right_arm: "head",
+            torso: "spine",
+          }),
+        ),
+        [],
+      );
+      // Disabling the IK entries silences the default bindings as well.
+      const opened = envelopeOf(await isolated.call("animator_open", { content: rig }));
+      const document = envelopeOf(
+        await isolated.call("animator_inspect", { mode: "snapshot" }),
+      ).document;
+      const disabled = {
+        ...document,
+        constraints: document.constraints.map((constraint) =>
+          constraint.kind?.kind === "ik" ? { ...constraint, enabled: false } : constraint,
+        ),
+      };
+      const applied = envelopeOf(
+        await isolated.call("animator_apply", {
+          base_revision: opened.revision,
+          command: { type: "replace_document", document: disabled },
+        }),
+      );
+      const generated = envelopeOf(
+        await isolated.call("animator_generate", {
+          base_revision: applied.revision,
+          kind: "walk_cycle",
+          request: walkRequest("disabled_ik_walk", {
+            left_leg: "thigh_l",
+            right_leg: "thigh_r",
+            left_arm: "upper_arm_l",
+            right_arm: "upper_arm_r",
+            torso: "spine",
+          }),
+        }),
+      );
+      assert.deepEqual(generated.feedback, []);
+    } finally {
+      await isolated.close();
+    }
   });
 
   test("removing the thigh keys changes no sampled foot or knee", async () => {

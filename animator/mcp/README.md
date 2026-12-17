@@ -386,6 +386,19 @@ Stable error codes match the document store: `stale_revision`,
   `node_ids` lists authored transform tracks in clip track order and `key_count`
   counts every authored translation, rotation and scale key. The document body
   is never returned; use `animator_inspect` or `animator_export` for that.
+
+  A `walk_cycle` reply adds `feedback`: advisory entries for bindings whose
+  generated track an enabled constraint re-solves onto a target that keeps its
+  document pose. Each entry is `{ severity, code, binding, node, channels,
+  constraint, target, message }` with `code: "ik_overrides_generated_binding"`
+  and a message naming the target to key instead. On the marionette reference
+  rig the default leg and arm bindings report `leg_ik_l`/`foot_target_l`,
+  `leg_ik_r`/`foot_target_r`, `arm_ik_l`/`hand_target_l` and
+  `arm_ik_r`/`hand_target_r`. The clip is still generated, inserted and
+  undoable as one revision, so the correction is to key the reported target.
+  Disabled or zero-blend entries, chains the clip does not key and targets the
+  clip already moves are not reported; `feedback` is `[]` for an ordinary
+  walk, and `breathing` replies carry no such field.
   Generation failures use the canonical failure envelope with
   `error.code = "procedural_error"`, the runtime `ProceduralError` `kind` and
   its structured fields, for example:
@@ -2379,6 +2392,8 @@ and apply one `replace_document` command to the shared store at the same
 `base_revision`; then reply with the compact generated envelope (never the
 document). On any runtime `ProceduralError` or parse failure, reply with the
 canonical failure envelope and leave revision and history untouched.
+The browser path returns its own envelope, so the `walk_cycle` `feedback` array
+documented above is produced by the standalone tool layer only.
 
 Successful `tool_result` text for the breathing example:
 
