@@ -70,3 +70,39 @@ test("seek failure is reported rather than escaping into the editor", () => {
   assert.equal(errors, 1);
   follower.dispose();
 });
+
+test("an in-flight seek consumes the newest target in both directions", () => {
+  const el = new Video();
+  el.duration = 10;
+  el.readyState = 1;
+  const follower = videoFollower(el, assert.fail);
+  follower.update(4, defaults);
+  assert.deepEqual(el.seeks, [4]);
+  follower.update(2, defaults);
+  assert.deepEqual(el.seeks, [4]);
+  el.complete();
+  assert.deepEqual(el.seeks, [4, 2]);
+  follower.update(4.5, defaults);
+  assert.deepEqual(el.seeks, [4, 2]);
+  el.complete();
+  assert.deepEqual(el.seeks, [4, 2, 4.5]);
+  follower.update(1, defaults);
+  el.complete();
+  assert.deepEqual(el.seeks, [4, 2, 4.5, 1]);
+  follower.dispose();
+});
+
+test("a hidden reference holds its frame and catches up when shown", () => {
+  const el = new Video();
+  el.readyState = 1;
+  const follower = videoFollower(el, assert.fail);
+  follower.update(2, { ...defaults, visible: false });
+  assert.deepEqual(el.seeks, []);
+  follower.update(2, defaults);
+  assert.deepEqual(el.seeks, [2]);
+  follower.update(3, { ...defaults, visible: false });
+  el.complete();
+  follower.update(3, defaults);
+  assert.deepEqual(el.seeks, [2, 3]);
+  follower.dispose();
+});
