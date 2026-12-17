@@ -580,7 +580,7 @@ function AnimatorEditor({
           e.target.closest(".project, .connection"))
       )
         return;
-      if (mode === "Animate" && multi.shortcut(e)) return;
+      if ((mode === "Animate" || graph) && multi.shortcut(e)) return;
       if (e.code === "Space") {
         e.preventDefault();
         if (!e.repeat) toggle();
@@ -652,7 +652,7 @@ function AnimatorEditor({
   }
   const multi = useMultiKeys({
     doc, session, revision, mutate, fps, choose, node: selected, time_s,
-    clip: mode === "Animate" ? clip?.id : undefined,
+    clip: mode === "Animate" || graph ? clip?.id : undefined,
   });
   const selection = {
     track: j?.track,
@@ -1463,12 +1463,14 @@ function AnimatorEditor({
               <em />
               <code>F {pad(frame)}</code>
             </div>
-            {mode === "Animate" && <KeyToolbar multi={multi} />}
+            {(mode === "Animate" || graph) && <KeyToolbar multi={multi} />}
             {graph ? (
               <CurveEditor
                 {...selection}
                 activate={activate}
                 name={j.name}
+                multi={multi}
+                fps={fps}
                 duration={clip.duration_s}
                 identity={JSON.stringify([revision, clip.id, selected])}
                 pause={() => play(false)}
