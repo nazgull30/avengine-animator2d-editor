@@ -6,10 +6,10 @@
 //! See [`DocumentStore`] and the JSON envelope helpers [`DocumentStore::apply_json`].
 //!
 //! Documents start at schema v1. A command that introduces a v2 modifier-stack
-//! construct upgrades `schema_version` to v2, and `create_linked_mesh_attachment`
-//! upgrades a v1 or v2 document directly to v3, inside the same revision;
-//! nothing downgrades a document, and undo restores the previous version byte
-//! for byte.
+//! construct upgrades `schema_version` to v2, `create_linked_mesh_attachment`
+//! upgrades a v1 or v2 document directly to v3, and `set_slot_range_mask`
+//! upgrades any older document to v4, inside the same revision; nothing
+//! downgrades a document, and undo restores the previous version byte for byte.
 
 pub mod annotations;
 pub mod auto_weights;
@@ -48,10 +48,11 @@ use avengine_animator_runtime::{
     reparent_local, rest_skeleton, sample_skeleton,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, Constraint,
-    ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
+    AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
+    Constraint, ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
     NodeTransformTrack, ObjectRef, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    ScalarKey, SkinId, SlotId, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
+    ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -234,6 +235,25 @@ pub enum Command {
     /// untouched. Removing an absent annotation still succeeds, because the
     /// postcondition (no annotation for `target`) holds either way.
     RemoveObjectAnnotation { target: ObjectRef },
+    /// Insert or replace one schema v4 slot range clipping mask by id.
+    ///
+    /// The mask clips every drawable whose slot falls in the inclusive
+    /// `first`..=`last` range in document slot order. Ranges may not overlap, so
+    /// each slot is clipped by at most one mask. A document at v1-v3 is
+    /// upgraded to v4 in the same revision.
+    SetSlotRangeMask {
+        id: ClipMaskId,
+        #[serde(default)]
+        name: String,
+        bone: NodeId,
+        polygon: Vec<Vec2>,
+        first: SlotId,
+        last: SlotId,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Remove one slot range clipping mask; an unknown id is `unknown_id`.
+    RemoveSlotRangeMask { id: ClipMaskId },
     /// Upsert one influence key for a constraint in a clip, creating the
     /// clip's influence track when absent.
     SetInfluenceKey {
@@ -1190,6 +1210,42 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             annotations::remove_object_annotation(document, &target);
             Ok(())
         }
+        Command::SetSlotRangeMask {
+            id,
+            name,
+            bone,
+            polygon,
+            first,
+            last,
+            invert,
+        } => {
+            let mask = SlotRangeMask {
+                id: id.clone(),
+                name,
+                bone,
+                polygon,
+                range: SlotRange { first, last },
+                invert,
+            };
+            match document
+                .slot_range_masks
+                .iter_mut()
+                .find(|entry| entry.id == id)
+            {
+                Some(entry) => *entry = mask,
+                None => document.slot_range_masks.push(mask),
+            }
+            Ok(())
+        }
+        Command::RemoveSlotRangeMask { id } => {
+            let index = document
+                .slot_range_masks
+                .iter()
+                .position(|entry| entry.id == id)
+                .ok_or_else(|| CommandError::unknown_id("clip_mask", id.as_str()))?;
+            document.slot_range_masks.remove(index);
+            Ok(())
+        }
         Command::SetInfluenceKey {
             clip,
             constraint,
@@ -1748,6 +1804,9 @@ fn command_required_schema_version(command: &Command) -> u32 {
         Command::CreateLinkedMeshAttachment { .. } | Command::DetachLinkedMeshAttachment { .. } => {
             SCHEMA_VERSION_V3
         }
+        // A slot range clipping mask is the only v4 construct. Removing one
+        // upgrades nothing: the document keeps the version it already carries.
+        Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
         Command::Batch { commands } => commands
             .iter()
             .map(command_required_schema_version)

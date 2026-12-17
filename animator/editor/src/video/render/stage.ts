@@ -79,7 +79,8 @@ export async function openStage(
     },
     measure(sample: StageSample): StageMeasure {
       // Measure at unit zoom so the fitted camera later only scales the union.
-      const diagnostics = render(sample, IDENTITY);
+      // Pixi intersects bounds with even an inverse stencil. Fit the full art.
+      const diagnostics = render({ ...sample, slot_clips: undefined }, IDENTITY);
       const local = app.stage.getLocalBounds();
       const bounds = local.isValid
         ? { x: local.x, y: local.y, width: local.width, height: local.height }

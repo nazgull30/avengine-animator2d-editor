@@ -6,9 +6,9 @@ use avengine_animator_document::{
     remove_object_annotation, set_object_annotation, targets_with_role, targets_with_tag,
 };
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, ClipId, ConstraintId, ConstraintKind, LayerId, MaskId, NodeId,
-    ObjectAnnotation, ObjectKind, ObjectRef, PoseId, SCHEMA_VERSION_V3, SkinId, SlotId,
-    ValidationError, Vec2,
+    AnimDocument, AttachmentId, ClipId, ClipMaskId, ConstraintId, ConstraintKind, LayerId, MaskId,
+    NodeId, ObjectAnnotation, ObjectKind, ObjectRef, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V3,
+    SCHEMA_VERSION_V4, SkinId, SlotId, ValidationError, Vec2,
 };
 use serde_json::{Value, json};
 
@@ -474,4 +474,94 @@ fn annotation_reference_errors_are_reported_per_kind() {
             target: "nope".to_owned(),
         })
     );
+}
+
+#[test]
+fn annotations_survive_v4_mask_edits_and_format_round_trips() {
+    let mut store = DocumentStore::new(orbit_document()).expect("valid store");
+    let targets = [
+        node("chest"),
+        ObjectRef::Slot {
+            slot: SlotId::from("slot.head"),
+        },
+        ObjectRef::Clip {
+            clip: ClipId::from("wave"),
+        },
+    ];
+    for (revision, target) in targets.iter().enumerate() {
+        store
+            .apply(
+                revision as u64,
+                set_annotation(target.clone(), &["socket"], &["semantic"]),
+            )
+            .expect("annotation is accepted");
+    }
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION);
+
+    // Authoring a mask upgrades the same revision to v4 without disturbing the
+    // annotations that were already stored.
+    store
+        .apply(
+            3,
+            Command::SetSlotRangeMask {
+                id: ClipMaskId::from("clip_torso"),
+                name: "Torso Clip".to_owned(),
+                bone: NodeId::from("chest"),
+                polygon: vec![
+                    Vec2::new(-1.0, -1.0),
+                    Vec2::new(1.0, -1.0),
+                    Vec2::new(1.0, 1.0),
+                ],
+                first: SlotId::from("slot.shin.L"),
+                last: SlotId::from("slot.shin.R"),
+                invert: false,
+            },
+        )
+        .expect("mask is authored");
+
+    let check = |document: &AnimDocument| {
+        assert_eq!(document.schema_version, SCHEMA_VERSION_V4);
+        assert_eq!(document.slot_range_masks.len(), 1);
+        assert_eq!(document.annotations.len(), targets.len());
+        for target in &targets {
+            let annotation = find_object_annotation(document, target)
+                .unwrap_or_else(|| panic!("annotation for {} is kept", target.label()));
+            assert_eq!(annotation.roles, vec!["socket".to_owned()]);
+            assert_eq!(annotation.tags, vec!["semantic".to_owned()]);
+        }
+    };
+    check(store.document());
+
+    // The annotated v4 document persists through RON and JSON unchanged, so a
+    // reload keeps both the mask and every annotation.
+    let ron = store.document().to_ron().expect("v4 document serializes");
+    assert!(ron.contains("annotations:"), "{ron}");
+    assert!(ron.contains("slot_range_masks:"), "{ron}");
+    let reparsed = AnimDocument::from_ron(&ron).expect("v4 RON round-trips");
+    assert_eq!(&reparsed, store.document());
+    let json = store.document().to_json().expect("v4 document serializes");
+    let reparsed = AnimDocument::from_json(&json).expect("v4 JSON round-trips");
+    assert_eq!(&reparsed, store.document());
+
+    // Removing the mask leaves the document at v4 and keeps the annotations.
+    store
+        .apply(
+            4,
+            Command::RemoveSlotRangeMask {
+                id: ClipMaskId::from("clip_torso"),
+            },
+        )
+        .expect("mask is removed");
+    assert!(store.document().slot_range_masks.is_empty());
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V4);
+    assert_eq!(store.document().annotations.len(), targets.len());
+    for target in &targets {
+        assert!(find_object_annotation(store.document(), target).is_some());
+    }
+
+    // Undo and redo step over both constructs together, never losing one.
+    store.undo(5).expect("undo restores the mask");
+    check(store.document());
+    store.redo(6).expect("redo removes the mask again");
+    assert_eq!(store.document().annotations.len(), targets.len());
 }

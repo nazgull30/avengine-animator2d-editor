@@ -16,7 +16,7 @@ use crate::id::{AttachmentId, NodeId, is_valid_id};
 use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -483,6 +483,86 @@ fn validate_layer(
             mask.as_str(),
             mask_ids.contains(mask.as_str()),
         )?;
+    }
+    Ok(())
+}
+
+/// Validate the v4 slot range clipping masks.
+///
+/// A mask names an existing bone, carries at least three finite polygon points
+/// and clips one inclusive, non-reversed slot range. Ranges may not overlap, so
+/// each slot is clipped by at most one mask and draw order never decides which
+/// clip wins.
+fn validate_slot_range_masks(
+    doc: &AnimDocument,
+    version: u32,
+    node_ids: &HashSet<&str>,
+    slot_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    let slot_position: HashMap<&str, usize> = doc
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(i, slot)| (slot.id.as_str(), i))
+        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut covered: HashMap<usize, usize> = HashMap::new();
+    for (i, mask) in doc.slot_range_masks.iter().enumerate() {
+        let path = format!("slot_range_masks[{i}]");
+        require_version_at(
+            version,
+            SCHEMA_VERSION_V4,
+            &path,
+            "slot range clipping mask",
+        )?;
+        check_id("clip_mask", mask.id.as_str())?;
+        check_unique("clip_mask", &mut seen, mask.id.as_str())?;
+        check_reference(
+            "node",
+            &format!("{path}.bone"),
+            mask.bone.as_str(),
+            node_ids.contains(mask.bone.as_str()),
+        )?;
+        if mask.polygon.len() < 3 {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.polygon"),
+                message: "slot range mask needs at least three points".to_owned(),
+            });
+        }
+        for (j, point) in mask.polygon.iter().enumerate() {
+            check_vec2(&format!("{path}.polygon[{j}]"), *point)?;
+        }
+        check_reference(
+            "slot",
+            &format!("{path}.range.first"),
+            mask.range.first.as_str(),
+            slot_ids.contains(mask.range.first.as_str()),
+        )?;
+        check_reference(
+            "slot",
+            &format!("{path}.range.last"),
+            mask.range.last.as_str(),
+            slot_ids.contains(mask.range.last.as_str()),
+        )?;
+        let first = slot_position[mask.range.first.as_str()];
+        let last = slot_position[mask.range.last.as_str()];
+        if first > last {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.range"),
+                message: "range.first must not follow range.last in slot order".to_owned(),
+            });
+        }
+        for position in first..=last {
+            if let Some(previous) = covered.insert(position, i) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.range"),
+                    message: format!(
+                        "overlaps slot_range_masks[{previous}] on slot {:?}",
+                        doc.slots[position].id.as_str()
+                    ),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -2360,7 +2440,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V3,
+            supported: SCHEMA_VERSION_V4,
         });
     }
     let version = doc.schema_version;
@@ -2384,6 +2464,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         }
     }
 
+    validate_slot_range_masks(doc, version, &node_ids, &slot_ids)?;
     let summary = validate_skins(doc, &slot_ids, &node_ids)?;
     validate_slot_defaults(doc, &summary)?;
     let attachment_ids: HashSet<&str> = summary

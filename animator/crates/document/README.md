@@ -123,6 +123,37 @@ plain queries for consumers that own a vocabulary. There is no inheritance, no
 hierarchy and no label rename; a changed role is written again through
 `set_object_annotation`.
 
+### Slot range clipping masks
+
+Two commands author the schema v4 `slot_range_masks` collection. They follow
+the same store contract as every other command: one staged clone, whole-document
+validation, one revision and one notification, with one bounded undo state, and
+a failed command leaves the document, revision and history untouched. A `batch`
+of them commits as one revision.
+
+- `set_slot_range_mask { id, name?, bone, polygon, first, last, invert? }` —
+  insert or replace the mask with that `ClipMaskId`. `name` defaults to `""`
+  and `invert` to `false`. Re-using an existing id replaces that entry in place,
+  so the collection order and every other mask stay as they were. The polygon is
+  at least three finite points in rig units relative to `bone`; the runtime
+  transforms it by the bone's sampled world matrix, so it follows the skeleton
+  and honours `inherit_rotation` / `inherit_scale` on that bone.
+- `remove_slot_range_mask { id }` — delete exactly that mask; an unknown id is
+  `unknown_id` rather than a silent no-op.
+
+The range is inclusive in document slot order: every drawable whose slot lies in
+`first..=last` carries the mask id, slots outside every range stay unclipped, and
+clipping never hides a slot or changes draw order. A reversed range, a slot or
+bone that does not exist, a polygon with fewer than three points and two ranges
+covering the same slot are all `invalid_document`, because the schema rejects
+them before commit, so undo never steps over a half-applied mask. One slot is
+clipped by at most one mask.
+
+A mask is inspected from the ordinary `snapshot` document (`schema_version` and
+the `slot_range_masks` array) and resolved by sampling
+(`slot_clips` plus each drawable's `clip_mask`), so no separate read command
+exists.
+
 ### Modifier-stack constraints
 
 Constraint commands address entries by their stable `ConstraintId`, so a rename
@@ -664,6 +695,10 @@ and are never downgraded:
   maximum over its commands.
 - Deleting the last v2 constraint or influence track leaves the document at v2,
   and detaching the last linked mesh leaves it at v3.
+- `set_slot_range_mask` upgrades a v1, v2 or v3 document to
+  `schema_version: 4`, because a slot range clipping mask is the only v4
+  construct. Removing the last mask leaves the document at v4, and undo restores
+  the previous version exactly.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.
