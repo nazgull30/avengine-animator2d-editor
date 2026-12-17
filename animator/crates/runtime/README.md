@@ -1422,10 +1422,10 @@ partial-body transfer carries no slots, draw orders, events or clip mask.
 
 ## Procedural clip authoring
 
-`generate_breathing_clip` and `generate_walk_cycle_clip` generate new editable
-looping schema v1 clips for arbitrary user rigs. Both are pure functions: they
-validate the input document and request, return a `Clip`, and never mutate the
-document. Bindings are explicit node ids; node names, slot names, scene names,
+`generate_breathing_clip`, `generate_walk_cycle_clip` and
+`generate_periodic_motion_clip` generate new editable looping schema v1 clips
+for arbitrary user rigs. All are pure functions: they validate the input
+document and request, return a `Clip`, and never mutate the document. Bindings are explicit node ids; node names, slot names, scene names,
 game assets and reference data are never inspected or used.
 
 ```rust
@@ -1532,6 +1532,26 @@ keys when they fall inside the open interval. The torso bob adds
 subtracts it at its trough. `Bindings` must be distinct existing skeleton
 nodes; `bindings.torso: None` requires `torso_bob_units == Vec2::ZERO`
 (`TorsoBobWithoutBinding` otherwise).
+
+### Periodic-motion contract
+
+`generate_periodic_motion_clip(&AnimDocument, &PeriodicMotionRequest) ->
+Result<Clip, PeriodicMotionError>` authors one independently phased oscillation
+per explicitly bound node. Each `PeriodicChannel` carries its own local
+`translation_units`, `rotation_rad` and `phase_cycles`; the peak occurs at
+`phase_cycles` within every period and the opposite extreme half a period
+later. Phases are finite and wrapped modulo one cycle, so negative and
+multi-period offsets are accepted.
+
+`period_s` is independent of the clip duration: `duration_s` must be an exact
+whole number of periods in `MIN_PERIOD_S..=MAX_DURATION_S`, with
+`1..=MAX_PERIODIC_CYCLES` periods per clip, so the waveform repeats once per
+period and closes exactly at the seam. Requests accept at most
+`MAX_PERIODIC_CHANNELS` channels, each node at most once. A channel becomes a
+deterministic transform track in request order; zero translation or rotation
+omits that local channel. Invalid periods, non-integral cycle counts,
+non-finite phases or amplitudes, out-of-range amplitudes, unknown or duplicate
+nodes and invalid easing are rejected before any clip is built.
 
 ### Easing, loop seams and limits
 

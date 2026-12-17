@@ -14,8 +14,9 @@
 //! ([`mix`], [`crossfade`]) reuses the same sampling, constraint, kinematic and
 //! slot paths over ordered clip layers before computing final drawables.
 //! Procedural authoring ([`generate_breathing_clip`],
-//! [`generate_walk_cycle_clip`]) produces editable looping schema clips from
-//! explicit joint bindings and finite parameters without mutating documents.
+//! [`generate_walk_cycle_clip`], [`generate_periodic_motion_clip`]) produces
+//! editable looping schema clips from explicit joint bindings and finite
+//! parameters without mutating documents.
 //! Alpha contour extraction ([`trace_alpha_contours`]) turns a raw coverage
 //! mask into deterministic closed polygons with clockwise outer and
 //! counter-clockwise hole winding, independent of the document format.
@@ -62,6 +63,7 @@ mod motion_filter;
 mod motion_simplify;
 mod parameter;
 mod path;
+mod periodic_motion;
 mod path_smoothing;
 mod playback;
 mod procedural;
@@ -149,6 +151,10 @@ pub use path_smoothing::{
     DEFAULT_PATH_SMOOTHING_PASSES, DEFAULT_PATH_SMOOTHING_STRENGTH,
     DEFAULT_PATH_SMOOTHING_TOLERANCE, PathSmoothingError, PathSmoothingOptions, SmoothedPath,
     smooth_path,
+};
+pub use periodic_motion::{
+    MAX_PERIODIC_CHANNELS, MAX_PERIODIC_CYCLES, MIN_PERIOD_S, PeriodicChannel,
+    PeriodicMotionError, PeriodicMotionRequest, generate_periodic_motion_clip,
 };
 pub use playback::{
     EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,
