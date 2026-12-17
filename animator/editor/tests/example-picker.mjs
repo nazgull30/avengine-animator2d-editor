@@ -37,7 +37,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
   const shot = (name) => page.screenshot({ path: join(dir, `${name}.png`) });
-  const trigger = button("Characters");
+  const trigger = button("Examples");
   const clip = page.getByRole("combobox", { name: "Clip", exact: true });
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
@@ -60,15 +60,15 @@ try {
     }
     console.log("PASS standalone without example packs");
   } else {
-    // Three example packs ship with the studio; the menu is built from the pack
+    // Five example packs ship with the studio; the menu is built from the pack
     // table, so the list is exactly the directories the build found.
-    const packs = ["Fabric", "Orbit", "Ribbon"];
+    const packs = ["Fabric", "Orbit", "Ribbon", "Tank", "Vine"];
     await trigger.press("ArrowDown");
-    const menu = page.getByRole("menu", { name: "Characters" });
+    const menu = page.getByRole("menu", { name: "Examples" });
     await menu.waitFor();
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), packs);
     await page.keyboard.press("End");
-    assert.equal(await page.locator(":focus").innerText(), "Ribbon");
+    assert.equal(await page.locator(":focus").innerText(), "Vine");
     await shot("characters");
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
@@ -81,17 +81,19 @@ try {
     // clip. `art` marks a pack that binds declared textures, so opening the
     // next example asks before clearing those bindings.
     const shipped = [
-      { id: "fabric", label: "Fabric", firstClip: "breeze", art: true },
-      { id: "orbit", label: "Orbit", firstClip: "wave", art: false },
-      { id: "ribbon", label: "Ribbon", firstClip: "travel", art: true },
+      { id: "fabric", label: "Fabric", skin: "fabric", firstClip: "breeze", art: true },
+      { id: "orbit", label: "Orbit", skin: "orbit", firstClip: "wave", art: false },
+      { id: "ribbon", label: "Ribbon", skin: "ribbon", firstClip: "travel", art: true },
+      { id: "tank", label: "Tank", skin: "default", firstClip: "drive", art: true },
+      { id: "vine", label: "Vine", skin: "vine", firstClip: "grow", art: true },
     ];
     let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
       if (index > 0 && shipped[index - 1].art) expectedConfirmations++;
       await trigger.click();
       await menu.getByRole("menuitem", { name: pack.label, exact: true }).click();
-      await page.waitForFunction((id) =>
-        document.querySelector('select[aria-label="Skin"]')?.value === id, pack.id);
+      await page.waitForFunction((skin) =>
+        document.querySelector('select[aria-label="Skin"]')?.value === skin, pack.skin);
       assert.equal(await clip.inputValue(), pack.firstClip);
       const clips = await clip.locator("option").evaluateAll((items) =>
         items.map((item) => item.value));

@@ -79,7 +79,7 @@
         "title": "Toolbar and project buttons",
         "paragraphs": [
           "The header holds the project controls and the mode switch. **Project** opens a menu with **Open Project folder**, **Import PSD layers…**, **Save Project**, **Save Project As…**, **Pack texture atlas…**, **Open Package** and **Export Package ZIP**. **New** and **Open** replace the workspace, **Save RON** and **Save JSON** download only the document, and **Undo** and **Redo** walk the edit history.",
-          "The header also holds **Characters**, the autosave history button labelled **Autosave & recovery**, **Export Video**, **Help** and **Keyboard shortcuts**. The viewport toolbar holds **Select joint**, **Pan**, **Undo**, **Redo**, **Layers and masks**, **Show grid**, **Show skeleton**, **Bone influence**, **Onion skin**, **Motion trail**, **Motion path**, **Silhouette and balance** and **Pin reference pose**. Its right end holds the **Skin** selector, **Zoom out**, the zoom percentage, **Zoom in** and **Fit**."
+          "The header also holds **Examples**, the autosave history button labelled **Autosave & recovery**, **Export Video**, **Help** and **Keyboard shortcuts**. The viewport toolbar holds **Select joint**, **Pan**, **Undo**, **Redo**, **Layers and masks**, **Show grid**, **Show skeleton**, **Bone influence**, **Onion skin**, **Motion trail**, **Motion path**, **Silhouette and balance** and **Pin reference pose**. Its right end holds the **Skin** selector, **Zoom out**, the zoom percentage, **Zoom in** and **Fit**."
         ]
       },
       {

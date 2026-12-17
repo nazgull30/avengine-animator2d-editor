@@ -48,7 +48,7 @@ export function CharacterPicker({ disabled, onOpen }: Props) {
       <button
         ref={trigger}
         disabled={disabled}
-        title="Open an example rig with its animations"
+        title="Open a bundled example project with its animations"
         aria-haspopup="menu"
         aria-expanded={expanded}
         aria-controls={expanded ? id : undefined}
@@ -60,13 +60,13 @@ export function CharacterPicker({ disabled, onOpen }: Props) {
           }
         }}
       >
-        Characters <ChevronDown size={14} />
+        Examples <ChevronDown size={14} />
       </button>
       {expanded && (
         <div
           id={id}
           role="menu"
-          aria-label="Characters"
+          aria-label="Examples"
           onKeyDown={(event) => {
             const items = Array.from(event.currentTarget.querySelectorAll("button"));
             const index = items.indexOf(event.target as HTMLButtonElement);

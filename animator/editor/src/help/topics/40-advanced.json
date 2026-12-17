@@ -41,7 +41,7 @@
       {
         "title": "Mesh deformation keys",
         "steps": [
-          "Open **Fabric** from **Characters**, keep **Breeze** selected in **Animate** and select **Anchor**, the bone of the Cloth slot.",
+          "Open **Fabric** from **Examples**, keep **Breeze** selected in **Animate** and select **Anchor**, the bone of the Cloth slot.",
           "Find **Mesh deformation** below the transform fields, choose a **Vertex** and set **Offset X** and **Offset Y**.",
           "Press **Set key** to write the offset at the playhead. On a key that already exists the button reads **Update**.",
           "Move the playhead, change the offsets and press **Set key** again. **Cancel** restores the pose, and a saved key can be selected or deleted from its row."

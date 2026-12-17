@@ -23,7 +23,7 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
-  const trigger = button("Characters");
+  const trigger = button("Examples");
   const orbit = page.getByRole("menuitem", { name: "Orbit", exact: true });
   const clip = page.getByLabel("Clip", { exact: true });
   const canvas = page.locator(".stage canvas");

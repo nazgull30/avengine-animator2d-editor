@@ -286,7 +286,7 @@ try {
   const button = (page, name) => page.getByRole("button", { name, exact: true });
   const quiet = (page) => page.waitForTimeout(180);
   const bundleOrbit = async (page) => {
-    await button(page, "Characters").click();
+    await button(page, "Examples").click();
     const item = page.getByRole("menuitem", { name: "Orbit", exact: true });
     await item.waitFor();
     await item.click();

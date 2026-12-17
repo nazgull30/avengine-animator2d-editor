@@ -41,7 +41,7 @@
       {
         "title": "Keyframe деформации Mesh",
         "steps": [
-          "Откройте **Fabric** через **Characters**, оставьте **Breeze** выбранным в **Animate** и выберите **Anchor** — Joint слота Cloth.",
+          "Откройте **Fabric** через **Examples**, оставьте **Breeze** выбранным в **Animate** и выберите **Anchor** — Joint слота Cloth.",
           "Найдите **Mesh deformation** ниже полей Transform, выберите **Vertex** и задайте **Offset X** и **Offset Y**.",
           "Нажмите **Set key**, чтобы записать смещение на Playhead. Если key уже есть, кнопка называется **Update**.",
           "Переставьте Playhead, измените смещения и снова нажмите **Set key**. **Cancel** возвращает позу, а сохранённый key можно выбрать или удалить из его строки."
