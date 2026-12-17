@@ -29,6 +29,7 @@ export type ImageBindingsProps = {
 export function ImageBindings({ images, requiredIds }: ImageBindingsProps) {
   const ids = [...new Set(requiredIds)];
   const [selection, select] = useState<AssetId>();
+  const [batch, setBatch] = useState<string>();
   const id = selection && ids.includes(selection) ? selection : ids[0];
   const [, refresh] = useReducer((n) => n + 1, 0);
   useEffect(() => {
@@ -68,14 +69,35 @@ export function ImageBindings({ images, requiredIds }: ImageBindingsProps) {
             </select>
             <ChevronDown size={14} aria-hidden />
           </div>
-          <Binding key={id} images={images} id={id} />
+          <Binding
+            key={id}
+            images={images}
+            id={id}
+            ids={ids}
+            report={setBatch}
+          />
+          {batch && (
+            <div role="alert" className="ib-batch">
+              {batch}
+            </div>
+          )}
         </>
       )}
     </section>
   );
 }
 
-function Binding({ images, id }: { images: ImageAssets; id: AssetId }) {
+function Binding({
+  images,
+  id,
+  ids,
+  report,
+}: {
+  images: ImageAssets;
+  id: AssetId;
+  ids: readonly AssetId[];
+  report: (message: string | undefined) => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [failure, setFailure] = useState<{ file?: File; message: string }>();
@@ -88,21 +110,48 @@ function Binding({ images, id }: { images: ImageAssets; id: AssetId }) {
         ? result
         : null;
 
+  /**
+   * One file replaces this binding. Several bind this asset and the following
+   * ones in selection order, so a batch never reshuffles the remaining list.
+   * Each file is tried independently: one bad entry keeps the other bindings
+   * and leaves its own slot unchanged.
+   */
   async function bind(files: FileList) {
-    if (files.length !== 1) {
-      setFailure({ file, message: "Choose one local file." });
+    const list = Array.from(files);
+    const start = ids.indexOf(id);
+    const targets = ids.slice(start, start + list.length);
+    if (targets.length === 0) {
+      setFailure({ file, message: "No later image binding for another file." });
       return;
     }
-    setFailure(undefined);
-    try {
-      await images.load(id, files[0]);
-    } catch (reason) {
-      setFailure({
-        file,
-        message:
-          reason instanceof Error ? reason.message : "Unable to load image.",
-      });
+    const failures: string[] = [];
+    for (let index = 0; index < targets.length; index += 1) {
+      const target = targets[index];
+      try {
+        if (!(await images.load(target, list[index])))
+          failures.push(`${target}: a newer image replaced this one.`);
+      } catch (reason) {
+        const message =
+          reason instanceof Error ? reason.message : "Unable to load image.";
+        failures.push(
+          message.startsWith(`${target}:`)
+            ? message
+            : `${target}: ${message}`,
+        );
+        if (target === id) setFailure({ file, message });
+      }
     }
+    if (!failures.some((message) => message.startsWith(`${id}:`)))
+      setFailure(undefined);
+    const overflow = list.length - targets.length;
+    const messages = [...failures];
+    if (overflow)
+      messages.push(
+        `${overflow} extra file${overflow === 1 ? "" : "s"} ignored; there is no later image binding.`,
+      );
+    report(
+      list.length > 1 && messages.length ? messages.join(" ") : undefined,
+    );
   }
 
   return (
@@ -112,6 +161,7 @@ function Binding({ images, id }: { images: ImageAssets; id: AssetId }) {
         ref={input}
         type="file"
         accept="image/png,image/webp,.png,.webp"
+        multiple
         onChange={({ currentTarget }) => {
           if (currentTarget.files?.length) void bind(currentTarget.files);
           currentTarget.value = "";
@@ -139,7 +189,7 @@ function Binding({ images, id }: { images: ImageAssets; id: AssetId }) {
           {file ? <RefreshCw size={15} /> : <ImagePlus size={16} />}
           {file ? "Replace image" : "Choose image"}
         </span>
-        <small>or drop a PNG or WebP</small>
+        <small>or drop PNG or WebP files</small>
       </button>
       <div role="status" className="ib-status" data-bound={!!file}>
         <span>{file ? "Bound" : "Missing"}</span>

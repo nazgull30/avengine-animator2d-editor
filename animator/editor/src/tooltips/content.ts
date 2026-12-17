@@ -280,8 +280,8 @@ const hints: Record<string, Hint> = {
     "Создать копию выбранного skin.",
   ],
   "Choose image": [
-    "Bind a local PNG or WebP image.",
-    "Привязать локальное изображение PNG или WebP.",
+    "Bind local PNG or WebP images; several bind in selection order.",
+    "Привязать локальные изображения PNG или WebP; несколько файлов привязываются в порядке выбора.",
   ],
   MCP: [
     "Manage the local MCP connection.",
