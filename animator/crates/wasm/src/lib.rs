@@ -19,6 +19,7 @@ use avengine_animator_runtime::{
     MixLayer, MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
+    SegmentStretchTolerance,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events,
     contact_points_at, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
     diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluation_order,
@@ -312,6 +313,8 @@ struct DiagnoseMotionRequest {
     contact_windows: Vec<ContactWindow>,
     #[serde(default)]
     joint_limits: Vec<JointAngleLimit>,
+    #[serde(default)]
+    stretch_tolerances: Vec<SegmentStretchTolerance>,
     #[serde(default)]
     thresholds: MotionThresholdArgs,
     #[serde(default)]
@@ -1283,6 +1286,7 @@ impl AnimatorWasm {
             sample_count: request.sample_count,
             contact_windows: request.contact_windows,
             joint_limits: request.joint_limits,
+            stretch_tolerances: request.stretch_tolerances,
             thresholds: request.thresholds.into(),
         };
         match diagnose_motion(store.document(), &runtime_request) {

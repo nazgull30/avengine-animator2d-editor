@@ -465,6 +465,7 @@ let request = MotionDiagnosticsRequest {
     sample_count: 11,
     contact_windows: vec![],
     joint_limits: vec![],
+    stretch_tolerances: vec![],
     thresholds: MotionIssueThresholds::default(),
 };
 let report = diagnose_motion(&document, &request)?;
@@ -473,8 +474,8 @@ let report = diagnose_motion(&document, &request)?;
 - `diagnose_motion(&AnimDocument, &MotionDiagnosticsRequest) -> Result<MotionDiagnosticsReport, MotionDiagnosticsError>`
   never mutates the input document. The report contains `clip`, `looping`,
   `duration_s`, `sample_count`, `sample_dt_s`, `samples_evaluated`, per-node
-  diagnostics, contact sliding diagnostics, joint limit diagnostics, the
-  bounded `issues` list and its `truncated` flag.
+  diagnostics, contact sliding diagnostics, joint limit diagnostics, segment
+  stretch diagnostics, the bounded `issues` list and its `truncated` flag.
 - **Uniform sampling and budget.** `sample_count` is the number of uniform
   grid samples across `[0, duration_s]` inclusive and must be in
   `MIN_MOTION_SAMPLES (3)..=MAX_MOTION_SAMPLES (4096)`. Each grid sample costs
@@ -604,6 +605,25 @@ let report = diagnose_motion(&document, &request)?;
   a specific pose is inside the interval; motion diagnostics now also appends
   authored entries as described above, while the manual analysis panel still
   supplies its own typed limits.
+- **Segment stretch tolerances.** Each optional `SegmentStretchTolerance {
+  node, tolerance }` targets one child node and its parent segment at most once
+  in request order. The segment is the sampled world-origin distance between
+  the child and its parent; the reference is the same distance in the
+  bind/rest pose, so animated translations, rotations and inherited scales all
+  contribute. `tolerance` is a finite non-negative fractional extension
+  (`0.25` allows up to `1.25` times the rest length), and the boundary is
+  inclusive. Each row carries `node`, `rest_length_units`, `max_length_units`,
+  `max_length_time_s`, `max_stretch` (`length / rest_length - 1`, earliest
+  peak), `max_stretch_time_s`, `tolerance` and `exceeds_tolerance`. A root node
+  has no parent segment and is rejected; duplicate nodes are rejected too. A
+  zero rest reference length is degenerate, so `max_stretch` is `None` and the
+  segment never reports `exceeds_tolerance`, avoiding division by zero or
+  `NaN` while still reporting the sampled `max_length_units`. Every stretch
+  strictly above its own tolerance also emits a `segment_stretch` issue with
+  the fractional extension as `value` and tolerance as `threshold`; distinct
+  segments keep their distinct thresholds and ties keep the earliest time.
+  Legacy requests and reports default the new request and report lists to
+  empty.
 - **Issues.** `thresholds` is optional and every limit inside it is opt-in;
   an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
   the metric-only behaviour and old requests keep parsing. Each configured
@@ -616,6 +636,9 @@ let report = diagnose_motion(&document, &request)?;
   - `joint_break` compares the sampled parent-child world origin distance with
     the same distance in the bind/rest pose (`joint_break_units`, rig units);
     the root node has no parent segment.
+  - `segment_stretch` measures fractional parent-child extension against each
+    explicit `stretch_tolerances` entry (dimensionless; `value` is
+    `length / rest_length - 1` above that entry's `threshold`).
   - `loop_gap` and `loop_velocity` apply to looping clips only and compare the
     authored end at `duration_s` with time `0` (`loop_gap_units` in rig units,
     `loop_velocity_units_per_s` in rig units per second). The seam is reported
@@ -647,7 +670,8 @@ let report = diagnose_motion(&document, &request)?;
   `invalid_sample_count`, `invalid_duration`, `sample_budget_exceeded`,
   `unknown_contact_node`, `unknown_contact_target`, `invalid_contact_window`,
   `unknown_joint_limit_node`, `invalid_joint_limit`, `duplicate_joint_limit`,
-  `invalid_issue_threshold`, `unknown_ground_node` and `sampling` (wrapping a
+  `unknown_stretch_node`, `invalid_stretch_tolerance`,
+  `duplicate_stretch_tolerance`, `invalid_issue_threshold`, `unknown_ground_node` and `sampling` (wrapping a
   `SampleError`, for example an invalid active constraint). Invalid requests are
   rejected before producing a partial report. Every threshold value must be
   finite and, except `ground_y_units`, non-negative. `ground_y_units` is a

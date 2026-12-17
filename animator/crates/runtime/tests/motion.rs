@@ -34,6 +34,7 @@ fn base_request(looping: bool) -> MotionDiagnosticsRequest {
         sample_count: 11,
         contact_windows: vec![],
         joint_limits: vec![],
+        stretch_tolerances: vec![],
         thresholds: MotionIssueThresholds::default(),
     }
 }
