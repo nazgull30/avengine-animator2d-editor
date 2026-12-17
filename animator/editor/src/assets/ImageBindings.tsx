@@ -1,83 +1,24 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { ChevronDown, ImagePlus, Images, RefreshCw } from "lucide-react";
-import type { AssetId, ImageAssets, ImageRegion } from "../imageAssets";
+import type { AssetId, ImageAssets } from "../imageAssets";
 import { imageHeaderDimensions } from "../imageHeader";
+import type { ArtworkDocument, MeshArtworkRegion } from "../meshArtwork";
+import { regionFits } from "../meshArtwork";
 import { importImageFile } from "../svgImport";
 import "./bindings.css";
 
-// Only the paths used by image bindings, not a document validator.
-type Skin = {
-  slots: readonly {
-    slot?: string;
-    attachments: readonly {
-      id?: string;
-      kind: {
-        kind: string;
-        asset?: AssetId;
-        region?: ImageRegion | null;
-      };
-    }[];
-  }[];
-};
+// The editor and the asset bridge share one definition of a mesh artwork
+// region, so a replacement the UI warns about is also refused over MCP.
+export { meshArtworkRegions } from "../meshArtwork";
+export type { MeshArtworkRegion } from "../meshArtwork";
 
-/** One mesh attachment that samples a pixel region of a bound image. */
-export type MeshArtworkRegion = {
-  slot: string;
-  attachment: string;
-  region: ImageRegion;
-};
-
-export function requiredImageIds(document: {
-  skins: readonly Skin[];
-}): AssetId[] {
+export function requiredImageIds(document: ArtworkDocument): AssetId[] {
   const ids = new Set<AssetId>();
   for (const skin of document.skins)
     for (const slot of skin.slots)
       for (const { kind } of slot.attachments)
         if ((kind.kind === "image" || kind.kind === "mesh" || kind.kind === "linked_mesh") && kind.asset) ids.add(kind.asset);
   return [...ids];
-}
-
-/**
- * Mesh and linked-mesh attachments grouped by the image asset they sample.
- * Only attachments with an explicit pixel region can become incompatible when
- * the image changes dimensions; a whole-image mesh keeps valid normalized UVs.
- */
-export function meshArtworkRegions(document: {
-  skins: readonly Skin[];
-}): Record<AssetId, MeshArtworkRegion[]> {
-  const grouped: Record<AssetId, MeshArtworkRegion[]> = {};
-  for (const skin of document.skins)
-    for (const slot of skin.slots)
-      for (const attachment of slot.attachments) {
-        const { kind } = attachment;
-        if (
-          (kind.kind !== "mesh" && kind.kind !== "linked_mesh") ||
-          !kind.asset ||
-          !kind.region
-        )
-          continue;
-        const next: MeshArtworkRegion = {
-          slot: slot.slot ?? "?",
-          attachment: attachment.id ?? "?",
-          region: kind.region,
-        };
-        const list = (grouped[kind.asset] ??= []);
-        if (
-          !list.some(
-            (item) =>
-              item.slot === next.slot &&
-              item.attachment === next.attachment &&
-              item.region === next.region,
-          )
-        )
-          list.push(next);
-      }
-  return grouped;
-}
-
-function regionFits(region: ImageRegion, width: number, height: number) {
-  return region[0] + region[2] <= width && region[1] + region[3] <= height;
 }
 
 export type ImageBindingsProps = {
