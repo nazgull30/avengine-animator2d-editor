@@ -81,6 +81,12 @@ export type Node = {
   length: number | null;
 };
 
+/**
+ * Per-slot compositing mode. `normal` is legacy source-over and is omitted on
+ * the wire; `additive`, `multiply` and `screen` are carried to the renderer.
+ */
+export type BlendMode = "normal" | "additive" | "multiply" | "screen";
+
 export type Slot = {
   id: SlotId;
   name: string;
@@ -88,6 +94,13 @@ export type Slot = {
   layer: LayerId;
   default_attachment: AttachmentId | null;
   draw_order: number;
+  /**
+   * Optional compositing mode; omitted on the wire means `normal` source-over,
+   * which keeps legacy documents and the committed WASM package unchanged.
+   * Additive, multiply and screen are carried for the next renderer pass; this
+   * editor does not blend pixels yet.
+   */
+  blend_mode?: BlendMode;
 };
 
 export type Skin = {
@@ -101,8 +114,7 @@ export type SlotSkin = {
   attachments: Attachment[];
 };
 
-export type Attachment = {
-  id: AttachmentId;
+export type Attachment = {  id: AttachmentId;
   name: string;
   pivot: Pivot;
   kind: AttachmentKind;
@@ -352,6 +364,8 @@ export type SlotSample = {
   bone: NodeId;
   layer: LayerId;
   draw_order: number;
+  /** Omitted on the wire for `normal`; see {@link BlendMode}. */
+  blend_mode?: BlendMode;
   attachment_id: AttachmentId | null;
   pivot: Pivot | null;
   kind: AttachmentKind | null;
@@ -364,6 +378,8 @@ export type Drawable = {
   attachment_id: AttachmentId;
   layer: LayerId;
   draw_order: number;
+  /** Omitted on the wire for `normal`; see {@link BlendMode}. */
+  blend_mode?: BlendMode;
   pivot: Pivot;
   kind: AttachmentKind;
   attachment_world: Affine2;

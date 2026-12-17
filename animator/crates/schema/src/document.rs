@@ -132,7 +132,45 @@ pub struct Node {
     pub length: Option<f64>,
 }
 
+/// How a slot's source pixels combine with the framebuffer.
+///
+/// Compositing happens in straight (non-premultiplied) RGBA source color
+/// `src` and alpha `alpha` over the destination color `dst` and alpha
+/// `dst_alpha`; a renderer premultiplies before blending it and clamps every
+/// channel to `0..=1` after the per-channel formula:
+///
+/// - `normal`: source-over, `out = src*alpha + dst*(1-alpha)`,
+///   `out_alpha = alpha + dst_alpha*(1-alpha)`;
+/// - `additive`: `out = src*alpha + dst`, `out_alpha = alpha + dst_alpha`;
+/// - `multiply`: `out = dst*(src*alpha + (1-alpha))`, alpha as `normal`;
+/// - `screen`: `out = 1 - (1-dst)*(1-src*alpha)`, alpha as `normal`.
+///
+/// `normal` is the legacy source-over behavior and the value used when a
+/// document omits the slot field or a sample omits it. Sampling and the schema
+/// only carry the mode; applying it belongs to the renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Additive,
+    Multiply,
+    Screen,
+}
+
+impl BlendMode {
+    /// Whether this is the legacy `normal` source-over mode.
+    pub const fn is_normal(&self) -> bool {
+        matches!(self, Self::Normal)
+    }
+}
+
 /// Draw slot: binds an attachment set to a skeleton node and a layer.
+///
+/// `blend_mode` is optional and defaults to [`BlendMode::Normal`]. The default
+/// is skipped when serializing, so a document without a blend mode keeps its
+/// exact RON and JSON bytes; only an explicit additive, multiply or screen mode
+/// emits the field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slot {
@@ -143,6 +181,8 @@ pub struct Slot {
     pub layer: LayerId,
     pub default_attachment: Option<AttachmentId>,
     pub draw_order: i32,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend_mode: BlendMode,
 }
 
 /// Skin: a named collection of attachments grouped by owning slot.
