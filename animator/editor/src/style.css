@@ -770,6 +770,18 @@ h3 {
 .rangeMask textarea { display: block; width: 100%; resize: vertical; background: #191c22; color: inherit; border: 1px solid var(--line); }
 .rangeMask input[type=checkbox] { display: inline; width: auto; height: auto; accent-color: var(--mint); }
 .rangeMask [role=alert] { color: #ffa191; }
+.rigSemantics details { margin-bottom: 8px; }
+.rigSemantics summary { color: var(--mint); cursor: pointer; font-size: 12px; }
+.rigSemantics form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.rigSemantics form .wide, .rigSemantics form small, .rigSemantics form button { grid-column: 1 / -1; }
+.rigSemantics label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #bfc6d1; }
+.rigSemantics input:not([type=checkbox]), .rigSemantics select { width: 100%; height: 28px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; background: #191c22; color: inherit; }
+.rigSemantics button { padding: 6px 10px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+.rigSemantics [role=alert] { color: #ffa191; }
+.rigSemanticsList { display: grid; gap: 5px; margin: 8px 0; overflow-wrap: anywhere; }
+.rigSemanticsRow { display: flex; gap: 4px; }
+.rigSemanticsRow button:first-child { flex: 1; text-align: left; }
+.rigSemanticsPair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .skinPreview { margin: 8px 0; }
 .skinPreview figcaption { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; }
 .skinPreview span { color: var(--mint); }
