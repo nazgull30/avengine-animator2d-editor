@@ -10,11 +10,14 @@
 // loses its terms.
 //
 // The checks are deliberately about bytes and names, not about prose: the file
-// must be byte-identical to the committed blob (CRLF included), the packaging
-// path in `scripts/portable-zip.mjs` must round-trip it unchanged, and no
-// upstream product name may reach the menu, the pack table or the picker.
+// must be byte-identical to the committed blob, that blob must match the digest
+// recorded here (taken from the upstream archive, so CRLF and LF both survive
+// exactly as sent), the packaging path in `scripts/portable-zip.mjs` must
+// round-trip it unchanged, and no upstream product name may reach the menu, the
+// pack table or the picker.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -38,6 +41,42 @@ const UI_SOURCES = [
 ];
 
 /**
+ * Upstream archive bytes of every licensed pack's terms, per pack.
+ *
+ * `sha256` is the digest of `license.txt` inside the upstream
+ * `Spine-examples-4.3/<pack>.zip`, so a line-ending rewrite or a stray edit in
+ * this repository fails here rather than silently changing the notice. `eol`
+ * records the archive's own line endings: five files are CRLF, and Mix and
+ * Match ships LF, which this repository must not "fix".
+ */
+const LICENSED = {
+  "mix-and-match": {
+    sha256: "b2a1458d83fb450ec3562235ef2c7c0bf11fafc91513856e79d08da508b4f692",
+    eol: "lf",
+  },
+  raptor: {
+    sha256: "08074c5f8c5f072626a0830250304fe3063d9d49f8f9b039e063bb238f2b993b",
+    eol: "crlf",
+  },
+  spineboy: {
+    sha256: "08074c5f8c5f072626a0830250304fe3063d9d49f8f9b039e063bb238f2b993b",
+    eol: "crlf",
+  },
+  stretchyman: {
+    sha256: "7c23a3b695c6c3ebbc07449bdf29f9c397e6b653ebf4d29ade4a7df998566712",
+    eol: "crlf",
+  },
+  tank: {
+    sha256: "318d17a9bdd5cc64345c8be31e49f9cae2557145dd518ed3890bbe1a3c9a537c",
+    eol: "crlf",
+  },
+  vine: {
+    sha256: "318d17a9bdd5cc64345c8be31e49f9cae2557145dd518ed3890bbe1a3c9a537c",
+    eol: "crlf",
+  },
+};
+
+/**
  * Pack directories under `examples/`, sorted. A directory counts as a pack when
  * it holds a rig document; a `parts/` directory alone is not one.
  */
@@ -56,11 +95,15 @@ async function licensedPacks() {
   return (await packDirectories()).filter(({ root }) => existsSync(join(root, LICENSE)));
 }
 
+function digest(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 describe("licensed example packs", () => {
   test("every pack keeps its document and licence at the pack root", async () => {
     const packs = await packDirectories();
-    // The studio ships five packs today; a licensed one is never a subdirectory.
-    assert.ok(packs.length >= 5, `expected at least 5 packs, found ${packs.length}`);
+    // The studio ships nine packs today; a licensed one is never a subdirectory.
+    assert.ok(packs.length >= 9, `expected at least 9 packs, found ${packs.length}`);
     for (const { id, root } of packs) {
       assert.ok(existsSync(join(root, DOCUMENT)), `${id} has no ${DOCUMENT}`);
       const licence = join(root, LICENSE);
@@ -74,7 +117,7 @@ describe("licensed example packs", () => {
     const packs = await licensedPacks();
     assert.deepEqual(
       packs.map(({ id }) => id),
-      ["tank", "vine"],
+      Object.keys(LICENSED),
       "the licensed packs changed; update the notices and this expectation",
     );
     for (const { id, root } of packs) {
@@ -87,10 +130,36 @@ describe("licensed example packs", () => {
         /may not be used for commercial/i,
         `${id}: ${LICENSE} states no noncommercial limit`,
       );
-      // The upstream file uses CRLF; the repository keeps it exactly as sent, so
-      // a ZIP built from these bytes matches the file the art arrived with.
-      assert.ok(bytes.includes(0x0d) && bytes.includes(0x0a), `${id}: line endings were rewritten`);
-      assert.ok(bytes.includes(0x0d), `${id}: CRLF lines were normalised away`);
+      // The upstream file is copied byte for byte: five arrive with CRLF and
+      // Mix and Match with LF, and neither is rewritten on the way in.
+      assert.equal(digest(bytes), LICENSED[id].sha256, `${id}: ${LICENSE} bytes changed`);
+      const crlf = bytes.includes(0x0d) && bytes.includes(0x0a);
+      assert.equal(
+        crlf,
+        LICENSED[id].eol === "crlf",
+        `${id}: ${LICENSE} line endings were rewritten`,
+      );
+      if (LICENSED[id].eol === "lf")
+        assert.equal(bytes.includes(0x0d), false, `${id}: ${LICENSE} gained a CR`);
+    }
+  });
+
+  test("the committed licence blob matches the working tree byte for byte", async () => {
+    // A `-text` rule is what keeps Git from normalising the file on checkout and
+    // on commit. Comparing the index blob with the bytes on disk catches a rule
+    // that was lost or a file that was rewritten between checkout and commit.
+    const { execFileSync } = await import("node:child_process");
+    for (const { id, root } of await licensedPacks()) {
+      const committed = execFileSync(
+        "git",
+        ["show", `HEAD:examples/${id}/${LICENSE}`],
+        { cwd: repoRoot, maxBuffer: 1 << 20 },
+      );
+      assert.equal(
+        digest(await readFile(join(root, LICENSE))),
+        digest(committed),
+        `${id}: the working copy of ${LICENSE} differs from the committed blob`,
+      );
     }
   });
 

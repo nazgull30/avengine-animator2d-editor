@@ -10,11 +10,21 @@ import "./characterPicker.css";
 // here: the menu names the pack, never an upstream product or vendor. The entry
 // carries the licence notice instead, and the exact terms stay in the pack's own
 // `license.txt` beside `animator.ron`.
+// A pack's menu label is its directory with words separated and capitalised, so
+// `mix-and-match` reads like the document's own name, "Mix and Match": `and`
+// stays lower case unless it opens the label.
+const LOWERCASE_WORDS = new Set(["and", "of", "the"]);
 const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
   id,
   label: id
     .replace(/[_-]+/g, " ")
-    .replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    .split(" ")
+    .map((word, index) =>
+      index > 0 && LOWERCASE_WORDS.has(word)
+        ? word
+        : word.replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    )
+    .join(" "),
   licensed: hasBundledLicense(id),
 }));
 

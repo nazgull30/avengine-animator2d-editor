@@ -1664,8 +1664,8 @@
     ],
     skins: [
         (
-            id: "default",
-            name: "Default",
+            id: "stretchyman",
+            name: "Stretchyman",
             slots: [
                 (
                     slot: "back_arm",
@@ -6293,7 +6293,7 @@
             ],
         ),
     ],
-    default_skin: "default",
+    default_skin: "stretchyman",
     constraints: [
         (
             id: "back_leg_ik",

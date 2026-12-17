@@ -2,11 +2,16 @@
 //
 //   node tests/example-picker.mjs <capture-dir> [dist-dir] [packs|empty] [rig.json]
 //
-// With `packs` the build carries the example pack under `examples/` and the menu
-// lists it; with `empty` the same build without that tree hides the menu entry
+// With `packs` the build carries the example packs under `examples/` and the menu
+// lists them; with `empty` the same build without that tree hides the menu entry
 // and still opens a hand-picked rig. `rig.json` is an optional loose project the
 // empty case opens after the menu check, by default the textured fixture, so the
 // bindings region has art to report.
+//
+// Every shipped pack is opened from the menu: its label, licence marker, skin,
+// first clip and clip list are checked, the fitted camera must frame the whole
+// rig, and the raptor's jump is sampled across its arc because the reviewed rig
+// was re-authored upright.
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -17,6 +22,76 @@ import { preview } from "vite";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const fixtures = fileURLToPath(new URL("./fixtures/textured/rig.json", import.meta.url));
+
+/**
+ * The rig's footprint on the stage.
+ *
+ * The canvas paints the rig only, so its empty pixels show the stage backdrop
+ * behind it: a Playwright element capture composites that backdrop in. The grid
+ * and its axis lines are stage decorations rather than rig, so the measurement
+ * turns **Show grid** off for the capture, treats the four corner patches as the
+ * backdrop colour, and restores the toggle afterwards. `bounds` is
+ * `[left, right, top, bottom]`.
+ */
+async function stageSubject(page, canvas, path) {
+  const grid = page.getByRole("button", { name: "Show grid", exact: true });
+  const hadGrid = (await grid.getAttribute("aria-pressed")) === "true";
+  if (hadGrid) await grid.click();
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  const png = await canvas.screenshot({ path });
+  if (hadGrid) await grid.click();
+  return page.evaluate(async (data) => {
+    const bitmap = await createImageBitmap(await (await fetch(data)).blob());
+    const { width, height } = bitmap;
+    const context = new OffscreenCanvas(width, height).getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(0, 0, width, height).data;
+    const at = (x, y) => (y * width + x) * 4;
+    // The backdrop is flat away from the rig, so any one corner names it.
+    const backdrop = [pixels[0], pixels[1], pixels[2]];
+    const near = (index) =>
+      Math.abs(pixels[index] - backdrop[0]) <= 12 &&
+      Math.abs(pixels[index + 1] - backdrop[1]) <= 12 &&
+      Math.abs(pixels[index + 2] - backdrop[2]) <= 12;
+    let count = 0;
+    const bounds = [width, -1, height, -1];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = at(x, y);
+        if (near(index)) continue;
+        count++;
+        bounds[0] = Math.min(bounds[0], x);
+        bounds[1] = Math.max(bounds[1], x);
+        bounds[2] = Math.min(bounds[2], y);
+        bounds[3] = Math.max(bounds[3], y);
+      }
+    }
+    return { width, height, area: width * height, count, bounds, backdrop };
+  }, `data:image/png;base64,${png.toString("base64")}`);
+}
+
+/**
+ * The camera fits a freshly opened pack, so a rig that is drawn at all must sit
+ * inside the stage: a pack whose rest pose points the wrong way or whose origin
+ * is far from its art would run off the edge instead of being framed.
+ */
+function assertFramed(subject, what) {
+  const [left, right, top, bottom] = subject.bounds;
+  assert.ok(
+    subject.count > subject.area * 0.01,
+    `${what}: nothing visible (${subject.count} of ${subject.area} stage pixels)`,
+  );
+  assert.ok(left > 1 && top > 1, `${what}: the rig touches the stage edge (${subject.bounds})`);
+  assert.ok(
+    right < subject.width - 2 && bottom < subject.height - 2,
+    `${what}: the rig is clipped by the stage edge (${subject.bounds})`,
+  );
+}
 const [dir, dist = "dist", mode = "packs", looseFile = fixtures] = process.argv.slice(2);
 assert(dir && ["packs", "empty"].includes(mode),
   "Usage: node tests/example-picker.mjs <capture-dir> [dist-dir] [packs|empty] [rig.json]");
@@ -39,6 +114,30 @@ try {
   const shot = (name) => page.screenshot({ path: join(dir, `${name}.png`) });
   const trigger = button("Examples");
   const clip = page.getByRole("combobox", { name: "Clip", exact: true });
+  const canvas = page.locator(".stage canvas");
+  const ruler = page.getByRole("slider", { name: "Frame", exact: true });
+  const settle = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  /** Seek by clicking the frame ruler, the editor's own scrub path. */
+  async function seek(frame) {
+    const box = await ruler.boundingBox();
+    assert(box && box.width > 0, "the frame ruler is visible");
+    const end = Number(await ruler.getAttribute("aria-valuemax"));
+    assert(end > 0, "the clip reports a frame range");
+    const target = Math.min(frame, end);
+    // The last frame sits on the ruler's right edge, which is outside the
+    // element, so the click stops one pixel short of it.
+    const x = Math.min(box.x + box.width - 2, box.x + (box.width * target) / end);
+    await page.mouse.click(x, box.y + box.height / 2);
+    await settle();
+    const now = Number(await ruler.getAttribute("aria-valuenow"));
+    assert(Math.abs(now - target) <= 2, `expected frame ${frame}, landed on ${now}`);
+  }
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
   if (mode === "empty") {
@@ -60,18 +159,37 @@ try {
     }
     console.log("PASS standalone without example packs");
   } else {
-    // Five example packs ship with the studio; the menu is built from the pack
-    // table, so the list is exactly the directories the build found. Two of them
+    // Nine example packs ship with the studio; the menu is built from the pack
+    // table, so the list is exactly the directories the build found. Six of them
     // carry third-party art, and only those entries are marked.
-    const packs = ["Fabric", "Orbit", "Ribbon", "Tank", "Vine"];
+    const packs = [
+      "Fabric",
+      "Mix and Match",
+      "Orbit",
+      "Raptor",
+      "Ribbon",
+      "Spineboy",
+      "Stretchyman",
+      "Tank",
+      "Vine",
+    ];
     await trigger.press("ArrowDown");
     const menu = page.getByRole("menu", { name: "Examples" });
     await menu.waitFor();
-    const licensed = new Set(["Tank", "Vine"]);
+    const licensed = new Set([
+      "Mix and Match",
+      "Raptor",
+      "Spineboy",
+      "Stretchyman",
+      "Tank",
+      "Vine",
+    ]);
     const items = menu.getByRole("menuitem");
     assert.equal(await items.count(), packs.length);
     for (const [index, label] of packs.entries()) {
       const item = items.nth(index);
+      // The pack directory is the label with spaces turned back into dashes.
+      const packId = label.toLowerCase().replaceAll(" ", "-");
       // The accessible name is the pack's own label: the licence marker is a
       // visual note, and no upstream product or vendor name reaches the menu.
       assert.equal((await item.innerText()).split("\n")[0], label);
@@ -81,7 +199,7 @@ try {
       );
       const title = await item.getAttribute("title");
       if (licensed.has(label)) {
-        assert.match(title ?? "", new RegExp(`examples/${label.toLowerCase()}/license.txt`));
+        assert.match(title ?? "", new RegExp(`examples/${packId}/license.txt`));
         // The notice reaches assistive technology too, not only the eye.
         assert.equal(await item.getAttribute("aria-label"), null);
         assert.match(
@@ -90,7 +208,7 @@ try {
         );
       } else assert.equal(title, null);
     }
-    assert.doesNotMatch(await menu.innerText(), /esoteric|spine/i);
+    assert.doesNotMatch(await menu.innerText(), /esoteric/i);
     // Marked entries stay listed with their marker when the open request runs.
     await page.keyboard.press("End");
     assert.equal(await page.locator(":focus").innerText(), "Vine\nNoncommercial art");
@@ -102,18 +220,56 @@ try {
       if (dialog.type() === "confirm") confirmations++;
       await dialog.accept();
     });
-    // Every shipped pack opens from the menu and starts on its documented
-    // clip. `art` marks a pack that binds declared textures, so opening the
+    // Every shipped pack opens from the menu and starts on the editor's chosen
+    // clip: a pack that carries `idle` opens there, otherwise on its first clip.
+    // `first` is the document's own clip order, which the menu must preserve.
+    // `art` marks a pack that binds declared textures, so opening the
     // next example asks before clearing those bindings.
     // `licensed` marks art that ships under a third-party noncommercial licence.
     // The pack keeps that licence beside its document and the studio never
     // renames or drops it.
     const shipped = [
-      { id: "fabric", label: "Fabric", skin: "fabric", firstClip: "breeze", art: true },
-      { id: "orbit", label: "Orbit", skin: "orbit", firstClip: "wave", art: false },
-      { id: "ribbon", label: "Ribbon", skin: "ribbon", firstClip: "travel", art: true },
-      { id: "tank", label: "Tank", skin: "tank", firstClip: "drive", art: true, licensed: true },
-      { id: "vine", label: "Vine", skin: "vine", firstClip: "grow", art: true, licensed: true },
+      { id: "fabric", label: "Fabric", skin: "fabric", first: "breeze", opens: "breeze", art: true },
+      {
+        id: "mix-and-match",
+        label: "Mix and Match",
+        skin: "mix-and-match",
+        first: "aware",
+        opens: "idle",
+        art: true,
+        licensed: true,
+      },
+      { id: "orbit", label: "Orbit", skin: "orbit", first: "wave", opens: "wave", art: false },
+      {
+        id: "raptor",
+        label: "Raptor",
+        skin: "raptor",
+        first: "gun-grab",
+        opens: "gun-grab",
+        art: true,
+        licensed: true,
+      },
+      { id: "ribbon", label: "Ribbon", skin: "ribbon", first: "travel", opens: "travel", art: true },
+      {
+        id: "spineboy",
+        label: "Spineboy",
+        skin: "spineboy",
+        first: "aim",
+        opens: "idle",
+        art: true,
+        licensed: true,
+      },
+      {
+        id: "stretchyman",
+        label: "Stretchyman",
+        skin: "stretchyman",
+        first: "idle",
+        opens: "idle",
+        art: true,
+        licensed: true,
+      },
+      { id: "tank", label: "Tank", skin: "tank", first: "drive", opens: "drive", art: true, licensed: true },
+      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", art: true, licensed: true },
     ];
     let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
@@ -124,14 +280,18 @@ try {
       await items.nth(index).click();
       await page.waitForFunction((skin) =>
         document.querySelector('select[aria-label="Skin"]')?.value === skin, pack.skin);
-      assert.equal(await clip.inputValue(), pack.firstClip);
+      assert.equal(await clip.inputValue(), pack.opens);
       const clips = await clip.locator("option").evaluateAll((items) =>
         items.map((item) => item.value));
-      // The pack ships its documented clip first; every listed clip is
-      // selectable and keeps its value.
-      assert.ok(clips.includes(pack.firstClip),
-        `expected ${pack.firstClip} in ${JSON.stringify(clips)}`);
-      assert.equal(clips[0], pack.firstClip);
+      // The pack lists its documented clips in document order; every listed clip
+      // is selectable and keeps its value.
+      assert.ok(clips.includes(pack.opens),
+        `expected ${pack.opens} in ${JSON.stringify(clips)}`);
+      assert.equal(clips[0], pack.first);
+      // The fitted camera frames the whole rest pose: an opened pack that is
+      // turned, offset or scaled wrongly lands at or past the stage edge.
+      const rest = await stageSubject(page, canvas, `${dir}/${pack.id}-rest.png`);
+      assertFramed(rest, `${pack.label} rest pose`);
       for (const value of clips) {
         await clip.selectOption(value);
         assert.equal(await clip.inputValue(), value);
@@ -139,6 +299,75 @@ try {
       // A pack declares its own art or none; either way nothing is missing.
       assert.equal(await page.locator("footer .missing").count(), 0);
       await shot(`${pack.id}-${clips.at(-1)}`);
+      if (pack.id === "raptor") {
+        // The reviewed raptor is authored upright and its jump carries the body
+        // higher than the rest pose, so the fitted camera frames the rig at rest
+        // and on landing while the apex rises past the top of the stage. What
+        // must hold at every sampled frame is that the rider is still visible and
+        // still standing on the visible ground: a rig turned or offset the wrong
+        // way would lose the ground or the body first. Take-off and landing are
+        // required fully framed.
+        await clip.selectOption("jump");
+        await settle();
+        const end = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(end > 24, `the jump clip spans ${end} frames`);
+        const frames = [0, Math.round(end / 4), Math.round(end / 2), Math.round((3 * end) / 4), end];
+        for (const frame of frames) {
+          await seek(frame);
+          const jumping = await stageSubject(page, canvas, `${dir}/raptor-jump-${frame}.png`);
+          const [left, right, , bottom] = jumping.bounds;
+          assert.ok(
+            jumping.count > jumping.area * 0.02,
+            `Raptor jump frame ${frame}: ${jumping.count} visible pixels of ${jumping.area}`,
+          );
+          assert.ok(
+            left > 1 && right < jumping.width - 2 && bottom < jumping.height - 2,
+            `Raptor jump frame ${frame}: the rider left the stage (${jumping.bounds})`,
+          );
+          if (frame === 0 || frame === end) assertFramed(jumping, `Raptor jump frame ${frame}`);
+        }
+        await clip.selectOption(pack.opens);
+        await settle();
+      }
+      if (pack.id === "mix-and-match") {
+        // The outfits are skins, not clips: each one repaints the character from
+        // the same textures map, so switching must keep the document bound and
+        // must not report a missing image. Four skins carry a whole outfit — the
+        // base "Blue Cape", "Spring Dress" and the two restored outfits with
+        // their backpack and bag — while the rest are single pieces that only add
+        // a hat, hair or boots on top of a full skin, so only the complete ones
+        // are required to draw a body.
+        const skin = page.getByRole("combobox", { name: "Skin", exact: true });
+        const outfits = await skin.locator("option").evaluateAll((items) =>
+          items.map((item) => item.value));
+        assert.equal(outfits.length, 12, `expected 12 outfits, found ${outfits.length}`);
+        const complete = new Set([
+          "mix-and-match",
+          "mix-and-match:winter-red-cape",
+          "mix-and-match:boy",
+          "mix-and-match:girl",
+        ]);
+        assert.ok(outfits.includes("mix-and-match:boy"), "the backpack outfit is a skin");
+        assert.ok(outfits.includes("mix-and-match:girl"), "the bag outfit is a skin");
+        for (const outfit of outfits) {
+          await skin.selectOption(outfit);
+          await settle();
+          assert.equal(await skin.inputValue(), outfit);
+          assert.equal(
+            await page.locator("footer .missing").count(),
+            0,
+            `${outfit} reports a missing image`,
+          );
+          if (!complete.has(outfit)) continue;
+          const dressed = await stageSubject(page, canvas, `${dir}/outfit-${outfit.replaceAll(":", "-")}.png`);
+          assert.ok(
+            dressed.count > dressed.area * 0.02,
+            `${outfit}: ${dressed.count} visible pixels of ${dressed.area}`,
+          );
+        }
+        await skin.selectOption(pack.skin);
+        await settle();
+      }
       await button("Setup").click();
       // Binding declared art is covered by bundled-images.mjs; here only the
       // absence of a missing-image report is asserted.

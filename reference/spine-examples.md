@@ -2,10 +2,17 @@
 
 Feature-coverage audit of the public [Spine example projects][index], kept as a
 map for choosing which behaviours our own reference fixtures should grow. It is
-documentation only: no Spine project file, artwork, exported skeleton or
-animation data from Esoteric Software is copied, downloaded into this tree or
-bundled, and nothing here changes [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-Links below are references, not dependencies.
+documentation only: this file copies no Spine project file, exported skeleton or
+animation data, and links below are references, not dependencies.
+
+Five audited examples are bundled separately as native example packs under
+[`examples/`](../examples/README.md) — Tank, Stretchyman, Spineboy, Raptor and
+Mix and Match — re-authored in this repository's own format from the upstream
+project data, with their original artwork and terms. Their attribution and the
+noncommercial limit on that artwork live in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#4-example-art); nothing in
+this audit changes those terms, and the reference fixtures it names stay
+hand-authored.
 
 Audited 2026-12-17 against the index and each detail page (all fetch with HTTP
 200); the exported example data lives in the upstream
@@ -53,15 +60,15 @@ three cases:
 
 | Example | Upstream declares | Verdict | Nearest original reference |
 | --- | --- | --- | --- |
-| [Tank][tank] | Path and transform constraints, meshes, weights, clipping, tint black | Include: closest mechanical analogue; its clipping maps only partly to `SlotRangeMask` and tint black is missing | [`orbit`](../examples/orbit/animator.ron) IK arm; [`chain`](chain/animator.ron) for path-like linkage |
-| [Stretchyman][stretchyman] | Path and transform constraints, IK, meshes, weights | Include: `bone_path` is implemented and tested, but no reference document samples it | [`marionette`](marionette/animator.ron) IK and transform coverage |
+| [Tank][tank] | Path and transform constraints, meshes, weights, clipping, tint black | Bundled as `examples/tank`: closest mechanical analogue; its clipping maps only partly to `SlotRangeMask` and tint black is missing | [`orbit`](../examples/orbit/animator.ron) IK arm; [`chain`](chain/animator.ron) for path-like linkage |
+| [Stretchyman][stretchyman] | Path and transform constraints, IK, meshes, weights | Bundled as `examples/stretchyman`: `bone_path` is implemented and tested, but no reference document samples it | [`marionette`](marionette/animator.ron) IK and transform coverage |
 | [Owl][owl] | Meshes, transform constraints, additive blending | Include: additive slot blending works and is tested, but neither a fixture nor a metric compares it | [`marionette`](marionette/animator.ron) disabled transform constraint |
 | [Windmill][windmill] | Skew | Include only as a gap record: skew is not in the schema at all, so the blades have no equivalent | None |
 | [Celestial Circus][circus] | Physics constraints, transform constraints, meshes, weights | Include as an aspiration record: `spring_bone` gives secondary motion, not a physics chain | None |
-| [Spineboy][spineboy] | Audio, clipping, deformation, meshes, weights, transform and IK constraints | Skip: humanoid plus effects, already the orbit and marionette archetype | [`examples/orbit`](../examples/orbit/animator.ron) |
-| [Raptor][raptor] | Deformation, meshes, weights, IK | Skip: character rig; its weighted-mesh and IK ideas are what `marionette` and the document tests already pin | [`marionette`](marionette/animator.ron) |
+| [Spineboy][spineboy] | Audio, clipping, deformation, meshes, weights, transform and IK constraints | Bundled as `examples/spineboy`: the humanoid plus effects archetype, with audio and clipping still unmapped | [`examples/orbit`](../examples/orbit/animator.ron) |
+| [Raptor][raptor] | Deformation, meshes, weights, IK | Bundled as `examples/raptor`: its weighted-mesh and IK ideas are also pinned by `marionette` and the document tests | [`marionette`](marionette/animator.ron) |
 | [Alien][alien] | Frame-by-frame plus deformation, transform constraints, weights | Skip: character rig mixing drawings with rigging | [`chain`](chain/animator.ron) attachment and event keys |
-| [Mix-and-match][mix] | Skins, path/transform/IK constraints, deformation, weights | Skip: character wardrobe; skin switching is covered, path use is not | [`marionette`](marionette/animator.ron) skins |
+| [Mix-and-match][mix] | Skins, path/transform/IK constraints, deformation, weights | Bundled as `examples/mix-and-match`: skin switching is covered; path use still is not | [`marionette`](marionette/animator.ron) skins |
 | [Chibi Stickers][chibi] | Skins, IK and transform constraints, meshes, weights | Skip: character emote set, duplicates skin and IK coverage | [`marionette`](marionette/animator.ron) |
 | [Dragon][dragon] | Frame-by-frame drawings only | Excluded: no rig, so it maps to attachment tracks and nothing else | [`chain`](chain/animator.ron) stepped keys |
 | [Coin][coin] | Clipping, tint black, weights | Excluded by scope: effect-only, and tint black is missing while clipping only partly maps | None |
@@ -78,7 +85,8 @@ Hand-authored extensions to the committed fixtures, cheapest first:
    [coverage table](README.md#audited-coverage) names as outside the set.
 2. **Path-following chain.** A cable or tread rig would pin `bone_path`
    arc-length spacing, closed versus open paths and the implicit closing segment
-   in a committed metric, the way Tank and Stretchyman motivate it upstream.
+   in a committed metric, the way the bundled Tank and Stretchyman packs motivate
+   it upstream.
 3. **Blend mode and clipping in the metrics.** Slot entries in
    `reference/metrics.json` carry only id, attachment, draw order, visibility and
    pivot, so a `blend_mode` or `SlotRangeMask` regression stays invisible. That is
@@ -103,7 +111,8 @@ fixture hand-authored and metric-checkable with
   re-check the index and detail pages before acting on a verdict.
 - No rendered frame, pixel comparison or timing figure was taken from a Spine
   project. Visual claims stay with the text metrics in
-  [`reference/metrics.json`](metrics.json) and the browser tests.
+  [`reference/metrics.json`](metrics.json), the browser tests and the bundled
+  example packs under [`examples/`](../examples/README.md).
 - Excluding an example is a scope decision, not a judgement of its quality, and
   a skipped example can still motivate an original fixture.
 - Verification used here: `CODEGRAPH_NO_DAEMON=1 codegraph` symbol lookups plus

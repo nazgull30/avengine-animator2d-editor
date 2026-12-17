@@ -1,14 +1,15 @@
 # Example rigs
 
-Five example projects ship under `examples/`. Each is a folder holding
+Nine example projects ship under `examples/`. Each is a folder holding
 `animator.ron` (and, when the rig is drawn from art, a `parts/` directory the
 document's own `textures` map names). The **Examples** menu offers every pack
 this build carries; no project file is required and nothing is downloaded.
 
 Three of them — Orbit, Fabric and Ribbon — are original work made in this
-repository. Vine and Tank are licensed: their art belongs to a third party, each
-folder keeps the upstream terms in `license.txt` beside `animator.ron`, and that
-file travels with the pack. [Third-party
+repository. The other six — Mix and Match, Raptor, Spineboy, Stretchyman, Tank
+and Vine — are licensed: their art belongs to a third party, each folder keeps
+the upstream terms in `license.txt` beside `animator.ron`, and that file travels
+with the pack. [Third-party
 notices](../THIRD_PARTY_NOTICES.md#4-example-art) records the attribution and the
 limits.
 
@@ -93,6 +94,125 @@ texture pixels reach the stage, scrubs to the five arc-length stops and requires
 the ribbon centroid to travel right while it rises and then falls, then reopens
 the example and compares the frame-0 metrics.
 
+## Mix and Match
+
+A wardrobe rig: one skeleton, twelve skins that swap outfits through attachment
+and draw-order tracks, and six clips. It is the repository's largest example and
+its only multi-skin one, so it also exercises the **Skin** menu in the toolbar.
+
+Open it with **Examples → Mix and Match**, or use **Project → Open Project
+folder** and choose the `mix-and-match` folder containing `animator.ron`.
+
+- Press **Play** to watch **aware**, the idle breathing loop. Pause, pick
+  **dance**, **walk** or **dress-up** from the clip menu and play again: the
+  outfit tracks keep the accessories drawing in the right order while the body
+  moves.
+- Choose **Spring Dress**, **Boy Backpack** or **Girl Bag** in the **Skin**
+  menu. Each skin replaces slot attachments rather than hiding slots, so a
+  selected outfit repaints the whole character and the backpack and bag stay
+  behind the body where the original drew them.
+- The **Setup** panel lists the pack's images through the document's `textures`
+  map; the map covers every outfit, so switching skins never asks for an image
+  the pack does not ship.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/mix-and-match/license.txt`](mix-and-match/license.txt). Keep that file beside
+`animator.ron` in any copy of the folder, and keep it in any ZIP made from the
+folder.
+
+## Raptor
+
+An upright rider with a mounted gun, drawn with thirty-eight parts and weighted
+meshes: back and front arms, hands, thighs, bracers, eyes, helmet pieces and the
+gun. It is the repository's most detailed weighted-mesh character, with five
+clips and layered attachments that must keep the rider in front of the gear.
+
+Open it with **Examples → Raptor**, or use **Project → Open Project folder**
+and choose the `raptor` folder containing `animator.ron`.
+
+- Press **Play** to watch **Gun Grab**, then pick **Gun Holster**, **Roar**,
+  **Jump** or **Walk**. The rig is authored upright: the character's rest pose
+  is vertical, so the fitted camera frames it head at the top and feet at the
+  bottom instead of lying it on its side.
+- Scrub **Jump** frame by frame: the body leaves the ground and lands inside the
+  same framing, so the whole arc stays visible at every frame.
+- The **Setup** panel lists the pack's images through the document's `textures`
+  map; **Replace image** swaps one PNG without touching any bone, weight or key.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/raptor/license.txt`](raptor/license.txt). Keep that file beside
+`animator.ron` in any copy of the folder, and keep it in any ZIP made from the
+folder.
+
+## Spineboy
+
+A humanoid with eleven clips: aim, death, hoverboard, idle, idle-turn, jump,
+portal, run, run-to-idle, shoot and walk. It is the repository's broadest clip
+set, and every clip is authored on one skin so the poses can be compared
+directly.
+
+Open it with **Examples → Spineboy**, or use **Project → Open Project folder**
+and choose the `spineboy` folder containing `animator.ron`.
+
+- Press **Play** to watch **aim**, then pick **walk**, **run**, **jump** or
+  **death**. Each clip is a complete pose set: **run** keeps both feet bound to
+  the ground contact they were corrected against, and **hoverboard** carries the
+  board with the feet instead of leaving it behind.
+- Scrub **run** and watch the front and back feet: the planted foot stays put
+  while the free leg swings, so the walk reads as stepping rather than sliding.
+- The **Setup** panel lists the pack's image through the document's `textures`
+  map (`spineboy` → `parts/spineboy.png`); **Replace image** swaps the bytes
+  without touching the rig.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/spineboy/license.txt`](spineboy/license.txt). Keep that file beside
+`animator.ron` in any copy of the folder, and keep it in any ZIP made from the
+folder.
+
+## Stretchyman
+
+A tall elastic character with five parts and weighted limbs, driven by two clips
+that bend the arms and legs through their curves instead of swinging them as
+rigid sticks.
+
+Open it with **Examples → Stretchyman**, or use **Project → Open Project
+folder** and choose the `stretchyman` folder containing `animator.ron`.
+
+- Press **Play** to watch **Idle**. Pause, pick **Sneak** and play again: both
+  clips keep the limbs curved through the motion and the feet planted through
+  the steps, so the body stretches without the parts detaching.
+- Scrub **Idle** frame by frame and watch the knees and elbows: each joint keeps
+  its bend, which is the behaviour the reviewed rig restores.
+- The **Setup** panel lists the pack's images through the document's `textures`
+  map; **Replace image** swaps one PNG without touching the rig.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/stretchyman/license.txt`](stretchyman/license.txt). Keep that file beside
+`animator.ron` in any copy of the folder, and keep it in any ZIP made from the
+folder.
+
+## Tank
+
+A tracked vehicle with twenty-three parts: a hull, gun tower, cannon and machine
+gun mounts, twelve tread links, wheels and smoke puffs. It is the repository's
+largest licensed example and its only tracked rig.
+
+Open it with **Examples → Tank**, or use **Project → Open Project folder** and
+choose the `tank` folder containing `animator.ron`.
+
+- Press **Play** to watch **Drive**. The tread links roll in sequence, the wheels
+  turn and the hull rocks slightly; the clip loops. Pause, pick **Shoot** and
+  play again for the recoil, the barrel projection and the muzzle smoke.
+- Scrub the **Frame** ruler to see the tread links move one after another: each
+  link is its own attachment on its own bone, so the track reads as a band
+  passing around the wheels.
+- The **Setup** panel lists the pack's images through the document's `textures`
+  map; **Replace image** swaps one PNG without touching any bone or key.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/tank/license.txt`](tank/license.txt). Keep that file beside `animator.ron` in
+any copy of the folder, and keep it in any ZIP made from the folder.
+
 ## Vine
 
 A single curling vine drawn with one licensed image, grown by rotating a chain
@@ -117,37 +237,17 @@ The art is third-party material under a noncommercial licence: see
 [`examples/vine/license.txt`](vine/license.txt). Keep that file beside `animator.ron` in
 any copy of the folder, and keep it in any ZIP made from the folder.
 
-## Tank
-
-A tracked vehicle with twenty-three parts: a hull, gun tower, cannon and machine
-gun mounts, twelve tread links, wheels and smoke puffs. It is the repository's
-largest licensed example and its only tracked rig.
-
-Open it with **Examples → Tank**, or use **Project → Open Project folder** and
-choose the `tank` folder containing `animator.ron`.
-
-- Press **Play** to watch **Drive**. The tread links roll in sequence, the wheels
-  turn and the hull rocks slightly; the clip loops. Pause, pick **Shoot** and
-  play again for the recoil, the barrel projection and the muzzle smoke.
-- Scrub the **Frame** ruler to see the tread links move one after another: each
-  link is its own attachment on its own bone, so the track reads as a band
-  passing around the wheels.
-- The **Setup** panel lists the pack's images through the document's `textures`
-  map; **Replace image** swaps one PNG without touching any bone or key.
-
-The art is third-party material under a noncommercial licence: see
-[`examples/tank/license.txt`](tank/license.txt). Keep that file beside `animator.ron` in
-any copy of the folder, and keep it in any ZIP made from the folder.
-
 ## Licensed art
 
-Both licensed packs keep the upstream terms as `license.txt` next to
-`animator.ron`, byte for byte, with their original CRLF line endings.
+All six licensed packs keep the upstream terms as `license.txt` next to
+`animator.ron`, byte for byte, with the line endings the upstream archive used:
+five files use CRLF and Mix and Match uses LF.
 `.gitattributes` marks `examples/*/license.txt` so Git never rewrites them, the
 editor's portable writer copies the file unchanged into a saved folder or ZIP,
-and `node --test scripts/example-licenses.test.mjs` checks the repository copy,
-the packaging round trip and the wording of the notices. The **Examples** menu
-marks those entries **Noncommercial art** and points at the pack's licence file;
+and `node --test scripts/example-licenses.test.mjs` checks the repository copy
+against a pinned digest of each upstream file, the packaging round trip and the
+wording of the notices. The **Examples** menu marks those entries
+**Noncommercial art** and points at the pack's licence file;
 it never shows an upstream product or vendor name, and no importer does either.
 
 Two consequences matter when copying a pack:
