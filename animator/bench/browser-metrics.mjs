@@ -402,6 +402,223 @@ async function measureWasm({ chromium, staticUrl, contentUrl, mode, marker }) {
     await browser.close().catch(() => {});
   }
 }
+/// Representative mesh loads for the CPU-versus-GPU comparison.
+///
+/// Each entry keeps the fixture's skeleton, clips and key counts and varies only
+/// mesh count and grid density, so a difference between two rows is a difference
+/// in vertices and draw calls rather than in rig complexity.
+const MESH_LOADS = [
+  { name: "lean", params: { meshes: 2, meshColumns: 8, meshRows: 6 } },
+  { name: "default", params: {} },
+  { name: "wide", params: { meshes: 48, meshColumns: 12, meshRows: 8 } },
+  { name: "dense", params: { meshes: 12, meshColumns: 32, meshRows: 24 } },
+  { name: "max", params: { meshes: 48, meshColumns: 32, meshRows: 24 } },
+];
+
+/// One playback window measured inside the page.
+///
+/// The presented stamps are `requestAnimationFrame` arrivals, which is the
+/// cadence the browser offered. `timing` additionally brackets each frame with a
+/// `TIME_ELAPSED_EXT` query on the stage's own WebGL2 context; whether those
+/// queries resolve is reported rather than assumed, because a driver can
+/// advertise the extension and never return a timestamp.
+async function playbackWindow(page, frames, timing) {
+  return page.evaluate(
+    async ({ count, timing }) => {
+      const canvas = document.querySelector(".stage canvas");
+      const gl = canvas?.getContext("webgl2");
+      const extension = gl?.getExtension("EXT_disjoint_timer_query_webgl2") ?? null;
+      const pending = [];
+      const resolved = [];
+      let active = null;
+      const collect = () => {
+        for (let index = pending.length - 1; index >= 0; index -= 1) {
+          const query = pending[index];
+          if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) continue;
+          const ns = gl.getQueryParameter(query, gl.QUERY_RESULT);
+          resolved.push(ns);
+          gl.deleteQuery(query);
+          pending.splice(index, 1);
+        }
+      };
+      const stamps = [];
+      performance.mark("bench-window-start");
+      for (let index = 0; index < count; index += 1) {
+        await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+        stamps.push(performance.now());
+        performance.mark(`bench-frame-${index}`);
+        if (!timing || !gl || !extension) continue;
+        if (active) gl.endQuery(gl.TIME_ELAPSED_EXT);
+        collect();
+        active = gl.createQuery();
+        gl.beginQuery(gl.TIME_ELAPSED_EXT, active);
+        pending.push(active);
+      }
+      performance.mark("bench-window-end");
+      if (gl && extension) collect();
+      return {
+        stamps,
+        timer_extension: Boolean(extension),
+        timer_queries: resolved.length,
+        timer_positive: resolved.filter((value) => value > 0).length,
+        gpu_ms: resolved.filter((value) => value > 0).map((value) => value / 1e6),
+      };
+    },
+    { count: frames, timing },
+  );
+}
+
+/// Split one traced window into renderer-main, GPU-process and present time.
+///
+/// The thread that spends the most time in top-level tasks is the renderer main
+/// thread, and the same rule finds the GPU process main thread among the `gpu`
+/// category events. Task-level totals are used so nested events are not counted
+/// twice, and every number is reported per frame so it can be compared with the
+/// presented interval directly. These are CPU-side command submission costs, not
+/// hardware execution time.
+function attributeTrace(chunks, frames) {
+  const marks = new Map();
+  for (const event of chunks) {
+    if (typeof event.name === "string" && event.name.startsWith("bench-") && !marks.has(event.name)) marks.set(event.name, event.ts);
+  }
+  const start = marks.get("bench-window-start");
+  const end = marks.get("bench-window-end");
+  if (start === undefined || end === undefined) return null;
+  const inside = chunks.filter((event) => event.ph === "X" && event.dur > 0 && event.ts >= start && event.ts + event.dur <= end);
+  const perThread = new Map();
+  for (const event of inside) {
+    const key = `${event.tid}|${event.name}|${event.cat}`;
+    const entry = perThread.get(key) ?? { tid: event.tid, name: event.name, cat: event.cat, total: 0 };
+    entry.total += event.dur;
+    perThread.set(key, entry);
+  }
+  const entries = [...perThread.values()];
+  const mainThread = entries
+    .filter((entry) => entry.name === "ThreadControllerImpl::RunTask")
+    .sort((left, right) => right.total - left.total)[0];
+  const gpuTids = new Set(entries.filter((entry) => entry.cat.split(",").includes("gpu")).map((entry) => entry.tid));
+  const gpuThread = entries
+    .filter((entry) => entry.name === "ThreadControllerImpl::RunTask" && gpuTids.has(entry.tid) && entry.tid !== mainThread?.tid)
+    .sort((left, right) => right.total - left.total)[0];
+  const onThread = (tid, names) =>
+    entries.filter((entry) => entry.tid === tid && names.includes(entry.name)).reduce((total, entry) => total + entry.total, 0) / 1000 / frames;
+  const gpuOnThread = (names) => onThread(gpuThread?.tid, names);
+  return {
+    window_ms: round((end - start) / 1000),
+    frames,
+    renderer_main_thread_tasks_ms_per_frame: round(onThread(mainThread?.tid, ["ThreadControllerImpl::RunTask"])),
+    renderer_script_ms_per_frame: round(onThread(mainThread?.tid, ["FunctionCall"])),
+    renderer_paint_ms_per_frame: round(onThread(mainThread?.tid, ["Paint", "Layerize"])),
+    gpu_process_tasks_ms_per_frame: round(gpuOnThread(["ThreadControllerImpl::RunTask"])),
+    gpu_command_buffer_flush_ms_per_frame: round(gpuOnThread(["CommandBuffer::Flush"])),
+    events: inside.length,
+  };
+}
+
+/// Production bundle at one mesh load: pacing, then traced attribution.
+async function measureMeshLoad({ chromium, previewUrl, mode, frames, marker, fixturePath, label }) {
+  const args = [...launchModes[mode].args, `--benchmark-run=${marker}`, "--disable-dev-shm-usage"];
+  const browser = await chromium.launch({ args });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    page.setDefaultTimeout(120000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const cdp = await page.context().newCDPSession(page);
+    await page.goto(previewUrl);
+    await page.locator(".stage canvas").waitFor();
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    const loadStarted = now();
+    await (await picker).setFiles(fixturePath);
+    await page.waitForFunction(
+      () => (document.querySelector(".documentName")?.textContent ?? "").startsWith("Large Project"),
+      null,
+      { timeout: 180000 },
+    );
+    const loadMs = now() - loadStarted;
+    const renderer = await rendererInfo(page);
+    await page.getByRole("button", { name: "Animate", exact: true }).click();
+
+    // Phase A: presented cadence, no tracing, so the pacing number is the one a
+    // user sees rather than a trace-perturbed estimate.
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    const paced = await playbackWindow(page, frames, false);
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByRole("button", { name: "First frame", exact: true }).click();
+    const intervals = [];
+    for (let index = 1; index < paced.stamps.length; index += 1) intervals.push(paced.stamps[index] - paced.stamps[index - 1]);
+
+    // Phase B: the same playback under a trace, with timer queries attempted.
+    const chunks = [];
+    cdp.on("Tracing.dataCollected", (event) => chunks.push(...event.value));
+    const traced = new Promise((resolveTrace) => cdp.once("Tracing.tracingComplete", resolveTrace));
+    await cdp.send("Tracing.start", {
+      categories: "devtools.timeline,gpu,viz,toplevel,blink.user_timing",
+      transferMode: "ReportEvents",
+    });
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    const window = await playbackWindow(page, frames, true);
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await cdp.send("Tracing.end");
+    await traced;
+    const trace = attributeTrace(chunks, frames);
+    const gpuMs = [...window.gpu_ms].sort((left, right) => left - right);
+
+    return {
+      mode,
+      label,
+      renderer,
+      load_ms: round(loadMs),
+      pacing: {
+        frames: intervals.length + 1,
+        intervals: summarize(intervals),
+        long_frames: intervals.filter((interval) => interval > 25).length,
+        advanced: paced.stamps[paced.stamps.length - 1] > paced.stamps[0],
+      },
+      gpu_timer_query: {
+        extension_advertised: window.timer_extension,
+        queries_resolved: window.timer_queries,
+        positive_ms: gpuMs.length,
+        median_ms: gpuMs.length > 0 ? round(gpuMs[Math.floor(gpuMs.length / 2)]) : null,
+      },
+      trace,
+      page_errors: errors.slice(0, 5),
+    };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/// Rust sampling cost for one mesh load, measured on the in-process path.
+async function cpuSampleCost(params) {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["animator/bench/run.mjs", "--scenario", "sample", "--params", JSON.stringify(params), "--json"],
+    { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 },
+  );
+  const line = stdout.trim().split("\n").filter(Boolean).pop();
+  const parsed = JSON.parse(line);
+  return { workload: parsed.workload, core: parsed.core_frame, mcp: parsed.frame, fps: parsed.core_frames_per_second_at_median };
+}
+
+/// One row per mesh load, CPU beside GPU beside pacing.
+function formatMeshTable(report) {
+  const lines = [];
+  lines.push(`node ${report.environment.node} ${report.environment.platform}/${report.environment.arch}, load ${report.environment.load_average_1m}`);
+  lines.push("| Load | Meshes | Vertices | CPU sample median | CPU sample p95 | Paced interval median | p95 | Long frames | Renderer main thread | GPU process | Timer queries |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  for (const entry of report.loads) {
+    for (const app of entry.apps) {
+      const trace = app.trace ?? {};
+      lines.push(
+        `| ${entry.name} (${app.mode}) | ${entry.summary.workload.meshes} | ${entry.summary.meshVertices} | ${entry.cpu.core.median_ms} ms | ${entry.cpu.core.p95_ms} ms | ${app.pacing.intervals.median_ms} ms | ${app.pacing.intervals.p95_ms} ms | ${app.pacing.long_frames} | ${trace.renderer_main_thread_tasks_ms_per_frame ?? "n/a"} ms/frame | ${trace.gpu_process_tasks_ms_per_frame ?? "n/a"} ms/frame | ${app.gpu_timer_query.positive_ms}/${app.gpu_timer_query.queries_resolved} |`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
 
 function environmentReport() {
   return {
@@ -491,6 +708,48 @@ async function main() {
   });
   const { server: staticServer, port: staticPort } = await serveRepository();
   const staticUrl = `http://127.0.0.1:${staticPort}`;
+  if (argv.includes("--mesh-loads")) {
+    try {
+      const report = {
+        generated_at: new Date().toISOString(),
+        environment: { ...environmentReport(), playwright: playwrightVersion, chromium: chromium.executablePath() },
+        loads: [],
+      };
+      // The sweep defaults to hardware only; pass `--modes` to add the software
+      // rasterizer as an upper bound for rasterization.
+      const meshModes = valueOf("--modes") ? modes : ["gpu"];
+      const selection = valueOf("--mesh-loads");
+      const loads = selection && !selection.startsWith("--") ? MESH_LOADS.filter((load) => selection.split(",").includes(load.name)) : MESH_LOADS;
+      for (const load of loads) {
+        const built = buildLargeProject(load.params);
+        const path = join(runDir, `bench-fixture-${load.name}.json`);
+        await writeFile(path, built.content);
+        const cpu = await cpuSampleCost(load.params);
+        const apps = [];
+        for (const mode of meshModes) {
+          apps.push(
+            await measureMeshLoad({
+              chromium,
+              previewUrl: previewServer.resolvedUrls.local[0],
+              mode,
+              frames,
+              marker: `bench-${load.name}-${mode}-${Date.now()}`,
+              fixturePath: path,
+              label: `${load.name} ${launchModes[mode].label}`,
+            }),
+          );
+        }
+        report.loads.push({ name: load.name, params: load.params, summary: built.summary, cpu, apps });
+      }
+      process.stdout.write(
+        argv.includes("--json") ? `${JSON.stringify(report, null, 2)}\n` : `${formatMeshTable(report)}\n\n${JSON.stringify(report.loads)}\n`,
+      );
+    } finally {
+      await staticServer.close();
+      await previewServer.close();
+    }
+    return;
+  }
   try {
     const report = {
       generated_at: new Date().toISOString(),
