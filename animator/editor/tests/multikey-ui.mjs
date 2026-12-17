@@ -128,8 +128,9 @@ try {
   assert.deepEqual(await save("restored"), base);
   await pick();
   await button("Graph").click();
+  await count(4);
   await button("Animate").click();
-  await count(0);
+  await count(4);
   assert.deepEqual(errors, []);
   console.log("Range, cross-joint selection, shortcuts, timing scale, nudge, drag, deletion, fractional keys, interpolation and atomic undo passed");
 } finally {
