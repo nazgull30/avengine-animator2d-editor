@@ -2,6 +2,7 @@
 
 import type {
   AnimDocument,
+  BalanceReport,
   AttachmentId,
   Clip,
   ClipId,
@@ -174,7 +175,8 @@ export type ErrorCode =
   | "motion_error"
   | "mix_error"
   | "retarget_error"
-  | "procedural_error";
+  | "procedural_error"
+  | "balance_error";
 
 export type WireError = {
   code: ErrorCode | string;
@@ -269,6 +271,25 @@ export type PlaybackResult = {
 
 export type PlaybackEnvelope =
   | { ok: true; revision: number; batch: EventBatch }
+  | FailureEnvelope;
+
+export type BalanceRequest = {
+  clip?: ClipId | null;
+  pose?: PoseId | null;
+  skin?: SkinId;
+  time_s?: number;
+};
+
+export type BalanceEnvelope =
+  | {
+      ok: true;
+      revision: number;
+      clip?: ClipId;
+      pose?: PoseId;
+      skin: SkinId;
+      time_s: number;
+      report: BalanceReport;
+    }
   | FailureEnvelope;
 
 export type MotionDiagnosticsRequest = {

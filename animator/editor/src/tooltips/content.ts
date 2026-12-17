@@ -96,6 +96,10 @@ const hints: Record<string, Hint> = {
     "Color the selected joint's full path by measured speed.",
     "Раскрасить полный путь выбранного joint по измеренной скорости.",
   ],
+  "Silhouette and balance": [
+    "Show the evaluated silhouette outline, center of mass and support points.",
+    "Показать контур силуэта, центр масс и точки опоры.",
+  ],
   "Zoom out": ["See more of the stage.", "Уменьшить масштаб сцены."],
   "Zoom in": ["Inspect details on the stage.", "Увеличить масштаб сцены."],
   Fit: [
@@ -304,6 +308,10 @@ const pressed: Record<string, Hint> = {
   "Motion path": [
     "Hide the speed-colored path and legend.",
     "Скрыть путь со скоростью и legend.",
+  ],
+  "Silhouette and balance": [
+    "Hide the silhouette outline and balance markers.",
+    "Скрыть контур силуэта и маркеры баланса.",
   ],
   Loop: [
     "Stop repeating at the end of the clip.",

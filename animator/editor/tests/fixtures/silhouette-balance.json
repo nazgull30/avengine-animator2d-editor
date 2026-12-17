@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "name": "Synthetic silhouette balance",
+  "units": { "pixels_per_unit": 1 },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": { "translation": { "x": 0, "y": 0 }, "rotation_rad": 0, "scale": { "x": 1, "y": 1 } },
+        "local": { "translation": { "x": 0, "y": 0 }, "rotation_rad": 0, "scale": { "x": 1, "y": 1 } },
+        "length": null
+      },
+      {
+        "id": "upper",
+        "name": "Upper",
+        "parent": "root",
+        "rest": { "translation": { "x": 0, "y": 100 }, "rotation_rad": 0, "scale": { "x": 1, "y": 1 } },
+        "local": { "translation": { "x": 0, "y": 100 }, "rotation_rad": 0, "scale": { "x": 1, "y": 1 } },
+        "length": null
+      },
+      {
+        "id": "lower",
+        "name": "Lower",
+        "parent": "root",
+        "rest": { "translation": { "x": 0, "y": -80 }, "rotation_rad": 0, "scale": { "x": 1, "y": 1 } },
+        "local": { "translation": { "x": 0, "y": -80 }, "rotation_rad": 0, "scale": { "x": 1, "y": 1 } },
+        "length": null
+      }
+    ]
+  },
+  "slots": [
+    {
+      "id": "body_slot",
+      "name": "Body",
+      "bone": "root",
+      "layer": "base",
+      "default_attachment": "body_shape",
+      "draw_order": 0
+    },
+    {
+      "id": "upper_slot",
+      "name": "Upper",
+      "bone": "upper",
+      "layer": "base",
+      "default_attachment": "upper_shape",
+      "draw_order": 1
+    },
+    {
+      "id": "lower_slot",
+      "name": "Lower",
+      "bone": "lower",
+      "layer": "base",
+      "default_attachment": "lower_shape",
+      "draw_order": 2
+    }
+  ],
+  "skins": [
+    {
+      "id": "default",
+      "name": "Default",
+      "slots": [
+        {
+          "slot": "body_slot",
+          "attachments": [
+            {
+              "id": "body_shape",
+              "name": "Body shape",
+              "pivot": { "offset": { "x": 0, "y": -20 }, "rotation_rad": 0 },
+              "kind": { "kind": "rect", "size": { "x": 120, "y": 160 } }
+            }
+          ]
+        },
+        {
+          "slot": "upper_slot",
+          "attachments": [
+            {
+              "id": "upper_shape",
+              "name": "Upper shape",
+              "pivot": { "offset": { "x": 0, "y": 0 }, "rotation_rad": 0 },
+              "kind": { "kind": "rect", "size": { "x": 80, "y": 80 } }
+            }
+          ]
+        },
+        {
+          "slot": "lower_slot",
+          "attachments": [
+            {
+              "id": "lower_shape",
+              "name": "Lower shape",
+              "pivot": { "offset": { "x": 0, "y": 0 }, "rotation_rad": 0 },
+              "kind": { "kind": "rect", "size": { "x": 80, "y": 40 } }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_skin": "default",
+  "constraints": [],
+  "layers": [
+    { "id": "base", "name": "Base", "visible": true, "locked": false, "mask": null }
+  ],
+  "masks": [],
+  "clips": [
+    {
+      "id": "sway",
+      "name": "Sway",
+      "duration_s": 2,
+      "looping": false,
+      "mask": null,
+      "transform_tracks": [
+        {
+          "node": "upper",
+          "translation": [
+            { "time_s": 0, "value": { "x": 0, "y": 100 }, "interpolation": { "mode": "linear" } },
+            { "time_s": 2, "value": { "x": 120, "y": 100 }, "interpolation": { "mode": "linear" } }
+          ],
+          "rotation": [],
+          "scale": []
+        }
+      ],
+      "attachment_tracks": [],
+      "draw_order_tracks": [],
+      "events": []
+    }
+  ],
+  "poses": [],
+  "segment_masses": [
+    { "node": "upper", "mass": 2 },
+    { "node": "lower", "mass": 1 }
+  ],
+  "contact_points": [
+    { "id": "left", "node": "root", "kind": "support", "local": { "x": -60, "y": -120 } },
+    { "id": "right", "node": "root", "kind": "support", "local": { "x": 60, "y": -120 } }
+  ]
+}
