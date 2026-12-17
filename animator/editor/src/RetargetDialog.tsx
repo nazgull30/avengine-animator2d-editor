@@ -275,6 +275,14 @@ function Transfer({
   ]
     .filter(Boolean)
     .join(" · ");
+  const compatibility =
+    active.length === 0
+      ? `Incompatible rig: ${doc.name} has no joints to map.`
+      : mapped === 0
+        ? `Incompatible rig: no source joint matches ${doc.name}. Map joints manually or choose another motion.`
+        : mapped < active.length
+          ? `Partly compatible rig: ${mapped} of ${active.length} joints map to ${doc.name}.`
+          : `Compatible rig: all ${active.length} source joints map to ${doc.name}.`;
   function note(key: string) {
     const entry = states.find((candidate) => candidate.key === key)!;
     const basis = basisOf.get(key);
@@ -498,6 +506,9 @@ function Transfer({
         </div>
         <div className="transferMaps" hidden={!!result}>
           <b>Joints · source → target</b>
+          <p className="rigCompatibility" role="status">
+            {compatibility}
+          </p>
           <small>{summary}</small>
           {rows("Joint")}
           {(["Slot", "Attachment", "Mask"] as const).map(

@@ -53,6 +53,20 @@
 .motionShelf .shelfHeading input[hidden] {
   display: none;
 }
+.motionShelf .motionSearch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.motionShelf .motionSearch input {
+  flex: 1;
+  min-width: 0;
+}
+.motionShelf .motionSearch span {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
 .motionShelf .motionPacks {
   display: flex;
   align-items: center;
