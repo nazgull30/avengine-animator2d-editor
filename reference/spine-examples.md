@@ -10,8 +10,10 @@ Links below are references, not dependencies.
 Audited 2026-12-17 against the index and each detail page (all fetch with HTTP
 200); the exported example data lives in the upstream
 [`spine-runtimes` examples tree][runtimes]. The tag lists paraphrase the
-features each page declares. We import no Spine file format (see
-[Limits](#limits)), so this is a behavioural comparison, not a conversion test.
+features each page declares. Every claim below was checked against the
+[schema summary](../animator/README.md#schema-summary), CodeGraph lookups and
+the named tests; see [Limits](#limits). We import no Spine file format, so this
+is a behavioural comparison, not a conversion test.
 
 ## What our format already covers
 
@@ -24,44 +26,65 @@ tracks (discrete frame-by-frame swaps), draw-order tracks, events, layers and
 masks, slot range clipping masks, and normal/additive/multiply/screen blend
 modes.
 
-Not supported today: skew, tint black, attachment-level clipping, global
-sliders, physics constraints other than `spring_bone`, and audio playback inside
-a document (the editor's reference audio only drives motion sync).
+Not every mismatch means the same thing, so the rows and the shortlist separate
+three cases:
+
+- **Missing fixture coverage** — implemented and tested, but no committed
+  reference document or metric exercises it: mesh deformation
+  (`runtime/tests/mesh_deform.rs`, `document/tests/mesh_vertex_edit.rs`),
+  `bone_path` and `foot_lock` (`runtime/tests/bone_path.rs`,
+  `mcp/tests/standalone-bone-path.mjs`), and any slot `blend_mode` other than
+  `normal` (`runtime/tests/slot_blend.rs`,
+  `mcp/tests/standalone-blend-mode.mjs`, editor `slotsetup.mjs` and
+  `psd-import.mjs`). `reference/metrics.json` records no blend mode, so that
+  metric cannot detect one either.
+- **Partial semantic compatibility** — present under different rules: clipping is
+  a schema v4 `SlotRangeMask` polygon over one contiguous slot run
+  (`runtime/tests/slot_range_masks.rs`), not a Spine clipping attachment that
+  follows draw order and deforms; sliders map to `parameter_driver`, which copies
+  one local node channel onto another instead of driving keyed properties
+  generally; physics maps only to `spring_bone` secondary motion, with no chain
+  solver.
+- **Missing functionality** — skew, tint black, bounding boxes, audio playback
+  inside a document (the editor's reference audio only drives motion sync) and
+  any Spine file importer. None of these is a fixture away.
 
 ## Verdicts for the public examples
 
 | Example | Upstream declares | Verdict | Nearest original reference |
 | --- | --- | --- | --- |
-| [Tank][tank] | Path and transform constraints, meshes, weights, clipping, tint black | Include: closest mechanical analogue; clipping and tint black are the recorded gaps | [`orbit`](../examples/orbit/animator.ron) IK arm; [`chain`](chain/animator.ron) for path-like linkage |
-| [Stretchyman][stretchyman] | Path and transform constraints, IK, meshes, weights | Include: path-constraint rig we support but never sample | [`marionette`](marionette/animator.ron) IK and transform coverage |
-| [Owl][owl] | Meshes, transform constraints, additive blending | Include: additive blending plus transform copying on a non-character scene | [`marionette`](marionette/animator.ron) disabled transform constraint |
-| [Windmill][windmill] | Skew | Include only as a gap record: skew is unsupported, so the blades have no equivalent | None |
-| [Celestial Circus][circus] | Physics constraints, transform constraints, meshes, weights | Include as an aspiration record: `spring_bone` covers secondary motion, not a physics chain | None |
+| [Tank][tank] | Path and transform constraints, meshes, weights, clipping, tint black | Include: closest mechanical analogue; its clipping maps only partly to `SlotRangeMask` and tint black is missing | [`orbit`](../examples/orbit/animator.ron) IK arm; [`chain`](chain/animator.ron) for path-like linkage |
+| [Stretchyman][stretchyman] | Path and transform constraints, IK, meshes, weights | Include: `bone_path` is implemented and tested, but no reference document samples it | [`marionette`](marionette/animator.ron) IK and transform coverage |
+| [Owl][owl] | Meshes, transform constraints, additive blending | Include: additive slot blending works and is tested, but neither a fixture nor a metric compares it | [`marionette`](marionette/animator.ron) disabled transform constraint |
+| [Windmill][windmill] | Skew | Include only as a gap record: skew is not in the schema at all, so the blades have no equivalent | None |
+| [Celestial Circus][circus] | Physics constraints, transform constraints, meshes, weights | Include as an aspiration record: `spring_bone` gives secondary motion, not a physics chain | None |
 | [Spineboy][spineboy] | Audio, clipping, deformation, meshes, weights, transform and IK constraints | Skip: humanoid plus effects, already the orbit and marionette archetype | [`examples/orbit`](../examples/orbit/animator.ron) |
 | [Raptor][raptor] | Deformation, meshes, weights, IK | Skip: character rig; its weighted-mesh and IK ideas are what `marionette` and the document tests already pin | [`marionette`](marionette/animator.ron) |
 | [Alien][alien] | Frame-by-frame plus deformation, transform constraints, weights | Skip: character rig mixing drawings with rigging | [`chain`](chain/animator.ron) attachment and event keys |
 | [Mix-and-match][mix] | Skins, path/transform/IK constraints, deformation, weights | Skip: character wardrobe; skin switching is covered, path use is not | [`marionette`](marionette/animator.ron) skins |
 | [Chibi Stickers][chibi] | Skins, IK and transform constraints, meshes, weights | Skip: character emote set, duplicates skin and IK coverage | [`marionette`](marionette/animator.ron) |
 | [Dragon][dragon] | Frame-by-frame drawings only | Excluded: no rig, so it maps to attachment tracks and nothing else | [`chain`](chain/animator.ron) stepped keys |
-| [Coin][coin] | Clipping, tint black, weights | Excluded by scope: effect-only, and both features are unsupported | None |
-| [Diamond][diamond] | Sliders, meshes, weights, update bindings | Excluded by scope: faux-3D effect driven by sliders we do not model | None |
+| [Coin][coin] | Clipping, tint black, weights | Excluded by scope: effect-only, and tint black is missing while clipping only partly maps | None |
+| [Diamond][diamond] | Sliders, meshes, weights, update bindings | Excluded by scope: faux-3D effect; `parameter_driver` is only a partial slider analogue | None |
 | [Power-up][powerup] | Meshes, weights, effects | Excluded by scope: effect-only showcase | None |
 
-## Concrete gaps worth an original fixture
+## Practical shortlist
 
-1. **Deforming mesh.** The reference set has no mesh-deformation sample, and
-   mesh deformation is now supported (sparse deform tracks, weight editing). An
-   original two-bone weighted sheet with a bend key would close this, the way
-   Tank and Raptor motivate it upstream.
-2. **Path-following chain.** `bone_path` and `foot_lock` have no reference
-   sample; a small tank-tread or cable rig would exercise arc-length spacing,
-   closed versus open paths and the implicit closing segment.
-3. **Additive layering.** Blend modes are declared but no fixture compares
-   normal against additive output; Owl's approach is the model for a minimal
-   two-slot original rig.
-4. **Skew, tint black, clipping attachments, sliders.** No equivalent exists.
-   Recording them as unsupported is the honest outcome; adding any of them is a
-   schema decision with its own version bump, not an example change.
+Hand-authored extensions to the committed fixtures, cheapest first:
+
+1. **Weighted deforming sheet.** Mesh deformation is implemented and covered by
+   the mesh tests, but no reference document holds a `mesh` attachment. A
+   two-bone weighted sheet with a bend key would close the fourth archetype the
+   [coverage table](README.md#audited-coverage) names as outside the set.
+2. **Path-following chain.** A cable or tread rig would pin `bone_path`
+   arc-length spacing, closed versus open paths and the implicit closing segment
+   in a committed metric, the way Tank and Stretchyman motivate it upstream.
+3. **Blend mode and clipping in the metrics.** Slot entries in
+   `reference/metrics.json` carry only id, attachment, draw order, visibility and
+   pivot, so a `blend_mode` or `SlotRangeMask` regression stays invisible. That is
+   a metric change, not a schema one.
+4. **Leave skew, tint black and an importer alone.** They are absent rather than
+   under-sampled; adding any of them is a versioned schema decision.
 
 The best original demo alternatives stay the three committed fixtures:
 [`examples/orbit`](../examples/orbit/animator.ron) for a mechanical IK-driven
@@ -83,6 +106,12 @@ fixture hand-authored and metric-checkable with
   [`reference/metrics.json`](metrics.json) and the browser tests.
 - Excluding an example is a scope decision, not a judgement of its quality, and
   a skipped example can still motivate an original fixture.
+- Verification used here: `CODEGRAPH_NO_DAEMON=1 codegraph` symbol lookups plus
+  `cargo test --test bone_path --test mesh_deform --test slot_blend --test
+  slot_range_masks` (97 passed) and `node --test
+  animator/mcp/tests/standalone-bone-path.mjs standalone-blend-mode.mjs
+  standalone-slot-range-masks.mjs` (14 passed), so each "supported" claim above
+  has an implementation and a test behind it.
 
 [index]: https://en.esotericsoftware.com/spine-examples
 [runtimes]: https://github.com/EsotericSoftware/spine-runtimes/tree/4.3/examples
