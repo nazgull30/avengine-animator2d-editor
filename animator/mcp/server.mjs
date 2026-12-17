@@ -27,7 +27,7 @@ import { createSession, redactSecrets, SERVER_NAME, TARGET_TOOL_NAMES } from './
 import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 
-/** Advertised tool definitions, all seventeen with the bridge-only ones last. */
+/** Advertised tool definitions, all eighteen with the bridge-only ones last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
 const FACTORY_MODULES = {

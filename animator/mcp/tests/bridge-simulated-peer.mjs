@@ -1413,3 +1413,129 @@ test("a view state outside the editor contract is refused", async (t) => {
     peer.destroy();
   }
 });
+
+test("checkpoint envelopes carry the bounded snapshot list and refuse malformed ones", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+
+  const entry = { name: "initial", revision: 2, bytes: 128 };
+  const listed = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "list" },
+    textResult({
+      ok: true,
+      revision: 2,
+      operation: "list",
+      checkpoints: [entry],
+      limit: 8,
+      total_bytes: 128,
+    }),
+  );
+  assert.equal((await listed.pending).isError, false);
+
+  const refused = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "save", name: "initial" },
+    textResult(
+      {
+        ok: false,
+        revision: 2,
+        error: {
+          code: "invalid_argument",
+          message: "checkpoint initial already exists; pass replace:true to replace it",
+        },
+      },
+      true,
+    ),
+  );
+  const failure = await refused.pending;
+  assert.equal(failure.isError, true);
+  assert.match(failure.content[0].text, /already exists/);
+
+  const dropped = {
+    ok: true, revision: 3, operation: "drop", checkpoint: entry,
+    checkpoints: [], limit: 8, total_bytes: 0,
+  };
+  const removal = await callAndReply(
+    bridge, peer, "animator_checkpoint", { operation: "drop", name: entry.name }, textResult(dropped),
+  );
+  assert.equal((await removal.pending).isError, false);
+
+  const tooMany = Array.from({ length: 9 }, (_, index) => ({
+    name: `c${index}`,
+    revision: 0,
+    bytes: 1,
+  }));
+  const cases = [
+    [
+      "unknown operation",
+      { ok: true, revision: 2, operation: "purge", checkpoints: [], limit: 8, total_bytes: 0 },
+    ],
+    [
+      "dropped checkpoint still listed",
+      { ...dropped, checkpoints: [entry], total_bytes: entry.bytes },
+    ],
+    [
+      "invalid dropped checkpoint metadata",
+      { ...dropped, checkpoint: { ...entry, bytes: -1 } },
+    ],
+    [
+      "nine checkpoints",
+      { ok: true, revision: 2, operation: "list", checkpoints: tooMany, limit: 8, total_bytes: 9 },
+    ],
+    [
+      "bytes above the 4 MiB cap",
+      {
+        ok: true,
+        revision: 2,
+        operation: "list",
+        checkpoints: [{ name: "a", revision: 0, bytes: 4 * 1024 * 1024 + 1 }],
+        limit: 8,
+        total_bytes: 4 * 1024 * 1024 + 1,
+      },
+    ],
+    [
+      "total_bytes disagrees with the entries",
+      {
+        ok: true,
+        revision: 2,
+        operation: "list",
+        checkpoints: [{ name: "a", revision: 0, bytes: 2 }],
+        limit: 8,
+        total_bytes: 3,
+      },
+    ],
+    [
+      "operation without the checkpoint it returns",
+      {
+        ok: true,
+        revision: 2,
+        operation: "restore",
+        checkpoints: [entry],
+        limit: 8,
+        total_bytes: 128,
+      },
+    ],
+    [
+      "failure carrying extra fields",
+      { ok: false, revision: 2, error: { code: "invalid_argument", message: "x" }, checkpoints: [] },
+    ],
+  ];
+  for (const [label, value] of cases) {
+    const isolated = await startBridge(t);
+    const isolatedPeer = await authenticatedPeer(isolated.bridge);
+    const { pending } = await callAndReply(
+      isolated.bridge,
+      isolatedPeer,
+      "animator_checkpoint",
+      { operation: "list" },
+      textResult(value, value.ok === false),
+    );
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    isolatedPeer.destroy();
+  }
+});

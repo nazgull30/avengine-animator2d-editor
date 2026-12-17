@@ -28,6 +28,7 @@ const EXPECTED_TOOLS = [
   "animator_generate",
   "animator_select",
   "animator_patch",
+  "animator_checkpoint",
   "animator_preview",
   "animator_export_video",
   "animator_view",
@@ -418,9 +419,9 @@ try {
   check(
     names.length === EXPECTED_TOOLS.length &&
       EXPECTED_TOOLS.every((name) => names.includes(name)),
-    `MCP bridge tools/list returns exactly seventeen tools: ${names.join(",")}`,
+    `MCP bridge tools/list returns exactly eighteen tools: ${names.join(",")}`,
   );
-  pass(`MCP initialize and seventeen bridge tools/list entries verified`);
+  pass(`MCP initialize and eighteen bridge tools/list entries verified`);
 
   const initialSnapshot = await phase1.callTool("animator_inspect", {
     mode: "snapshot",

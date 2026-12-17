@@ -15,3 +15,11 @@ export {
   type BridgeToolResult,
   type BrowserMcpBridgeOptions,
 } from "./client";
+export {
+  CHECKPOINT_BUDGET_BYTES,
+  CHECKPOINT_LIMIT,
+  CHECKPOINT_NAME_MAX_CHARS,
+  CheckpointStore,
+  executeCheckpoint,
+  type CheckpointInfo,
+} from "./checkpoint";

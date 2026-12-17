@@ -54,6 +54,7 @@ Choose checks for the affected components. The launcher suite covers startup, th
 npm run test:launcher
 node --test animator/mcp/tests/protocol.test.mjs
 node --test animator/mcp/tests/standalone.mjs
+node --test animator/mcp/tests/standalone-checkpoint.mjs
 node --test animator/mcp/tests/bridge-simulated-peer.mjs
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo test --locked --manifest-path animator/Cargo.toml

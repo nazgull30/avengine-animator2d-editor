@@ -37,6 +37,7 @@ const EXPECTED_TOOLS = [
   "animator_generate",
   "animator_select",
   "animator_patch",
+  "animator_checkpoint",
   "animator_preview",
   "animator_export_video",
   "animator_view",
@@ -380,7 +381,7 @@ try {
       EXPECTED_TOOLS.every((name) => names.includes(name)),
     `tools/list missing entries: ${names.join(",")}`,
   );
-  pass("real stdio MCP server advertises the seventeen authoring tools");
+  pass("real stdio MCP server advertises the eighteen authoring tools");
 
   async function clipLabels() {
     return await page.locator('select[aria-label="Clip"] option').allTextContents();

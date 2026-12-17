@@ -32,6 +32,7 @@ import { isDirectInvocation } from '../server.mjs';
 import {
   BRIDGE_ONLY_TOOL_NAMES,
   LATEST_PROTOCOL_VERSION,
+  CHECKPOINT_TOOL_NAMES,
   createSession,
   redactSecrets,
   SUPPORTED_PROTOCOL_VERSIONS,
@@ -223,11 +224,17 @@ test('a present null id still gets a response and ids are echoed verbatim', asyn
   );
 });
 
-test('tools/list advertises the mode list and tools/call validates its params', async () => {
+test('tools/list advertises the mode list including the shared checkpoint tool and tools/call validates its params', async () => {
   const standalone = await run({ parts: [request(2, 'tools/list', {})] });
   assert.deepEqual(
     standalone.messages[0].result.tools.map((tool) => tool.name),
     TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+  );
+  assert.ok(
+    CHECKPOINT_TOOL_NAMES.every((name) =>
+      standalone.messages[0].result.tools.some((tool) => tool.name === name),
+    ),
+    'the shared checkpoint tool must be advertised in standalone mode',
   );
 
   const bridge = await run({ parts: [request(2, 'tools/list')], bridge: true });
@@ -574,7 +581,7 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises seventeen tools and returns image content items', () => {
+test('bridge mode advertises eighteen tools and returns image content items', () => {
   const result = spawnFixture({
     scenario: 'bridge',
     env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },
@@ -592,6 +599,12 @@ test('bridge mode advertises seventeen tools and returns image content items', (
   assert.deepEqual(
     messages[0].result.tools.map((tool) => tool.name),
     TOOLS.map((tool) => tool.name),
+  );
+  assert.ok(
+    CHECKPOINT_TOOL_NAMES.every((name) =>
+      messages[0].result.tools.some((tool) => tool.name === name),
+    ),
+    'the shared checkpoint tool must be advertised in bridge mode',
   );
   assert.equal(messages[1].result.isError, false);
   assert.deepEqual(messages[1].result.content[1], {
