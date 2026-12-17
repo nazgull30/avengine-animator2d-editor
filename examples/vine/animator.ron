@@ -6379,82 +6379,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: -1.4827963267948965,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 1.45,
-                            value: -1.4827963267948965,
+                            value: -1.4907963267948965,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 2.65,
+                            time_s: 0.22,
+                            value: -1.4907963267948965,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 2.55,
+                            value: -1.6007963267948966,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 3.833333,
                             value: -1.5357963267948966,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 3.05,
-                            value: -1.5252963267948965,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 3.8,
-                            value: -1.5392963267948965,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: -1.5357963267948966,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -6464,69 +6442,41 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 1.2,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 2.35,
+                            time_s: 2.15,
                             value: (
-                                x: 1.04,
+                                x: 1.012,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 2.75,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.3,
+                            time_s: 3.15,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -6534,23 +6484,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6561,82 +6501,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.116,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 1.87,
-                            value: 0.116,
+                            value: 0.141,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.07,
+                            time_s: 1.17,
+                            value: 0.141,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 3.5,
+                            value: -0.1,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 4.783333,
                             value: -0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 3.47,
-                            value: -0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.22,
-                            value: -0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: -0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -6646,69 +6564,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 1.62,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 2.77,
+                            time_s: 0.95,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 3.17,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.72,
+                            time_s: 3.1,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 4.1,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -6716,23 +6624,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6743,82 +6641,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.14400000000000002,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 2.29,
-                            value: 0.14400000000000002,
+                            value: 0.202,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.49,
+                            time_s: 2.12,
+                            value: 0.202,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 4.45,
+                            value: -0.03,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 5.733333,
                             value: 0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 3.89,
-                            value: 0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.64,
-                            value: 0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: 0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -6828,69 +6704,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 2.04,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.19,
+                            time_s: 1.9,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 3.59,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.14,
+                            time_s: 4.05,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 5.05,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -6898,23 +6764,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6925,82 +6781,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.172,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 2.71,
-                            value: 0.172,
+                            value: 0.263,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.91,
+                            time_s: 3.07,
+                            value: 0.263,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 5.4,
+                            value: -0.1,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 6.683333,
                             value: -0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.31,
-                            value: -0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.06,
-                            value: -0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: -0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -7010,69 +6844,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 2.46,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 3.61,
+                            time_s: 2.85,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.01,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.56,
+                            time_s: 5.0,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 6.0,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -7080,23 +6904,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7107,82 +6921,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.2,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 3.13,
-                            value: 0.2,
+                            value: 0.324,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.33,
+                            time_s: 4.02,
+                            value: 0.324,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 6.35,
+                            value: -0.03,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 7.633333,
                             value: 0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.73,
-                            value: 0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.48,
-                            value: 0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: 0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -7192,69 +6984,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 2.88,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.03,
+                            time_s: 3.8,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.43,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.98,
+                            time_s: 5.95,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 6.95,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -7262,23 +7044,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7289,82 +7061,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.228,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 3.55,
-                            value: 0.228,
+                            value: 0.385,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.75,
+                            time_s: 4.97,
+                            value: 0.385,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 7.3,
+                            value: -0.1,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 8.583333,
                             value: -0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.15,
-                            value: -0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.9,
-                            value: -0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: -0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -7374,69 +7124,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 3.3,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.45,
+                            time_s: 4.75,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 4.85,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 5.4,
+                            time_s: 6.9,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 7.9,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -7444,23 +7184,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7471,82 +7201,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.256,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 3.97,
-                            value: 0.256,
+                            value: 0.446,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 5.17,
+                            time_s: 5.92,
+                            value: 0.446,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 8.25,
+                            value: -0.03,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 9.533333,
                             value: 0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.57,
-                            value: 0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 6.32,
-                            value: 0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: 0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -7556,69 +7264,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 3.72,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 4.87,
+                            time_s: 5.7,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.27,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 5.82,
+                            time_s: 7.85,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 8.85,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -7626,23 +7324,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7653,82 +7341,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.28400000000000003,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 4.39,
-                            value: 0.28400000000000003,
+                            value: 0.507,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 5.59,
+                            time_s: 6.87,
+                            value: 0.507,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 9.2,
+                            value: -0.1,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 10.483333,
                             value: -0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.99,
-                            value: -0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 6.74,
-                            value: -0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: -0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -7738,69 +7404,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 4.14,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 5.29,
+                            time_s: 6.65,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 5.69,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 6.24,
+                            time_s: 8.8,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 9.8,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -7808,23 +7464,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7835,82 +7481,60 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.312,
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 4.81,
-                            value: 0.312,
+                            value: 0.568,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 6.01,
+                            time_s: 7.82,
+                            value: 0.568,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 10.15,
+                            value: -0.03,
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
                             value: 0.035,
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 6.41,
-                            value: 0.045500000000000006,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 7.16,
-                            value: 0.03150000000000001,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: 0.035,
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
@@ -7920,69 +7544,59 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.52,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
-                            ),
-                        ),
-                        (
-                            time_s: 4.56,
-                            value: (
-                                x: 0.52,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 5.71,
+                            time_s: 7.6,
                             value: (
-                                x: 1.04,
+                                x: 0.81,
                                 y: 1.0,
                             ),
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.16,
-                                    y: 0.7,
-                                ),
-                                control2: (
-                                    x: 0.3,
-                                    y: 1.0,
-                                ),
-                            ),
-                        ),
-                        (
-                            time_s: 6.11,
-                            value: (
-                                x: 0.99,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.42,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.58,
+                                    x: 0.63,
                                     y: 1.0,
                                 ),
                             ),
                         ),
                         (
-                            time_s: 6.66,
+                            time_s: 9.75,
+                            value: (
+                                x: 1.012,
+                                y: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.37,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.63,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 10.75,
                             value: (
                                 x: 1.0,
                                 y: 1.0,
@@ -7990,23 +7604,13 @@
                             interpolation: (
                                 mode: "cubic_bezier",
                                 control1: (
-                                    x: 0.6,
+                                    x: 0.37,
                                     y: 0.0,
                                 ),
                                 control2: (
-                                    x: 0.8,
-                                    y: 0.35,
+                                    x: 0.63,
+                                    y: 1.0,
                                 ),
-                            ),
-                        ),
-                        (
-                            time_s: 11.4333,
-                            value: (
-                                x: 1.0,
-                                y: 1.0,
-                            ),
-                            interpolation: (
-                                mode: "linear",
                             ),
                         ),
                     ],
