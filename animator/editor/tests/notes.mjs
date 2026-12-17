@@ -131,9 +131,38 @@ try {
   await button("Notes · 2").waitFor();
   await button("Note: Mid beat at 0.75s").waitFor();
   assert.deepEqual(await save("renamed-reopen"), renamed);
+
+  const locked = structuredClone(renamed);
+  locked.locked_tracks = [
+    { clip: locked.clips[0].id, node: locked.skeleton.nodes[0].id },
+  ];
+  await open(locked);
+  await button("Note: Mid beat at 0.75s").click();
+  assert.equal(await time().inputValue(), "0.75");
+  await text().fill("Locked beat");
+  await button("Save note").click();
+  const lockedEdit = structuredClone(locked);
+  lockedEdit.clip_notes = lockedEdit.clip_notes.map((note) =>
+    note.text === "Mid beat"
+      ? notes(note.clip, note.time_s, "Locked beat")
+      : note,
+  );
+  const lockedSaved = await save("locked-edit");
+  assert.deepEqual(lockedSaved.clip_notes, lockedEdit.clip_notes);
+  assert.deepEqual(lockedSaved.locked_tracks, locked.locked_tracks);
+  await button("Undo").click();
+  const lockedUndo = await save("locked-undo");
+  assert.deepEqual(lockedUndo.clip_notes, locked.clip_notes);
+  assert.deepEqual(lockedUndo.locked_tracks, locked.locked_tracks);
+  await open(lockedSaved);
+  await button("Note: Locked beat at 0.75s").click();
+  assert.equal(await time().inputValue(), "0.75");
+  assert.equal(await text().inputValue(), "Locked beat");
+  await button("Close note").click();
+  assert.deepEqual(await save("locked-reopen"), lockedSaved);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS notes: legacy, add, edit, delete, validation, undo/redo, reopen, per-clip isolation and rename",
+    "PASS notes: legacy, add, edit, delete, validation, undo/redo, reopen, per-clip isolation, rename and track locks",
   );
 } finally {
   await browser?.close();
