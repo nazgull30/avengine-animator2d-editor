@@ -23,7 +23,7 @@
 
 import { readFile } from "node:fs/promises";
 
-import { diffDocuments, summarizeDocumentDiff } from "./preview.mjs";
+import { compareVariantSamples, diffDocuments, summarizeDocumentDiff, VARIANT_LIMITS } from "./preview.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -710,18 +710,84 @@ export async function createStandalone() {
 
   // --- animator_apply ------------------------------------------------------
 
+  // Members of the optional `sample` comparison request, and their bounds: the
+  // same shape `animator_sample` accepts, minus the per-call time, bounded so a
+  // proposal comparison stays one small answer.
+  const VARIANT_SAMPLE_FIELDS = ["clip", "nodes", "pose", "skin", "times_s"];
+  const VARIANT_MAX_TIMES = VARIANT_LIMITS.max_times;
+  const VARIANT_MAX_NODES = VARIANT_LIMITS.max_nodes;
+
+  /// Parse the two proposed batches of `animator_apply { variants }`.
+  function parseVariantBatches(value) {
+    const batches = expectArray(value);
+    if (batches.length !== 2) {
+      throw new ArgumentError(`invalid length ${batches.length}, expected a sequence of two batches`);
+    }
+    return batches.map((batch) => {
+      const commands = expectArray(batch);
+      if (commands.length === 0) throw new ArgumentError("a variant batch needs at least one command");
+      return commands;
+    });
+  }
+
+  /// Parse the sampling request a variant comparison needs.
+  function parseVariantSample(value) {
+    const object = requireObject(value, "VariantSampleArgs");
+    rejectUnknownFields(object, VARIANT_SAMPLE_FIELDS);
+    const times = expectArray(requireField(object, "times_s"));
+    if (times.length === 0) throw new ArgumentError("times_s must not be empty");
+    if (times.length > VARIANT_MAX_TIMES) {
+      throw new ArgumentError(`times_s must have at most ${VARIANT_MAX_TIMES} entries`);
+    }
+    const times_s = times.map((time) => {
+      const value = expectF64(time);
+      if (!Number.isFinite(value)) throw new ArgumentError(`invalid value: ${value}, expected a finite time_s`);
+      return value;
+    });
+    let nodes = null;
+    if (Object.hasOwn(object, "nodes") && object.nodes !== null) {
+      const listed = expectArray(object.nodes).map(expectString);
+      if (listed.length > VARIANT_MAX_NODES) {
+        throw new ArgumentError(`nodes must have at most ${VARIANT_MAX_NODES} entries`);
+      }
+      nodes = listed;
+    }
+    return {
+      clip: Object.hasOwn(object, "clip") ? expectOptionalId(object.clip) : null,
+      pose: Object.hasOwn(object, "pose") ? expectOptionalId(object.pose) : null,
+      skin: expectString(requireField(object, "skin")),
+      times_s,
+      nodes,
+    };
+  }
+
   function toolApply(args) {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
     let baseRevision;
     let command;
     let commands;
     let preview = false;
+    let variants;
+    let sample;
     try {
-      rejectUnknownFields(requireObject(args, "ApplyArgs"), ["base_revision", "command", "commands", "preview"]);
+      rejectUnknownFields(requireObject(args, "ApplyArgs"), [
+        "base_revision",
+        "command",
+        "commands",
+        "preview",
+        "sample",
+        "variants",
+      ]);
       baseRevision = expectU64(requireField(args, "base_revision"));
       command = Object.hasOwn(args, "command") && args.command !== null ? args.command : undefined;
       commands = Object.hasOwn(args, "commands") && args.commands !== null ? expectArray(args.commands) : undefined;
       preview = Object.hasOwn(args, "preview") && args.preview !== null ? expectBoolean(args.preview) : false;
+      variants =
+        Object.hasOwn(args, "variants") && args.variants !== null
+          ? parseVariantBatches(args.variants)
+          : undefined;
+      sample =
+        Object.hasOwn(args, "sample") && args.sample !== null ? parseVariantSample(args.sample) : undefined;
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
       return toolText(
@@ -737,16 +803,56 @@ export async function createStandalone() {
         true,
       );
     }
-    if (command === undefined && commands === undefined) {
+    if (command === undefined && commands === undefined && variants === undefined) {
+      // A stray `sample` reports its own reason before the missing batch.
       return toolText(
-        commandFailure(revision(), simpleError("invalid_argument", "command or commands is required")),
+        commandFailure(
+          revision(),
+          simpleError(
+            "invalid_argument",
+            sample === undefined ? "command or commands is required" : "sample is only valid with variants",
+          ),
+        ),
+        true,
+      );
+    }
+    if (variants !== undefined) {
+      const reported = revision();
+      if (command !== undefined || commands !== undefined) {
+        return toolText(
+          commandFailure(reported, simpleError("invalid_argument", "provide either command, commands or variants, not both")),
+          true,
+        );
+      }
+      if (!preview) {
+        return toolText(
+          commandFailure(reported, simpleError("invalid_argument", "variants requires preview: true")),
+          true,
+        );
+      }
+      if (sample === undefined) {
+        return toolText(
+          commandFailure(reported, simpleError("invalid_argument", "variants requires a sample request")),
+          true,
+        );
+      }
+    } else if (sample !== undefined) {
+      return toolText(
+        commandFailure(revision(), simpleError("invalid_argument", "sample is only valid with variants")),
         true,
       );
     }
 
     // Validate the payload with the Rust deserializer, naming the first failing
     // entry the way the Rust server does.
-    const entries = command !== undefined ? [["command", command]] : commands.map((value, index) => [`commands[${index}]`, value]);
+    const entries =
+      variants !== undefined
+        ? variants.flatMap((batch, batchIndex) =>
+            batch.map((value, index) => [`variants[${batchIndex}].commands[${index}]`, value]),
+          )
+        : command !== undefined
+          ? [["command", command]]
+          : commands.map((value, index) => [`commands[${index}]`, value]);
     for (const [label, entry] of entries) {
       const parseMessage = probeCommand(entry);
       if (parseMessage === null) continue;
@@ -756,6 +862,8 @@ export async function createStandalone() {
       const message = boundedMessage(`parse arguments: ${context}${detail}`);
       return toolText(commandFailure(revision(), simpleError("parse_error", message)), true);
     }
+
+    if (variants !== undefined) return previewVariants(baseRevision, variants, sample);
 
     const payload = {
       base_revision: baseRevision,
@@ -852,6 +960,250 @@ export async function createStandalone() {
     } finally {
       shadow.free();
     }
+  }
+
+  /// Sample one store at every requested time.
+  ///
+  /// Returns the plain sample values, or the store's own error body for the
+  /// first time the sampler refuses, so a comparison failure reads like the
+  /// `animator_sample` call it stands in for.
+  function sampleAtTimes(store, request) {
+    const samples = [];
+    for (const time of request.times_s) {
+      const envelope = parseTree(
+        store.sample_json(
+          JSON.stringify({ clip: request.clip, pose: request.pose, skin: request.skin, time_s: time }),
+        ),
+      );
+      if (booleanValue(field(envelope, "ok")) !== true) {
+        const error =
+          field(envelope, "error") ??
+          object([
+            ["code", rawStr("invalid_argument")],
+            ["message", rawStr("the sample request was refused")],
+          ]);
+        return { error };
+      }
+      samples.push(plainValue(field(envelope, "sample")));
+    }
+    return { samples };
+  }
+
+  /// Apply two proposed batches to two independent copies of the live document
+  /// and compare the poses both copies sample at the requested times.
+  ///
+  /// The copies are separate WebAssembly stores loaded from the live snapshot,
+  /// so each batch runs through the same Rust deserializer, revision check and
+  /// atomic batch commit as a real write while the live document, its revision
+  /// and both history stacks stay exactly where they were. A third copy samples
+  /// the original animation, so the answer compares real sampler output rather
+  /// than the commands that produced it: unchanged channels cost nothing and an
+  /// edited ancestor surfaces as a moved world on its children. A refusal from
+  /// either batch names the variant and carries the store's own error body, so
+  /// the preview fails exactly where the commit would.
+  function previewVariants(baseRevision, variants, request) {
+    const current = revision();
+    if (baseRevision !== current) {
+      return toolText(
+        failureEnvelope(current, {
+          code: "stale_revision",
+          message: `base_revision ${baseRevision} does not match current revision ${current}`,
+          expected: baseRevision,
+          actual: current,
+        }),
+        true,
+      );
+    }
+    // The copy is loaded from the same document text every time, so both
+    // proposals start from one original animation.
+    const liveBody = emitTree(field(parseTree(animator.snapshot_json()), "document"));
+    const stores = [];
+    try {
+      const open = () => {
+        const store = new glue.Animator();
+        stores.push(store);
+        const loaded = parseTree(store.load_json(liveBody));
+        if (booleanValue(field(loaded, "ok")) !== true) return null;
+        return store;
+      };
+      const baselineStore = open();
+      if (baselineStore === null) {
+        return toolText(
+          failureEnvelope(
+            current,
+            simpleError("invalid_document", "the live document could not be copied for preview"),
+          ),
+          true,
+        );
+      }
+      // Compare both copies with the copy rather than with the live snapshot, so
+      // a load-time normalisation is never reported as a proposed change.
+      const baseline = field(sortedTree(parseTree(baselineStore.snapshot_json())), "document");
+      const original = sampleAtTimes(baselineStore, request);
+      if (original.error !== undefined) {
+        return toolText(failureEnvelope(current, original.error), true);
+      }
+      if (request.nodes !== null) {
+        const available = new Set((original.samples[0].nodes ?? []).map((node) => node.id));
+        for (const node of request.nodes) {
+          if (available.has(node)) continue;
+          return toolText(
+            commandFailure(current, { code: "unknown_id", message: `unknown node ${node}` }),
+            true,
+          );
+        }
+      }
+
+      const results = [];
+      const sampled = [];
+      for (let index = 0; index < variants.length; index += 1) {
+        const store = open();
+        if (store === null) {
+          return toolText(
+            failureEnvelope(
+              current,
+              simpleError("invalid_document", "the live document could not be copied for preview"),
+            ),
+            true,
+          );
+        }
+        const shadowRevision = Math.trunc(store.revision());
+        const applied = parseTree(
+          store.apply_command_json(
+            JSON.stringify({
+              base_revision: shadowRevision,
+              command: { type: "batch", commands: variants[index] },
+            }),
+          ),
+        );
+        if (booleanValue(field(applied, "ok")) !== true) {
+          return toolText(variantFailure(current, index, applied), true);
+        }
+        const appliedRevision = numberValue(field(applied, "revision"));
+        const nextRevision =
+          appliedRevision === undefined ? current : current + (appliedRevision - shadowRevision);
+        const after = field(sortedTree(parseTree(store.snapshot_json())), "document");
+        const diff = diffDocuments(plainValue(baseline), plainValue(after));
+        const samples = sampleAtTimes(store, request);
+        if (samples.error !== undefined) {
+          return toolText(
+            emitTree(
+              object([
+                ["ok", bool(false)],
+                ["revision", num(current)],
+                ["variant", num(index)],
+                ["error", samples.error],
+              ]),
+            ),
+            true,
+          );
+        }
+        results.push({ index, nextRevision, diff, summary: summarizeDocumentDiff(diff) });
+        sampled.push(samples.samples);
+      }
+
+      const compared = compareVariantSamples(original.samples, sampled[0], sampled[1], {
+        requested: request.times_s,
+        nodes: request.nodes,
+      });
+      const variantTrees = results.map((result) =>
+        object([
+          ["index", num(result.index)],
+          ["next_revision", num(result.nextRevision)],
+          ["change_count", num(result.diff.change_count)],
+          ["truncated", bool(result.summary.truncated)],
+          ["changed_node_ids", array(result.summary.changed_node_ids.map((id) => str(id)))],
+          ["clips", array(result.summary.clips.map(compareClipTree()))],
+        ]),
+      );
+      const sampleTree = object([
+        ["clip", request.clip === null ? { kind: "null" } : str(request.clip)],
+        ["pose", request.pose === null ? { kind: "null" } : str(request.pose)],
+        ["skin", str(request.skin)],
+        ["times_s", array(request.times_s.map((time) => num(time)))],
+        ["times", array(compared.times.map(sampleTimeTree))],
+        ["difference_count", num(compared.difference_count)],
+        ["truncated", bool(compared.truncated)],
+      ]);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["preview", bool(true)],
+              ["variants", array(variantTrees)],
+              ["sample", sampleTree],
+            ]),
+          ),
+        ),
+        false,
+      );
+    } finally {
+      for (const store of stores) store.free();
+    }
+  }
+
+  /// The refusal of one proposed batch: the store's own error body plus the
+  /// variant that produced it, at the unchanged live revision.
+  function variantFailure(current, index, applied) {
+    const error =
+      field(applied, "error") ??
+      object([
+        ["code", rawStr("parse_error")],
+        ["message", rawStr("the proposed command was refused")],
+      ]);
+    return emitTree(
+      object([
+        ["ok", bool(false)],
+        ["revision", num(current)],
+        ["variant", num(index)],
+        ["error", error],
+      ]),
+    );
+  }
+
+  /// Convert one plain compared value into an envelope leaf.
+  function valueTree(value) {
+    if (value === null || value === undefined) return { kind: "null" };
+    if (typeof value === "boolean") return bool(value);
+    if (typeof value === "number") return num(value);
+    return str(String(value));
+  }
+
+  /// One compared field: what the original sampled and what each variant did.
+  function fieldTree(entry) {
+    return object([
+      ["field", str(entry.field)],
+      ["original", valueTree(entry.original)],
+      ["first", valueTree(entry.first)],
+      ["second", valueTree(entry.second)],
+    ]);
+  }
+
+  /// One compared node: the differing local channels and whether its world moved.
+  function sampleNodeTree(node) {
+    return object([
+      ["node", str(node.node)],
+      ["world_changed", bool(node.world_changed)],
+      ["fields", array(node.fields.map(fieldTree))],
+    ]);
+  }
+
+  /// One compared slot: the differing effective state fields.
+  function sampleSlotTree(slot) {
+    return object([["slot", str(slot.slot)], ["fields", array(slot.fields.map(fieldTree))]]);
+  }
+
+  /// One compared sample time.
+  function sampleTimeTree(time) {
+    return object([
+      ["time_s", time.time_s === null ? { kind: "null" } : num(time.time_s)],
+      ["difference_count", num(time.difference_count)],
+      ["truncated", bool(time.truncated)],
+      ["nodes", array(time.nodes.map(sampleNodeTree))],
+      ["slots", array(time.slots.map(sampleSlotTree))],
+    ]);
   }
 
   /// One `changes` entry: a JSON Pointer into the document, the kind of change,

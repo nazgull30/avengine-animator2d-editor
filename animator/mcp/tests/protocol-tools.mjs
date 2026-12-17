@@ -196,10 +196,31 @@ test('animator_apply advertises the document command and constraint shapes', () 
   // The preview switch is the only argument that changes nothing when present:
   // it returns a bounded diff of the same payload instead of committing it.
   assert.equal(apply.inputSchema.properties.preview.type, 'boolean');
+  // The variant comparison adds two closed arguments: exactly two proposed
+  // batches and one bounded sample request over the same original animation.
+  assert.deepEqual(apply.inputSchema.properties.variants, {
+    items: { items: { $ref: '#/$defs/command' }, type: 'array' },
+    maxItems: 2,
+    minItems: 2,
+    type: 'array',
+  });
+  assert.deepEqual(apply.inputSchema.properties.sample, {
+    additionalProperties: false,
+    properties: {
+      clip: { type: ['string', 'null'] },
+      nodes: { items: { type: 'string' }, maxItems: 32, type: 'array' },
+      pose: { type: ['string', 'null'] },
+      skin: { type: 'string' },
+      times_s: { items: { type: 'number' }, maxItems: 16, type: 'array' },
+    },
+    required: ['skin', 'times_s'],
+    type: 'object',
+  });
   assert.deepEqual(apply.inputSchema.required, ['base_revision']);
   assert.deepEqual(apply.inputSchema.anyOf, [
     { required: ['command'] },
     { required: ['commands'] },
+    { required: ['variants'] },
   ]);
 
   const tags = defs.command.oneOf.map((variant) => variant.properties.type.const);
@@ -859,7 +880,7 @@ test('the advertised list stays inside its size budget', () => {
   // carries the slot range mask variants, the reparent command, the switch
   // names, the annotation read kind and patch operations, the jerk threshold
   // and the preview switch, with each closed definition kept intact, and
-  // measures 25975 B inside 26 KiB (26624 B, 649 B of headroom) rather than
+  // measures 26535 B inside 26 KiB (26624 B, 89 B of headroom) rather than
   // dropping any of them from discovery. The additive projection stayed inside
   // 10 KiB by naming the query fields, role/tag annotation narrowing,
   // revision-bound next_cursor, stale_cursor and the byte-capped mesh page
@@ -875,14 +896,16 @@ test('the advertised list stays inside its size budget', () => {
   //
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, preview and analyze threshold schemas for the bridge-only
-  // tools, measures 46867 B for the seventeen original names inside 46 KiB
-  // (47104 B, 237 B of headroom). Adding the shared checkpoint entry appends
-  // the same 1856 B, so the bridge list is 48723 B: 46 KiB plus the documented
-  // 2 KiB incremental listing cap, not a raised blanket ceiling. Both original
-  // budgets from main are unchanged.
-  const legacyKiB = 26; // 26624 B, 649 B of headroom over 25975 B
+  // tools, measures 47427 B for the seventeen original names inside 47 KiB
+  // (48128 B, 701 B of headroom). Adding the shared checkpoint entry appends
+  // the same 1856 B, so the bridge list is 49283 B: 47 KiB plus the documented
+  // 2 KiB incremental listing cap, not a raised blanket ceiling. The bridge
+  // ceiling moved from 46 KiB to 47 KiB because the two-variant comparison
+  // arguments live in the shared `animator_apply` definition that the bridge
+  // projection repeats verbatim; the standalone ceiling is unchanged.
+  const legacyKiB = 26; // 26624 B, 89 B of headroom over 26535 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 46; // 47104 B, 237 B of headroom over 46867 B
+  const bridgeKiB = 47; // 48128 B, 701 B of headroom over 47427 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);
