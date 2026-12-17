@@ -38,6 +38,12 @@ try {
   const orbit = await save("orbit");
   await click("Setup");
   await click("Head");
+  const rotationFlag = page.getByLabel("Inherit rotation", { exact: true });
+  const scaleFlag = page.getByLabel("Inherit scale", { exact: true });
+  await rotationFlag.uncheck();
+  assert(await scaleFlag.isChecked());
+  await click("Undo");
+  assert(await rotationFlag.isChecked());
   assert(await button("Delete joint").isDisabled());
   assert.match(await page.locator(".rigSetup").innerText(), /slot/);
   await input("name").fill("Crown");
@@ -52,11 +58,15 @@ try {
   assert(await button("Delete joint").isDisabled());
   assert(await input("parent").isDisabled());
   await click("Add child");
-  page.once("dialog", (d) => d.dismiss());
-  await click("New project");
+  await Promise.all([
+    page.waitForEvent("dialog").then((d) => d.dismiss()),
+    click("New project"),
+  ]);
   await button("Joint 1").waitFor();
-  page.once("dialog", (d) => d.accept());
-  await click("New project");
+  await Promise.all([
+    page.waitForEvent("dialog").then((d) => d.accept()),
+    click("New project"),
+  ]);
   await button("Joint 1").waitFor({ state: "hidden" });
   assert.match(await page.locator("footer").innerText(), /Unsaved changes/);
   const blank = await save("blank");
@@ -151,6 +161,91 @@ try {
   assert.equal(updated.skeleton.nodes[1].id, arm.id);
   await click("Animate");
   assert.equal(await rotation.inputValue(), "90");
+  // Synthetic two-joint rig. The root's 20-unit +X bone becomes 40 units up.
+  await click("New project");
+  await button("Add child").waitFor();
+  assert(await rotationFlag.isDisabled());
+  assert(await scaleFlag.isDisabled());
+  for (const [field, value] of Object.entries({ angle: 90, sx: 2, sy: 3, length: 20 }))
+    await input(field).fill(String(value));
+  await click("Apply joint");
+  await click("Add child");
+  await input("y").fill("5");
+  await input("length").fill("10");
+  await click("Apply joint");
+  const axes = page.locator(".setupBones path");
+  const close = (actual, expected) => assert(Math.abs(actual - expected) < 0.01, `${actual} != ${expected}`);
+  async function frameRig() {
+    await click("Fit");
+    await page.locator(".stage").hover();
+    const zoom = page.locator(".toolbar code");
+    while (parseFloat(await zoom.innerText()) > 350) {
+      const previous = await zoom.innerText();
+      await page.mouse.wheel(0, 500);
+      await page.waitForFunction((old) => document.querySelector(".toolbar code").innerText !== old, previous);
+    }
+  }
+  async function pose(turn, stretch) {
+    assert.equal(await rotationFlag.isChecked(), turn);
+    assert.equal(await scaleFlag.isChecked(), stretch);
+    await axes.nth(1).waitFor();
+    const [root, child] = await axes.evaluateAll((paths) => paths.map((path) => {
+      const matrix = path.getScreenCTM();
+      const length = path.getBBox().width;
+      return { x: matrix.e, y: matrix.f, dx: length * matrix.a, dy: length * matrix.b };
+    }));
+    const unit = -root.dy / 40;
+    assert(unit > 0);
+    const x = stretch ? 40 : 20, y = stretch ? 15 : 5;
+    close((child.x - root.x) / unit, turn ? -y : x);
+    close((child.y - root.y) / unit, turn ? -x : -y);
+    close(child.dx / unit, turn ? 0 : x / 2);
+    close(child.dy / unit, turn ? -x / 2 : 0);
+    // The Pixi hit target must coincide with the visible SVG bone origin.
+    await click("Root");
+    await page.mouse.click(child.x, child.y);
+    await page.waitForFunction(() => document.querySelector('.rigSetup [name="name"]')?.value === "Joint 1");
+    await capture(`inherit-${turn}-${stretch}`);
+  }
+  await frameRig();
+  await pose(true, true);
+  await rotationFlag.uncheck();
+  await pose(false, true);
+  await scaleFlag.uncheck();
+  await pose(false, false);
+  await rotationFlag.check();
+  await pose(true, false);
+  await click("Undo");
+  await pose(false, false);
+  await click("Redo");
+  await pose(true, false);
+  const flagged = await save("inheritance");
+  const child = flagged.skeleton.nodes[1];
+  assert.equal(child.inherit_scale, false);
+  assert.equal(child.inherit_rotation, undefined);
+  await page.getByLabel("Project file").setInputFiles(`${dir}/inheritance.json`);
+  await page.locator(".rigSetup").waitFor({ state: "hidden" });
+  await click("Setup");
+  await click(child.name);
+  await frameRig();
+  await pose(true, false);
+  await click("Animate");
+  await click("New clip");
+  await click("Create clip");
+  await click("Fit");
+  const handle = page.locator(`.poseHandle.joint[data-node="${child.id}"]`);
+  const center = () => handle.evaluate((el) => {
+    const { e, f } = el.getScreenCTM();
+    return { x: e, y: f };
+  });
+  const start = await center();
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 24, start.y + 12, { steps: 4 });
+  await page.mouse.up();
+  const end = await center();
+  assert(Math.abs(end.x - start.x - 24) < 1 && Math.abs(end.y - start.y - 12) < 1,
+    JSON.stringify({ start, end }));
   assert.deepEqual(errors, []);
   console.log("rig setup OK");
 } catch (e) {

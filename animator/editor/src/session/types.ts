@@ -75,6 +75,8 @@ export type Node = {
   id: NodeId;
   name: string;
   parent: NodeId | null;
+  inherit_rotation?: boolean;
+  inherit_scale?: boolean;
   rest: Transform2d;
   local: Transform2d;
   length: number | null;
