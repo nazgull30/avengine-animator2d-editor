@@ -620,6 +620,63 @@ test("group move is an atomic remove-then-set that allows overlapping destinatio
 
 });
 
+test("snap lands the earliest selected key exactly on a cue time", () => {
+  const document = syntheticDocument();
+  const ids = [
+    idOf(document, "arm.R", "rotation", 0.1),
+    idOf(document, "arm.R", "rotation", FRACTION),
+    idOf(document, "head", "rotation", 0.25),
+  ];
+  const plan = kb.planSnapKeys(document, {
+    clip: "clip",
+    revision: 5,
+    ids,
+    to_s: 1.625,
+  });
+  assert.equal(plan.kind, "move");
+  assert.deepEqual(timesOf(plan.written), [
+    ["arm.R", "rotation", 1.625],
+    ["arm.R", "rotation", 1.625 + (FRACTION - 0.1)],
+    ["head", "rotation", 1.625 + (0.25 - 0.1)],
+  ]);
+  assert.equal(plan.written[0].time_s, 1.625, "the target is exact, not an accumulated offset");
+  assert.deepEqual(
+    plan.commands.map((command) => command.type),
+    [
+      "remove_keyframe",
+      "remove_keyframe",
+      "remove_keyframe",
+      "set_keyframe",
+      "set_keyframe",
+      "set_keyframe",
+    ],
+    "one batch, so the snap is a single revision and a single undo step",
+  );
+  assert.deepEqual(plan.commands[5].interpolation, { mode: "stepped" });
+  assert.equal(plan.commands[5].value, 0.25, "a snapped key keeps its value");
+
+  assert.equal(
+    kb.planSnapKeys(document, { clip: "clip", revision: 5, ids: [ids[2]], to_s: 0.25 })
+      .commands.length,
+    0,
+    "a key already on the marker needs no revision",
+  );
+  // A snap that lands on an untouched key refuses instead of overwriting it.
+  assert.throws(
+    () => kb.planSnapKeys(document, { clip: "clip", revision: 5, ids: [ids[0]], to_s: 0.7 }),
+    (error) => error.code === "key_collision",
+  );
+  // Beyond the clip is a refusal too; a snap never clamps silently.
+  assert.throws(
+    () => kb.planSnapKeys(document, { clip: "clip", revision: 5, ids, to_s: 2.5 }),
+    (error) => error.code === "out_of_bounds",
+  );
+  assert.throws(
+    () => kb.planSnapKeys(document, { clip: "clip", revision: 5, ids: [], to_s: 0.5 }),
+    (error) => error.code === "empty_selection",
+  );
+});
+
 test("rescale scales timing about the earliest selected key across joints", () => {
   const document = syntheticDocument();
   const ids = [

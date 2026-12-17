@@ -2,17 +2,24 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ZoomIn, ZoomOut } from "lucide-react";
 import type { GuideSamples, GuideSettings } from "./reference.ts";
 import { waveColumns, wavePeaks } from "./peaks.ts";
+import { cueMarks, cueSeconds, type CuePick } from "./cues.ts";
 
 const height = 48;
 const zooms = [1, 2, 4, 8, 16];
+/** Stable empty marker list, so a track without cues does not rebuild marks. */
+const noCues: readonly number[] = [];
 
 export type AudioWaveformProps = {
   samples: GuideSamples;
   settings: GuideSettings;
   /** Editor time of the playhead, in seconds. */
   time_s: number;
-  /** Clip duration; the strip spans exactly this much editor time. */
   duration_s: number;
+  /** Markers of this track, in source seconds; each repeats while looping. */
+  cues?: readonly number[];
+  /** The marker repetition currently selected, if any. */
+  pick?: CuePick;
+  onPick?: (pick: CuePick) => void;
 };
 
 /**
@@ -20,7 +27,7 @@ export type AudioWaveformProps = {
  * columns come from the same offset, speed and loop mapping the transport
  * plays, so a zoom or a scroll only changes the scale, never the alignment.
  */
-export function AudioWaveform({ samples, settings, time_s, duration_s }: AudioWaveformProps) {
+export function AudioWaveform({ samples, settings, time_s, duration_s, cues = noCues, pick, onPick }: AudioWaveformProps) {
   const peaks = useMemo(() => wavePeaks(samples), [samples]);
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ width: 0, left: 0 });
@@ -65,6 +72,17 @@ export function AudioWaveform({ samples, settings, time_s, duration_s }: AudioWa
     [peaks, settings.offset_s, settings.speed, settings.loop, first, count, px_per_s],
   );
 
+  // Marks follow the same view and scale as the columns, so a zoom or a scroll
+  // moves a marker by exactly the pixels it moves the sound under it. A marker
+  // that repeats faster than it is wide is thinned, never stacked.
+  const marks = useMemo(() => cueMarks({
+    cues, settings, duration_s: samples.duration_s, clip_s: duration,
+    from_s: px_per_s > 0 ? first / px_per_s : 0,
+    to_s: px_per_s > 0 ? (view.left + view.width) / px_per_s : 0,
+    min_gap_s: px_per_s > 0 ? 4 / px_per_s : 0,
+    pick,
+  }), [cues, settings, samples.duration_s, duration, px_per_s, first, view.left, view.width, pick]);
+
   const head = time_s * px_per_s;
   const zoomed = zooms.indexOf(zoom);
 
@@ -103,6 +121,18 @@ export function AudioWaveform({ samples, settings, time_s, duration_s }: AudioWa
               );
             })}
           </svg>
+          <div className="audioWaveCues">
+            {marks.map(({ source_s, cycle, time_s }) => {
+              const pressed = pick?.source_s === source_s && pick.cycle === cycle;
+              return (
+                <button type="button" key={`${source_s}:${cycle}`} className="audioWaveCue"
+                  data-cue={source_s} data-cycle={cycle} data-time={time_s}
+                  aria-label={`Audio marker at ${cueSeconds(time_s)}`} aria-pressed={pressed}
+                  title={`Audio marker at ${cueSeconds(time_s)} · click to select it, then snap a key to it`}
+                  style={{ left: time_s * px_per_s }} onClick={() => onPick?.({ source_s, cycle })} />
+              );
+            })}
+          </div>
           {head >= 0 && head <= content && <div className="audioWaveHead" data-time={time_s}
             style={{ left: head }} />}
         </div>
