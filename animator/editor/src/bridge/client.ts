@@ -841,16 +841,25 @@ function toolApply(
   }
   const revision = currentRevision(session);
   for (const key of Object.keys(args)) {
-    if (key !== "base_revision" && key !== "command" && key !== "commands") {
+    if (
+      key !== "base_revision" &&
+      key !== "command" &&
+      key !== "commands" &&
+      key !== "preview"
+    ) {
       return parseArgsFailure(revision, `unknown field ${key}`);
     }
   }
   if (!isNonNegativeInteger(args.base_revision)) {
     return parseArgsFailure(revision, "base_revision must be an integer >= 0");
   }
+  if (args.preview !== undefined && typeof args.preview !== "boolean") {
+    return parseArgsFailure(revision, "preview must be a boolean");
+  }
   const baseRevision = args.base_revision;
   const command = args.command === null ? undefined : args.command;
   const commands = args.commands === null ? undefined : args.commands;
+  const preview = args.preview === true;
 
   if (command !== undefined && commands !== undefined) {
     return failure(
@@ -861,6 +870,24 @@ function toolApply(
   }
   if (command === undefined && commands === undefined) {
     return failure(revision, "invalid_argument", "command or commands is required");
+  }
+
+  if (preview) {
+    // Same validators as the commit path, on a throwaway store: the live
+    // document, revision, UI and both history stacks stay untouched.
+    if (command !== undefined) {
+      if (!isRecord(command)) {
+        return parseArgsFailure(revision, "command must be an object");
+      }
+      return session.preview(baseRevision, command as unknown as Command);
+    }
+    if (!Array.isArray(commands) || !commands.every((item) => isRecord(item))) {
+      return parseArgsFailure(revision, "commands must be an array of objects");
+    }
+    return session.preview(baseRevision, {
+      type: "batch",
+      commands: commands as unknown as Command[],
+    });
   }
 
   let nextRevision: number;

@@ -6,6 +6,16 @@ export {
   type SessionErrorCode,
   type SessionErrorDetails,
 } from "./session";
+export {
+  PREVIEW_LIMITS,
+  diffDocuments,
+  previewCommand,
+  sortedValue,
+  type PreviewChange,
+  type PreviewDiff,
+  type PreviewEnvelope,
+  type PreviewLimits,
+} from "./preview";
 export type {
   AdvanceEventsRequest,
   ApplyRequest,
