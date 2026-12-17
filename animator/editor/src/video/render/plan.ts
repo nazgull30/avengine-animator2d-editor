@@ -19,7 +19,7 @@ export const PRESETS: Readonly<
   high: { size: 720, fps: 60 },
 };
 
-export const FORMATS: readonly VideoFormat[] = ["mp4", "webm", "gif"];
+export const FORMATS: readonly VideoFormat[] = ["mp4", "webm", "gif", "png"];
 
 /** Per-clip repeat count accepted by the adapter. */
 export const MIN_REPEATS = 1;
@@ -90,7 +90,7 @@ export function validateOptions(options: VideoOptions): VideoSettings {
   if (transparent && format === "mp4") {
     throw new VideoExportError(
       "transparent_unsupported",
-      "MP4 output is opaque; choose webm or gif for a transparent background",
+      "MP4 output is opaque; choose webm, gif or png for a transparent background",
     );
   }
   if (!Number.isInteger(repeats) || repeats < MIN_REPEATS || repeats > MAX_REPEATS) {

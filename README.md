@@ -1,6 +1,6 @@
 # Avengine Animator 2D Editor
 
-Turn layered artwork into an animated character in your browser. Build a skeleton, attach PNG or WebP parts, then pose the rig and fine-tune the timing of each movement. Preview the result as you work and export a GIF or video to share.
+Turn layered artwork into an animated character in your browser. Build a skeleton, attach PNG or WebP parts, then pose the rig and fine-tune the timing of each movement. Preview the result as you work and export a GIF, video or PNG sequence to share.
 
 **[Launch Online Editor](https://nazgull30.github.io/avengine-animator2d-editor./)** — no installation needed. Use a desktop browser with WebGL.
 
@@ -8,7 +8,7 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 | --- | :---: | :---: |
 | Rigging, posing and keyframe editing | ✅ | ✅ |
 | Orbit example and in-app Help | ✅ | ✅ |
-| Project files, GIF and video export | ✅ | ✅ |
+| Project files, GIF, video and PNG sequence export | ✅ | ✅ |
 | MCP and AI assistant control | ❌ | ✅ |
 
 GitHub Pages serves static files without the local MCP bridge, so every MCP tool — the live editor view, asset and motion-library transfers, stage captures and previews included — needs a [local run](#quick-start).
@@ -101,7 +101,7 @@ Try [changing the first curve in Reach](examples/README.md) to make the hand mov
 
 - **Set up the rig.** Choose **New**, add joints in **Setup** and attach artwork in slots. Use skins to swap parts while keeping the same skeleton.
 - **Shape the motion.** Create a clip, set keyframes and adjust easing in **Graph**. Use inverse kinematics to guide a limb or add spring motion to a chain of joints.
-- **Share a preview.** Export a GIF or choose a video format supported by your browser. Available video encoders vary by browser and device.
+- **Share a preview.** Export a GIF or choose a video format supported by your browser. For compositing or frame-by-frame work, export a PNG sequence as one ZIP with transparent RGBA frames. Available video encoders vary by browser and device.
 
 ### Save the editable project
 

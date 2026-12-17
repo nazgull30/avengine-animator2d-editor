@@ -125,7 +125,7 @@ check(
 
 check(
   "options-accepted",
-  () => "opaque mp4 and transparent webm/gif settings normalized",
+  () => "opaque mp4 and transparent webm/gif/png settings normalized",
   () => {
     assert.deepEqual(plan.validateOptions(base), {
       format: "mp4",
@@ -140,6 +140,10 @@ check(
     const webm = plan.validateOptions({ ...base, format: "webm", background: "transparent" });
     assert.equal(webm.transparent, true);
     assert.equal(webm.background, "transparent");
+    const png = plan.validateOptions({ ...base, format: "png", background: "transparent" });
+    assert.equal(png.transparent, true);
+    assert.equal(png.background, "transparent");
+    assert.equal(plan.FORMATS.includes("png"), true);
     assert.equal(plan.validateOptions({ ...base, format: "gif", background: "#0aB12c" }).background, "#0aB12c");
     assert.equal(plan.validateOptions({ ...base, repeats: 10 }).repeats, 10);
     assert.equal(plan.validateOptions({ ...base, maxBytes: 1 }).maxBytes, 1);
@@ -497,7 +501,7 @@ check(
     for (const field of [
       "clip: string | null",
       "skin: string | null",
-      'format: "mp4" | "webm" | "gif"',
+      'format: "mp4" | "webm" | "gif" | "png"',
       'preset: "compact" | "standard" | "high"',
       "background: string",
       "repeats: number",
