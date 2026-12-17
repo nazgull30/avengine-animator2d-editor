@@ -4,7 +4,11 @@
  * The available browser muxers cannot carry the `BlockAdditions` alpha layer,
  * so the encoder writes the container itself: one video track, clusters of
  * blocks, an `Info` duration patched at the end, and per-frame `BlockAdditions`
- * with `BlockAddID = 1` when transparency is requested.
+ * with `BlockAddID = 1` when transparency is requested. An alpha frame is a
+ * `BlockGroup`, where the keyframe flag has no meaning: Chromium infers a random
+ * access point from the absence of `ReferenceBlock`, so every non-key frame
+ * references the previous one explicitly. Without it a decoder marks every
+ * alpha frame seekable and a seek presents one frozen picture.
  */
 
 const ID_EBML = 0x1a45dfa3;
@@ -41,6 +45,7 @@ const ID_TIMESTAMP = 0xe7;
 const ID_SIMPLE_BLOCK = 0xa3;
 const ID_BLOCK_GROUP = 0xa0;
 const ID_BLOCK = 0xa1;
+const ID_REFERENCE_BLOCK = 0xfb;
 const ID_BLOCK_ADDITIONS = 0x75a1;
 const ID_BLOCK_MORE = 0xa6;
 const ID_BLOCK_ADD_ID = 0xee;
@@ -162,6 +167,13 @@ function float64(id: number, value: number): Uint8Array {
   new DataView(payload.buffer).setFloat64(0, value, false);
   return element(id, payload);
 }
+
+/**
+ * `ReferenceBlock` for the previous frame: one signed byte, -1. A BlockGroup
+ * signals a random access point by omitting it; Chromium never reads the
+ * keyframe flag from a Block inside a BlockGroup.
+ */
+const REFERENCE_PREVIOUS = element(ID_REFERENCE_BLOCK, Uint8Array.of(0xff));
 
 function ascii(id: number, value: string): Uint8Array {
   return element(id, new TextEncoder().encode(value));
@@ -286,6 +298,11 @@ export class WebmWriter {
       alpha
         ? master(ID_BLOCK_GROUP, [
             element(ID_BLOCK, block),
+            // A BlockGroup has no usable keyframe flag: Chromium infers a
+            // random access point from the absence of this element, so an
+            // omitted ReferenceBlock would mark every alpha frame a keyframe
+            // and a seek would then present one frozen picture.
+            ...(keyFrame ? [] : [REFERENCE_PREVIOUS]),
             master(ID_BLOCK_ADDITIONS, [
               master(ID_BLOCK_MORE, [
                 uint(ID_BLOCK_ADD_ID, ALPHA_ADD_ID),

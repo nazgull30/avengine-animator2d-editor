@@ -107,13 +107,16 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../r
 
 The run opens each project through **Project file**, turns the grid and
 skeleton overlays off, seeks the Frame slider to documented frames and saves
-the stage canvas. For `gate`, `chain` and `fabric` it also renders the clip
-through **Export Video** twice, once as an opaque PNG sequence and once as WebM,
-then decodes the same reel frames from each product. Every capture is reduced
-inside the browser to coverage, painted bounding box, mean painted colour, a
-16x16 painted-cell grid and a 16x16 mean-RGB grid; no image is stored in the
-report and no image is read by a person. `reference/pixels.json` holds those
-numbers.
+the stage canvas. For `gate`, `chain` and `fabric` it keeps one **Export Video**
+dialog open and renders the clip three times in it: a PNG sequence, which keeps
+alpha, then a transparent WebM that inherits that setting, then a second WebM
+from the same fields. Both WebM reels are decoded at the same reel frames and
+must agree with each other; each reel must also decode different artwork for
+every probe, so a frozen picture cannot pass behind distinct timestamps.
+Every capture is reduced inside the browser to coverage, painted bounding box,
+mean painted colour, a 16x16 painted-cell grid and a 16x16 mean-RGB grid; no
+image is stored in the report and no image is read by a person.
+`reference/pixels.json` holds those numbers.
 
 The RGB grid is what makes a textured mesh testable: a weighted cloth can fold
 inside an unchanged silhouette, so occupancy alone would not notice. `fabric`
@@ -134,13 +137,13 @@ each product is compared against a second frame's metrics and has to fall
 outside the same bounds. A loose cross-product link additionally requires the
 PNG and WebM of one reel frame to show the same artwork within 18% of coverage
 and 40 colour levels; those bounds are looser than any per-product tolerance
-because the WebM presents its first frame one reel frame ahead, fits its own
-camera and passes through limited-range YUV. The stage capture is repeated
-after seeking away and back and must reproduce identically.
+because a decoded WebM probe may present a neighbouring reel frame, the video
+path fits its own camera and passes through limited-range YUV. The stage
+capture is repeated after seeking away and back and must reproduce identically.
 
 Measured on the committed snapshot: a second run reproduces all 33 frames with
-zero drift on every metric, and the widest cross-product pair is `gate#1` at
-10.7% coverage and 30 colour levels, inside the documented bounds.
+zero drift on every metric, and the widest cross-product pair is `fabric#25` at
+9.5% coverage and 17 colour levels, inside the documented bounds.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
@@ -153,9 +156,11 @@ Limitations of this pass:
 - `mesh` still has no texture bytes, so the video exporter refuses it and its
   mesh pixels are covered on the stage only. Textured mesh export is covered by
   `fabric` instead.
-- A second export from the same **Export Video** dialog session encodes a frozen
-  mesh reel, so the test closes the dialog between the PNG and WebM products.
-  The defect is recorded here rather than worked around inside the exporter.
+- A transparent WebM used to seek badly: its alpha frames were `BlockGroup`
+  elements without `ReferenceBlock`, so Chromium read every frame as a random
+  access point and a seek presented one frozen picture. The writer now marks
+  each non-key alpha frame with a -1 `ReferenceBlock`, and this pass keeps one
+  dialog open to cover that path. Opaque WebM keeps using `SimpleBlock`.
 - Video frames are read after seeking slightly early and decoding forward, and
   the presented media time is recorded in the capture report. A headless
   Chromium that presents nothing for a probe falls back to the paused surface,
