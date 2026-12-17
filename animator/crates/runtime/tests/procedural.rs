@@ -5,8 +5,7 @@ use avengine_animator_runtime::{
     generate_walk_cycle_clip, sample,
 };
 use avengine_animator_schema::{
-    AnimDocument, Clip, ClipId, Interpolation, Node, NodeId, Skeleton, Skin, Transform2d, Units,
-    Vec2,
+    AnimDocument, Clip, ClipId, Node, NodeId, Skeleton, Skin, Transform2d, Units, Vec2,
 };
 
 fn transform(tx: f64, ty: f64, rotation_rad: f64) -> Transform2d {
@@ -24,6 +23,8 @@ fn node(id: &str, parent: Option<&str>, rest: Transform2d, local: Transform2d) -
         parent: parent.map(NodeId::from),
         rest,
         local,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     }
 }

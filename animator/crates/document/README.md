@@ -59,8 +59,49 @@ RON:
   key, preserving value and interpolation; moving onto another key is
   `invalid_argument`.
 - `remove_keyframe { clip, node, channel, time_s }`.
+- `set_node_inheritance { node, inherit_rotation, inherit_scale }` — set both
+  independent transform inheritance flags of one skeleton node in a single
+  atomic revision. `false` stops the node composing that part of its parent's
+  world transform: `inherit_rotation` drops the parent's rotation from the
+  node's own orientation, and `inherit_scale` drops its scale (including a
+  reflected determinant). Translation is always inherited, so the node origin
+  stays on the parent's world origin. Both flag values are required so no solve
+  observes a half-written pair; an unknown node is `unknown_id`. The schema
+  defaults both to `true` and omits them while true, so a legacy document that
+  never set them keeps its exact world transform and byte-compatible form.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch.
+
+### Slot range clipping masks
+
+Two commands author the schema v4 `slot_range_masks` collection. They follow
+the same store contract as every other command: one staged clone, whole-document
+validation, one revision and one notification, with one bounded undo state, and
+a failed command leaves the document, revision and history untouched. A `batch`
+of them commits as one revision.
+
+- `set_slot_range_mask { id, name?, bone, polygon, first, last, invert? }` —
+  insert or replace the mask with that `ClipMaskId`. `name` defaults to `""`
+  and `invert` to `false`. Re-using an existing id replaces that entry in place,
+  so the collection order and every other mask stay as they were. The polygon is
+  at least three finite points in rig units relative to `bone`; the runtime
+  transforms it by the bone's sampled world matrix, so it follows the skeleton
+  and honours `inherit_rotation` / `inherit_scale` on that bone.
+- `remove_slot_range_mask { id }` — delete exactly that mask; an unknown id is
+  `unknown_id` rather than a silent no-op.
+
+The range is inclusive in document slot order: every drawable whose slot lies in
+`first..=last` carries the mask id, slots outside every range stay unclipped, and
+clipping never hides a slot or changes draw order. A reversed range, a slot or
+bone that does not exist, a polygon with fewer than three points and two ranges
+covering the same slot are all `invalid_document`, because the schema rejects
+them before commit, so undo never steps over a half-applied mask. One slot is
+clipped by at most one mask.
+
+A mask is inspected from the ordinary `snapshot` document (`schema_version` and
+the `slot_range_masks` array) and resolved by sampling
+(`slot_clips` plus each drawable's `clip_mask`), so no separate read command
+exists.
 
 ### Modifier-stack constraints
 
@@ -488,6 +529,10 @@ and are never downgraded:
   maximum over its commands.
 - Deleting the last v2 constraint or influence track leaves the document at v2,
   and detaching the last linked mesh leaves it at v3.
+- `set_slot_range_mask` upgrades a v1, v2 or v3 document to
+  `schema_version: 4`, because a slot range clipping mask is the only v4
+  construct. Removing the last mask leaves the document at v4, and undo restores
+  the previous version exactly.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.
@@ -566,6 +611,13 @@ have one row per selected bone and one column per mesh vertex.
 rest hierarchies and non-finite rest points are rejected before any output is
 returned. `Ok` output satisfies the schema's weight range and sum tolerance
 when stored on the mesh.
+- Automatic weighting accumulates `Node::rest` with the shared runtime
+  composition (`compose_world`, which applies the per-node `inherit_rotation`
+  and `inherit_scale` flags and reduces to the legacy `parent_world * local`
+  product when both are true). Weight assignment therefore agrees with the
+  runtime rest pose and the mesh bind chain on rigs that disable parent rotation
+  or scale; `document/tests/auto_weights.rs` covers the flagged rest hierarchy,
+  its full-inheritance control and the unchanged default behaviour.
 
 ### Deterministic mesh weight smoothing
 

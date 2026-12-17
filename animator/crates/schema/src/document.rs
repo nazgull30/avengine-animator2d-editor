@@ -139,6 +139,14 @@ pub struct Skeleton {
 /// `rest` is the bind/rest local transform relative to the parent. `local` is
 /// the default local pose used when no pose or clip overrides the node. The
 /// transform of a root node is in document space.
+///
+/// `inherit_rotation` and `inherit_scale` independently select whether the
+/// sampled world transform composes the parent's world rotation and scale into
+/// this node. Both default to `true`, which is the exact
+/// `world = parent_world * local` product every legacy document already uses;
+/// the fields are omitted from serialization while true, so such documents
+/// round-trip byte-compatibly. Translation is always inherited: a node origin
+/// stays attached to its parent's world origin whatever these flags say.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
@@ -148,7 +156,31 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub rest: Transform2d,
     pub local: Transform2d,
+    /// Include the parent's world rotation in this node's world orientation.
+    ///
+    /// `false` interprets this node's local rotation in document axes and
+    /// ignores the parent's rotation both for its own orientation and for the
+    /// orientation part of its world matrix. Position still follows the
+    /// parent's world translation and, when `inherit_scale` is set, its scale.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub inherit_rotation: bool,
+    /// Include the parent's world scale (including a reflected, negative
+    /// determinant) in this node's world transform.
+    ///
+    /// `false` drops the parent's scale from the composed linear part, so the
+    /// node and its descendants are not stretched, shrunk or mirrored by it.
+    /// Rotation inheritance is independent of this flag.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub inherit_scale: bool,
     pub length: Option<f64>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Draw slot: binds an attachment set to a skeleton node and a layer.

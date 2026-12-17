@@ -6,10 +6,10 @@
 //! See [`DocumentStore`] and the JSON envelope helpers [`DocumentStore::apply_json`].
 //!
 //! Documents start at schema v1. A command that introduces a v2 modifier-stack
-//! construct upgrades `schema_version` to v2, and `create_linked_mesh_attachment`
-//! upgrades a v1 or v2 document directly to v3, inside the same revision;
-//! nothing downgrades a document, and undo restores the previous version byte
-//! for byte.
+//! construct upgrades `schema_version` to v2, `create_linked_mesh_attachment`
+//! upgrades a v1 or v2 document directly to v3, and `set_slot_range_mask`
+//! upgrades any older document to v4, inside the same revision; nothing
+//! downgrades a document, and undo restores the previous version byte for byte.
 
 pub mod auto_weights;
 pub mod image_mesh;
@@ -40,10 +40,11 @@ use std::rc::Rc;
 
 use avengine_animator_runtime::{SampleError, SampleRequest};
 use avengine_animator_schema::{
-    AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, Constraint,
-    ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
-    NodeTransformTrack, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, ScalarKey,
-    SkinId, SlotId, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
+    Constraint, ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
+    NodeTransformTrack, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
+    SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
+    ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +110,19 @@ pub enum Command {
         #[serde(default)]
         interpolation: Interpolation,
     },
+    /// Replace one node's independent transform inheritance flags.
+    ///
+    /// `inherit_rotation` and `inherit_scale` are set together in one atomic,
+    /// revisioned edit, because a solver reads both at once and a half-written
+    /// pair would sample a pose that no command ever requested. `false` stops
+    /// the node composing that component of its parent's world transform;
+    /// translation is always inherited. Both default to `true` in the schema,
+    /// and a legacy document that omits them samples the exact legacy world.
+    SetNodeInheritance {
+        node: NodeId,
+        inherit_rotation: bool,
+        inherit_scale: bool,
+    },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -155,6 +169,25 @@ pub enum Command {
     MoveConstraint { id: ConstraintId, direction: i32 },
     /// Delete a constraint and every clip influence track that references it.
     DeleteConstraint { id: ConstraintId },
+    /// Insert or replace one schema v4 slot range clipping mask by id.
+    ///
+    /// The mask clips every drawable whose slot falls in the inclusive
+    /// `first`..=`last` range in document slot order. Ranges may not overlap, so
+    /// each slot is clipped by at most one mask. A document at v1-v3 is
+    /// upgraded to v4 in the same revision.
+    SetSlotRangeMask {
+        id: ClipMaskId,
+        #[serde(default)]
+        name: String,
+        bone: NodeId,
+        polygon: Vec<Vec2>,
+        first: SlotId,
+        last: SlotId,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Remove one slot range clipping mask; an unknown id is `unknown_id`.
+    RemoveSlotRangeMask { id: ClipMaskId },
     /// Upsert one influence key for a constraint in a clip, creating the
     /// clip's influence track when absent.
     SetInfluenceKey {
@@ -962,6 +995,22 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
                 TransformChannel::Scale => remove_vec2_key(&mut track.scale, time_s),
             }
         }
+        Command::SetNodeInheritance {
+            node,
+            inherit_rotation,
+            inherit_scale,
+        } => {
+            check_node_exists(document, &node)?;
+            let entry = document
+                .skeleton
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .expect("node existence was checked above");
+            entry.inherit_rotation = inherit_rotation;
+            entry.inherit_scale = inherit_scale;
+            Ok(())
+        }
         Command::AddConstraint {
             id,
             name,
@@ -1024,6 +1073,42 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             for clip in &mut document.clips {
                 clip.influence_tracks.retain(|track| track.constraint != id);
             }
+            Ok(())
+        }
+        Command::SetSlotRangeMask {
+            id,
+            name,
+            bone,
+            polygon,
+            first,
+            last,
+            invert,
+        } => {
+            let mask = SlotRangeMask {
+                id: id.clone(),
+                name,
+                bone,
+                polygon,
+                range: SlotRange { first, last },
+                invert,
+            };
+            match document
+                .slot_range_masks
+                .iter_mut()
+                .find(|entry| entry.id == id)
+            {
+                Some(entry) => *entry = mask,
+                None => document.slot_range_masks.push(mask),
+            }
+            Ok(())
+        }
+        Command::RemoveSlotRangeMask { id } => {
+            let index = document
+                .slot_range_masks
+                .iter()
+                .position(|entry| entry.id == id)
+                .ok_or_else(|| CommandError::unknown_id("clip_mask", id.as_str()))?;
+            document.slot_range_masks.remove(index);
             Ok(())
         }
         Command::SetInfluenceKey {
@@ -1311,6 +1396,9 @@ fn command_required_schema_version(command: &Command) -> u32 {
         Command::CreateLinkedMeshAttachment { .. } | Command::DetachLinkedMeshAttachment { .. } => {
             SCHEMA_VERSION_V3
         }
+        // A slot range clipping mask is the only v4 construct. Removing one
+        // upgrades nothing: the document keeps the version it already carries.
+        Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
         Command::Batch { commands } => commands
             .iter()
             .map(command_required_schema_version)

@@ -182,3 +182,46 @@ fn additional_ranges_keep_document_order() {
         Some("clip_front")
     );
 }
+
+#[test]
+fn mask_bone_honours_independent_rotation_inheritance() {
+    // The clip bone sits under a rotated root. Turning off only its rotation
+    // inheritance must keep the mask polygon in document axes, while the slots
+    // that still inherit rotate with the skeleton.
+    let mut doc = fixture_v4();
+    let root = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "root")
+        .expect("root exists");
+    root.local.rotation_rad = std::f64::consts::FRAC_PI_2;
+    let clip_bone = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "clip_bone")
+        .expect("clip bone exists");
+    clip_bone.inherit_rotation = false;
+    doc.validate().expect("non-inheriting clip bone validates");
+
+    let sampled = sample(&doc, &request()).expect("edited fixture samples");
+    let polygon = &sampled.slot_clips[0].polygon;
+    // T(2, 0) with the root rotation ignored, so (x, y) maps to (2 + x, y).
+    approx(polygon[0], Vec2::new(2.0, 0.0));
+    approx(polygon[1], Vec2::new(4.0, 0.0));
+    approx(polygon[2], Vec2::new(4.0, 2.0));
+    approx(polygon[3], Vec2::new(2.0, 2.0));
+
+    // The inheriting torso slot still carries the rotated parent frame: the
+    // root's 90 degree turn maps the torso's local (0, 1) offset to (-1, 0).
+    let torso = sampled
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "torso")
+        .expect("torso sampled");
+    approx(
+        torso.world.transform_point(Vec2::new(0.0, 0.0)),
+        Vec2::new(-1.0, 0.0),
+    );
+}

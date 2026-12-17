@@ -35,7 +35,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. set_slot_range_mask authors a schema v4 inclusive slot range clip over one bone-anchored polygon, and remove_slot_range_mask deletes it by id.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -235,6 +235,30 @@
               "type": "object"
             },
             {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "node",
+                "inherit_rotation",
+                "inherit_scale"
+              ],
+              "properties": {
+                "inherit_rotation": {
+                  "type": "boolean"
+                },
+                "inherit_scale": {
+                  "type": "boolean"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "set_node_inheritance"
+                }
+              }
+            },
+            {
               "additionalProperties": false,
               "properties": {
                 "blend": {
@@ -324,6 +348,66 @@
                 },
                 "type": {
                   "const": "delete_constraint"
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bone": {
+                  "type": "string"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "invert": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "polygon": {
+                  "items": {
+                    "$ref": "#/$defs/vec2"
+                  },
+                  "maxItems": 65536,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "set_slot_range_mask"
+                }
+              },
+              "required": [
+                "type",
+                "bone",
+                "first",
+                "id",
+                "last"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "remove_slot_range_mask"
                 }
               },
               "required": [
@@ -2734,6 +2818,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },
@@ -2763,6 +2853,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },

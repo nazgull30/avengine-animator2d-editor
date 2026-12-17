@@ -20,13 +20,14 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, LayerId, MeshBoneInfluence,
-    MeshCorrectiveShape,
-    MeshDeformTrack, MeshVertexOffset, NodeId, SlotId, Vec2,
+    MeshCorrectiveShape, MeshDeformTrack, MeshVertexOffset, NodeId, SlotId, Vec2,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Affine2, Sample, SlotSample, angle::smoothstep, eased_parameter, normalize_time};
+use crate::{
+    angle::smoothstep, compose_world, eased_parameter, normalize_time, Affine2, Sample, SlotSample,
+};
 
 /// Failure to resolve one mesh slot for binding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +43,10 @@ pub enum MeshBindingError {
     MissingBone { node: NodeId },
     /// A linked mesh names a source that is not a concrete mesh attachment of the
     /// same slot, so its geometry cannot be resolved without recursion.
-    BrokenLink { slot: SlotId, attachment: AttachmentId },
+    BrokenLink {
+        slot: SlotId,
+        attachment: AttachmentId,
+    },
 }
 
 impl fmt::Display for MeshBindingError {
@@ -238,7 +242,7 @@ pub(crate) fn node_rest_world(document: &AnimDocument, node_id: &str) -> Option<
     }
     let mut world = Affine2::IDENTITY;
     for node in chain.into_iter().rev() {
-        world = world.mul(Affine2::from_transform(node.rest));
+        world = compose_world(Some(world), node, node.rest);
     }
     Some(world)
 }

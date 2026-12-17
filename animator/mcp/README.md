@@ -386,17 +386,25 @@ with its authored path, pose corrective shape and schema v3 parameter driver
 surface no longer fits the
 original 17 KiB standalone projection. Sharing every repeated shape,
 shortening the internal definition names and tightening the descriptions paid
-for most of that growth; the merged surface measures 23366 B. The driver adds a
-closed nine-field kind that reuses one channel enum on both sides, and its
-behaviour description is what makes the mapping and the dependency order
-discoverable, so neither the variant nor that description is dropped: the
-ceiling moves to the next whole KiB, 23 KiB (23552 B), leaving 186 B of
-headroom. The additive tools keep their 10 KiB budget (measured 8692 B) and
-the bridge projection moves to 42 KiB (43008 B) around the merged surface
-(measured 42852 B, 156 B of headroom). The additive patch schema declares the
-nullable animator ID reference once as `$defs.idOrNull` and reuses it for the
-parent, mask and default-attachment fields instead of repeating that `anyOf`
-eight times.
+for most of that growth. The merged surface carries both branches: the schema v3
+parameter driver kind, which reuses one channel enum on both sides and keeps its
+behaviour description because that is what makes the mapping and the dependency
+order discoverable, and the closed `set_node_inheritance` command with the two
+inheritance boolean fields it shares with `animator_patch`. Together they
+measure 23628 B, past the 23 KiB ceiling each branch reached separately, so the
+ceiling moves to the next whole KiB, 24 KiB (24576 B, 948 B of headroom): the
+alternative was dropping the rotation/scale independence or the driver's order
+and mapping description from discovery. The two closed slot range mask command
+variants add the schema v4 authoring surface, so the nine legacy tools now
+measure 24341 B (235 B under the unchanged 24 KiB ceiling) and the bridge
+projection measures 43973 B (59 B under the unchanged 43 KiB ceiling). No
+ceiling moves: both still fit their current whole-KiB limit, which stays the
+preferred bound over the permitted 25 KiB and 44 KiB, and the two variants are
+what an agent needs to author, inspect and remove a mask without a
+seventeenth tool. The additive tools keep their 10 KiB budget (measured
+8838 B). The additive patch schema declares the nullable animator ID reference
+once as `$defs.idOrNull` and reuses it for the parent, mask and
+default-attachment fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -421,6 +429,56 @@ against the schema v1 fixture: revision `1` and `2`):
 
 Empty `influence_tracks` are omitted from snapshots and exports, and
 `animator_apply` failure envelopes carry the unchanged store revision.
+
+## Independent inheritance flags
+
+A node may opt out of its parent's rotation, scale, or both. Translation is
+always inherited, so the node origin stays on the parent's world origin, and a
+legacy document that omits both flags samples the exact legacy world. The flags
+are schema fields `inherit_rotation` and `inherit_scale` on each skeleton node;
+the schema omits either while it is `true`, which is what keeps older documents
+byte-compatible.
+
+The typed command sets both flags atomically in one revision, so no solve ever
+sees a half-written pair; an unknown node is `unknown_id`:
+
+```json
+{"base_revision": 3, "command": {"type": "set_node_inheritance", "node": "forearm", "inherit_rotation": false, "inherit_scale": true}}
+```
+
+`animator_select` node targets report the resolved flags as booleans
+(`inherit_rotation`, `inherit_scale`), so an omitted flag reads back as `true`
+instead of disappearing. `animator_patch` accepts the same two booleans on node
+`create` and `update` fields and writes them canonically: `false` is stored,
+`true` removes the field again. The runtime semantics — the filtered parent
+frame shared by the sampler, constraint solvers, bind and rest hierarchies —
+are specified in
+[`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Slot range clipping masks
+
+A schema v4 document may carry `slot_range_masks`, and the same
+`animator_apply` route authors them: `set_slot_range_mask` inserts or replaces
+one mask by id, `remove_slot_range_mask` deletes exactly that id and reports an
+unknown id as `unknown_id`. Both are closed command variants in `tools.json`,
+so discovery lists the fields, defaults and the three-point polygon minimum
+without a new tool name:
+
+```json
+{"base_revision": 4, "command": {"type": "set_slot_range_mask", "id": "clip_body", "name": "Body", "bone": "pelvis", "polygon": [{"x": -1, "y": -1}, {"x": 1, "y": -1}, {"x": 1, "y": 1}], "first": "slot.chest", "last": "slot.head", "invert": false}}
+```
+
+The range is inclusive in document slot order, ranges may not overlap, and a
+reversed range, an unknown bone or slot, or too few points is `invalid_document`
+from the staged validation, so a refused mask writes no revision. Authoring a
+mask upgrades the document to `schema_version: 4` in the same revision;
+removing the last mask leaves it at v4. Inspection needs no dedicated tool: an
+`animator_inspect` snapshot carries `schema_version` and `slot_range_masks`,
+and `animator_sample` resolves `slot_clips` (outline already transformed by the
+mask bone's world matrix) plus each drawable's `clip_mask`, which is where the
+inheritance flags of that bone take effect. Semantics are specified in
+[`../crates/document/README.md`](../crates/document/README.md) and
+[`../crates/runtime/README.md`](../crates/runtime/README.md).
 
 ## Mesh weight commands
 
@@ -1101,6 +1159,8 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
+node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range masks over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
@@ -1145,8 +1205,10 @@ bone path constraint closed over a contiguous chain, an authored open or
 closed path, positive spacing and a finite start, the parameter driver closed
 over its two channels and four finite bounds, keeps the corrective shape
 variants and their closed `corrective_shape` payload bounded to the authored
-degree range and the `u16` offset ceiling, and keeps the three size budgets —
-23 KiB standalone, 10 KiB additive, 42 KiB bridge. When
+degree range and the `u16` offset ceiling, keeps the two slot range mask
+variants closed over an id, one bone, an inclusive `first`/`last` pair and a
+three-point `vec2` polygon, and keeps the three size budgets —
+24 KiB standalone, 10 KiB additive, 43 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

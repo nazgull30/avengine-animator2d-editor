@@ -311,11 +311,31 @@ next.
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
 to the parent), `local: Transform2d` (default local pose when no pose or clip
-overrides it) and `length: Option<f64>` (optional positive visual/IK bone length
-in rig units). The hierarchy is defined only by `parent` references; node array
-order is not hierarchy order. v1 requires exactly one root, known parents and no
-cycles. A named pose (`Pose { id, name, nodes: Vec<PoseEntry> }`) holds explicit
-local `Transform2d` replacements for a subset of nodes.
+overrides it), optional `inherit_rotation` and `inherit_scale` flags (both
+default `true`) and `length: Option<f64>` (optional positive visual/IK bone
+length in rig units). The hierarchy is defined only by `parent` references; node
+array order is not hierarchy order. v1 requires exactly one root, known parents
+and no cycles. A named pose (`Pose { id, name, nodes: Vec<PoseEntry> }`) holds
+explicit local `Transform2d` replacements for a subset of nodes.
+
+Parent inheritance is independent per node. `inherit_rotation` selects whether
+the parent's world rotation contributes to the node's world orientation, and
+`inherit_scale` selects whether the parent's world scale contributes. Both
+`true` is the exact legacy `world = parent_world * local` product; the fields
+are omitted from RON/JSON while `true`, so existing documents parse, serialize
+and sample unchanged. When either flag is `false`, the parent's linear part is
+decomposed into rotation and signed scale (the `+X` column norm and the signed
+determinant ratio), the disabled component is replaced by identity, and the
+rebuild is composed with the local: `T(parent.t) * R(rotation?) * S(scale?) *
+local`. Translation is always inherited: a node origin stays attached to its
+parent's world origin. Reflection belongs to the scale, so `inherit_scale:
+false` also removes parent mirroring while `inherit_rotation: false` keeps it on
+document axes. A zero or singular parent scale decomposes to a finite matrix
+rather than NaN. Both flags are authored with the typed
+[`set_node_inheritance`](crates/document/README.md#commands) command, which
+sets the pair in one revision, and the MCP layer reads the resolved pair on
+`animator_select` node targets and edits it through `animator_patch` node
+fields.
 
 ### Slots, skins, attachments and pivots
 
@@ -660,7 +680,11 @@ Per-clip influence (v2):
   so one slot is clipped by at most one mask. Clipping is a rendering concern,
   not visibility: clipped slots stay resolved and drawn, and only the covered
   area changes. Masks and ranges are unrelated to the node/slot selection
-  `Mask` used by clips and layers.
+  `Mask` used by clips and layers. They are authored with the typed
+  [`set_slot_range_mask` and `remove_slot_range_mask`](crates/document/README.md#commands)
+  commands, which upgrade the document to schema v4 in one revision; the mask
+  bone's own `inherit_rotation` and `inherit_scale` flags shape the resolved
+  outline, as for any other node.
 
 ### Clips, keys, events and discrete tracks
 
@@ -878,9 +902,16 @@ pose_id?, time_s)` and must not mutate the document.
    - a clip `mask` (`None` = all) restricts which nodes' transform tracks and
      which slots' attachment/draw-order tracks apply; `invert` flips membership.
 4. **Forward kinematics.** `world(root) = local(root)`; for a child,
-   `world(child) = world(parent) * local(child)` with `T * R * S` convention.
-   Matrix multiplication order and row/column layout must be fixed and
-   documented by the runtime and identical across Rust and WASM/JS.
+   `world(child) = world(parent) * local(child)` with `T * R * S` convention
+   when the node inherits both parent rotation and scale (the default). With
+   `inherit_rotation: false` or `inherit_scale: false` the parent's linear part
+   is decomposed into rotation and signed scale, the disabled component is
+   replaced by identity, and `world(child) = T(parent.translation) *
+   R(inherited rotation) * S(inherited scale) * local(child)`. Matrix
+   multiplication order and row/column layout must be fixed and documented by
+   the runtime and identical across Rust and WASM/JS. That filtered parent frame
+   is shared: constraint solvers, rest/bind resolution and automatic mesh
+   weighting all convert into it instead of assuming full inheritance.
 5. **Parameter drivers.** Before the ordered stack, apply every
    `parameter_driver` entry in dependency order — not array order — so each
    entry reads the final value of its driver parameter and a multi-hop chain
