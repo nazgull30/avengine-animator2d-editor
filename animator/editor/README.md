@@ -265,6 +265,7 @@ From `animator/editor`:
 node --test tests/joint-map.mjs
 NODE_PATH=<playwright-modules> CHROMIUM_PATH=<chromium> node --test tests/motion-store.mjs
 node --test tests/rehearsal-clock.mjs
+node --experimental-strip-types --test tests/reference-audio.mjs
 node --test tests/key-batch.mjs
 node --test tests/mesh-stage.mjs
 node --test tests/linked-mesh.mjs
@@ -297,6 +298,17 @@ For a video, the shown source time is `editor time × Speed + Offset`, clamped t
 The reference is excluded from the project, undo history and revision, from Save JSON and Save RON, and from every exported video, GIF and [MCP preview](#local-mcp-connection). Loading or hiding one changes neither the downloaded document nor exported frames.
 
 Run `node --experimental-strip-types --test tests/reference-media.mjs` from this directory for the type, timeline and seek-follower checks; it needs no browser or build. After `npm run build`, run `node tests/reference-ui.mjs <capture-dir> <still-image> <video-at-least-2-seconds> [dist-dir]` with `CHROMIUM_PATH` (and `NODE_PATH` for an external Playwright install). It covers loading both kinds, scrub and playback sync, keyboard visibility, pointer pan, removal, a new project and exact URL release counts, and compares Save JSON and GIF bytes with and without a loaded reference.
+
+## Reference audio
+
+Choose **Choose audio** in the **Reference audio** panel of the Inspector to load a local sound file for the selected clip: WAV, MP3, OGG, Opus, M4A, AAC, FLAC or WebM audio. The panel shows the file name, the decoded duration, the channel count and the live timing readout, and it can replace, mute or remove the track. Each clip keeps at most one track, and only the selected clip is audible.
+
+The sound is decoded once into [session-only samples](src/audio/reference.ts) and played through one Web Audio buffer source. The mapping from playhead seconds to source seconds is `editor time × Speed + Offset`, the same helper the ghost video uses, clamped to the sound duration or wrapped when **Loop audio** is on. Every frame reconciles the running source with the playhead: a drift inside 50 ms is left alone, and a larger jump, a direction change or a loop-mode change restarts the source exactly on the mapped time. Pause, stop, frame stepping and scrubbing therefore land the sound on the playhead rather than near it, and a looping playhead restarts the sound on each cycle.
+
+The decoded samples, the mapping and the transport live in [src/audio/](src/audio), with no document, revision or portable-format involvement, so a waveform or cue layer can reuse them unchanged. The track is not saved, not undone and not exported: a page reload, another project or unmount drops it and closes its audio context, so no two projects can share one context.
+
+Run `node --experimental-strip-types --test tests/reference-audio.mjs` from this directory for the type, mapping, drift and transport checks; it needs no browser. After `npm run build`, run `node tests/audio-reference.mjs <capture-dir>` with `CHROMIUM_PATH` (and `NODE_PATH` for an external Playwright install). It generates a three second synthetic WAV, loads it in real Chromium and asserts the measured sound position against the playhead for playback, forward and backward seeks, pause and resume, mute and a loop wrap, plus the session-only reload and explicit removal.
+
 
 ## Local MCP connection
 

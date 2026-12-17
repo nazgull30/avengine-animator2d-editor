@@ -47,6 +47,7 @@ import {
 } from "lucide-react";
 import { Stage, zoomBy, type Camera } from "./Stage";
 import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
+import { AudioReferenceControls, useReferenceAudio } from "./audio";
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler, speedPathSampler } from "./overlays";
 import {
@@ -328,6 +329,12 @@ function AnimatorEditor({
   React.useLayoutEffect(() => setPinned(undefined), [project.filename]);
   React.useLayoutEffect(() => setLoop(clip?.looping ?? false), [clip?.id, clip?.looping]);
   const time_s = clip ? Math.min(exact ?? frame / fps, clip.duration_s) : 0;
+  const guideAudio = useReferenceAudio({
+    clip: clip?.id,
+    clips: doc.clips,
+    time_s,
+    playing,
+  });
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
   const [variantsOpen, openVariants] = React.useState(false);
   const library = (
@@ -1274,6 +1281,10 @@ function AnimatorEditor({
                 </div>
               )}
               <ReferenceControls controller={ghost} />
+              <AudioReferenceControls
+                guide={guideAudio}
+                clipName={clipLabels[clipIndex]}
+              />
               {(setup || mode === "Animate") && j && (
                 <ConstraintSetup
                   selectPath={selectPath}

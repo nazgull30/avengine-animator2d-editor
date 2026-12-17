@@ -305,6 +305,49 @@
     ]
   },
   {
+    "id": "reference-audio",
+    "title": "Reference audio for a clip",
+    "summary": "Load a local track, hear it follow the transport and keep it out of the project.",
+    "sections": [
+      {
+        "title": "Load a track",
+        "steps": [
+          "Select the clip whose timing the sound should follow.",
+          "In the Inspector, choose **Choose audio** under **Reference audio**.",
+          "Pick a local WAV, MP3, OGG, Opus, M4A, AAC or FLAC file."
+        ],
+        "paragraphs": [
+          "The panel shows the file name, its decoded duration and whether it is mono or stereo. Choosing another file replaces the track for that clip; **Remove audio reference** drops it and releases its decoded samples.",
+          "One track belongs to one clip. Switching clips shows that clip’s track or an empty panel, and the samples are never shared between clips."
+        ]
+      },
+      {
+        "title": "Follow the transport",
+        "paragraphs": [
+          "Play, pause, resume, stop, step and scrub move the sound with the playhead. The mapping is `editor time × Speed + Offset` in seconds, so a positive **Offset · s** starts the editor later in the sound.",
+          "With **Loop audio** on, the sound wraps at its own duration, and a playhead that loops restarts it on the new cycle so the two never drift apart. Each change of position inside the 50 ms tolerance is left alone; a larger jump or a direction change restarts the sound exactly on the mapped time.",
+          "The line under the loop switch reports the sound position, the playhead it was reconciled with and the measured difference, so you can see that a seek landed instead of assuming it did."
+        ]
+      },
+      {
+        "title": "Lifetime and limits",
+        "paragraphs": [
+          "Reference audio belongs to the open editor, not the document. It is excluded from undo and revision history, from Save JSON and Save RON, and from every exported video and GIF. Reloading the page, opening another project or closing the editor drops the track and closes its audio context, so one project can never hear the previous one.",
+          "**Mute audio reference** silences the track without unloading it, which keeps the timing readout live while you work on a quiet machine. A file that fails to decode is reported and nothing is kept."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Load a two second click track and confirm the playhead and the sound start together on **Play**.",
+          "Scrub forward, then backward, and check that the reported difference stays small.",
+          "Set **Offset · s** to 0.5, replay and hear the sound start half a second later.",
+          "Turn **Loop audio** off, play past the clip end and confirm the sound stops with the transport."
+        ]
+      }
+    ]
+  },
+  {
     "id": "mcp-bridge",
     "title": "Connect a local MCP server",
     "summary": "Opting in to the loopback automation bridge, what it can do to your project, and the safety limits around the secret.",
