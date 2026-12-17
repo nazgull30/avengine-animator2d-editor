@@ -13,10 +13,11 @@
 // prove the mesh is textured, so both colours stay far from the stage
 // background and from each other.
 
-import { deflateSync } from "node:zlib";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { encodePng } from "./png-writer.mjs";
 
 const SIZE = 128;
 /** Diagonal band period, in pixels. */
@@ -35,54 +36,7 @@ function pixel(x, y) {
   return band < PERIOD / 2 ? NAVY : CREAM;
 }
 
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
-  let value = n;
-  for (let bit = 0; bit < 8; bit++)
-    value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  return value >>> 0;
-});
-
-function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function chunk(type, data) {
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length);
-  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(body));
-  return Buffer.concat([length, body, crc]);
-}
-
-function png() {
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(SIZE, 0);
-  header.writeUInt32BE(SIZE, 4);
-  header[8] = 8; // bit depth
-  header[9] = 2; // truecolour, no alpha
-  const rows = Buffer.alloc(SIZE * (SIZE * 3 + 1));
-  let at = 0;
-  for (let y = 0; y < SIZE; y++) {
-    rows[at++] = 0; // filter: none
-    for (let x = 0; x < SIZE; x++) {
-      const [r, g, b] = pixel(x, y);
-      rows[at++] = r;
-      rows[at++] = g;
-      rows[at++] = b;
-    }
-  }
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(rows, { level: 9 })),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
 await mkdir(dirname(output), { recursive: true });
-const bytes = png();
+const bytes = encodePng({ width: SIZE, height: SIZE, pixel });
 await writeFile(output, bytes);
 console.log(`${output}: ${SIZE}x${SIZE}, ${bytes.length} bytes`);

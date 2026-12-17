@@ -2,13 +2,14 @@
 //
 //   node --test reference/projects.test.mjs
 //
-// The three projects cover a simple chain, a complex rig and a mechanical
-// object. Each document is loaded through the committed WASM package in Node,
-// so no browser, Cargo build or capture is involved. The snapshots below are
-// text metrics taken from the shared sampler: world translations for every
-// node and every visible attachment, plus the silhouette bounds. A downstream
-// visual test can compare a rendered frame against these anchors even when it
-// cannot run this sampler.
+// The five projects cover a simple chain, a complex rig, a mechanical
+// object, a deforming mesh and a shape-only fixture. Each document is loaded
+// through the committed WASM package in Node, so no browser, Cargo build or
+// capture is involved. The snapshots below are text metrics taken from the
+// shared sampler: world translations for every node and every visible
+// attachment, the silhouette bounds and, for mesh attachments, the skinned
+// vertex positions. A downstream visual test can compare a rendered frame
+// against these anchors even when it cannot run this sampler.
 //
 // Regenerate the committed snapshot after an intended pose change with:
 //
@@ -81,6 +82,40 @@ const PROJECTS = [
       crouch: { nodes: { hips: [0, 60], foot_l: [-30, 15], foot_r: [30, 15] } },
     },
   },
+  {
+    id: "mesh",
+    role: "deforming mesh",
+    dir: "reference/mesh",
+    skin: "mesh",
+    samples: [
+      { id: "flat", pose: "flat", time_s: 0 },
+      { id: "arch", pose: "arch", time_s: 0 },
+      { id: "wave@0.0", clip: "wave", time_s: 0 },
+      { id: "wave@0.5", clip: "wave", time_s: 0.5 },
+      { id: "wave@1.0", clip: "wave", time_s: 1 },
+    ],
+    anchors: {
+      // The wave clip bends the quad; the far edge follows the second bone.
+      arch: { nodes: { arm_b: [35.103, 19.177] } },
+      "wave@0.5": { nodes: { arm_b: [36.018, 17.399] } },
+    },
+  },
+  {
+    id: "gate",
+    role: "shape-only fixture",
+    dir: "reference/gate",
+    skin: "gate",
+    samples: [
+      { id: "swing@0.0", clip: "swing", time_s: 0 },
+      { id: "swing@0.5", clip: "swing", time_s: 0.5 },
+      { id: "drop@1.0", clip: "drop", time_s: 1 },
+      { id: "drop@2.0", clip: "drop", time_s: 2 },
+    ],
+    anchors: {
+      "swing@0.5": { nodes: { latch: [93.241, 237.499] } },
+      "drop@1.0": { nodes: { bar: [0, 60], latch: [150, 60] } },
+    },
+  },
 ];
 
 const round = (value) => {
@@ -115,7 +150,19 @@ function sampleProject(animator, project, sample) {
   if (sample.pose) request.pose = sample.pose;
   const envelope = JSON.parse(animator.sample_json(JSON.stringify(request)));
   assert.equal(envelope.ok, true, `${project.id}/${sample.id}: ${JSON.stringify(envelope.error)}`);
-  return envelope.sample;
+  const value = envelope.sample;
+  // Mesh geometry uses the same request, exactly as the stage sources it, so
+  // a pose and its deformation can never drift apart in the snapshot.
+  if (
+    value.drawables.some(
+      ({ kind }) => kind.kind === "mesh" || kind.kind === "linked_mesh",
+    )
+  ) {
+    const meshes = JSON.parse(animator.mesh_json(JSON.stringify(request)));
+    assert.equal(meshes.ok, true, `${project.id}/${sample.id}: ${JSON.stringify(meshes.error)}`);
+    value.meshes = meshes.meshes;
+  }
+  return value;
 }
 
 /** Text metrics for one sampled pose, rounded for stable snapshots. */
@@ -148,6 +195,11 @@ function metricsOf(sample, project, spec) {
     slots,
     bounds,
     drawables: sample.drawables.length,
+    meshes: (sample.meshes ?? []).map((mesh) => ({
+      attachment: mesh.attachment,
+      slot: mesh.slot,
+      positions: mesh.positions.map(({ x, y }) => [round(x), round(y)]),
+    })),
   };
 }
 
@@ -165,8 +217,16 @@ function assertAnchors(project, sample, spec) {
     }
   }
   assert.ok(sample.slots.every((slot) => Number.isFinite(slot.attachment_world.tx)), `${project.id}/${spec.id}: slot pivot is not finite`);
+  for (const mesh of sample.meshes ?? []) {
+    assert.ok(mesh.positions.length > 0, `${project.id}/${spec.id}: mesh ${mesh.attachment} has no vertices`);
+    for (const vertex of mesh.positions) {
+      assert.ok(
+        Number.isFinite(vertex.x) && Number.isFinite(vertex.y),
+        `${project.id}/${spec.id}: mesh ${mesh.attachment} has a non-finite vertex`
+      );
+    }
+  }
 }
-
 const expected = JSON.parse(await readFile(metricsPath, "utf8"));
 const actual = { format: 1, samples: {} };
 
@@ -185,7 +245,7 @@ for (const project of PROJECTS) {
       const { animator } = await openProject(project);
       const summary = JSON.parse(animator.rig_summary_json("{}"));
       assert.equal(summary.ok, true);
-      const expectedChains = { orbit: 6, chain: 1, marionette: 9 }[project.id];
+      const expectedChains = { orbit: 6, chain: 1, marionette: 9, mesh: 1, gate: 3 }[project.id];
       assert.equal(summary.total_chains, expectedChains);
     });
 
@@ -196,6 +256,16 @@ for (const project of PROJECTS) {
         const second = sampleProject(animator, project, spec);
         assert.deepEqual(first, second, `${project.id}/${spec.id}: sampling is not deterministic`);
         assertAnchors(project, first, spec);
+        if (spec.pose === "arch") {
+          // The quad edge opposite the root follows the second bone.
+          const [meshEntry] = first.meshes;
+          assert.ok(meshEntry, `${project.id}/${spec.id}: mesh geometry is missing`);
+          const far = meshEntry.positions[2];
+          assert.ok(
+            far.x < 72 && far.y > 10,
+            `${project.id}/${spec.id}: mesh did not deform`
+          );
+        }
         actual.samples[`${project.id}/${spec.id}`] = metricsOf(first, project, spec);
       });
     }

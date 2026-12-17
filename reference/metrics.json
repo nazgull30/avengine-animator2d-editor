@@ -184,7 +184,8 @@
         104.691,
         247
       ],
-      "drawables": 11
+      "drawables": 11,
+      "meshes": []
     },
     "orbit/wave@0.5": {
       "project": "orbit",
@@ -369,7 +370,8 @@
         83.471,
         246.724
       ],
-      "drawables": 11
+      "drawables": 11,
+      "meshes": []
     },
     "orbit/wave@1.0": {
       "project": "orbit",
@@ -554,7 +556,8 @@
         86.44,
         247
       ],
-      "drawables": 11
+      "drawables": 11,
+      "meshes": []
     },
     "chain/hang": {
       "project": "chain",
@@ -633,7 +636,8 @@
         150,
         0
       ],
-      "drawables": 4
+      "drawables": 4,
+      "meshes": []
     },
     "chain/coil": {
       "project": "chain",
@@ -712,7 +716,8 @@
         78.599,
         16.638
       ],
-      "drawables": 4
+      "drawables": 4,
+      "meshes": []
     },
     "chain/reach": {
       "project": "chain",
@@ -791,7 +796,8 @@
         141.067,
         53.047
       ],
-      "drawables": 4
+      "drawables": 4,
+      "meshes": []
     },
     "chain/swing@0.5": {
       "project": "chain",
@@ -870,7 +876,8 @@
         142.748,
         -3.932
       ],
-      "drawables": 4
+      "drawables": 4,
+      "meshes": []
     },
     "chain/swing@1.0": {
       "project": "chain",
@@ -949,7 +956,8 @@
         144.367,
         8.319
       ],
-      "drawables": 4
+      "drawables": 4,
+      "meshes": []
     },
     "marionette/rest": {
       "project": "marionette",
@@ -1204,7 +1212,8 @@
         80,
         184
       ],
-      "drawables": 14
+      "drawables": 14,
+      "meshes": []
     },
     "marionette/salute": {
       "project": "marionette",
@@ -1459,7 +1468,8 @@
         56.726,
         195
       ],
-      "drawables": 14
+      "drawables": 14,
+      "meshes": []
     },
     "marionette/crouch": {
       "project": "marionette",
@@ -1714,7 +1724,8 @@
         60,
         153.123
       ],
-      "drawables": 14
+      "drawables": 14,
+      "meshes": []
     },
     "marionette/wave@0.75": {
       "project": "marionette",
@@ -1969,7 +1980,8 @@
         80,
         183.684
       ],
-      "drawables": 14
+      "drawables": 14,
+      "meshes": []
     },
     "marionette/stride@0.5": {
       "project": "marionette",
@@ -2224,7 +2236,653 @@
         99.067,
         183.763
       ],
-      "drawables": 14
+      "drawables": 14,
+      "meshes": []
+    },
+    "mesh/flat": {
+      "project": "mesh",
+      "role": "deforming mesh",
+      "skin": "mesh",
+      "clip": null,
+      "pose": "flat",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "arm_a": [
+          0,
+          0
+        ],
+        "arm_b": [
+          40,
+          0
+        ]
+      },
+      "slots": [
+        {
+          "id": "banner",
+          "attachment": "banner_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "drawables": 1,
+      "meshes": [
+        {
+          "attachment": "banner_mesh",
+          "slot": "banner",
+          "positions": [
+            [
+              0,
+              -12
+            ],
+            [
+              40,
+              -12
+            ],
+            [
+              80,
+              -12
+            ],
+            [
+              0,
+              12
+            ],
+            [
+              40,
+              12
+            ],
+            [
+              80,
+              12
+            ]
+          ]
+        }
+      ]
+    },
+    "mesh/arch": {
+      "project": "mesh",
+      "role": "deforming mesh",
+      "skin": "mesh",
+      "clip": null,
+      "pose": "arch",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "arm_a": [
+          0,
+          0
+        ],
+        "arm_b": [
+          35.103,
+          19.177
+        ]
+      },
+      "slots": [
+        {
+          "id": "banner",
+          "attachment": "banner_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "drawables": 1,
+      "meshes": [
+        {
+          "attachment": "banner_mesh",
+          "slot": "banner",
+          "positions": [
+            [
+              0,
+              -12
+            ],
+            [
+              40.428,
+              -1.677
+            ],
+            [
+              71.616,
+              10.185
+            ],
+            [
+              0,
+              12
+            ],
+            [
+              34.675,
+              20.854
+            ],
+            [
+              70.536,
+              31.769
+            ]
+          ]
+        }
+      ]
+    },
+    "mesh/wave@0.0": {
+      "project": "mesh",
+      "role": "deforming mesh",
+      "skin": "mesh",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "arm_a": [
+          0,
+          0
+        ],
+        "arm_b": [
+          40,
+          0
+        ]
+      },
+      "slots": [
+        {
+          "id": "banner",
+          "attachment": "banner_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "drawables": 1,
+      "meshes": [
+        {
+          "attachment": "banner_mesh",
+          "slot": "banner",
+          "positions": [
+            [
+              0,
+              -12
+            ],
+            [
+              40,
+              -12
+            ],
+            [
+              80,
+              -12
+            ],
+            [
+              0,
+              12
+            ],
+            [
+              40,
+              12
+            ],
+            [
+              80,
+              12
+            ]
+          ]
+        }
+      ]
+    },
+    "mesh/wave@0.5": {
+      "project": "mesh",
+      "role": "deforming mesh",
+      "skin": "mesh",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 0.5,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "arm_a": [
+          0,
+          0
+        ],
+        "arm_b": [
+          36.018,
+          17.399
+        ]
+      },
+      "slots": [
+        {
+          "id": "banner",
+          "attachment": "banner_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "drawables": 1,
+      "meshes": [
+        {
+          "attachment": "banner_mesh",
+          "slot": "banner",
+          "positions": [
+            [
+              0,
+              -12
+            ],
+            [
+              40.619,
+              -2.703
+            ],
+            [
+              72.721,
+              7.381
+            ],
+            [
+              0,
+              12
+            ],
+            [
+              35.399,
+              20.102
+            ],
+            [
+              72.175,
+              29.239
+            ]
+          ]
+        }
+      ]
+    },
+    "mesh/wave@1.0": {
+      "project": "mesh",
+      "role": "deforming mesh",
+      "skin": "mesh",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 1,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "arm_a": [
+          0,
+          0
+        ],
+        "arm_b": [
+          40,
+          0
+        ]
+      },
+      "slots": [
+        {
+          "id": "banner",
+          "attachment": "banner_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "drawables": 1,
+      "meshes": [
+        {
+          "attachment": "banner_mesh",
+          "slot": "banner",
+          "positions": [
+            [
+              0,
+              -12
+            ],
+            [
+              40,
+              -12
+            ],
+            [
+              80,
+              -12
+            ],
+            [
+              0,
+              12
+            ],
+            [
+              40,
+              12
+            ],
+            [
+              80,
+              12
+            ]
+          ]
+        }
+      ]
+    },
+    "gate/swing@0.0": {
+      "project": "gate",
+      "role": "shape-only fixture",
+      "skin": "gate",
+      "clip": "swing",
+      "pose": null,
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "post_l": [
+          -60,
+          0
+        ],
+        "post_r": [
+          60,
+          0
+        ],
+        "bar": [
+          0,
+          120
+        ],
+        "latch": [
+          150,
+          120
+        ]
+      },
+      "slots": [
+        {
+          "id": "bar_slot",
+          "attachment": "bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            120
+          ]
+        },
+        {
+          "id": "latch_slot",
+          "attachment": "latch",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            150,
+            120
+          ]
+        },
+        {
+          "id": "post_slot",
+          "attachment": "post",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -60,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        -60,
+        0,
+        150,
+        120
+      ],
+      "drawables": 3,
+      "meshes": []
+    },
+    "gate/swing@0.5": {
+      "project": "gate",
+      "role": "shape-only fixture",
+      "skin": "gate",
+      "clip": "swing",
+      "pose": null,
+      "time_s": 0.5,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "post_l": [
+          -60,
+          0
+        ],
+        "post_r": [
+          60,
+          0
+        ],
+        "bar": [
+          0,
+          120
+        ],
+        "latch": [
+          93.241,
+          237.499
+        ]
+      },
+      "slots": [
+        {
+          "id": "bar_slot",
+          "attachment": "bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            120
+          ]
+        },
+        {
+          "id": "latch_slot",
+          "attachment": "latch",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            93.241,
+            237.499
+          ]
+        },
+        {
+          "id": "post_slot",
+          "attachment": "post",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -60,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        -60,
+        0,
+        93.241,
+        237.499
+      ],
+      "drawables": 3,
+      "meshes": []
+    },
+    "gate/drop@1.0": {
+      "project": "gate",
+      "role": "shape-only fixture",
+      "skin": "gate",
+      "clip": "drop",
+      "pose": null,
+      "time_s": 1,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "post_l": [
+          -60,
+          0
+        ],
+        "post_r": [
+          60,
+          0
+        ],
+        "bar": [
+          0,
+          60
+        ],
+        "latch": [
+          150,
+          60
+        ]
+      },
+      "slots": [
+        {
+          "id": "bar_slot",
+          "attachment": "bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            60
+          ]
+        },
+        {
+          "id": "latch_slot",
+          "attachment": "latch",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            150,
+            60
+          ]
+        },
+        {
+          "id": "post_slot",
+          "attachment": "post",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -60,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        -60,
+        0,
+        150,
+        60
+      ],
+      "drawables": 3,
+      "meshes": []
+    },
+    "gate/drop@2.0": {
+      "project": "gate",
+      "role": "shape-only fixture",
+      "skin": "gate",
+      "clip": "drop",
+      "pose": null,
+      "time_s": 2,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "post_l": [
+          -60,
+          0
+        ],
+        "post_r": [
+          60,
+          0
+        ],
+        "bar": [
+          0,
+          120
+        ],
+        "latch": [
+          150,
+          120
+        ]
+      },
+      "slots": [
+        {
+          "id": "bar_slot",
+          "attachment": "bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            120
+          ]
+        },
+        {
+          "id": "latch_slot",
+          "attachment": "latch",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            150,
+            120
+          ]
+        },
+        {
+          "id": "post_slot",
+          "attachment": "post",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -60,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        -60,
+        0,
+        150,
+        120
+      ],
+      "drawables": 3,
+      "meshes": []
     }
   }
 }

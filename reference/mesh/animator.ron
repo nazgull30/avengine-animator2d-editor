@@ -1,0 +1,379 @@
+(
+    schema_version: 2,
+    name: "Mesh Banner",
+    units: (
+        pixels_per_unit: 1.0,
+    ),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: None,
+            ),
+            (
+                id: "arm_a",
+                name: "Arm A",
+                parent: Some("root"),
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: Some(40.0),
+            ),
+            (
+                id: "arm_b",
+                name: "Arm B",
+                parent: Some("arm_a"),
+                rest: (
+                    translation: (
+                        x: 40.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 40.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: Some(40.0),
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "banner",
+            name: "Banner",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("banner_mesh"),
+            draw_order: 0,
+        ),
+    ],
+    skins: [
+        (
+            id: "mesh",
+            name: "Banner Mesh",
+            slots: [
+                (
+                    slot: "banner",
+                    attachments: [
+                        (
+                            id: "banner_mesh",
+                            name: "Banner Mesh",
+                            pivot: (
+                                offset: (
+                                    x: 0.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "mesh",
+                                asset: "atlas",
+                                region: Some((0, 0, 16, 16)),
+                                vertices: [
+                                    (
+                                        x: 0.0,
+                                        y: -12.0,
+                                    ),
+                                    (
+                                        x: 40.0,
+                                        y: -12.0,
+                                    ),
+                                    (
+                                        x: 80.0,
+                                        y: -12.0,
+                                    ),
+                                    (
+                                        x: 0.0,
+                                        y: 12.0,
+                                    ),
+                                    (
+                                        x: 40.0,
+                                        y: 12.0,
+                                    ),
+                                    (
+                                        x: 80.0,
+                                        y: 12.0,
+                                    ),
+                                ],
+                                uvs: [
+                                    (
+                                        x: 0.0,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 0.5,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 1.0,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 0.0,
+                                        y: 0.0,
+                                    ),
+                                    (
+                                        x: 0.5,
+                                        y: 0.0,
+                                    ),
+                                    (
+                                        x: 1.0,
+                                        y: 0.0,
+                                    ),
+                                ],
+                                triangles: [
+                                    (0, 1, 3),
+                                    (1, 4, 3),
+                                    (1, 2, 4),
+                                    (2, 5, 4),
+                                ],
+                                bone_influences: [
+                                    (
+                                        bone: "root",
+                                        weights: [
+                                            1.0,
+                                            0.5,
+                                            0.0,
+                                            1.0,
+                                            0.5,
+                                            0.0,
+                                        ],
+                                    ),
+                                    (
+                                        bone: "arm_a",
+                                        weights: [
+                                            0.0,
+                                            0.5,
+                                            0.5,
+                                            0.0,
+                                            0.5,
+                                            0.5,
+                                        ],
+                                    ),
+                                    (
+                                        bone: "arm_b",
+                                        weights: [
+                                            0.0,
+                                            0.0,
+                                            0.5,
+                                            0.0,
+                                            0.0,
+                                            0.5,
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    default_skin: "mesh",
+    constraints: [],
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    masks: [],
+    clips: [
+        (
+            id: "wave",
+            name: "Wave",
+            duration_s: 1.0,
+            looping: true,
+            mask: None,
+            transform_tracks: [
+                (
+                    node: "arm_a",
+                    translation: [],
+                    rotation: [
+                        (
+                            time_s: 0.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: 0.45,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                    scale: [],
+                ),
+                (
+                    node: "arm_b",
+                    translation: [],
+                    rotation: [
+                        (
+                            time_s: 0.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.85,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                    scale: [],
+                ),
+            ],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+        ),
+    ],
+    poses: [
+        (
+            id: "flat",
+            name: "Flat",
+            nodes: [
+                (
+                    node: "arm_a",
+                    transform: (
+                        translation: (
+                            x: 0.0,
+                            y: 0.0,
+                        ),
+                        rotation_rad: 0.0,
+                        scale: (
+                            x: 1.0,
+                            y: 1.0,
+                        ),
+                    ),
+                ),
+                (
+                    node: "arm_b",
+                    transform: (
+                        translation: (
+                            x: 40.0,
+                            y: 0.0,
+                        ),
+                        rotation_rad: 0.0,
+                        scale: (
+                            x: 1.0,
+                            y: 1.0,
+                        ),
+                    ),
+                ),
+            ],
+        ),
+        (
+            id: "arch",
+            name: "Arch",
+            nodes: [
+                (
+                    node: "arm_a",
+                    transform: (
+                        translation: (
+                            x: 0.0,
+                            y: 0.0,
+                        ),
+                        rotation_rad: 0.5,
+                        scale: (
+                            x: 1.0,
+                            y: 1.0,
+                        ),
+                    ),
+                ),
+                (
+                    node: "arm_b",
+                    transform: (
+                        translation: (
+                            x: 40.0,
+                            y: 0.0,
+                        ),
+                        rotation_rad: -0.9,
+                        scale: (
+                            x: 1.0,
+                            y: 1.0,
+                        ),
+                    ),
+                ),
+            ],
+        ),
+    ],
+)
