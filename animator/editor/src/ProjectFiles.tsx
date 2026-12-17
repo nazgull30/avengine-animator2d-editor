@@ -28,6 +28,7 @@ import {
   loadBundledCharacterText,
   packCharacterOfDocument,
 } from "./examples/bundledCharacters";
+import { readPsdProject } from "./psd/project";
 import { Recovery, useRecovery } from "./recovery/Recovery";
 import type { RecoveryDraft } from "./recovery/store";
 import { Download, FilePlus, FolderOpen } from "lucide-react";
@@ -41,6 +42,8 @@ export type Project = {
   images?: ImageAssets;
   folder?: Folder;
   characterId?: string;
+  /** One-off message the opened project wants shown above the workspace. */
+  notice?: string;
 };
 
 export type PortableGuard = {
@@ -170,20 +173,25 @@ export function ProjectFiles({
     try {
       const extension =
         draft?.format ?? filename.split(".").pop()?.toLowerCase();
-      if (extension !== "ron" && extension !== "json")
-        throw new Error("Choose a .ron or .json project.");
+      if (extension !== "ron" && extension !== "json" && extension !== "psd")
+        throw new Error("Choose a .psd, .ron or .json project.");
+      // A PSD becomes a new rig built by the layer importer; it reads its own
+      // raster layers and needs no project source.
+      const imported = extension === "psd" && file ? await readPsdProject(file) : undefined;
       const portable =
-        typeof source === "function" ? await source() : undefined;
-      const text = portable
-        ? await portable.source.readDocumentText()
-        : example
-          ? await loadBundledCharacterText(source)
-          : (draft?.text ??
-            (file ? await file.text() : JSON.stringify(newRig())));
+        imported || typeof source !== "function" ? undefined : await source();
+      const text = imported
+        ? imported.text
+        : portable
+          ? await portable.source.readDocumentText()
+          : example
+            ? await loadBundledCharacterText(source)
+            : (draft?.text ??
+              (file ? await file.text() : JSON.stringify(newRig())));
       if (text === undefined)
         throw new Error("This example pack is not available in this build.");
       candidate = await createAnimatorSession();
-      candidate.load(text, extension);
+      candidate.load(text, extension === "ron" ? "ron" : "json");
       // Do not touch the live store (including undo/redo) until the new rig samples.
       const { document } = candidate.snapshot();
       const initialClip =
@@ -202,7 +210,10 @@ export function ProjectFiles({
       // so it opens with an empty registry and nothing to bind; only a document
       // that asks for art reads a pack.
       let characterId: string | undefined;
-      if (portable) {
+      if (imported) {
+        // The importer already decoded one registry for exactly these layers.
+        images = imported.images;
+      } else if (portable) {
         images = await readImages(portable.source, document.textures ?? {});
       } else {
         const id = example ? source : packCharacterOfDocument(document);
@@ -231,9 +242,10 @@ export function ProjectFiles({
         filename,
         characterId,
         folder: portable?.folder,
-        fresh: !source || !!draft,
+        fresh: !source || !!draft || !!imported,
         initialClip,
         images,
+        notice: imported?.summary,
       });
       candidate = undefined;
       images = undefined;
@@ -286,7 +298,7 @@ export function ProjectFiles({
         setFolder(target);
       } else {
         downloadBlob(
-          filename.replace(/\.(ron|json)$/i, "") + ".zip",
+          filename.replace(/\.(ron|json|psd)$/i, "") + ".zip",
           buildProjectZip(plan),
         );
       }
@@ -314,7 +326,7 @@ export function ProjectFiles({
     try {
       const { document } = session.export(format);
       downloadBlob(
-        filename.replace(/\.(ron|json)$/i, "") + "." + format,
+        filename.replace(/\.(ron|json|psd)$/i, "") + "." + format,
         new Blob([document], {
           type:
             format === "json" ? "application/json" : "text/plain;charset=utf-8",
@@ -342,6 +354,7 @@ export function ProjectFiles({
             });
           }}
           openZip={() => choose(zipInput.current)}
+          importPsd={() => choose(picker.current)}
           saveFolder={(as) => void save(false, as)}
           exportZip={() => void save(true)}
         />
@@ -383,7 +396,7 @@ export function ProjectFiles({
           ref={picker}
           type="file"
           aria-label="Project file"
-          accept=".json,.ron"
+          accept=".json,.ron,.psd"
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
