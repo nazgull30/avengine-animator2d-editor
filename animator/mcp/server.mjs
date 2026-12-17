@@ -262,7 +262,7 @@ export function composeTargets(owner) {
     }
     let selection;
     try {
-      selection = selectTargets(document, parsed.rest);
+      selection = selectTargets(document, parsed.rest, { revision });
     } catch (error) {
       return helperFailure(error, revision);
     }

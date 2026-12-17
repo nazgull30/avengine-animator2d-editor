@@ -236,6 +236,13 @@ test('tools/list advertises the mode list and tools/call validates its params', 
     TOOLS.map((tool) => tool.name),
   );
 
+  const select = standalone.messages[0].result.tools.find((tool) => tool.name === 'animator_select');
+  assert.ok(select, 'animator_select must be advertised');
+  assert.deepEqual(select.inputSchema.properties.cursor.oneOf, [
+    { type: 'integer', minimum: 0 },
+    { type: 'string', minLength: 1, maxLength: 512 },
+  ]);
+
   const cases = [
     [JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: [] }), 'Invalid params: tools/call params must be an object'],
     [JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {} }), 'Invalid params: tool name is required'],
@@ -302,6 +309,25 @@ test('tools/call forwards a CallToolResult and defaults isError to false', async
   });
   assert.equal(broken.messages[0].error.code, -32603);
   assert.equal(broken.messages[0].error.message, 'Internal error: animator_undo returned no content items');
+});
+
+test('tools/call forwards an opaque target cursor unchanged', async () => {
+  const cursor = 'WyIxIiw3LCJub2RlIiwicm9vdCJd';
+  const result = await run({
+    parts: [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: 'animator_select', arguments: { kinds: ['node'], cursor, limit: 4 } },
+      }),
+    ],
+  });
+  assert.deepEqual(result.owner.calls[0], [
+    'animator_select',
+    { kinds: ['node'], cursor, limit: 4 },
+  ]);
+  assert.equal(result.messages[0].result.isError, false);
 });
 
 test('a throwing owner becomes one internal error with the secret redacted', async () => {
