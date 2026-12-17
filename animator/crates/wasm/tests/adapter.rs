@@ -2844,7 +2844,10 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     assert_eq!(statics["ok"], true);
     assert_eq!(statics["revision"], 0);
     assert_eq!(statics["node"], "arm");
-    assert!(statics.get("clip").is_none(), "an absent clip is not echoed");
+    assert!(
+        statics.get("clip").is_none(),
+        "an absent clip is not echoed"
+    );
     assert!(statics.get("time_s").is_none());
     assert!(statics.get("rotation_rad").is_none());
     let limits = statics["limits"].as_array().expect("limits array");
@@ -2883,9 +2886,8 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     );
 
     // A clip-local read resolves the keyed curve and echoes the selection.
-    let keyed = parse(
-        &animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle","time_s":0.5}"#),
-    );
+    let keyed =
+        parse(&animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle","time_s":0.5}"#));
     assert_eq!(keyed["ok"], true);
     assert_eq!(keyed["revision"], 0);
     assert_eq!(keyed["clip"], "aim_cycle");
@@ -2894,9 +2896,8 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     assert_eq!(limits[4]["keyed"], true);
     assert_eq!(limits[4]["influence"], 1.0);
     assert_eq!(limits[4]["enforced"], true);
-    let partial = parse(
-        &animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle","time_s":1.0}"#),
-    );
+    let partial =
+        parse(&animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle","time_s":1.0}"#));
     let partial_aim = &partial["limits"][4];
     assert_eq!(partial_aim["keyed"], true);
     assert!((partial_aim["influence"].as_f64().unwrap() - 0.25).abs() < 1e-12);
@@ -2912,11 +2913,9 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
         (0.5 + std::f64::consts::TAU, true),
         (-0.5 - unit, false),
     ] {
-        let response = parse(
-            &animator.rotation_limits_json(&format!(
-                r#"{{"node":"arm","rotation_rad":{rotation_rad}}}"#
-            )),
-        );
+        let response = parse(&animator.rotation_limits_json(&format!(
+            r#"{{"node":"arm","rotation_rad":{rotation_rad}}}"#
+        )));
         assert_eq!(response["ok"], true);
         assert_eq!(response["rotation_rad"].as_f64(), Some(rotation_rad));
         let limits = response["limits"].as_array().expect("limits array");
@@ -2929,9 +2928,8 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     }
 
     // The mutually dependent pair is rejected, and the store is untouched.
-    let half_selection = parse(
-        &animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle"}"#),
-    );
+    let half_selection =
+        parse(&animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle"}"#));
     assert_eq!(half_selection["ok"], false);
     assert_eq!(half_selection["revision"], 0);
     assert_eq!(half_selection["error"]["code"], "invalid_argument");
@@ -2943,9 +2941,7 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     assert_eq!(unpaired["error"]["code"], "invalid_argument");
 
     // A malformed request is a parse error at the same revision.
-    let unknown = parse(
-        &animator.rotation_limits_json(r#"{"node":"arm","angle_deg":90.0}"#),
-    );
+    let unknown = parse(&animator.rotation_limits_json(r#"{"node":"arm","angle_deg":90.0}"#));
     assert_eq!(unknown["ok"], false);
     assert_eq!(unknown["revision"], 0);
     assert_eq!(unknown["error"]["code"], "parse_error");
@@ -2956,4 +2952,145 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     // edit at the same base revision is still accepted.
     assert_eq!(animator.snapshot_json(), before);
     assert_eq!(animator.revision(), 0.0);
+}
+
+const CONTACT_POINTS_JSON: &str = r#"{
+  "schema_version": 1,
+  "name": "contact_points_adapter",
+  "units": { "pixels_per_unit": 1.0 },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": { "translation": { "x": 10.0, "y": 20.0 }, "rotation_rad": 0.0, "scale": { "x": 2.0, "y": 3.0 } },
+        "local": { "translation": { "x": 10.0, "y": 20.0 }, "rotation_rad": 0.0, "scale": { "x": 2.0, "y": 3.0 } },
+        "length": null
+      },
+      {
+        "id": "child",
+        "name": "Child",
+        "parent": "root",
+        "rest": { "translation": { "x": 5.0, "y": 0.0 }, "rotation_rad": 0.0, "scale": { "x": 1.0, "y": 1.0 } },
+        "local": { "translation": { "x": 5.0, "y": 0.0 }, "rotation_rad": 0.0, "scale": { "x": 1.0, "y": 1.0 } },
+        "length": 1.0
+      }
+    ]
+  },
+  "slots": [],
+  "skins": [{ "id": "default", "name": "Default", "slots": [] }],
+  "default_skin": "default",
+  "layers": [{ "id": "base", "name": "Base", "visible": true, "locked": false, "mask": null }],
+  "clips": [
+    {
+      "id": "slide",
+      "name": "Slide",
+      "duration_s": 1.0,
+      "looping": false,
+      "transform_tracks": [
+        {
+          "node": "root",
+          "translation": [
+            { "time_s": 0.0, "value": { "x": 10.0, "y": 20.0 } },
+            { "time_s": 1.0, "value": { "x": 30.0, "y": 20.0 } }
+          ]
+        }
+      ]
+    }
+  ]
+}"#;
+
+#[test]
+fn contact_point_commands_and_world_query_round_trip_through_the_adapter() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(CONTACT_POINTS_JSON))["ok"], true);
+
+    // Revisioned commands edit the same point list the schema validates and
+    // leave the version-neutral document at schema v1.
+    let created = parse(&animator.apply_command_json(
+        r#"{"base_revision":0,"command":{"type":"set_contact_point","id":"toe.R","name":"Toe","node":"child","kind":"contact","local":{"x":2.0,"y":-1.0}}}"#,
+    ));
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["revision"], 1);
+    let created = parse(&animator.apply_command_json(
+        r#"{"base_revision":1,"command":{"type":"set_contact_point","id":"heel.R","node":"root","kind":"support","local":{"x":1.0,"y":-1.0}}}"#,
+    ));
+    assert_eq!(created["revision"], 2);
+    let snapshot = parse(&animator.snapshot_json());
+    assert_eq!(snapshot["document"]["schema_version"], 1);
+    let points = snapshot["document"]["contact_points"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0]["id"], "heel.R");
+    assert_eq!(points[0]["name"], serde_json::Value::Null);
+    assert_eq!(points[1]["id"], "toe.R");
+
+    // World query at the authored base pose and at a clip time; root scale
+    // (2, 3) maps (1, -1) to (12, 17); child inherits root and adds (5, 0).
+    let before = animator.snapshot_json();
+    let base = parse(&animator.contact_points_json(r#"{}"#));
+    assert_eq!(base["ok"], true);
+    assert_eq!(base["revision"], 2);
+    let points = base["points"].as_array().unwrap();
+    assert_eq!(points[0]["id"], "heel.R");
+    assert_eq!(points[0]["kind"], "support");
+    assert_eq!(points[0]["local"], serde_json::json!({"x": 1.0, "y": -1.0}));
+    assert_eq!(points[0]["world"]["x"].as_f64(), Some(12.0));
+    assert_eq!(points[0]["world"]["y"].as_f64(), Some(17.0));
+    assert_eq!(points[1]["id"], "toe.R");
+    // Child world origin = (10 + 2*5, 20) = (20, 20); toe offset (2,-1)
+    // scaled by root (2,3) adds (4,-3).
+    assert_eq!(points[1]["world"]["x"].as_f64(), Some(24.0));
+    assert_eq!(points[1]["world"]["y"].as_f64(), Some(17.0));
+
+    let at_clip = parse(&animator.contact_points_json(r#"{"clip":"slide","time_s":0.5}"#));
+    assert_eq!(at_clip["ok"], true);
+    assert_eq!(at_clip["clip"], "slide");
+    assert_eq!(at_clip["time_s"], 0.5);
+    let points = at_clip["points"].as_array().unwrap();
+    // Root translation moves to x=20, so heel world = (20 + 2, 20 - 3).
+    assert_eq!(points[0]["world"]["x"].as_f64(), Some(22.0));
+    assert_eq!(points[0]["world"]["y"].as_f64(), Some(17.0));
+    // Read-only: snapshot and revision are unchanged.
+    assert_eq!(animator.snapshot_json(), before);
+    assert_eq!(animator.revision(), 2.0);
+
+    // Malformed and unpaired requests fail without changing the revision.
+    let unpaired = parse(&animator.contact_points_json(r#"{"clip":"slide"}"#));
+    assert_eq!(unpaired["error"]["code"], "invalid_argument");
+    let unknown_field =
+        parse(&animator.contact_points_json(r#"{"clip":"slide","time_s":0.5,"node":"root"}"#));
+    assert_eq!(unknown_field["error"]["code"], "parse_error");
+    let unknown_clip = parse(&animator.contact_points_json(r#"{"clip":"missing","time_s":0.5}"#));
+    assert_eq!(unknown_clip["error"]["code"], "sample_error");
+    assert_eq!(animator.revision(), 2.0);
+
+    // Replace and remove through commands, then undo and redo as one revision.
+    let replaced = parse(&animator.apply_command_json(
+        r#"{"base_revision":2,"command":{"type":"set_contact_point","id":"heel.R","name":"Heel","node":"root","kind":"contact","local":{"x":0.0,"y":0.0}}}"#,
+    ));
+    assert_eq!(replaced["revision"], 3);
+    let removed = parse(&animator.apply_command_json(
+        r#"{"base_revision":3,"command":{"type":"remove_contact_point","id":"toe.R"}}"#,
+    ));
+    assert_eq!(removed["revision"], 4);
+    let snapshot = parse(&animator.snapshot_json());
+    let points = snapshot["document"]["contact_points"].as_array().unwrap();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0]["name"], "Heel");
+    let undone = parse(&animator.undo(4.0));
+    assert_eq!(undone["revision"], 5);
+    let redone = parse(&animator.redo(5.0));
+    assert_eq!(redone["revision"], 6);
+
+    // Unknown node and unknown point report stable error codes.
+    let bad_node = parse(&animator.apply_command_json(
+        r#"{"base_revision":6,"command":{"type":"set_contact_point","id":"ghost","node":"missing","kind":"contact","local":{"x":0.0,"y":0.0}}}"#,
+    ));
+    assert_eq!(bad_node["error"]["code"], "unknown_id");
+    let bad_point = parse(&animator.apply_command_json(
+        r#"{"base_revision":6,"command":{"type":"remove_contact_point","id":"missing"}}"#,
+    ));
+    assert_eq!(bad_point["error"]["code"], "unknown_id");
+    assert_eq!(animator.revision(), 6.0);
 }

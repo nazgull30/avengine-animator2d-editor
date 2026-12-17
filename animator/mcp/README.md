@@ -134,6 +134,10 @@ Stable error codes match the document store: `stale_revision`,
   `{ ok, revision, node, clip?, time_s?, rotation_rad?, limits }` for that
   node's authored `rotation_limit` entries, described in
   [Effective rotation limits over `animator_inspect`](#effective-rotation-limits-over-animator_inspect).
+  Explicit `mode: "contact_points"` returns
+  `{ ok, revision, clip?, time_s?, points }` with every contact and support
+  point resolved to document-space `world` positions, described in
+  [Contact and support points over MCP](#contact-and-support-points-over-mcp).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
@@ -147,7 +151,10 @@ Stable error codes match the document store: `stale_revision`,
   diagonal flip, the two pose corrective shape commands in
   [Pose corrective shape commands](#pose-corrective-shape-commands) and the two
   two-bone IK/FK switch commands in
-  [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), `batch`)
+  [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), the two
+  contact point commands in
+  [Contact and support points over MCP](#contact-and-support-points-over-mcp),
+  `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -665,7 +672,7 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-nine `type`-tagged variants, the nested `batch`
+lists all thirty-eight `type`-tagged variants, the nested `batch`
 `commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
 `transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
 `parameter_channel` enum, the nested
@@ -694,27 +701,34 @@ the closed `set_node_inheritance` command with the two inheritance boolean
 fields it shares with `animator_patch`; the closed `set_node_parent` reparent
 command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; the two single-frame two-bone IK/FK switch variants
-with their bounds; and the two closed slot range mask command variants that add
-the schema v4 authoring surface. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas.
-The merged standalone surface including order inspection, the jerk threshold and
-limit inspection measures 26164 B, past the old 25 KiB ceiling, so that budget
-moves to the smallest whole KiB above it, 26 KiB (26624 B, 460 B of headroom):
-the alternative was dropping the switch command names, the reparent variant, the
-mask fields, the annotation operations, the jerk threshold, the limit reading or
-the blend mode reference from discovery. The additive
-tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
-`animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
-1857 B alone, 1856 B appended, 191 B of headroom) instead of being folded into
-either mode's ceiling. The bridge projection, which repeats the document,
-switch, mask, annotation, preview, analyze threshold and limit-reading schemas
-for the bridge-only tools, measures 47056 B for its seventeen original names
-inside 46 KiB (47104 B, 48 B of headroom); appending the same checkpoint
-definition makes the eighteen-tool bridge list 48912 B, i.e. those 46 KiB plus
-the documented 2 KiB incremental listing cap rather than a raised blanket
-ceiling. Both original budgets from the merge are unchanged, every closed
-variant stays discoverable and the jerk threshold stays advertised on both
-surfaces. The
+with their bounds; the two closed slot range mask command variants that add the
+schema v4 authoring surface; the two closed contact point commands; and the
+optional `variants` and `sample` fields that compare two proposals without
+writing. The slot blend mode adds one shared `$defs.blendMode` reference to the
+slot create and update schemas.
+The standalone surface including order inspection, the jerk threshold, limit
+inspection, the contact point commands and the variant comparison arguments
+measures 26503 B, inside the 26 KiB ceiling (26624 B, 121 B of headroom)
+established once the earlier merged surface passed 25 KiB: compacting the
+shared descriptions kept both branches under the existing ceiling rather than
+dropping the switch command names, the reparent variant, the mask fields, the
+annotation operations, the jerk threshold, the limit reading, the contact
+point commands, the variant comparison arguments or the blend mode reference
+from discovery. The additive tools keep their 10 KiB budget (measured 10189 B,
+51 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
+2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
+instead of being folded into either mode's ceiling. The bridge projection,
+which repeats the document, switch, mask, annotation, preview, analyze
+threshold, limit-reading, contact point and variant schemas for the bridge-only
+tools, measures 47395 B for its seventeen original names inside 47 KiB
+(48128 B, 733 B of headroom); appending the same checkpoint definition makes
+the eighteen-tool bridge list 49251 B, i.e. those 47 KiB plus the documented
+2 KiB incremental listing cap rather than a raised blanket ceiling. The bridge
+budget keeps main's minimal 1 KiB increase to 47 KiB because the two-variant
+comparison arguments live in the shared `animator_apply` definition that the
+bridge projection repeats verbatim; the standalone ceiling stays 26 KiB, every
+closed variant stays discoverable and the jerk threshold stays advertised on
+both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -922,6 +936,33 @@ mask bone's world matrix) plus each drawable's `clip_mask`, which is where the
 inheritance flags of that bone take effect. Semantics are specified in
 [`../crates/document/README.md`](../crates/document/README.md) and
 [`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Contact and support points over MCP
+
+The standalone server authors user-defined local contact and support points
+through the ordinary `animator_apply` route. Both commands are closed and
+version-neutral:
+
+```json
+{"base_revision": 0, "command": {"type": "set_contact_point", "id": "toe.R", "name": "Toe", "node": "shin.R", "kind": "contact", "local": {"x": 0.0, "y": -0.5}}}
+{"base_revision": 1, "command": {"type": "remove_contact_point", "id": "toe.R"}}
+```
+
+`set_contact_point` inserts or replaces by `id`, keeps canonical id order and
+defaults `name` to `""`; `node` must exist (`unknown_id`), `kind` is `contact`
+or `support`, and `local` is finite in rig units in the node's local frame.
+`remove_contact_point` deletes exactly that id and reports an unknown id as
+`unknown_id`. Both commit one revision and one undo step, and a failed batch
+rolls back.
+
+`animator_inspect { mode: "contact_points", clip?, time_s? }` resolves every
+point read-only to `{ ok, revision, clip?, time_s?, points }`, where each entry
+is `{ id, node, kind, local, world }` in document order. `world` is the node's
+sampled world matrix applied to `local` by the runtime's authored sampler
+(before the modifier stack, with no active skin), so translation, rotation,
+scale, mirrored scale, inheritance flags and clip tracks all apply. `clip` and
+`time_s` must be supplied together; omitting both resolves the authored base
+pose, and the document, revision and history stay unchanged.
 
 ## Slot blend modes
 
@@ -1794,6 +1835,7 @@ node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch com
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
 node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range masks over real WASM
+node --test animator/mcp/tests/standalone-contact-points.mjs # contact and support points over real WASM
 node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
@@ -1863,8 +1905,9 @@ to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
 pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
 node, a nullable parent and nothing else, keeps the annotation patch operations
-closed over their exact fields, and keeps the four size budgets — 26 KiB
-legacy standalone, 10 KiB additive, 2 KiB shared checkpoint and 46 KiB bridge
+closed over their exact fields, keeps the contact point and two-variant
+comparison arguments covered, and keeps the four size budgets — 26 KiB
+legacy standalone, 10 KiB additive, 2 KiB shared checkpoint and 47 KiB bridge
 for its seventeen original names, plus the documented 2 KiB incremental cap
 that covers the shared checkpoint entry in bridge mode. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
