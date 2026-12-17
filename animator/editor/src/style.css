@@ -609,6 +609,18 @@ h2 small {
 .speedLegend [role="alert"] {
   color: #ffad86;
 }
+.pinnedLegend {
+  pointer-events: none;
+  position: absolute;
+  left: 14px;
+  bottom: 13px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+  color: #cfefff;
+}
 .balanceLegend {
   pointer-events: none;
   position: absolute;
@@ -1136,6 +1148,22 @@ dd {
 }
 .generator .generateGrid fieldset :is(input, select) { margin-top: 3px; height: 29px; padding: 4px 6px; }
 .generator input:disabled { opacity: 0.4; }
+.variantsDialog { width: min(980px, 96vw); }
+.variantsDialog legend { padding: 0 4px; font-size: 12px; color: var(--muted); }
+.variantsDialog h4 { margin: 12px 0 5px; font-size: 12px; }
+.variantsDialog fieldset > button { margin-top: 7px; padding: 6px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; font-size: 12px; }
+.variantsDialog fieldset > button:disabled { color: var(--muted); opacity: 0.7; cursor: default; }
+.variantsDialog [role=status] { display: block; margin-top: 8px; color: var(--mint); }
+.variantChannel { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)) auto; gap: 6px; margin-top: 6px; }
+.variantChannel label { display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
+.variantChannel :is(input, select) { width: 100%; height: 29px; padding: 4px 6px; margin: 0; }
+.variantChannel button { align-self: end; padding: 6px 8px; color: #ffa191; font-size: 11px; }
+.variantList { display: grid; gap: 3px; margin: 5px 0; padding: 0; list-style: none; }
+.variantList li { font-size: 11px; color: #bfc6d1; }
+.variantCompare p { margin: 8px 0 4px; }
+.variantCompare ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.variantCompare li { display: grid; gap: 1px; font-size: 11px; }
+.variantCompare small { color: var(--muted); }
 .generateHint { text-align: center; line-height: 28px; color: var(--muted); }
 .generateTime { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .generator .generateTime input[type=range] { margin: 0; min-width: 0; }
