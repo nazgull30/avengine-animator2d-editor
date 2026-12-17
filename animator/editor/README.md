@@ -257,6 +257,7 @@ Hover or focus a motion to preview it; otherwise the selected motion plays. ZIP 
 A candidate must have the same side, so a left source can never take a right target and an unsided source never takes a sided one. A target claimed by a manual choice or an earlier tier is never reassigned. A source with two equally good candidates stays unmatched and is reported as ambiguous. Manual choices always win and are never overwritten by a later suggestion, and a rig that names a thigh `left_leg` instead of `left_upper_leg` maps by role rather than by ID.
 
 The validation is the existing transfer check, not a new one: the solver reports `IncompatibleHierarchy` when a mapped parent chain does not reach the root, and the dialog asks for each parent to be mapped to the corresponding target parent. Ambiguous and unmatched rows are ordinary manual choices and do not block **Preview transfer**. The read-only summary and per-row hints describe the current selections — automatic, changed, manually mapped, cleared, or still to map — and preview and **Insert clip** use them as they stand.
+Before preview, the dialog reports rig compatibility as **Compatible rig**, **Partly compatible rig** or **Incompatible rig** from the current automatic and manual mappings, above the detailed count summary. An incompatible source still accepts a manual mapping, and a refused preview leaves the target document, revision and history untouched.
 
 From `animator/editor`:
 
@@ -269,9 +270,10 @@ node --test tests/mesh-stage.mjs
 node --test tests/linked-mesh.mjs
 node --test tests/schema-versions.mjs
 node tests/retarget.mjs <capture-dir>
+node tests/motion-library.mjs <capture-dir>
 ```
 
-`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v4 and still refusing unknown versions. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
+`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v4 and still refusing unknown versions. `tests/motion-library.mjs` covers saving a personal motion, search across categories, compatible and incompatible rigs, the preserved document on refusal and the single undo after insert. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
 
 ## Preview clip mixer
 
