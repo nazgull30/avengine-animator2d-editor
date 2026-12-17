@@ -92,9 +92,18 @@ export async function renderPreview(
       const y = Math.floor(index / columns) * height;
       draw({ ...props, camera, sample, bones });
       ctx.drawImage(app.canvas, x, y);
+      const label = `${Number(time_s.toFixed(3))}s`;
       if (footer) {
-        const label = `${Number(time_s.toFixed(3))}s`;
+        ctx.fillStyle = "#f1f5ff";
         ctx.fillText(label, x + width / 2, y + height - 5, width - 4);
+      } else {
+        // A single selected frame keeps the full-height fitted pose, so overlay
+        // the timestamp on its lower edge instead of reserving a footer.
+        const bar = Math.min(width - 8, Math.ceil(ctx.measureText(label).width) + 12);
+        ctx.fillStyle = "rgba(24, 28, 36, 0.82)";
+        ctx.fillRect(x + (width - bar) / 2, y + height - 23, bar, 17);
+        ctx.fillStyle = "#f1f5ff";
+        ctx.fillText(label, x + width / 2, y + height - 10, width - 20);
       }
     });
     const png = sheet.toDataURL("image/png").split(",")[1];
