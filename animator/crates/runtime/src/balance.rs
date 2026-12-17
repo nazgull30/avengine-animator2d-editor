@@ -10,11 +10,28 @@
 //! In two dimensions the support region is the convex hull of the evaluated
 //! support points: a point for one support, a segment for two or more collinear
 //! supports, and a counter-clockwise polygon otherwise. The relation is
-//! [`BalanceRelation::Inside`] only for the strict interior of a polygon,
-//! [`BalanceRelation::Boundary`] on the hull boundary (within
-//! [`BALANCE_BOUNDARY_EPSILON`], including a single support point or a support
-//! segment), and [`BalanceRelation::Outside`] otherwise. `signed_distance` is
-//! positive inside, zero on the boundary and negative outside.
+//! [`BalanceRelation::Inside`] for a supported center, [`BalanceRelation::Boundary`]
+//! on the support boundary (within [`BALANCE_BOUNDARY_EPSILON`], including a
+//! single support point or a support segment), and [`BalanceRelation::Outside`]
+//! otherwise. `signed_distance` is positive inside, zero on the boundary and
+//! negative outside.
+//!
+//! # Axis convention and projection
+//!
+//! Document world coordinates are Y-up with +X right and +Y up. Gravity is
+//! vertical downward along -Y; the schema and documents carry no gravity field,
+//! so balance uses this fixed convention. The support hull is projected onto the
+//! horizontal X axis: a center directly above a support is supported when its X
+//! lies strictly inside the hull's X extent, boundary when its X touches that
+//! extent edge, and outside otherwise. A downward-supporting ray stops at the
+//! hull, so a center below its supports is outside rather than supported.
+//!
+//! Existing two-dimensional hull behavior is preserved when the center already
+//! lies strictly inside a full-dimensional hull or on the hull boundary: those
+//! repeated tests keep their hull relation and distance. When the center lies
+//! outside the hull, the vertical projected comparison decides whether it is
+//! supported from above. For the feet at `(-1, 0)` and `(1, 0)`, centers `(0, 3)`,
+//! `(2, 3)` and `(1, 3)` classify as inside, outside and boundary respectively.
 
 use std::fmt;
 
@@ -56,7 +73,10 @@ pub struct BalanceReport {
     /// Whether the projected center of mass is inside, on or outside the region.
     pub relation: BalanceRelation,
     /// Signed distance to the support region: positive inside, zero on the
-    /// boundary and negative outside.
+    /// boundary and negative outside. Inside a hull it is the two-dimensional
+    /// hull distance; for a vertically projected center it is the horizontal
+    /// margin to the hull's X extent, and outside it is the horizontal gap or,
+    /// when the supports are above the center, the vertical gap to the hull.
     pub signed_distance: f64,
 }
 
@@ -176,6 +196,58 @@ pub fn evaluate_balance_at(
 }
 
 fn classify_center(center: Vec2, hull: &[Vec2]) -> Result<(BalanceRelation, f64), BalanceError> {
+    let direct = classify_direct(center, hull)?;
+    if direct.0 != BalanceRelation::Outside {
+        return Ok(direct);
+    }
+    let min_x = hull
+        .iter()
+        .map(|point| point.x)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = hull
+        .iter()
+        .map(|point| point.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !min_x.is_finite() || !max_x.is_finite() {
+        return Err(BalanceError::NonFiniteResult);
+    }
+    if center.x < min_x - BALANCE_BOUNDARY_EPSILON {
+        let gap = min_x - center.x;
+        if !gap.is_finite() {
+            return Err(BalanceError::NonFiniteResult);
+        }
+        return Ok((BalanceRelation::Outside, -gap));
+    }
+    if center.x > max_x + BALANCE_BOUNDARY_EPSILON {
+        let gap = center.x - max_x;
+        if !gap.is_finite() {
+            return Err(BalanceError::NonFiniteResult);
+        }
+        return Ok((BalanceRelation::Outside, -gap));
+    }
+    let Some(lowest_y) = lowest_hull_y_at_x(hull, center.x) else {
+        return Ok(direct);
+    };
+    if lowest_y > center.y + BALANCE_BOUNDARY_EPSILON {
+        let gap = lowest_y - center.y;
+        if !gap.is_finite() {
+            return Err(BalanceError::NonFiniteResult);
+        }
+        return Ok((BalanceRelation::Outside, -gap));
+    }
+    if center.x - min_x <= BALANCE_BOUNDARY_EPSILON
+        || max_x - center.x <= BALANCE_BOUNDARY_EPSILON
+    {
+        return Ok((BalanceRelation::Boundary, 0.0));
+    }
+    let margin = (center.x - min_x).min(max_x - center.x);
+    if !margin.is_finite() {
+        return Err(BalanceError::NonFiniteResult);
+    }
+    Ok((BalanceRelation::Inside, margin))
+}
+
+fn classify_direct(center: Vec2, hull: &[Vec2]) -> Result<(BalanceRelation, f64), BalanceError> {
     if hull.is_empty() {
         return Err(BalanceError::NonFiniteResult);
     }
@@ -230,6 +302,31 @@ fn classify_center(center: Vec2, hull: &[Vec2]) -> Result<(BalanceRelation, f64)
     } else {
         Ok((BalanceRelation::Outside, -nearest))
     }
+}
+
+fn lowest_hull_y_at_x(hull: &[Vec2], x: f64) -> Option<f64> {
+    if hull.len() == 1 {
+        return ((hull[0].x - x).abs() <= BALANCE_BOUNDARY_EPSILON).then_some(hull[0].y);
+    }
+    let mut lowest = f64::INFINITY;
+    let count = hull.len();
+    for index in 0..count {
+        let a = hull[index];
+        let b = hull[(index + 1) % count];
+        if a.x == b.x {
+            if (a.x - x).abs() <= BALANCE_BOUNDARY_EPSILON {
+                lowest = lowest.min(a.y).min(b.y);
+            }
+            continue;
+        }
+        let (left, right) = if a.x < b.x { (a, b) } else { (b, a) };
+        if x < left.x - BALANCE_BOUNDARY_EPSILON || x > right.x + BALANCE_BOUNDARY_EPSILON {
+            continue;
+        }
+        let t = ((x - left.x) / (right.x - left.x)).clamp(0.0, 1.0);
+        lowest = lowest.min(left.y + t * (right.y - left.y));
+    }
+    lowest.is_finite().then_some(lowest)
 }
 
 fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {

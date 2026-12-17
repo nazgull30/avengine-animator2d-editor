@@ -268,6 +268,56 @@ fn single_and_collinear_supports_are_boundary_only_on_the_region() {
     approx(off.signed_distance, -2.0);
 }
 
+fn with_projected_mass(center: Vec2) -> AnimDocument {
+    let mut document = base();
+    document.segment_masses = vec![SegmentMass::new(NodeId::from("props"), 1.0)];
+    let props = document
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "props")
+        .expect("props exists");
+    props.local.translation = center;
+    document
+        .contact_points
+        .push(ContactPoint::new(
+            "left_foot",
+            "root",
+            ContactPointKind::Support,
+            Vec2::new(-1.0, 0.0),
+        ));
+    document
+        .contact_points
+        .push(ContactPoint::new(
+            "right_foot",
+            "root",
+            ContactPointKind::Support,
+            Vec2::new(1.0, 0.0),
+        ));
+    document.validate().expect("fixture validates");
+    document
+}
+
+#[test]
+fn projected_center_of_mass_compares_horizontally_under_vertical_gravity() {
+    let cases = [
+        (Vec2::new(0.0, 3.0), BalanceRelation::Inside, 1.0),
+        (Vec2::new(2.0, 3.0), BalanceRelation::Outside, -1.0),
+        (Vec2::new(1.0, 3.0), BalanceRelation::Boundary, 0.0),
+        (Vec2::new(-2.0, 3.0), BalanceRelation::Outside, -1.0),
+        (Vec2::new(0.0, -1.0), BalanceRelation::Outside, -1.0),
+    ];
+    for (center, relation, signed_distance) in cases {
+        let document = with_projected_mass(center);
+        let nodes = sample_skeleton(&document, None, 0.0).expect("skeleton samples");
+        let report = evaluate_balance(&document, &nodes).expect("balance evaluates");
+        approx_point(report.center_of_mass.center, center);
+        assert_eq!(report.support_region.len(), 2);
+        assert_eq!(report.relation, relation, "center {center:?}");
+        approx(report.signed_distance, signed_distance);
+    }
+}
+
 #[test]
 fn missing_and_invalid_inputs_are_reported() {
     let mut no_mass = base();
