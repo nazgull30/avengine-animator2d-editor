@@ -88,6 +88,10 @@ In Animate, toggle **Onion skin** (ghost) to compare poses up to four frames awa
 
 ## Layers and masks
 
+Schema v4 projects can also contain `slot_range_masks`. These clip pixels, not joint motion or slot visibility. The polygon follows its bone; the first and last slots are included. An inverted mask hides the polygon interior. The stage, PNG previews and video exports use the sampled outline and slot tags, so other slots retain their draw order and remain unclipped. Export cameras fit the full artwork before clipping, which can leave margins. Use simple polygons; self-intersecting outlines have no guaranteed fill. Skeleton markers and editing overlays are not clipped.
+
+There are no range-mask authoring controls yet. Specify the bone, bone-local polygon, first and last slot IDs and `invert` in the [project document](../README.md); **New mask** below edits membership instead. From `animator/editor` with Playwright and Chromium installed, run `node --test tests/slot-clips.mjs`. It checks stage and PNG pixels for an original mesh/image fixture and compares each static pose with a decoded 360×360 WebM frame (mean absolute RGB error ≤4, at most 3% of pixels with any channel error above 32). This allows lossy edge differences; it does not test animated transitions or other codecs.
+
 Open **Layers and masks** next to Redo in the viewport toolbar. Layers draw back to front; select one to rename it, change its order, hide it, lock it or assign a mask. Move its slots in Setup before deleting it. Unlock a layer before changing its slots’ mask membership. Use **New mask** to select explicit joints and slots; **Invert membership** selects their complements. Layer masks filter rendered slots, while the active clip mask filters joint transforms outside Setup. Choose **No mask** on every referencing layer and clip before deleting a mask.
 
 Save a name or mask draft before switching items or making another edit: each successful action is one undo step and a new revision resets drafts. Escape closes the manager. After a production build, run `node tests/layerui.mjs <capture-dir>` with the same external Chromium setup as the stage test.

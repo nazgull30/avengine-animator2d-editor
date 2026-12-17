@@ -1,5 +1,5 @@
 import { Container, Graphics, Matrix, Mesh, MeshGeometry, Sprite, Texture } from "pixi.js";
-import type { MeshBoneInfluence, MeshBoneWeightLock, MeshDraw } from "./session/types";
+import type { MeshBoneInfluence, MeshBoneWeightLock, MeshDraw, SlotClip } from "./session/types";
 import type { AssetId, ImageAssets, ImageRegion } from "./imageAssets";
 
 type Point = { x: number; y: number };
@@ -37,8 +37,10 @@ type Shape =
 export type StageSample = {
   meshes?: readonly MeshDraw[];
   nodes: readonly { id: string; world: Affine }[];
-  slots: readonly { id: string; bone: string; visible: boolean }[];
+  slot_clips?: readonly SlotClip[];
+  slots: readonly { id: string; bone: string; visible: boolean; clip_mask?: string }[];
   drawables: readonly {
+    clip_mask?: string;
     slot: string;
     attachment_id: string;
     attachment_world: Affine;
@@ -143,7 +145,7 @@ function meshView(previous: Container | undefined, draw: MeshDraw, texture?: Tex
 export function sampleLayers(art: (index: number) => Graphics) {
   const body = new Container(),
     overlay = new Container();
-  const parts = new Map<string, { view: Graphics | Sprite | Mesh; index?: number }>(),
+  const parts = new Map<string, { view: Graphics | Sprite | Mesh; index?: number; stencil?: Graphics }>(),
     marks = new Map<string, Graphics>();
   function update(
     sample: StageSample,
@@ -154,6 +156,7 @@ export function sampleLayers(art: (index: number) => Graphics) {
     const diagnostics: string[] = [];
     const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
     const meshes = sample.meshes && new Map(sample.meshes.map((mesh) => [mesh.attachment, mesh]));
+    const clips = sample.slot_clips && new Map(sample.slot_clips.map(clip => [clip.id, clip]));
     const active = new Set<string>();
     for (const d of sample.drawables) {
       const slot = slots.get(d.slot);
@@ -176,6 +179,7 @@ export function sampleLayers(art: (index: number) => Graphics) {
       const texture = typeof result === "string" ? undefined : result;
       const previous = parts.get(id);
       let part = previous?.view;
+      if (part && previous?.stencil) part.mask = null;
       if (mesh) {
         part = meshView(part, mesh, texture);
       } else if (texture) {
@@ -192,13 +196,29 @@ export function sampleLayers(art: (index: number) => Graphics) {
         if (!index) geometry(part, d.kind);
       }
       part.label = id;
-      parts.set(id, { view: part, index });
+      // Stencils are siblings in document space, not children of the attachment.
+      // Per-part masks preserve interleaved draw order after animated reordering.
+      const clip = clips?.get(d.clip_mask ?? slot.clip_mask ?? "");
+      let stencil = previous?.stencil;
+      if (clip) {
+        stencil ??= body.addChild(new Graphics());
+        stencil.clear().poly(clip.polygon.flatMap(({ x, y }) => [x, -y])).fill(0xffffff);
+        part.setMask({ mask: stencil, inverse: clip.invert });
+      } else if (stencil) {
+        stencil.destroy();
+        stencil = undefined;
+      }
+      parts.set(id, { view: part, index, stencil });
       if (!mesh) place(part, d.attachment_world, index ? d.pivot.offset : undefined, image?.size);
       bind(part, slot.bone);
       body.addChild(part); // Re-adding an existing child moves it to the front.
     }
     for (const [id, part] of parts) {
       if (active.has(id)) continue;
+      if (part.stencil) {
+        part.view.mask = null;
+        part.stencil.destroy();
+      }
       part.view.destroy();
       parts.delete(id);
     }
