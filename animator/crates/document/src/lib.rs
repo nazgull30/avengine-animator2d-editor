@@ -13,6 +13,7 @@
 
 pub mod annotations;
 pub mod auto_weights;
+mod contact_drift_edit;
 pub mod image_mesh;
 pub mod mass;
 pub mod mesh_corrective_edit;
@@ -68,7 +69,7 @@ use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, ObjectRef, Pivot,
-    SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId,
+    PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId,
     SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
@@ -701,6 +702,30 @@ pub enum Command {
     /// Repair pose and velocity discontinuities at one looping clip's seam by
     /// rewriting only the first and last value of each transform channel.
     RepairClipLoopSeam { clip: ClipId },
+    /// Hold a named contact or support point, or an explicit node origin, over
+    /// a selected clip interval by writing persistent local translation keys.
+    ///
+    /// `point` resolves both its node and authored local offset; `node` uses
+    /// the node origin. The two are mutually exclusive and exactly one is
+    /// required. `skin` selects the sample used during the solve, `pose` is an
+    /// optional pose overlay and `target` an optional moving frame node. Keys
+    /// and sampled motion outside the closed interval stay unchanged. The
+    /// command returns measured `before_drift_units` and `after_drift_units`
+    /// plus `keys_written`, and commits one undoable revision.
+    CorrectContactDrift {
+        clip: ClipId,
+        #[serde(default)]
+        pose: Option<PoseId>,
+        skin: SkinId,
+        #[serde(default)]
+        point: Option<ContactPointId>,
+        #[serde(default)]
+        node: Option<NodeId>,
+        start_s: f64,
+        end_s: f64,
+        #[serde(default)]
+        target: Option<NodeId>,
+    },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
 }
@@ -722,6 +747,17 @@ pub enum CommandMetricDetail {
     },
     /// Number of boundary transform keys rewritten at the loop seam.
     RepairClipLoopSeam { repaired_keys: usize },
+    /// Contact drift measured at the interval endpoints before and after the
+    /// persistent translation-key bake, with the number of interval keys
+    /// written.
+    CorrectContactDrift {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<ContactPointId>,
+        node: NodeId,
+        before_drift_units: f64,
+        after_drift_units: f64,
+        keys_written: usize,
+    },
 }
 
 fn default_blend() -> f64 {
@@ -1647,6 +1683,51 @@ fn apply_command(
                 repaired_keys: repaired.repaired_keys,
             });
             document.clips[index] = repaired.clip;
+            Ok(())
+        }
+        Command::CorrectContactDrift {
+            clip,
+            pose,
+            skin,
+            point,
+            node,
+            start_s,
+            end_s,
+            target,
+        } => {
+            let summary = contact_drift_edit::correct_contact_drift_clip(
+                document, clip, pose, skin, point, node, start_s, end_s, target,
+            )
+            .map_err(|error| match error {
+                contact_drift_edit::ContactDriftEditError::UnknownClip(clip) => {
+                    CommandError::unknown_id("clip", clip.as_str())
+                }
+                contact_drift_edit::ContactDriftEditError::UnknownSkin(skin) => {
+                    CommandError::unknown_id("skin", skin.as_str())
+                }
+                contact_drift_edit::ContactDriftEditError::UnknownPose(pose) => {
+                    CommandError::unknown_id("pose", pose.as_str())
+                }
+                contact_drift_edit::ContactDriftEditError::UnknownPoint(point) => {
+                    CommandError::unknown_id("contact point", point.as_str())
+                }
+                contact_drift_edit::ContactDriftEditError::UnknownNode(node) => {
+                    CommandError::unknown_id("node", node.as_str())
+                }
+                contact_drift_edit::ContactDriftEditError::UnknownTarget(node) => {
+                    CommandError::unknown_id("contact target", node.as_str())
+                }
+                contact_drift_edit::ContactDriftEditError::InvalidArgument(message) => {
+                    CommandError::invalid_argument(message)
+                }
+            })?;
+            metrics.push(CommandMetricDetail::CorrectContactDrift {
+                point: summary.point,
+                node: summary.node,
+                before_drift_units: summary.before_drift_units,
+                after_drift_units: summary.after_drift_units,
+                keys_written: summary.keys_written,
+            });
             Ok(())
         }
         Command::Batch { commands } => {

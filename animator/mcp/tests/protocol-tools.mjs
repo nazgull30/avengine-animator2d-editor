@@ -271,6 +271,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'filter_clip_motion',
     'simplify_clip_motion',
     'repair_clip_loop_seam',
+    'correct_contact_drift',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -301,7 +302,26 @@ test('animator_apply advertises the document command and constraint shapes', () 
   );
   assert.deepEqual(loopSeam.required, ['type', 'clip']);
   assert.deepEqual(Object.keys(loopSeam.properties).sort(), ['clip', 'type']);
-  for (const tag of ['filter_clip_motion', 'simplify_clip_motion', 'repair_clip_loop_seam']) {
+  const contactDrift = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'correct_contact_drift',
+  );
+  assert.deepEqual(contactDrift.required, ['type', 'clip', 'skin', 'start_s', 'end_s']);
+  assert.deepEqual(Object.keys(contactDrift.properties).sort(), [
+    'clip',
+    'end_s',
+    'node',
+    'point',
+    'pose',
+    'skin',
+    'start_s',
+    'target',
+    'type',
+  ]);
+  assert.equal(contactDrift.additionalProperties, false);
+  assert.deepEqual(contactDrift.properties.point, { type: 'string' });
+  assert.deepEqual(contactDrift.properties.node, { type: 'string' });
+  assert.deepEqual(contactDrift.properties.target, { type: ['string', 'null'] });
+  for (const tag of ['filter_clip_motion', 'simplify_clip_motion', 'repair_clip_loop_seam', 'correct_contact_drift']) {
     assert.match(apply.description, new RegExp(tag));
   }
 
@@ -1169,7 +1189,7 @@ test('the advertised list stays inside its size budget', () => {
   // `symmetry` inspection mode, the two closed contact point commands, the
   // optional two-variant comparison arguments, and the closed `build_skeleton`
   // anchor and link shapes. Compact shared descriptions keep the merged list at
-  // 30684 B inside 30 KiB (30720 B, 36 B of headroom), rather than dropping any
+  // 31086 B inside 31 KiB (31744 B, 658 B of headroom), rather than dropping any
   // definition from discovery; the next addition must reclaim bytes. The rig
   // summary mode adds only its enum member and reuses the existing `limit`
   // property while the inspect description was tightened to keep that headroom. The
@@ -1186,16 +1206,16 @@ test('the advertised list stays inside its size budget', () => {
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, build_skeleton, preview, analyze threshold, limit-reading,
   // symmetry and contact-point schemas for the bridge-only tools, measures
-  // 51524 B for the seventeen original names inside 51 KiB (52224 B, 700 B of
+  // 51926 B for the seventeen original names inside 51 KiB (52224 B, 298 B of
   // headroom). The shared checkpoint (1857 B) and IK reach (1095 B) tools are
   // each budgeted on their own incremental listing cap instead of raising that
   // blanket ceiling: appending checkpoint gives 53380 B and appending reach
-  // gives the full nineteen-tool list at 54474 B, i.e. 51 KiB plus the
+  // gives the full nineteen-tool list at 54876 B, i.e. 51 KiB plus the
   // documented 2 KiB checkpoint and 2 KiB reach caps.
-  const legacyKiB = 30; // 30720 B, 36 B of headroom over 30684 B
+  const legacyKiB = 31; // 31744 B, 658 B of headroom over 31086 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
-  const bridgeKiB = 51; // 52224 B, 700 B of headroom over 51524 B
+  const bridgeKiB = 51; // 52224 B, 298 B of headroom over 51926 B
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) && !REACH_TOOL_NAMES.includes(tool.name),

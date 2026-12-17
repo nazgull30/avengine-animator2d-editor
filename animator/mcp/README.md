@@ -167,7 +167,7 @@ Stable error codes match the document store: `stale_revision`,
   [Pose corrective shape commands](#pose-corrective-shape-commands) and the two
   two-bone IK/FK switch commands in
   [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), the three
-  motion correction commands in [Motion corrections](#motion-corrections), the
+  four motion correction commands in [Motion corrections](#motion-corrections), the
   two contact point commands in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp),
   `batch`)
@@ -753,7 +753,7 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all forty-three `type`-tagged variants, the nested `batch`
+lists all forty-four `type`-tagged variants, the nested `batch`
 `commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
 `transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
 `parameter_channel` enum, the closed eleven-kind `objectRef` union, the nested
@@ -815,10 +815,10 @@ instead of being folded into either mode's ceiling, and the shared
 legacy, additive or bridge ceilings. The bridge projection, which repeats the
 document, switch, mask, annotation, build_skeleton, preview, analyze threshold,
 limit-reading, symmetry, contact point and variant schemas for the bridge-only
-tools, measures 51524 B for its seventeen original names inside 51 KiB (52224 B,
-700 B of headroom); appending the same checkpoint definition makes the
-eighteen-tool bridge list 53380 B and appending reach makes the full
-nineteen-tool list 54474 B, i.e. those 51 KiB plus the documented 2 KiB
+tools, measures 51926 B for its seventeen original names inside 51 KiB (52224 B,
+298 B of headroom); appending the same checkpoint definition makes the
+eighteen-tool bridge list 53782 B and appending reach makes the full
+nineteen-tool list 54876 B, i.e. those 51 KiB plus the documented 2 KiB
 checkpoint and 2 KiB reach incremental listing caps rather than a raised blanket
 ceiling. The additive and checkpoint limits are unchanged from main and reach
 keeps the same 2 KiB limit; the legacy
@@ -1682,6 +1682,7 @@ Fields, defaults, validation and error codes are specified in
 | `filter_clip_motion` | `clip`, `passes?`, `strength?` (`0..=1`), `tolerance?`, `anchor_times?` | `filtered_keys` |
 | `simplify_clip_motion` | `clip`, `tolerance?`, `samples_per_span?` (`1..=256`) | `keys_before`, `keys_after`, `removed_keys`, `max_error` |
 | `repair_clip_loop_seam` | `clip` | `repaired_keys` |
+| `correct_contact_drift` | `clip`, `skin`, `point?` or `node?`, `start_s`, `end_s`, `pose?`, `target?` | `point?`, `node`, `before_drift_units`, `after_drift_units`, `keys_written` |
 
 The commands reuse `filter_clip_motion`, `simplify_clip_motion` and
 `repair_clip_loop_seam` from the Rust runtime; no correction logic is duplicated
@@ -1690,9 +1691,19 @@ invalid late correction rolls the entire batch back with the revision and both
 history stacks unchanged. A stale `base_revision` is refused before any write.
 The success envelope adds `metrics` only for correction commands, with one entry
 per correction in execution order; ordinary commands keep the exact `{ok,
-revision}` shape. The runtime contact-drift correction is currently a sampling
-overlay with no persistent clip binding, so it is not exposed as a document
-command here.
+revision}` shape. `correct_contact_drift` persists the runtime contact-drift correction as
+ordinary local translation keys on the named contact or support point's node
+(using its authored `local` offset) or on an explicit node origin. The selected
+interval is sampled at existing transform key times and up to 120 Hz; keys and
+sampled motion outside the interval stay unchanged for linear clips, and the
+successful metric reports endpoint drift before and after the bake plus
+`keys_written`. The whole correction is one revision and one undo step, rolls
+back with a failed batch, rejects an unknown point/node/clip/skin/pose/target,
+invalid windows, mutually exclusive or missing point/node and clip masks that
+exclude the node, and a stale revision writes nothing. Constraints applied after
+the clip and non-linear interpolation at the right bridge boundary are not
+re-solved; see [the document contract](../crates/document/README.md#motion-corrections)
+for the exact limitations.
 
 ```json
 {"base_revision": 0, "commands": [
