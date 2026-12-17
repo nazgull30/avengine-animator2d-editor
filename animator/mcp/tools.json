@@ -2641,6 +2641,16 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
         },
+        "blendMode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "additive",
+            "multiply",
+            "screen"
+          ],
+          "description": "Source compositing for the slot: normal is the default source-over mode and is stored by omission."
+        },
         "clipCreate": {
           "type": "object",
           "additionalProperties": false,
@@ -2886,6 +2896,9 @@
             },
             "draw_order": {
               "type": "integer"
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blendMode"
             }
           }
         },
@@ -2908,6 +2921,9 @@
             },
             "draw_order": {
               "type": "integer"
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blendMode"
             }
           }
         },

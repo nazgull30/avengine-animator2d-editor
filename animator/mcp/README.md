@@ -396,15 +396,19 @@ which reuses one channel enum on both sides and keeps its behaviour description
 because that is what makes the mapping and the dependency order discoverable;
 the closed `set_node_inheritance` command with the two inheritance boolean
 fields it shares with `animator_patch`; and the two single-frame two-bone IK/FK
-switch variants with their bounds. Together they measure 24388 B, inside the
-24 KiB ceiling (24576 B, 188 B of headroom), so the merged standalone surface
-keeps the current budget. The additive tools keep their 10 KiB budget (measured
-8838 B). The bridge projection grows past 43 KiB by 1012 B, so it moves to
-44 KiB (45056 B, 1036 B of headroom): the alternative was dropping the switch
-command names or the driver's dependency-order note from discovery. The
-additive patch schema declares the nullable animator ID reference once as
-`$defs.idOrNull` and reuses it for the parent, mask and default-attachment
-fields instead of repeating that `anyOf` eight times.
+switch variants with their bounds. The slot blend mode adds one shared
+`$defs.blendMode` reference to the slot create and update schemas. Together the
+merged standalone surface measures 24388 B, inside the 24 KiB ceiling (24576 B,
+188 B of headroom), so no compaction was needed to keep the switch variants,
+the blend modes or the driver's dependency-order note in discovery. The
+additive tools keep their 10 KiB budget (measured 9116 B after the slot blend
+mode reference). The bridge projection, which repeats the switch schema for
+the bridge-only tools, measures 44298 B and stays inside 44 KiB (45056 B, 758 B
+of headroom): the alternative was dropping the switch command names or the
+driver's dependency-order note from discovery. The additive patch schema
+declares the nullable animator ID reference once as `$defs.idOrNull` and reuses
+it for the parent, mask and default-attachment fields instead of repeating that
+`anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -537,6 +541,23 @@ instead of disappearing. `animator_patch` accepts the same two booleans on node
 frame shared by the sampler, constraint solvers, bind and rest hierarchies —
 are specified in
 [`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Slot blend modes
+
+A slot may combine its source pixels with the framebuffer using `normal`
+(legacy source-over, the default), `additive`, `multiply` or `screen`. The mode
+is the schema field `Slot::blend_mode`; the schema omits `normal`, so a legacy
+document keeps its exact RON and JSON bytes. Sampling carries the mode on each
+resolved slot and drawable and omits it while it is `normal`; compositing the
+pixels belongs to the renderer.
+
+`animator_select` slot targets report the resolved mode as `blend_mode`
+(`"normal"` when omitted), and `animator_sample` reports it on `slots` and
+`drawables`. `animator_patch` accepts the same string on slot `create` and
+`update` fields and writes it canonically: a non-default mode is stored,
+`normal` removes the field again. Any other value is refused as
+`invalid_value` before a revision is written, and the schema parser rejects it
+in a whole-document replacement as well.
 
 ## Mesh weight commands
 
@@ -1295,6 +1316,7 @@ node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh comman
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
+node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select

@@ -95,6 +95,8 @@ In **Animate → Hierarchy → Poses**, name and capture the whole rig or the se
 
 In Animate, toggle **Onion skin** (ghost) to compare poses up to four frames away, or **Motion trail** (curve) to trace the selected joint’s solved world position for up to ten frames each way. Blue is past and pink is future. Both start off, follow the Loop switch, stop at non-looping clip boundaries and stay hidden outside Animate. Neither changes the project. After building, run `node tests/overlays.mjs <capture-dir>` with the same Chromium setup as the live test.
 
+In **Setup → Slots**, choose **Blend mode** and click **Apply slot** (or **Create slot**). The mode applies to every attachment in the slot across skins. Undo and Redo restore it with the other slot properties. **Normal** uses source-over and is omitted when saved. **Additive** adds premultiplied colors and alpha, clamping each channel. **Multiply** darkens overlapping colors; **Screen** lightens them. Both preserve the source over empty pixels. Draw order determines the backdrop. The editor grid and export background are not part of that backdrop.
+
 ## Layers and masks
 
 Open **Layers and masks** next to Redo in the viewport toolbar. Layers draw back to front; select one to rename it, change its order, hide it, lock it or assign a mask. Move its slots in Setup before deleting it. Unlock a layer before changing its slots’ mask membership. Use **New mask** to select explicit joints and slots; **Invert membership** selects their complements. Layer masks filter rendered slots, while the active clip mask filters joint transforms outside Setup. Choose **No mask** on every referencing layer and clip before deleting a mask.
@@ -146,6 +148,21 @@ Choose a skin above the canvas and a clip beside the playback controls. Changing
 After `npm run build`, run `node tests/live.mjs <capture-dir>` with Playwright and Chromium as below. This starts and closes a production preview, scrubs to frame 18, checks all three transform channels, compares exact canvas PNGs across undo/redo, exercises playback and saves page and canvas captures at both 1280×720 and 1440×900. The live test selects ANGLE SwiftShader explicitly so full Chromium and headless shell use the same rasterizer. This is not a hardware GPU check.
 
 Run `node tests/files.mjs <capture-dir>` with the same setup to exercise the production picker, both download formats, dirty guards, failed loads and history, small, off-origin and large rigs, non-unit pixel scale, canvas selection, pan/zoom and Fit, short and absent clips, skin selection and image binding reset. It saves the downloaded projects and 1280×720 captures. It also opens the unchanged `rig_v1.json` and `rig_v1.ron` schema fixtures with IK enabled. At frame zero it checks the authored Arm rotation (0°) against the solved local rotation (−32.9159°), compares exports and revision across untouched interactions, and edits and undoes the key. It projects the arm’s length from the rendered joint using the sampled rotations and fitted zoom, and checks that the tip lands within one CSS pixel of the rendered target. The rectangle itself is shorter than the bone.
+
+### Slot image overlap regression
+
+Run `node tests/images.mjs ../../runs/overlap --video` from `animator/editor` with Playwright and Chromium supporting WebM and H.264 WebCodecs. Omit `--video` to skip those two codecs. The test saves `images-overlap-reference-<mode>.png` and browser captures for each mode. Two synthetic PNG slots cross three back alpha values (columns) with three front values (rows): 0, 128 and 255. Each cell’s interior RGBA is checked against independent straight-alpha blend arithmetic, including the output background where applicable. Maximum absolute channel errors allowed are 2 for transparent Pixi Preview, the video stage and decoded PNG, and 12 for decoded GIF, WebM and MP4 to allow palette and codec losses.
+
+Measured maximum absolute errors (R/G/B/A, 8-bit) in Chromium 160.0.8195.19 across the nine cells per mode:
+
+| Mode | Preview and video stage | PNG and GIF | WebM | MP4 |
+| --- | --- | --- | --- | --- |
+| Normal | 1/1/1/0 | 0/0/0/0 | 2/1/2/0 | 2/1/2/0 |
+| Additive | 1/1/1/0 | 1/1/1/0 | 2/1/2/0 | 2/1/3/0 |
+| Multiply | 1/1/1/0 | 0/0/0/0 | 2/1/2/0 | 2/1/3/0 |
+| Screen | 1/1/1/0 | 0/0/0/0 | 2/1/2/0 | 2/1/3/0 |
+
+Preview and the video stage use transparent canvases. Decoded exports here use an opaque background; edge filtering, transparent codec output and other GPU or codec implementations are not tested. Multiply needs an extra WebGL backdrop pass. `node tests/slotsetup.mjs ../../runs/blend-setup` checks the Orbit Head slot, saved JSON and history after a production build.
 
 ## Export Video
 
@@ -272,6 +289,8 @@ Click a vertex on the wireframe, choose **Add offset**, then enter attachment-lo
 After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks vertex edits, diagonal flips, undo/redo and concave rejection, measures corrective displacement on a saved and reopened bent strip at four angles, and exercises vertex and corrective edits on a temporary copy of Orbit.
 
 `node tests/mesh-bridge.mjs` exercises mesh deformation through the real loopback MCP bridge instead of a simulated peer. It serves the editor with Vite, starts the MCP server on an isolated loopback port, opens `tests/bridge.browser.ts` in Chromium and applies, moves and removes a sparse mesh deform key. Set `NODE_PATH` to a Playwright installation and `CHROMIUM_PATH` to a Chromium or headless-shell executable. Recent Chromium blocks WebSocket connections to loopback under Local Network Access, so the test grants the browser permission for this run's Vite origin and marks only the two test ports public with `--ip-address-space-overrides`; browser security stays enabled and production permissions are unchanged. The check is not part of the default suite because Playwright and Chromium are external.
+
+`node tests/inspect-order-bridge.mjs` covers effective constraint order over the same real bridge setup. It loads a schema v3 rig whose stored constraints place a second parameter-driver hop before its writer, reads `animator_inspect { mode: "order" }` twice to confirm the multi-hop dependency order and an unchanged revision, moves a stack entry with `move_constraint`, and reads the swapped stack order at the new revision before checking the sampled driven pose. Install Playwright 1.66 under the gitignored `runs/` directory and point `NODE_PATH` at its `node_modules`; `CHROMIUM_PATH` takes the matching Chromium executable.
 
 ## Bone influence
 

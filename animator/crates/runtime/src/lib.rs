@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, Constraint, ConstraintId,
+    AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, Constraint, ConstraintId,
     ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
     SlotId, Transform2d, Vec2, Vec2Key,
 };
@@ -335,6 +335,9 @@ pub struct SlotSample {
     pub bone: NodeId,
     pub layer: LayerId,
     pub draw_order: i32,
+    /// Effective per-slot compositing mode; omitted when `normal` source-over.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend_mode: BlendMode,
     /// Resolved attachment id in the active skin, `None` when hidden.
     pub attachment_id: Option<AttachmentId>,
     pub pivot: Option<Pivot>,
@@ -354,6 +357,9 @@ pub struct Drawable {
     pub attachment_id: AttachmentId,
     pub layer: LayerId,
     pub draw_order: i32,
+    /// Effective per-slot compositing mode; omitted when `normal` source-over.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend_mode: BlendMode,
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
@@ -1974,6 +1980,7 @@ fn resolve_slots(
                         .expect("visible slot has resolved attachment"),
                     layer: slot.layer.clone(),
                     draw_order,
+                    blend_mode: slot.blend_mode,
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
@@ -1986,6 +1993,7 @@ fn resolve_slots(
             bone: slot.bone.clone(),
             layer: slot.layer.clone(),
             draw_order,
+            blend_mode: slot.blend_mode,
             attachment_id,
             pivot,
             kind,
