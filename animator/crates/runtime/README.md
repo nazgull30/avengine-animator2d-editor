@@ -530,17 +530,28 @@ let report = diagnose_motion(&document, &request)?;
   clips report `loop_gap: None`. Velocity and acceleration are not polluted by
   the artificial wrap discontinuity; the loop gap quantifies a broken loop.
 - **Contact sliding.** Contacts are never inferred from node or slot names.
-  Each `ContactWindow { node, start_s, end_s, max_slide_units }` is explicit.
-  The window must reference an existing node and satisfy finite
+  Each `ContactWindow { node, start_s, end_s, max_slide_units, target }` is
+  explicit; `target` is an optional moving target node and defaults to none.
+  The window must reference existing node and target nodes and satisfy finite
   `0 <= start_s < end_s <= duration_s`; `max_slide_units`, when present, must
-  be finite and non-negative. Sliding is measured as the maximum world-origin
-  distance from the node's origin at `start_s` across the interior grid samples
-  and the exact start/end samples. Reports carry node id, window index, times,
-  anchor, `max_slide_units`, `max_slide_time_s`, `displacement_units`,
-  tolerance and `exceeds_tolerance`. `displacement_units` is the world-origin
-  distance between the exact start and end samples, so a path that returns to
-  its anchor by the end of the interval reports zero displacement while
-  `max_slide_units` still reports the excursion. Ties keep the earliest time.
+  be finite and non-negative. Sliding is measured across the interior grid
+  samples and the exact start/end samples as the maximum distance from the
+  node's origin at `start_s`. Without a target this is the existing world-origin
+  measure. With a target, each sample's node origin is first expressed in the
+  target node's world frame, so a node moving with the target reports zero
+  slide even when both move and rotate in world space. Reports carry node id,
+  window index, times, world anchor, target, `max_slide_units`,
+  `max_slide_time_s`, `displacement_units`, `max_separation_units`,
+  `max_separation_time_s`, `max_tangential_slide_units`,
+  `max_tangential_slide_time_s`, tolerance and `exceeds_tolerance`.
+  `displacement_units` is the distance between the exact start and end samples
+  in the measured frame, so a path that returns to its anchor by the end of the
+  interval reports zero displacement while `max_slide_units` still reports the
+  excursion. For a target window, relative displacement is decomposed along the
+  initial target-to-node normal: `max_separation_units` is the maximum outward
+  radial component and `max_tangential_slide_units` is the maximum component
+  perpendicular to that normal. Both stay zero for world-anchored windows. Ties
+  keep the earliest time.
 - **Local joint limits.** Each optional `JointAngleLimit { node, min_rad,
   max_rad }` is explicit and unique per node. Bounds are inclusive radians
   compared against sampled local `rotation_rad` (raw authored local angles,
@@ -620,7 +631,7 @@ let report = diagnose_motion(&document, &request)?;
 - **Errors.** `MotionDiagnosticsError` is serde-tagged by `kind` with explicit
   variants `unknown_clip`, `unknown_skin`, `unknown_pose`,
   `invalid_sample_count`, `invalid_duration`, `sample_budget_exceeded`,
-  `unknown_contact_node`, `invalid_contact_window`,
+  `unknown_contact_node`, `unknown_contact_target`, `invalid_contact_window`,
   `unknown_joint_limit_node`, `invalid_joint_limit`, `duplicate_joint_limit`,
   `invalid_issue_threshold`, `unknown_ground_node` and `sampling` (wrapping a
   `SampleError`, for example an invalid active constraint). Invalid requests are
