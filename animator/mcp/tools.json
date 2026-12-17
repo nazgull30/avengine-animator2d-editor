@@ -2019,6 +2019,12 @@
                 "null"
               ]
             },
+            "jerk_units_per_s3": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "loop_gap_units": {
               "type": [
                 "number",

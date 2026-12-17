@@ -265,6 +265,7 @@ export type MotionDiagnosticsRequest = {
     loop_velocity_units_per_s?: number;
     speed_units_per_s?: number;
     rotation_rad_per_s?: number;
+    jerk_units_per_s3?: number;
     ground_y_units?: number;
     ground_nodes?: NodeId[];
   };

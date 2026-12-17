@@ -11,6 +11,7 @@ const labels = {
   loop_velocity: "Loop velocity",
   speed_spike: "Speed spike",
   rotation_spike: "Rotation spike",
+  jerk_spike: "Jerk spike",
   ground_penetration: "Ground penetration",
 };
 
@@ -27,7 +28,8 @@ const pageSize = 4;
 function measurement({ kind, value, threshold }: DiagnosticIssue) {
   const rotation = kind === "rotation_spike";
   const speed = kind === "speed_spike" || kind === "loop_velocity";
-  const unit = rotation ? "°/s" : speed ? "u/s" : "u";
+  const jerk = kind === "jerk_spike";
+  const unit = rotation ? "°/s" : speed ? "u/s" : jerk ? "u/s³" : "u";
   const format = (n: number) => Number((rotation ? n * 180 / Math.PI : n).toPrecision(4));
   return `${format(value)} / ${format(threshold)} ${unit}`;
 }

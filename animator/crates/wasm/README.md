@@ -266,7 +266,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `thresholds` is optional and each member is opt-in, using exactly the runtime
   `MotionIssueThresholds` names: `joint_break_units`, `loop_gap_units`,
   `loop_velocity_units_per_s`, `speed_units_per_s`, `rotation_rad_per_s`,
-  `ground_y_units` and `ground_nodes`. Omitting it keeps the previous
+  `jerk_units_per_s3`, `ground_y_units` and `ground_nodes`. Omitting it keeps the previous
   measurement-only report (`issues: []`, `truncated: false`) and cannot produce
   a threshold finding; without any threshold a finding appears only for an
   explicit contact tolerance that is exceeded. Unknown threshold members are

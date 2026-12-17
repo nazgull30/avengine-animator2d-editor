@@ -167,6 +167,8 @@ struct MotionThresholdArgs {
     #[serde(default)]
     rotation_rad_per_s: Option<f64>,
     #[serde(default)]
+    jerk_units_per_s3: Option<f64>,
+    #[serde(default)]
     ground_y_units: Option<f64>,
     #[serde(default)]
     ground_nodes: Vec<NodeId>,
@@ -180,6 +182,7 @@ impl From<MotionThresholdArgs> for MotionIssueThresholds {
             loop_velocity_units_per_s: args.loop_velocity_units_per_s,
             speed_units_per_s: args.speed_units_per_s,
             rotation_rad_per_s: args.rotation_rad_per_s,
+            jerk_units_per_s3: args.jerk_units_per_s3,
             ground_y_units: args.ground_y_units,
             ground_nodes: args.ground_nodes,
         }
