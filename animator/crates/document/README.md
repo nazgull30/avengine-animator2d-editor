@@ -29,17 +29,29 @@ store.redo(revision + 1)?;                     // revision + 1
 - `apply(base_revision, command)` rejects mismatches with
   `ErrorCode::StaleRevision`; each accepted command increments the revision by
   exactly `1` and pushes one bounded undo state. A new mutation clears redo.
+- `apply_as(base_revision, command, author)` and `apply_with_metrics_as` also
+  record typed provenance, either `EditAuthor::Human` or `EditAuthor::Agent`.
+  `apply` and `apply_with_metrics` remain human. A batch is one revision and
+  therefore one attribution; a failed or stale command leaves the current
+  author and both history stacks untouched.
+- `current_author()` returns the author of the state at the current revision,
+  `None` at revision `0`. Undo and redo move provenance with the document
+  state, so a redone agent edit stays agent authored. `HistoryState` stores
+  the optional author beside each document, so legacy history entries are
+  human without changing the undo/redo contract.
 - `undo(base_revision)` and `redo(base_revision)` also increment the revision
   monotonically and fire change notifications. Empty history returns
   `invalid_argument`.
 - `subscribe` returns a `Subscription`; dropping or calling `unsubscribe`
   removes the listener. Notifications fire after commit with the new revision.
 - `apply_request_json` / `apply_json` implement the wire envelopes
-  `{ base_revision, command }` → `{ ok: true, revision }` or
-  `{ ok: false, revision, error }`. `revision` on a failure is the unchanged
-  authoritative store revision. `CommandError` carries `code`, `message`,
-  optional `expected`/`actual` for stale revisions and `variant` for schema
-  validation failures.
+  `{ base_revision, command, author? }` → `{ ok: true, revision }` or
+  `{ ok: false, revision, error }`. `author` is the typed optional provenance
+  (`human` or `agent`), omitted for human edits; an unknown value fails
+  parsing. A legacy request without `author` is a human edit. `revision` on a
+  failure is the unchanged authoritative store revision. `CommandError`
+  carries `code`, `message`, optional `expected`/`actual` for stale revisions
+  and `variant` for schema validation failures.
 - `snapshot_json` returns `{ ok: true, revision, document }`.
 
 ## Commands
