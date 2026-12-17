@@ -14,7 +14,8 @@
 //! ([`mix`], [`crossfade`]) reuses the same sampling, constraint, kinematic and
 //! slot paths over ordered clip layers before computing final drawables.
 //! Procedural authoring ([`generate_breathing_clip`],
-//! [`generate_walk_cycle_clip`], [`generate_periodic_motion_clip`]) produces
+//! [`generate_walk_cycle_clip`], [`generate_periodic_motion_clip`],
+//! [`generate_noise_motion_clip`]) produces
 //! editable looping schema clips from explicit joint bindings and finite
 //! parameters without mutating documents.
 //! Alpha contour extraction ([`trace_alpha_contours`]) turns a raw coverage
@@ -61,6 +62,7 @@ mod modifier;
 mod motion;
 mod motion_filter;
 mod motion_simplify;
+mod noise_motion;
 mod parameter;
 mod path;
 mod periodic_motion;
@@ -147,6 +149,10 @@ pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
     PATH_MAX_SUBDIVISION_DEPTH, PATH_MIN_TANGENT_SPEED, PATH_PARAMETER_BISECTION_STEPS,
     PATH_ZERO_LENGTH_EPSILON, PathError, PathGeometry, PathSample, PathSegment, PathSpec,
+};
+pub use noise_motion::{
+    MAX_NOISE_CHANNELS, MAX_NOISE_KEYS_PER_CHANNEL, MIN_NOISE_INTERVAL_S, NoiseChannel,
+    NoiseMotionRequest, generate_noise_motion_clip,
 };
 pub use path_smoothing::{
     DEFAULT_PATH_SMOOTHING_PASSES, DEFAULT_PATH_SMOOTHING_STRENGTH,
