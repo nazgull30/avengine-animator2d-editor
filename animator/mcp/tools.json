@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts, snapshot, constraint order, rotation limits, symmetric pairs with counterpart resolution, contact and support points, or a bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points or bounded rig summary.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -280,7 +280,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment and detach_linked_mesh_attachment edit links; mesh deform keys author per-clip offsets; parameter_driver maps one local channel onto another. set_slot_range_mask and remove_slot_range_mask author or delete a schema v4 bone-anchored polygon clip by id; set_contact_point and remove_contact_point author or delete a local contact or support point by id; set_symmetric_pair and remove_symmetric_pair declare or drop a mirror pair between typed object references. switch_two_bone_ik_to_fk bakes an IK frame into keys; switch_two_bone_fk_to_ik pins the FK tip as the IK target; both refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent preserves world across hierarchy changes. variants and sample compare two batches at requested times.",
+    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent; invalid switch entries refuse; variants/sample compare batches.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -505,7 +505,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Move a node and its subtree under another node or null while preserving sampled worlds, creating keys when only ancestors were animated.",
+              "description": "Move a node under a new parent while preserving sampled worlds.",
               "properties": {
                 "node": {
                   "type": "string"
@@ -1071,7 +1071,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Create a linked mesh attachment in skin for the slot owning the concrete mesh source; copies or replaces the link's texture, pivot and region.",
+              "description": "Create a linked mesh attachment in a skin.",
               "properties": {
                 "asset": {
                   "type": "string"
@@ -1127,7 +1127,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Replace one linked mesh attachment with an independent concrete mesh copying the source mesh geometry.",
+              "description": "Detach a linked mesh into a concrete mesh.",
               "properties": {
                 "attachment": {
                   "type": "string"
@@ -1430,6 +1430,80 @@
                 "clip",
                 "constraint",
                 "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "anchor_times": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "passes": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "strength": {
+                  "$ref": "#/$defs/unit"
+                },
+                "tolerance": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "type": {
+                  "const": "filter_clip_motion"
+                }
+              },
+              "required": [
+                "type",
+                "clip"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "samples_per_span": {
+                  "maximum": 256,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "tolerance": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "type": {
+                  "const": "simplify_clip_motion"
+                }
+              },
+              "required": [
+                "type",
+                "clip"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "repair_clip_loop_seam"
+                }
+              },
+              "required": [
+                "type",
+                "clip"
               ],
               "type": "object"
             },

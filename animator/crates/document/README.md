@@ -92,6 +92,35 @@ RON:
   redo restores them all. A rejected batch leaves the undo stack and any pending
   redo entries untouched, so a redo staged before the failure still applies.
 
+### Motion corrections
+
+Three commands apply the shared runtime's deterministic clip corrections through
+one revision and one undo state, so a `batch` of them is atomic. Every option is
+validated by the runtime before the staged document can commit; an unknown clip
+is `unknown_id`, and an invalid strength, tolerance, anchor time or sample count
+is `invalid_argument` with the document, revision and both history stacks
+unchanged.
+
+| `type` | fields | runtime result |
+| --- | --- | --- |
+| `filter_clip_motion` | `clip`, `passes?` (`1`), `strength?` (`1`), `tolerance?` (`1e-9`), `anchor_times?` (`[]`) | `filtered_keys` |
+| `simplify_clip_motion` | `clip`, `tolerance?` (`1e-4`), `samples_per_span?` (`16`, `1..=256`) | `keys_before`, `keys_after`, `removed_keys`, `max_error` |
+| `repair_clip_loop_seam` | `clip` | `repaired_keys` |
+
+The filter rewrites only interior transform-key values and keeps endpoints and
+anchors bit-exact; simplification removes interior transform keys that stay
+within the sampled pose-error tolerance while keeping kept key times, values and
+easing; the seam repair rewrites only the first and last value of each looping
+channel so pose and boundary velocity agree. Non-transform clip data and key
+timings are copied unchanged. A successful apply response carries a `metrics`
+array with one entry per correction in execution order (omitted when the command
+contains no correction), so a caller can measure the batch without re-reading
+the snapshot.
+
+The runtime's contact-drift correction is currently a read-only sampling overlay
+with no clip-producing binding, so no persistent contact-drift document command
+is exposed.
+
 ### Object annotations
 
 Annotations attach custom semantic roles and free-form tags to arbitrary project
