@@ -208,6 +208,14 @@ Set the name, duration (0.05–3600 seconds), tilt or swing (degrees), lift (loc
 
 After `npm run build`, run `node tests/genui.mjs <capture-dir>` with Playwright and Chromium for the production Orbit checks and 1280×720 captures.
 
+## Motion variants
+
+Choose **Motion variants** (shuffle) beside the clip selector. The dialog exposes the procedural request behind `animator_variants`: base clip, seed, variant count, key interval, sample count, the support joint and one or more noise channels with per-channel rotation and translation amplitudes. Each channel is seeded independently, and the support point stays at its base position.
+
+**Preview variants** samples every generated variant inside the selected interval without touching the document, revision, playback or history. The list reports each variant's derived seed, support drift and sample count, and the first two variants are compared channel by channel at up to eight sampled times. Choose a variant, set an inclusive interval and an integer FPS, then **Bake interval**. The baked keys equal the sampled preview locals at every frame, keys strictly outside the interval keep their authored time, value and interpolation, and the whole bake is one revision and one undo step. A locked bone, track, key or time range refuses the bake with the document unchanged. Escape or **Close** discards the preview.
+
+After `npm run build`, run `node tests/motion-variants-ui.mjs <capture-dir>` with Playwright and Chromium for the production controls, the sampled comparison, the interval bake, the preserved outside keys, one undo and the lock refusal.
+
 ## Transfer a clip
 
 In Animate, choose **Transfer clip** beside Clip settings (also available beside New clip on an empty rig). Pick a motion from the library or an external `.ron` or `.json` project and a source clip; library entries and file transfers both retain the authored clip name. The open project stays the target. Give the copy a unique ID. Joints are suggested automatically: the exact source joint ID first, then a normalised name (`Left Wing`, `left_wing` and `LeftWing` agree), then a role plus side (`left_upper_leg`, `left_leg` and `left thigh` all mean the left thigh). Those are proposals, not a solved mapping. A suggestion is computed once per source project and then frozen, so your manual edits stay; switching to another source project computes a fresh suggestion. Each Joint row reports whether its current choice is still automatic, changed, manually mapped or cleared, and which basis it came from. Map animated joints and their parents one-to-one, preserving hierarchy. Clear unrelated matches. Set X/Y translation factors for the rest-relative motion, not the target rest position.

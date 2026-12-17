@@ -69,6 +69,7 @@ import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
 import { ClipLibrary } from "./ClipLibrary";
+import { VariantsDialog } from "./VariantsDialog";
 import { EditingLocks } from "./EditingLocks";
 import { PoseLibrary } from "./PoseLibrary";
 import { LayerManager } from "./LayerManager";
@@ -312,6 +313,7 @@ function AnimatorEditor({
   React.useLayoutEffect(() => setLoop(clip?.looping ?? false), [clip?.id, clip?.looping]);
   const time_s = clip ? Math.min(exact ?? frame / fps, clip.duration_s) : 0;
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
+  const [variantsOpen, openVariants] = React.useState(false);
   const library = (
     <ClipLibrary
       key={JSON.stringify([revision, clip?.id, selected, skin])}
@@ -319,6 +321,7 @@ function AnimatorEditor({
       clips={doc.clips}
       clip={clip}
       pause={() => play(false)}
+      variants={() => openVariants(true)}
       commit={(clips, selectedId, schema_version = doc.schema_version) => {
         session.apply(revision, {
           type: "replace_document",
@@ -1609,6 +1612,22 @@ function AnimatorEditor({
             report("");
             refresh(session.snapshot());
           }}
+        />
+      )}
+      {variantsOpen && !preview && (
+        <VariantsDialog
+          session={session}
+          revision={revision}
+          doc={doc}
+          clip={clip}
+          skin={skin}
+          apply={(command) => {
+            play(false);
+            const { metrics } = session.applyWithMetrics(revision, command);
+            refresh(session.snapshot());
+            return metrics;
+          }}
+          close={() => openVariants(false)}
         />
       )}
       <footer>
