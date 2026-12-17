@@ -360,9 +360,16 @@ try {
   );
   pass(`MCP bridge listening on isolated port ${port1} with origin ${vite.origin}`);
 
+  // Chromium gates loopback WebSockets as Local Network Access, so the browser
+  // peer cannot reach the bridge without a scoped exception. Mark only this
+  // run's Vite origin and its two ephemeral bridge ports public; every other
+  // browser security check stays on.
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--enable-unsafe-swiftshader"],
+    args: [
+      "--enable-unsafe-swiftshader",
+      `--ip-address-space-overrides=127.0.0.1:${vite.port}=public,127.0.0.1:${port1}=public,127.0.0.1:${port2}=public`,
+    ],
   });
   const pageErrors = [];
   async function openPage() {
