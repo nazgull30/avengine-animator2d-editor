@@ -24,6 +24,7 @@
 import { readFile } from "node:fs/promises";
 
 import { compareVariantSamples, diffDocuments, summarizeDocumentDiff, VARIANT_LIMITS } from "./preview.mjs";
+import { walkCycleFeedback } from "./generate-feedback.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -295,6 +296,19 @@ function plainValue(node) {
     default:
       return null;
   }
+}
+
+/// Convert one plain JavaScript value into a raw envelope tree. Counterpart of
+/// [`plainValue`] for feedback this module derives itself.
+function plainTree(value) {
+  if (value === null || value === undefined) return nul;
+  if (typeof value === "boolean") return bool(value);
+  if (typeof value === "number") return num(value);
+  if (Array.isArray(value)) return array(value.map(plainTree));
+  if (typeof value === "object") {
+    return object(Object.entries(value).map(([key, entry]) => [key, plainTree(entry)]));
+  }
+  return str(String(value));
 }
 
 /// `{ ok, revision }`, the Rust `SuccessResponse` declaration order.
@@ -1996,7 +2010,7 @@ export async function createStandalone() {
       return toolText(emitTree(applied), true);
     }
     const appliedRevision = numberValue(field(applied, "revision")) ?? current;
-    return toolText(emitTree(sortedTree(generateSummary(parsed.kind, clip, appliedRevision))), false);
+    return toolText(emitTree(sortedTree(generateSummary(parsed.kind, request, clip, document, appliedRevision))), false);
   }
 
   /// Re-map adapter failures onto the Rust server's two shapes: a
@@ -2012,7 +2026,7 @@ export async function createStandalone() {
     return detailedFailure(current, sortedTree(errorNode));
   }
 
-  function generateSummary(kind, clip, appliedRevision) {
+  function generateSummary(kind, request, clip, document, appliedRevision) {
     const tracks = itemsOf(field(clip, "transform_tracks"));
     const keyCount = tracks.reduce(
       (total, track) =>
@@ -2033,6 +2047,10 @@ export async function createStandalone() {
       ["node_ids", array(tracks.map((track) => field(track, "node") ?? str("")))],
       ["track_count", num(tracks.length)],
       ["key_count", num(keyCount)],
+      // Only the walk generator takes bindings, so only it can report one.
+      ...(kind === "walk_cycle"
+        ? [["feedback", array(walkCycleFeedback(kind, request, plainValue(clip), document).map(plainTree))]]
+        : []),
     ];
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }

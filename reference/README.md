@@ -97,7 +97,11 @@ is made in Node and the committed file is only read), then:
    clips `wave` and `stride`, skin `marionette`;
 2. creates clip `walk_agent` with `animator_generate` (`walk_cycle`), whose
    default binding keys the leg bones `thigh_l` and `thigh_r` with three
-   rotation keys each;
+   rotation keys each. The same reply carries `feedback` warnings that name the
+   erased `left_leg`, `right_leg`, `left_arm` and `right_arm` bindings, their
+   nodes, the enabled IK constraints `leg_ik_l`, `leg_ik_r`, `arm_ik_l` and
+   `arm_ik_r`, and the `foot_target_l`, `foot_target_r`, `hand_target_l` and
+   `hand_target_r` targets to key instead;
 3. evaluates it with `animator_sample` and `animator_analyze` and records the
    defect: no foot moves on the whole sampling grid (world excursion `0.0`
    units on both axes), velocity peak `0.95` units/s, and zero contact slide
@@ -114,14 +118,20 @@ is made in Node and the committed file is only read), then:
    `0` loop gap;
 6. checks that one undo restores the inert clip and one redo replays the fix.
 
+A companion check opens the constraint-free `chain` rig and the marionette in
+isolated surfaces and confirms `feedback` stays empty for an ordinary walk,
+for bindings that avoid every IK chain while the arm and leg IK entries stay
+enabled, and for the default bindings once those entries are disabled.
+
 The same tool calls were exercised over the server's JSON-RPC stdio transport
 before this test was written; the regression reuses `createStandalone` so it
 stays one process and needs no launcher or browser.
 
 The lesson for automation: a procedural generator binds skeleton nodes, so on
 a rig whose active constraints own a chain it produces keys that the sampler
-overwrites. Measure the sampled world motion before trusting a generated clip,
-and author the constraint targets when the chain is IK driven.
+overwrites. The generator reports the conflict in `feedback`, but automation
+should still measure the sampled world motion before trusting a generated
+clip, and author the constraint targets when the chain is IK driven.
 
 ## Limitations
 
@@ -143,18 +153,14 @@ and author the constraint targets when the chain is IK driven.
   samples use the stable `wave` clip and its name-independent time offsets.
 - Samples are evaluated with the default document time base and skin; other
   skins, unit scales or retargeted copies are out of scope.
-- The `walk_cycle` generator behind `animator_generate` binds skeleton nodes
-  only, so it cannot drive an IK chain and produces inert leg keys on the
-  marionette. It also does not disclose that: `validate_bindings` in
-  `animator/crates/runtime/src/procedural.rs` only rejects a missing or
-  duplicated binding node, `ProceduralError` has no constraint-aware variant,
-  and both the runtime and MCP guides present the generators as authoring for
-  arbitrary rigs. The call therefore returns `ok: true` and the diagnostics
-  report zero issues while the sampled feet never move;
-  `generate_walk_cycle_clip` (`procedural.rs:1060`, with
-  `generate_breathing_clip` sharing `validate_bindings`) is the follow-up
-  target for a constraint-aware check or an explicit unsupported-rig error.
-  The motion-agent regression documents the gap instead of hiding it.
+- `walk_cycle` feedback covers enabled `ik` and `two_bone_ik` constraints only.
+  It does not flag `foot_lock` or `transform` entries, a target that a later
+  constraint or parameter driver moves, or a `blend` below `1` where the solver
+  only dominates the authored channel. Both `animator_generate` surfaces apply
+  the same rule from the loaded document, in Node for standalone and in the
+  page for the browser bridge, and
+  `animator/editor/tests/generate-feedback-bridge.mjs` compares their complete
+  envelopes over the real loopback bridge in Chromium.
 - `joint_limits` in `animator_analyze` compare the absolute local rotation with
   the given window, not the deviation from the rest pose. A narrow window such
   as `+-0.6` rad therefore reports the marionette's resting bent leg as already
