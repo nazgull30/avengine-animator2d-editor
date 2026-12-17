@@ -89,6 +89,23 @@ try {
 
   const changed = await document();
   assert.notDeepEqual(changed, await page.evaluate(() => window.original));
+  const compared = await call({ operation: "compare", name: "initial" });
+  assert.equal(compared.ok, true, JSON.stringify(compared));
+  assert.equal(compared.revision, edited);
+  assert.deepEqual(compared.target, { kind: "document", revision: edited });
+  assert.deepEqual(compared.changed_node_ids, ["upper_arm.L"]);
+  assert.equal(compared.clips[0].clip, "wave");
+  assert.equal(compared.clips[0].first_time_s, 0.5);
+  assert.equal(compared.clips[0].last_time_s, 0.5);
+  assert.ok(compared.changes.some(change => change.path.endsWith("/0.5/value")));
+  assert.equal(Object.hasOwn(compared, "document"), false);
+  assert.equal(await revision(), edited);
+  assert.deepEqual(await document(), changed);
+  const samePair = await call({ operation: "compare", name: "initial", against: "initial" });
+  assert.equal(samePair.change_count, 0);
+  const unknownCompare = await call({ operation: "compare", name: "missing" });
+  assert.equal(unknownCompare.error.code, "invalid_argument");
+  assert.match(unknownCompare.error.message, /unknown checkpoint missing/);
   // The session throws here; the bridge client converts it to a wire error.
   await assert.rejects(call({ operation: "restore", name: "initial", base_revision: start.revision }),
     /base_revision 0 does not match current revision 1/);

@@ -509,6 +509,8 @@ export type NodeMotionDiagnostic = {
   acceleration_peak_units_per_s2: number;
   acceleration_peak_time_s: number;
   acceleration_bounds_units_per_s2: Vec2Bounds;
+  jerk_peak_units_per_s3: number;
+  jerk_peak_time_s: number;
   loop_gap: LoopPoseGap | null;
   /** Discrete world-origin path turns over the same uniform samples. */
   path_turn: PathTurnDiagnostic;
@@ -551,7 +553,7 @@ export type JointLimitDiagnostic = {
 
 export type DiagnosticIssue = {
   kind: "foot_slide" | "joint_break" | "loop_gap" | "loop_velocity"
-    | "speed_spike" | "rotation_spike" | "ground_penetration";
+    | "speed_spike" | "rotation_spike" | "jerk_spike" | "ground_penetration";
   severity: "warning" | "error";
   node: NodeId;
   time_s: number;

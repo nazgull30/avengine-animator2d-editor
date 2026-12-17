@@ -37,9 +37,9 @@ fn base_request(looping: bool) -> MotionDiagnosticsRequest {
     }
 }
 
-fn body_translation_track(keys: Vec<(f64, f64)>) -> NodeTransformTrack {
+fn translation_track(node: &str, keys: Vec<(f64, f64)>) -> NodeTransformTrack {
     NodeTransformTrack {
-        node: "body".into(),
+        node: node.into(),
         translation: keys
             .into_iter()
             .map(|(time_s, x)| Vec2Key {
@@ -53,11 +53,15 @@ fn body_translation_track(keys: Vec<(f64, f64)>) -> NodeTransformTrack {
     }
 }
 
-fn doc_with_body_keys(looping: bool, keys: Vec<(f64, f64)>) -> AnimDocument {
+fn body_translation_track(keys: Vec<(f64, f64)>) -> NodeTransformTrack {
+    translation_track("body", keys)
+}
+
+fn doc_with_tracks(looping: bool, tracks: Vec<NodeTransformTrack>) -> AnimDocument {
     let mut doc = base_document();
     doc.clips[0].looping = looping;
     doc.clips[0].duration_s = 1.0;
-    doc.clips[0].transform_tracks = vec![body_translation_track(keys)];
+    doc.clips[0].transform_tracks = tracks;
     doc.validate().expect("modified document validates");
     doc
 }
@@ -78,6 +82,10 @@ fn doc_with_constant_arm_rotation(value: f64) -> AnimDocument {
     }];
     doc.validate().expect("constant rotation document validates");
     doc
+}
+
+fn doc_with_body_keys(looping: bool, keys: Vec<(f64, f64)>) -> AnimDocument {
+    doc_with_tracks(looping, vec![body_translation_track(keys)])
 }
 
 fn body_xy_track(keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
@@ -945,6 +953,204 @@ fn speed_and_rotation_spikes_report_the_measured_peak_time() {
 }
 
 #[test]
+fn smooth_linear_motion_reports_no_jerk_spike() {
+    // Constant world speed 3 units/s: acceleration and jerk are numerically
+    // zero, so a smooth control cannot trip either spike kind.
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 3.0)]);
+    let mut request = base_request(false);
+    request.sample_count = 31;
+    request.thresholds = MotionIssueThresholds {
+        speed_units_per_s: Some(1.0),
+        jerk_units_per_s3: Some(1e-6),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("smooth motion diagnoses");
+    let body = node(&report, "body");
+    approx(body.velocity_peak_units_per_s, 3.0, 1e-9);
+    approx(body.velocity_bounds_units_per_s.min_x, 3.0, 1e-9);
+    approx(body.velocity_bounds_units_per_s.max_x, 3.0, 1e-9);
+    assert!(
+        body.acceleration_peak_units_per_s2 < 1e-9,
+        "constant velocity must not accelerate: {}",
+        body.acceleration_peak_units_per_s2
+    );
+    assert!(
+        body.jerk_peak_units_per_s3 < 1e-9,
+        "constant acceleration-free motion must not jerk: {}",
+        body.jerk_peak_units_per_s3
+    );
+    approx(body.jerk_peak_time_s, 0.0, 1.0);
+    // The smooth constant speed is still above its own speed limit.
+    assert_eq!(
+        issues_for(&report, MotionIssueKind::SpeedSpike, "body").len(),
+        1
+    );
+    assert!(issues_for(&report, MotionIssueKind::JerkSpike, "body").is_empty());
+}
+
+#[test]
+fn isolated_velocity_kink_reports_jerk_at_the_node_and_time() {
+    // Piecewise linear 0 -> 1 at 0.5 s -> 0 at 1 s, sampled every 0.1 s. The
+    // velocity kink at 0.5 s yields the single acceleration sample -40
+    // units/s^2, so the jerk series has a two-lobe signature one grid step on
+    // either side of the kink, each 40 / 0.2 = 200 rig units/s^3. Floating
+    // rounding decides which equal-magnitude lobe wins, so the diagnostic is
+    // asserted to land on the kink's neighbouring grid sample.
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let mut request = base_request(false);
+    request.thresholds = MotionIssueThresholds {
+        jerk_units_per_s3: Some(1.0),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("kink diagnoses");
+    let body = node(&report, "body");
+    approx(body.jerk_peak_units_per_s3, 200.0, 1e-6);
+    approx((body.jerk_peak_time_s - 0.5).abs(), 0.1, 1e-12);
+
+    let jerk = issues_for(&report, MotionIssueKind::JerkSpike, "body");
+    assert_eq!(jerk.len(), 1);
+    assert_eq!(jerk[0].node, "body".into());
+    approx(jerk[0].time_s, body.jerk_peak_time_s, 0.0);
+    approx(jerk[0].value, body.jerk_peak_units_per_s3, 0.0);
+    approx(jerk[0].threshold, 1.0, 1e-12);
+    assert_eq!(jerk[0].severity, IssueSeverity::Warning);
+    // The arm inherits the body trajectory, so it reports the same world jerk;
+    // the root and the root-parented IK target stay still.
+    let arm = issues_for(&report, MotionIssueKind::JerkSpike, "arm");
+    assert_eq!(arm.len(), 1);
+    approx(arm[0].time_s, body.jerk_peak_time_s, 0.0);
+    approx(arm[0].value, body.jerk_peak_units_per_s3, 1e-9);
+    for id in ["root", "ik_target"] {
+        assert!(issues_for(&report, MotionIssueKind::JerkSpike, id).is_empty());
+        approx(node(&report, id).jerk_peak_units_per_s3, 0.0, 1e-12);
+    }
+
+    // The limit compares strictly, so a threshold equal to the peak is met.
+    request.thresholds.jerk_units_per_s3 = Some(body.jerk_peak_units_per_s3);
+    let met = diagnose_motion(&doc, &request).expect("peak threshold diagnoses");
+    assert!(met.issues.is_empty());
+}
+
+#[test]
+fn jerk_spikes_are_located_per_node_in_time_order() {
+    // Two independent moving joints with kinks at 0.3 s and 0.7 s. Both change
+    // speed by 2 units/s, so both report the same peak magnitude at their own
+    // one-grid-step-earlier time, and the report keeps them apart.
+    let doc = doc_with_tracks(
+        false,
+        vec![
+            translation_track("arm", vec![(0.0, 0.75), (0.3, 1.35), (1.0, 1.35)]),
+            translation_track("ik_target", vec![(0.0, 0.0), (0.7, 1.4), (1.0, 1.4)]),
+        ],
+    );
+    let mut request = base_request(false);
+    request.thresholds = MotionIssueThresholds {
+        jerk_units_per_s3: Some(1.0),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&doc, &request).expect("two kinks diagnose");
+    let arm = issues_for(&report, MotionIssueKind::JerkSpike, "arm");
+    let target = issues_for(&report, MotionIssueKind::JerkSpike, "ik_target");
+    assert_eq!(arm.len(), 1);
+    assert_eq!(target.len(), 1);
+    // Each peak sits one grid step from its own kink, at 0.3 s and 0.7 s.
+    approx((arm[0].time_s - 0.3).abs(), 0.1, 1e-12);
+    approx((target[0].time_s - 0.7).abs(), 0.1, 1e-12);
+    approx(arm[0].value, 100.0, 1e-6);
+    approx(target[0].value, 100.0, 1e-6);
+    approx(node(&report, "arm").jerk_peak_time_s, arm[0].time_s, 0.0);
+    approx(
+        node(&report, "ik_target").jerk_peak_time_s,
+        target[0].time_s,
+        0.0,
+    );
+    assert!(issues_for(&report, MotionIssueKind::JerkSpike, "body").is_empty());
+    assert!(issues_for(&report, MotionIssueKind::JerkSpike, "root").is_empty());
+
+    // Same kind, so the findings are ordered by their node timestamps and the
+    // whole report repeats byte for byte.
+    let jerk_issues: Vec<_> = report
+        .issues
+        .iter()
+        .filter(|issue| issue.kind == MotionIssueKind::JerkSpike)
+        .collect();
+    assert_eq!(jerk_issues.len(), 2);
+    assert_eq!(jerk_issues[0].node, "arm".into());
+    assert_eq!(jerk_issues[1].node, "ik_target".into());
+    let repeat = diagnose_motion(&doc, &request).expect("deterministic repeat");
+    assert_eq!(report, repeat);
+    assert_eq!(
+        serde_json::to_string(&report).unwrap(),
+        serde_json::to_string(&repeat).unwrap()
+    );
+}
+
+#[test]
+fn jerk_time_and_magnitude_follow_the_sample_grid() {
+    // Refining the uniform grid lowers dt. The kink stays at 0.5 s, so the
+    // measured jerk time moves one grid step earlier and the finite-difference
+    // magnitude grows with 2 / dt^2 rig units per second cubed.
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    for sample_count in [11_u32, 21, 41] {
+        let mut request = base_request(false);
+        request.sample_count = sample_count;
+        let report = diagnose_motion(&doc, &request).expect("resampled kink diagnoses");
+        let body = node(&report, "body");
+        let dt = report.sample_dt_s;
+        approx(dt, 1.0 / (f64::from(sample_count) - 1.0), 1e-15);
+        // The peak lands on the kink's neighbouring grid sample either way.
+        approx((body.jerk_peak_time_s - 0.5).abs(), dt, 1e-12);
+        let expected = 2.0 / (dt * dt);
+        assert!(
+            (body.jerk_peak_units_per_s3 - expected).abs() / expected < 1e-9,
+            "sample_count {sample_count}: expected {expected} rig/s^3, got {}",
+            body.jerk_peak_units_per_s3
+        );
+    }
+}
+
+#[test]
+fn jerk_needs_interior_samples_and_skips_the_timeline_edges() {
+    // Three or four grid samples leave no second acceleration difference, so
+    // jerk is reported as a zero peak at time 0 instead of an invented one.
+    let doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    for sample_count in [MIN_MOTION_SAMPLES, 4] {
+        let mut request = base_request(false);
+        request.sample_count = sample_count;
+        request.thresholds = MotionIssueThresholds {
+            jerk_units_per_s3: Some(0.0),
+            ..MotionIssueThresholds::default()
+        };
+        let report = diagnose_motion(&doc, &request).expect("short grid diagnoses");
+        let body = node(&report, "body");
+        approx(body.jerk_peak_units_per_s3, 0.0, 0.0);
+        approx(body.jerk_peak_time_s, 0.0, 0.0);
+        assert!(issues_for(&report, MotionIssueKind::JerkSpike, "body").is_empty());
+    }
+
+    // A kink at the last interior acceleration sample is still seen by the
+    // jerk stencil one grid step earlier; jerk never reports a time outside
+    // `[2 * dt, duration - 2 * dt]` because the ends have no central
+    // acceleration sample.
+    let edge = doc_with_body_keys(false, vec![(0.0, 0.0), (0.9, 1.0), (1.0, 1.0)]);
+    let mut request = base_request(false);
+    request.thresholds = MotionIssueThresholds {
+        jerk_units_per_s3: Some(0.0),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&edge, &request).expect("edge kink diagnoses");
+    let body = node(&report, "body");
+    approx(body.acceleration_peak_time_s, 0.9, 1e-12);
+    assert!(body.acceleration_peak_units_per_s2 > 1.0);
+    approx(body.jerk_peak_time_s, 0.8, 1e-12);
+    assert!(body.jerk_peak_units_per_s3 > 1.0);
+    assert!((0.2..=0.8).contains(&body.jerk_peak_time_s));
+    let edge_issues = issues_for(&report, MotionIssueKind::JerkSpike, "body");
+    assert_eq!(edge_issues.len(), 1);
+    approx(edge_issues[0].time_s, 0.8, 1e-12);
+}
+
+#[test]
 fn loop_seam_reports_gap_and_velocity_mismatch_against_the_authored_end() {
     // Authored end is 1.0 while time 0 is 0.0 (gap 1.0), and the end interval
     // is flat while the start interval moves 2 units/s (mismatch 2 units/s).
@@ -1178,6 +1384,13 @@ fn invalid_issue_thresholds_are_rejected_explicitly() {
                 ..MotionIssueThresholds::default()
             },
         ),
+        (
+            "jerk_units_per_s3",
+            MotionIssueThresholds {
+                jerk_units_per_s3: Some(-1.0),
+                ..MotionIssueThresholds::default()
+            },
+        ),
     ] {
         request.thresholds = thresholds;
         match diagnose_motion(&doc, &request).unwrap_err() {
@@ -1253,13 +1466,28 @@ fn issue_thresholds_stay_optional_in_json_and_reports_roundtrip() {
         serde_json::from_value(json.clone()).unwrap();
     assert_eq!(roundtrip, report);
 
-    // A report serialized before the issue fields existed still parses.
+    // A report serialized before the issue and jerk fields existed still
+    // parses, with zeroed jerk metrics.
     let mut legacy_report = json;
     let object = legacy_report.as_object_mut().unwrap();
     object.remove("issues");
     object.remove("truncated");
+    if let Some(nodes) = object
+        .get_mut("nodes")
+        .and_then(|nodes| nodes.as_array_mut())
+    {
+        for node in nodes {
+            let node = node.as_object_mut().unwrap();
+            node.remove("jerk_peak_units_per_s3");
+            node.remove("jerk_peak_time_s");
+        }
+    }
     let restored: avengine_animator_runtime::MotionDiagnosticsReport =
         serde_json::from_value(legacy_report).unwrap();
     assert!(restored.issues.is_empty());
     assert!(!restored.truncated);
+    for node in &restored.nodes {
+        approx(node.jerk_peak_units_per_s3, 0.0, 0.0);
+        approx(node.jerk_peak_time_s, 0.0, 0.0);
+    }
 }

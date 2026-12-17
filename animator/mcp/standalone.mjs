@@ -23,7 +23,7 @@
 
 import { readFile } from "node:fs/promises";
 
-import { diffDocuments } from "./preview.mjs";
+import { diffDocuments, summarizeDocumentDiff } from "./preview.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -901,6 +901,20 @@ export async function createStandalone() {
     return object(entries);
   }
 
+  /// One `clips` entry in a checkpoint comparison: the affected clip, its
+  /// changed time span (null when only an untimed whole track changed) and the
+  /// bounded node ids that changed inside it.
+  function compareClipTree() {
+    return (clip) =>
+      object([
+        ["clip", str(clip.clip)],
+        ["first_time_s", clip.first_time_s === null ? { kind: "null" } : num(clip.first_time_s)],
+        ["last_time_s", clip.last_time_s === null ? { kind: "null" } : num(clip.last_time_s)],
+        ["change_count", num(clip.change_count)],
+        ["node_ids", array(clip.node_ids.map((id) => str(id)))],
+      ]);
+  }
+
   const BOUNDED_MESSAGE_CHARS = 512;
 
   function boundedMessage(message) {
@@ -1035,6 +1049,7 @@ export async function createStandalone() {
 
     const velocityPeak = peak(nodes, "velocity_peak_units_per_s");
     const accelerationPeak = peak(nodes, "acceleration_peak_units_per_s2");
+    const jerkPeak = peak(nodes, "jerk_peak_units_per_s3");
     const turnField = (node, name) => {
       const turn = field(node, "path_turn");
       if (turn === undefined || turn.kind === "null") return 0;
@@ -1090,6 +1105,16 @@ export async function createStandalone() {
               ["node", field(accelerationPeak, "node") ?? str("")],
               ["units_per_s2", field(accelerationPeak, "acceleration_peak_units_per_s2") ?? num(0)],
               ["time_s", field(accelerationPeak, "acceleration_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      [
+        "jerk_peak",
+        jerkPeak === undefined
+          ? nul
+          : object([
+              ["node", field(jerkPeak, "node") ?? str("")],
+              ["units_per_s3", field(jerkPeak, "jerk_peak_units_per_s3") ?? num(0)],
+              ["time_s", field(jerkPeak, "jerk_peak_time_s") ?? num(0)],
             ]),
       ],
       [
@@ -1621,15 +1646,25 @@ export async function createStandalone() {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
     let operation;
     let name;
+    let against;
     let baseRevision;
     let replace = false;
     try {
       const object = requireObject(args, "CheckpointArgs");
-      rejectUnknownFields(object, ["operation", "name", "base_revision", "replace"]);
-      operation = expectVariant(requireField(object, "operation"), ["save", "list", "restore", "drop"]);
+      rejectUnknownFields(object, ["operation", "name", "against", "base_revision", "replace"]);
+      operation = expectVariant(requireField(object, "operation"), ["save", "list", "restore", "drop", "compare"]);
       if (operation !== "list") {
         name = expectString(requireField(object, "name"));
         const length = [...name].length;
+        if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
+        if (length > CHECKPOINT_NAME_MAX_CHARS) {
+          throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
+        }
+      }
+      if (Object.hasOwn(object, "against") && object.against !== null) {
+        if (operation !== "compare") throw new ArgumentError("against is only valid for compare");
+        against = expectString(object.against);
+        const length = [...against].length;
         if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
         if (length > CHECKPOINT_NAME_MAX_CHARS) {
           throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
@@ -1671,6 +1706,53 @@ export async function createStandalone() {
     }
 
     const existing = checkpoints.get(name);
+    if (operation === "compare") {
+      if (existing === undefined) {
+        return toolText(checkpointFailure(current, `unknown checkpoint ${name}`), true);
+      }
+      let targetRevision = current;
+      let targetName = null;
+      let targetDocument = plainValue(field(parseTree(animator.snapshot_json()), "document"));
+      if (against !== undefined) {
+        const other = checkpoints.get(against);
+        if (other === undefined) {
+          return toolText(checkpointFailure(current, `unknown checkpoint ${against}`), true);
+        }
+        targetRevision = other.revision;
+        targetName = other.name;
+        targetDocument = JSON.parse(other.text);
+      }
+      const diff = diffDocuments(JSON.parse(existing.text), targetDocument);
+      const summary = summarizeDocumentDiff(diff);
+      const targetEntries = [
+        ["kind", rawStr(targetName === null ? "document" : "checkpoint")],
+        ["revision", num(targetRevision)],
+      ];
+      if (targetName !== null) targetEntries.push(["name", rawStr(targetName)]);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("compare")],
+              ["checkpoint", checkpointBody(existing)],
+              ["target", object(targetEntries)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+              ["change_count", num(diff.change_count)],
+              ["truncated", bool(summary.truncated)],
+              ["changed_node_ids", array(summary.changed_node_ids.map((id) => str(id)))],
+              ["clips", array(summary.clips.map(compareClipTree()))],
+              ["changes", array(diff.changes.map(changeTree))],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
     if (operation === "save") {
       if (existing !== undefined && !replace) {
         return toolText(

@@ -18,6 +18,7 @@
 
 import type { AnimatorSession } from "../session";
 import type { AnimDocument } from "../session/types";
+import { diffDocuments, summarizeDocumentDiff } from "../session/preview";
 import type { BridgeEnvelope } from "./client";
 
 export const CHECKPOINT_LIMIT = 8;
@@ -118,7 +119,7 @@ function info(entry: Checkpoint): CheckpointInfo {
   return { name: entry.name, revision: entry.revision, bytes: entry.bytes };
 }
 
-const ALLOWED_FIELDS = ["operation", "name", "base_revision", "replace"];
+const ALLOWED_FIELDS = ["operation", "name", "against", "base_revision", "replace"];
 
 /**
  * `animator_checkpoint` in bridge mode.
@@ -157,9 +158,10 @@ export function executeCheckpoint(
     operation !== "save" &&
     operation !== "list" &&
     operation !== "restore" &&
-    operation !== "drop"
+    operation !== "drop" &&
+    operation !== "compare"
   ) {
-    return parse("operation must be save, list, restore or drop");
+    return parse("operation must be save, list, restore, drop or compare");
   }
   let name: string | null = null;
   if (operation !== "list") {
@@ -172,6 +174,19 @@ export function executeCheckpoint(
       );
     }
     name = args.name;
+  }
+  let against: string | null = null;
+  if (args.against !== undefined) {
+    if (operation !== "compare") return parse("against is only valid for compare");
+    if (typeof args.against !== "string") return parse("against must be a string");
+    const length = [...args.against].length;
+    if (length === 0) return parse("checkpoint name must not be empty");
+    if (length > CHECKPOINT_NAME_MAX_CHARS) {
+      return parse(
+        `checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`,
+      );
+    }
+    against = args.against;
   }
   let baseRevision = 0;
   if (operation === "restore") {
@@ -217,6 +232,43 @@ export function executeCheckpoint(
   const existing = store.get(name);
   if (existing === undefined) {
     return fail("invalid_argument", `unknown checkpoint ${name}`);
+  }
+
+  if (operation === "compare") {
+    const before = store.document(name);
+    if (before === undefined) return fail("invalid_argument", `unknown checkpoint ${name}`);
+    let targetRevision = revision;
+    let targetName: string | null = null;
+    let after = session.snapshot().document;
+    if (against !== null) {
+      const other = store.get(against);
+      const otherDocument = store.document(against);
+      if (other === undefined || otherDocument === undefined) {
+        return fail("invalid_argument", `unknown checkpoint ${against}`);
+      }
+      targetRevision = other.revision;
+      targetName = other.name;
+      after = otherDocument;
+    }
+    const diff = diffDocuments(before, after);
+    const summary = summarizeDocumentDiff(diff);
+    return {
+      ok: true,
+      revision,
+      operation,
+      checkpoint: existing,
+      target: {
+        kind: targetName === null ? "document" : "checkpoint",
+        revision: targetRevision,
+        ...(targetName === null ? {} : { name: targetName }),
+      },
+      ...listed(),
+      change_count: diff.change_count,
+      truncated: summary.truncated,
+      changed_node_ids: summary.changed_node_ids,
+      clips: summary.clips,
+      changes: diff.changes,
+    } as BridgeEnvelope;
   }
 
   if (operation === "drop") {

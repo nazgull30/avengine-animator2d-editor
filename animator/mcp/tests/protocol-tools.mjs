@@ -853,31 +853,34 @@ test('the advertised list stays inside its size budget', () => {
   // surface, the optional two-bone IK stretch and squash limits, the two
   // single-frame two-bone IK/FK switch variants, the closed
   // `set_node_inheritance` and `set_node_parent` commands with the patch node
-  // flags, the two object annotation patch operations, and the
-  // `animator_apply` preview switch that proposes a batch without writing it.
-  // Each branch met the ceiling on its own; the merged list measures 26117 B
-  // after the read-only `animator_inspect` `limits` mode was added, so the legacy
-  // ceiling stays at 26 KiB (26624 B, 507 B of headroom) rather than dropping
-  // the mask, annotation, preview or limit-reading surface from discovery. The
-  // additive projection measures 10189 B inside 10 KiB (51 B of headroom
-  // against 10240 B), so the next addition there must reclaim bytes.
+  // flags, the two object annotation patch operations, the jerk issue
+  // threshold, and the `animator_apply` preview switch that proposes a batch
+  // without writing it. Each branch met the ceiling on its own; the merged list
+  // carries the slot range mask variants, the reparent command, the switch
+  // names, the annotation read kind and patch operations, the jerk threshold,
+  // the preview switch and the read-only `animator_inspect` `limits` mode, with
+  // each closed definition kept intact, and measures 26164 B inside 26 KiB
+  // (26624 B, 460 B of headroom) rather than dropping any of them from
+  // discovery. The additive projection measures 10189 B inside 10 KiB (51 B of
+  // headroom against 10240 B), so the next addition there must reclaim bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
-  // folded into either mode's ceiling. It measures 1307 B alone (1308 B
-  // appended) and therefore fits 2048 B with 740 B of headroom; a future
-  // change to its schema has to stay inside that separate cap.
+  // folded into either mode's ceiling. After the checkpoint comparison fields
+  // merged in, it measures 1857 B alone (1856 B appended) and therefore fits
+  // 2048 B with 191 B of headroom; a future change to its schema has to stay
+  // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, preview and limit-reading schemas for the bridge-only tools,
-  // measures 47009 B for the seventeen original names inside 46 KiB (47104 B,
-  // 95 B of headroom). Adding the shared checkpoint entry appends the same
-  // 1308 B, so the bridge list is 48317 B: 46 KiB plus the documented 2 KiB
-  // incremental listing cap, not a raised blanket ceiling. Both original
-  // budgets from main are unchanged.
-  const legacyKiB = 26; // 26624 B, 507 B of headroom over 26117 B
-  const checkpointKiB = 2; // 2048 B, 740 B of headroom over 1308 B
-  const bridgeKiB = 46; // 47104 B, 95 B of headroom over 47009 B
+  // annotation, preview, analyze threshold and limit-reading schemas for the
+  // bridge-only tools, measures 47056 B for the seventeen original names inside
+  // 46 KiB (47104 B, 48 B of headroom). Adding the shared checkpoint entry
+  // appends the same 1856 B, so the bridge list is 48912 B: 46 KiB plus the
+  // documented 2 KiB incremental listing cap, not a raised blanket ceiling.
+  // Both original budgets from main are unchanged.
+  const legacyKiB = 26; // 26624 B, 460 B of headroom over 26164 B
+  const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
+  const bridgeKiB = 46; // 47104 B, 48 B of headroom over 47056 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

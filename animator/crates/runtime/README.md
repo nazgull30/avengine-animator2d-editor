@@ -482,14 +482,25 @@ let report = diagnose_motion(&document, &request)?;
   its exact start and end boundaries. A request whose total required
   evaluations exceed `MAX_MOTION_SAMPLES` fails with
   `SampleBudgetExceeded { required_samples, max_samples }` before sampling.
-- **World velocity and acceleration.** For every skeleton node, world origins
-  are differentiated per unit time. Velocity uses one-sided differences at the
-  first and last grid samples and central differences in the interior;
-  acceleration uses central second differences at interior samples. Each node
+- **World velocity, acceleration and jerk.** For every skeleton node, world
+  origins are differentiated per unit time. Velocity uses one-sided
+  differences at the first and last grid samples and central differences in
+  the interior; acceleration uses central second differences at interior
+  samples; jerk is the central difference of that same acceleration series,
+  computed for interior samples with an acceleration sample on both sides. The
+  document is sampled once, so jerk never adds sampler evaluations. Each node
   reports peak speed (`units_per_s`) and time, component velocity bounds
-  (`Vec2Bounds`), peak acceleration magnitude (`units_per_s2`) and time, and
-  component acceleration bounds. Ties keep the earliest sample time. The
-  report carries rig units and seconds; world translation is in rig units.
+  (`Vec2Bounds`), peak acceleration magnitude (`units_per_s2`) and time,
+  component acceleration bounds, and peak jerk magnitude (`units_per_s3`) and
+  time. Ties keep the earliest sample time. The report carries rig units and
+  seconds; world translation is in rig units. A three- or four-sample grid has
+  no jerk stencil and reports a zero jerk peak at `0.0`; jerk sample times are
+  always within `[2 * sample_dt_s, duration_s - 2 * sample_dt_s]`, because the
+  ends have no central acceleration sample. A velocity kink appears as a
+  two-lobe jerk signature one grid step on either side of the kink, so the
+  reported peak time is grid-relative and carries one sample interval of
+  timing uncertainty; read it as the spike's neighbourhood rather than an
+  exact event time.
 - **Path turns.** From the same sampled world origins each node reports
   `path_turn`: the largest single-vertex direction change (`max_turn_rad`,
   radians) and its earliest vertex time, the sum of all single-vertex changes
@@ -586,6 +597,11 @@ let report = diagnose_motion(&document, &request)?;
     radians per second). Angular velocity is the shortest-arc world rotation
     difference per unit time; the loop seam is not folded into the interior
     angles.
+  - `jerk_spike` reuses the same sampled acceleration series
+    (`jerk_units_per_s3` in rig units per second cubed) and reports the node,
+    the earliest grid time attaining the peak and its magnitude. Short grids
+    whose peak is zero report nothing, and the threshold must be finite and
+    non-negative like the other magnitudes.
   - `ground_penetration` runs only for explicitly listed `ground_nodes` while
     `ground_y_units` is set, and reports the lowest world Y reached (`value`
     below `threshold` = floor); the floor is any finite signed world Y, since Y
@@ -1817,9 +1833,13 @@ and errors, sample-budget boundaries, report/error JSON roundtrips and
 unchanged input, issue thresholds: no findings by default, planted versus
 sliding contacts, rest-relative segment stretch, loop seam gap and velocity
 mismatch against the authored end, speed and rotation peaks with exact times,
-path turns over an L-shaped corner and a quarter-circle arc at five sample
-rates, straight/stationary/repeated positions, uniform-scale invariance and
-legacy reports without the field, floor tests requiring explicit nodes and a floor, deterministic ordering and
+jerk diagnostics: a smooth constant-velocity control, an isolated velocity
+kink located by node and grid time, independent per-node spikes with
+deterministic ordering, frame-rate scaling of the finite-difference peak
+(`2 / dt^2`) and short-grid/edge behaviour, path turns over an L-shaped corner
+and a quarter-circle arc at five sample rates, straight/stationary/repeated
+positions, uniform-scale invariance and legacy reports without the field, floor
+tests requiring explicit nodes and a floor, deterministic ordering and
 `MAX_MOTION_ISSUES` truncation, invalid threshold rejection and legacy
 request/report JSON parsing; retargeting: identity preservation of tracks/timing/easing/
 events/masks with sampling equivalence, distinct proportion rigs with explicit
