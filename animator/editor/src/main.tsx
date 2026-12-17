@@ -73,7 +73,7 @@ import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
 import { requiredImageIds } from "./assets/ImageBindings";
 import { SlotSetup } from "./SlotSetup";
-import { previewGesture } from "./gizmo/pose";
+import { keyedTranslationHandles, previewGesture } from "./gizmo/pose";
 import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
@@ -425,6 +425,17 @@ function AnimatorEditor({
       };
     }
   }, [mode, speedOn, clip, skin, selected, session, snapshot, sampleError]);
+  // Direct path points for authored keys away from the playhead. Dragging one
+  // writes that key at its own time and leaves the current pose alone.
+  const pathPoints = React.useMemo(() => {
+    if (mode !== "Animate" || !speedOn || !clip || sampleError || !sample || playing)
+      return undefined;
+    return keyedTranslationHandles(
+      { session, snapshot, clip, skin, time_s, autoKey, mutate },
+      selected,
+      (keyTime) => sampleForStage(session, { clip: clip.id, skin, pose: null, time_s: keyTime }),
+    );
+  }, [mode, speedOn, clip, skin, selected, session, snapshot, time_s, autoKey, playing, sampleError, sample]);
   const balanceOverlay = React.useMemo(() => {
     if (mode !== "Animate" || !balanceOn || !sample || sampleError)
       return undefined;
@@ -1103,6 +1114,7 @@ function AnimatorEditor({
                 : undefined}
               {...{
                 sample: meshPreview ?? sample,
+                pathPoints,
                 overlays,
                 pinned: pinnedStageSample(pinned, pinnedShown),
                 selected,

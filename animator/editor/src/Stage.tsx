@@ -4,7 +4,7 @@ import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
 import { Gizmos } from "./gizmo/Gizmos";
-import type { StagePosing } from "./gizmo/pose";
+import type { Handle, StagePosing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
 import { drawInfluence, type InfluenceTarget } from "./influence";
 import { WeightBrush } from "./WeightBrush";
@@ -198,6 +198,8 @@ type Props = (
       pinned?: StageSample;
       influenceMesh?: InfluenceTarget;
       brush?: Brush & { identity: string };
+      /** Direct motion-path points for authored keys outside the playhead. */
+      pathPoints?: Handle[];
       selected: string;
       select: (id: string) => void;
     }
@@ -527,7 +529,7 @@ export function Stage(props: Props) {
         brush={brush} x={x} y={y} scale={scale} />}
       {props.sample && posing && Number.isFinite(scale) && scale > 0 && (
         <Gizmos key={"pathId" in posing ? `path:${posing.pathId}` : "pose"} posing={posing} selected={props.selected} select={props.select}
-          base={props.sample} view={{ x, y, scale }} preview={setDraft} />
+          base={props.sample} view={{ x, y, scale }} preview={setDraft} pathPoints={props.pathPoints} />
       )}
       {!props.preview && props.grid && (
         <>
