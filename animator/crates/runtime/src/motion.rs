@@ -2,10 +2,11 @@
 //!
 //! The API samples a clip through the shared [`sample`] function on a uniform
 //! time grid and reports compact, serializable per-node world velocity and
-//! acceleration peaks and component bounds, loop pose gaps, explicit-contact
-//! sliding and optional local joint angle limit deviations. Diagnostics never
-//! mutate the input document. Contact windows and joint limits are supplied
-//! explicitly by the caller; no contact is inferred from node or slot names.
+//! acceleration peaks and component bounds, discrete path-turn metrics, loop
+//! pose gaps, explicit-contact sliding and optional local joint angle limit
+//! deviations. Diagnostics never mutate the input document. Contact windows and
+//! joint limits are supplied explicitly by the caller; no contact is inferred
+//! from node or slot names.
 //!
 //! On top of the metric rows the same request may carry optional issue
 //! thresholds (`thresholds`). Configured limits turn the metrics into a
@@ -205,6 +206,29 @@ pub struct LoopPoseGap {
     pub world_scale: f64,
 }
 
+/// Discrete path-turn metrics for one node's sampled world origin.
+///
+/// Directions come from consecutive nonzero sampled-origin displacements. A
+/// zero-length step (a stationary sample or a repeated position) is skipped
+/// rather than interpreted as a direction. Turns are shortest-arc angles in
+/// `[0, pi]`, so a straight path reports zero and a full reversal reports pi.
+/// `corner_ratio` is `max_turn_rad / total_turn_rad`, `0` when the path never
+/// turns. It concentrates turning into one sample: a corner reports `1` while
+/// a uniformly sampled smooth arc reports roughly `1 / (sample_count - 2)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathTurnDiagnostic {
+    /// Largest single-vertex direction change, radians.
+    pub max_turn_rad: f64,
+    /// Earliest sampled vertex time attaining the maximum turn, seconds.
+    pub max_turn_time_s: f64,
+    /// Sum of all single-vertex direction changes, radians. Not wrapped, so a
+    /// densely sampled closed traversal reports about `2 * pi`.
+    pub total_turn_rad: f64,
+    /// `max_turn_rad / total_turn_rad`, dimensionless in `[0, 1]`.
+    pub corner_ratio: f64,
+}
+
 /// Per-node motion peaks, bounds and optional loop gap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +246,9 @@ pub struct NodeMotionDiagnostic {
     pub acceleration_bounds_units_per_s2: Vec2Bounds,
     /// Present for looping clips only.
     pub loop_gap: Option<LoopPoseGap>,
+    /// Discrete world-origin path turns from the same sampled series.
+    #[serde(default)]
+    pub path_turn: PathTurnDiagnostic,
 }
 
 /// Sliding diagnostic for one explicit contact window.
@@ -666,6 +693,8 @@ pub fn diagnose_motion(
             }
         }
 
+        let path_turn = path_turn_diagnostic(origins, &grid_times);
+
         let loop_gap = if looping {
             Some(loop_pose_gap(
                 &first_sample_nodes[node_index],
@@ -684,6 +713,7 @@ pub fn diagnose_motion(
             acceleration_peak_time_s: acceleration_peak_time,
             acceleration_bounds_units_per_s2: acceleration_bounds,
             loop_gap,
+            path_turn,
         });
     }
 
@@ -1111,6 +1141,48 @@ fn node_world_origin(sample: &crate::Sample, node: &NodeId, index: usize) -> Vec
 
 fn origin_delta(left: Vec2, right: Vec2) -> Vec2 {
     Vec2::new(left.x - right.x, left.y - right.y)
+}
+
+/// Discrete world-origin path turns over the sampled series.
+///
+/// Only nonzero displacements define a direction, so stationary samples and
+/// repeated positions cannot fabricate a turn or a `NaN`. The turn time is the
+/// earliest sampled vertex shared by the two displacements, which keeps the
+/// reported time stable when zero-length steps sit at the corner.
+fn path_turn_diagnostic(origins: &[Vec2], times: &[f64]) -> PathTurnDiagnostic {
+    let mut previous_direction: Option<f64> = None;
+    let mut previous_vertex_time = times[0];
+    let mut max_turn_rad = 0.0;
+    let mut max_turn_time_s = times[0];
+    let mut total_turn_rad = 0.0;
+    for index in 0..origins.len().saturating_sub(1) {
+        let delta = origin_delta(origins[index + 1], origins[index]);
+        if delta.x == 0.0 && delta.y == 0.0 {
+            continue;
+        }
+        let direction = delta.y.atan2(delta.x);
+        if let Some(previous) = previous_direction {
+            let turn = shortest_angle_delta(direction, previous).abs();
+            total_turn_rad += turn;
+            if turn > max_turn_rad {
+                max_turn_rad = turn;
+                max_turn_time_s = previous_vertex_time;
+            }
+        }
+        previous_direction = Some(direction);
+        previous_vertex_time = times[index + 1];
+    }
+    let corner_ratio = if total_turn_rad > 0.0 {
+        (max_turn_rad / total_turn_rad).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    PathTurnDiagnostic {
+        max_turn_rad,
+        max_turn_time_s,
+        total_turn_rad,
+        corner_ratio,
+    }
 }
 
 fn origin_distance(left: Vec2, right: Vec2) -> f64 {
