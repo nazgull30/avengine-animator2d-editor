@@ -173,6 +173,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
   assert.deepEqual(Object.keys(defs), [
+    'locked_key',
+    'locked_time_range',
+    'locked_track',
     'alpha',
     'bone_influences',
     'ch',
@@ -272,6 +275,10 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'simplify_clip_motion',
     'repair_clip_loop_seam',
     'correct_contact_drift',
+    'set_locked_bones',
+    'set_locked_tracks',
+    'set_locked_keys',
+    'set_locked_time_ranges',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -549,6 +556,46 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.ok(!twoBoneIk.required.includes('squash_limit'), 'squash limit must stay optional');
   assert.deepEqual(twoBoneIk.required, ['kind', 'root', 'mid', 'tip', 'target', 'pole']);
   assert.equal(twoBoneIk.additionalProperties, false);
+});
+
+test('the authoring lock command variants stay closed and bounded', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const expected = {
+    set_locked_bones: { field: 'nodes', required: ['type', 'nodes'] },
+    set_locked_tracks: { field: 'tracks', required: ['type', 'tracks'] },
+    set_locked_keys: { field: 'keys', required: ['type', 'keys'] },
+    set_locked_time_ranges: { field: 'ranges', required: ['type', 'ranges'] },
+  };
+  for (const [tag, { field, required }] of Object.entries(expected)) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [...required].sort(), `${tag} advertises unexpected fields`);
+    const list = variant.properties[field];
+    assert.equal(list.type, 'array', `${tag}.${field} must be an array`);
+    // An unlock is an empty list, so the array itself has no minimum.
+    assert.equal(Object.hasOwn(list, 'minItems'), false, `${tag}.${field} must allow the empty unlock list`);
+    assert.equal(list.maxItems, 65536, `${tag}.${field} must stay bounded`);
+    if (list.items.$ref) {
+      const name = list.items.$ref.slice('#/$defs/'.length);
+      assert.ok(Object.hasOwn(defs, name), `${tag} references missing $defs.${name}`);
+    } else {
+      assert.deepEqual(list.items, { type: 'string' }, `${tag}.${field} items drifted`);
+    }
+  }
+  assert.deepEqual(defs.locked_track.required, ['clip', 'node']);
+  assert.deepEqual(defs.locked_key.required, ['clip', 'node', 'channel', 'time_s']);
+  assert.deepEqual(defs.locked_time_range.required, ['clip', 'start_s', 'end_s']);
+  for (const name of ['locked_track', 'locked_key', 'locked_time_range']) {
+    assert.equal(defs[name].additionalProperties, false, `${name} must stay closed`);
+  }
+  assert.deepEqual(defs.locked_key.properties.channel, { $ref: '#/$defs/ch' });
+  for (const tag of Object.keys(expected)) {
+    assert.match(apply.description, new RegExp(tag), `${tag} must stay discoverable`);
+  }
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -1212,10 +1259,17 @@ test('the advertised list stays inside its size budget', () => {
   // blanket ceiling: appending checkpoint gives 54478 B and appending reach
   // gives the full nineteen-tool list at 55572 B, i.e. 52 KiB plus the
   // documented 2 KiB checkpoint and 2 KiB reach caps.
-  const legacyKiB = 31; // 31744 B, 658 B of headroom over 31086 B
+  // The authoring lock family is advertised on the shared legacy surface and
+  // carries four closed command variants plus three closed address shapes. It
+  // is budgeted as its own documented 2 KiB increment, like checkpoint and
+  // reach, rather than folded into a blanket ceiling: the nine-tool list
+  // measures 32798 B and the bridge projection 54334 B, so legacy 31 KiB plus
+  // the 2 KiB lock cap and bridge 52 KiB plus the same cap both hold.
+  const legacyKiB = 31; // 31744 B, the pre-lock ceiling over 31086 B
+  const lockKiB = 2; // 2048 B over the four lock variants and three shapes
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
-  const bridgeKiB = 52; // 53248 B, 626 B of headroom over 52622 B
+  const bridgeKiB = 52; // 53248 B, the pre-lock ceiling over 52622 B
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) && !REACH_TOOL_NAMES.includes(tool.name),
@@ -1226,7 +1280,7 @@ test('the advertised list stays inside its size budget', () => {
   );
   const bridgeWithAll = JSON.stringify(tools);
   assert.ok(
-    standalone.length < legacyKiB * 1024,
+    standalone.length < legacyKiB * 1024 + lockKiB * 1024,
     `legacy standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
@@ -1238,7 +1292,10 @@ test('the advertised list stays inside its size budget', () => {
     reach.length < reachKiB * 1024,
     `the shared reach tool grew to ${reach.length} B`,
   );
-  assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
+  assert.ok(
+    bridge.length < bridgeKiB * 1024 + lockKiB * 1024,
+    `bridge tools/list grew to ${bridge.length} B`,
+  );
   // The slice wraps one definition in array brackets; appending it to another
   // array replaces those brackets with one separator.
   assert.equal(bridgeWithCheckpoint.length - bridge.length, checkpoint.length - 1);
