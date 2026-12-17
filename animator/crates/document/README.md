@@ -95,12 +95,13 @@ RON:
   in any named pose is rejected atomically as `invalid_argument` naming the
   bone, with the document, revision and both history stacks unchanged. Because
   the check compares the staged clone with the state before the command, a
-  clip-wide correction, a bake, a parent move that compensates ancestor keys or
-  a whole `replace_document` cannot bypass it; a replacement that only unlocks
-  stays accepted. This command is the explicit unlock path and is never refused
-  by an existing lock, and a batch applies its commands in order on one clone,
-  so `set_locked_bones []`, an edit and a re-lock commit as one undo step while
-  an edit before the unlock is rejected.
+  clip-wide correction, `bake_modifiers`, `bake_procedural_motion`, a parent
+  move that compensates ancestor keys or a whole `replace_document` cannot
+  bypass it; a bake that rewrites no protected key is accepted because the
+  compared state does not change. `set_locked_bones` is the explicit unlock
+  path and is never refused by an existing lock, and a batch applies its
+  commands in order on one clone, so `set_locked_bones []`, an edit and a
+  re-lock commit as one undo step while an edit before the unlock is rejected.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one

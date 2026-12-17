@@ -41,6 +41,7 @@ fn document_with_periodic_clip() -> AnimDocument {
         symmetric_pairs: Vec::new(),
         contact_points: Vec::new(),
         segment_masses: Vec::new(),
+        locked_bones: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![
