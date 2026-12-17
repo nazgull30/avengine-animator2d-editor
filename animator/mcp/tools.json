@@ -3924,6 +3924,103 @@
     }
   },
   {
+    "name": "animator_reach",
+    "description": "Reach an IK target point with a node chain at one sampled pose. Adds one target node and IK constraint as one undoable revision, then returns the evaluated tip position and residual error; unreachable targets keep the closest pose.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chain": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "clip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "iterations": {
+          "default": 32,
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pole": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skin": {
+          "type": "string"
+        },
+        "target": {
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        "time_s": {
+          "type": "number"
+        },
+        "tolerance": {
+          "default": 0.001,
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "base_revision",
+        "chain",
+        "target",
+        "skin",
+        "time_s"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "animator_preview",
     "description": "Bridge-only: render the current document at requested times in the browser. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {

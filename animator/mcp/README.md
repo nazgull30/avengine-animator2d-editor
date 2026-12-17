@@ -37,10 +37,11 @@ unbounded, which is the parity default.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
+| `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the eighteen `tools/list` definitions, bridge-only tools last |
+| `tools.json` | The single copy of the nineteen `tools/list` definitions, bridge-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -57,9 +58,9 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all eighteen definitions. Standalone mode filters the
-six bridge-only names, so it advertises the twelve tools it can actually serve;
-bridge mode advertises all eighteen and also accepts `animator_preview`,
+`tools/list` advertises all nineteen definitions. Standalone mode filters the
+six bridge-only names, so it advertises the thirteen tools it can actually
+serve; bridge mode advertises all nineteen and also accepts `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes, and the additive names and `animator_checkpoint` are the
@@ -77,6 +78,13 @@ legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
 nothing, and the bridge only ever sees the two legacy calls. The composed calls
 are serialized with every other tool call, so no request can land between the
 read and the write. See [tests/targets.md](tests/targets.md) for the shapes.
+
+`animator_reach` is composed in `server.mjs` from legacy calls too: one
+`animator_inspect { mode: "snapshot" }` read, one dry `animator_sample` of the
+root frame, one atomic `animator_apply` `replace_document` that adds the target
+node and IK constraint, and one `animator_sample` that evaluates the solved
+tip. The bridge therefore sees only legacy tool names, and the same code path
+serves standalone and bridge sessions.
 
 `animator_checkpoint` is advertised in both modes, but the two owners keep
 the snapshots in different places. Standalone stdio holds them in the MCP
@@ -214,6 +222,20 @@ Stable error codes match the document store: `stale_revision`,
   tool is therefore the compatible shape, and its measured incremental cost is
   1856 B (1855 B of definition plus its list separator) inside a dedicated
   2 KiB budget instead of a raised legacy or bridge ceiling.
+- `animator_reach { base_revision, chain, target, skin, time_s, clip?, pose?, pole?, iterations?, tolerance? }` —
+  reach a document-space IK target point with one parent-to-child `chain`
+  (root-to-tip, excluding the skeleton root) at the requested sample. Adds one
+  root-parented target node and one appended `ik` constraint as a single
+  `replace_document` revision, then returns `{ ok, revision, base_revision,
+  constraint, target_node, node, position, target, residual, reached,
+  tolerance, iterations }`: `position` is the evaluated tip world point,
+  `residual` is its distance to `target`, and `reached` is
+  `residual <= tolerance`. Unreachable targets still commit and report the
+  closest pose with `reached: false`; malformed targets, unknown skin/clip/pose
+  or chain ids, duplicate/non-contiguous chains and chains including the root
+  fail before any write, and a stale `base_revision` returns `revision_conflict`
+  with `expected`/`actual`. One `animator_undo` removes both the target node and
+  the constraint. See [Reaching an IK target](#reaching-an-ik-target).
 - Bridge recovery therefore has both paths: the checkpoint tool above, whose
   snapshots live in the connected editor and never in the MCP process, and the
   tool-free path where `animator_inspect { mode: "snapshot" }` captures the
@@ -582,6 +604,56 @@ document, UI and both history stacks stay untouched. Standalone and bridge
 previews therefore share the validation, refusal envelopes and bounded diff
 shape; only the store that runs the proposal differs.
 
+## Reaching an IK target
+
+`animator_reach { base_revision, chain, target, skin, time_s, clip?, pose?, pole?, iterations?, tolerance? }`
+solves a parent-to-child IK chain to a document-space point at one sampled
+pose. `target` is `{x, y}`, `pole` is an optional `{x, y}` hint or `null`,
+`iterations` defaults to `32` in `1..=1024` and `tolerance` defaults to `0.001`
+and must be positive. The request is closed and `chain` must name existing
+nodes in parent-to-child order without duplicates; it may not include the
+single skeleton root, because the new target node is parented to that root.
+
+The tool is composed from the legacy tools only, so standalone and bridged
+sessions share one path. It reads one `animator_inspect` snapshot, dry-samples
+the root frame to convert the document-space target into the root's local
+frame, then commits one atomic `animator_apply` `replace_document` adding the
+new root-parented target node (the first free `ik_target`, `ik_target_2`, ...)
+and one appended `ik` constraint (the first free `ik_reach`, `ik_reach_2`, ...).
+It then samples the resulting pose with the runtime solver and returns:
+
+```json
+{"ok": true, "revision": 1, "base_revision": 0,
+ "constraint": "ik_reach", "target_node": "ik_target_2", "node": "arm",
+ "position": {"x": 1.5, "y": 2.0000000000000004},
+ "target": {"x": 1.5, "y": 2},
+ "residual": 4.440892098500626e-16, "reached": true,
+ "tolerance": 0.001, "iterations": 32}
+```
+
+`position` is the evaluated tip world point (the tip node's world origin plus
+its authored `length` along local `+X`) and `residual` is the Euclidean
+distance from that point to `target`. `reached` is `residual <= tolerance`.
+A reachable target lands inside the tolerance as above; an unreachable target
+still commits the target node and constraint, reports the closest evaluated
+tip and keeps `reached: false` with the positive residual, so a caller can
+measure how far the chain fell short. The edit is one revision and one history
+step: `animator_undo` at the returned revision removes both the target node and
+the constraint.
+
+Malformed target or pole objects, non-finite coordinates, empty or malformed
+chains, unknown skin/clip/pose or chain ids, duplicate or non-contiguous chain
+nodes, chains including the skeleton root, out-of-range iterations or tolerance
+and unknown arguments fail before any write. A stale `base_revision` returns
+`revision_conflict` with `expected`/`actual` and the current `revision`. The
+tool's closed `tools/list` definition is budgeted separately at 2 KiB (measured
+1095 B alone, 1094 B appended). Standalone, stdio and simulated-bridge coverage
+lives in `tests/standalone-reach.mjs`:
+
+```sh
+node --test animator/mcp/tests/standalone-reach.mjs
+```
+
 ## Modifier stack commands
 
 Seven `Command` variants edit the constraint stack and per-clip influence through
@@ -737,14 +809,19 @@ the blend mode reference or the closed build_skeleton anchor and link shapes
 from discovery. The additive tools keep their 10 KiB budget (measured 10137 B,
 103 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
 2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
-instead of being folded into either mode's ceiling. The bridge projection,
-which repeats the document, switch, mask, annotation, build_skeleton, preview,
-analyze threshold, limit-reading, symmetry, contact point and variant schemas
-for the bridge-only tools, measures 51524 B for its seventeen original names
-inside 51 KiB (52224 B, 712 B of headroom); appending the same checkpoint
-definition makes the eighteen-tool bridge list 53380 B, i.e. those 51 KiB plus
-the documented 2 KiB incremental listing cap rather than a raised blanket
-ceiling. The additive and checkpoint limits are unchanged from main; the legacy
+instead of being folded into either mode's ceiling, and the shared
+`animator_reach` tool is likewise budgeted on its own 2 KiB increment (measured
+1095 B alone, 1094 B appended, 953 B of headroom) rather than growing the
+legacy, additive or bridge ceilings. The bridge projection, which repeats the
+document, switch, mask, annotation, build_skeleton, preview, analyze threshold,
+limit-reading, symmetry, contact point and variant schemas for the bridge-only
+tools, measures 51524 B for its seventeen original names inside 51 KiB (52224 B,
+700 B of headroom); appending the same checkpoint definition makes the
+eighteen-tool bridge list 53380 B and appending reach makes the full
+nineteen-tool list 54474 B, i.e. those 51 KiB plus the documented 2 KiB
+checkpoint and 2 KiB reach incremental listing caps rather than a raised blanket
+ceiling. The additive and checkpoint limits are unchanged from main and reach
+keeps the same 2 KiB limit; the legacy
 and bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required
 by the +4188 B symmetry surface, every closed variant stays discoverable and
 the jerk threshold stays advertised on both surfaces. The
@@ -2177,10 +2254,11 @@ closed over their exact fields, keeps both symmetric pair commands closed over
 their typed `objectRef` references and the closed eleven-kind `objectRef` union
 complete, keeps the `animator_inspect` symmetry fields bounded, keeps the
 `build_skeleton` anchor and link shapes closed and bounded, keeps the contact
-point and two-variant comparison arguments covered, and keeps the four size
-budgets — 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint
-and 51 KiB bridge for its seventeen original names, plus the documented 2 KiB
-incremental cap that covers the shared checkpoint entry in bridge mode.
+point and two-variant comparison arguments covered, and keeps the size budgets
+— 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
+shared reach and 51 KiB bridge for its seventeen original names, plus the
+documented 2 KiB incremental caps that cover the shared checkpoint and reach
+entries in bridge mode.
 Against main's 26/47 KiB standalone and bridge ceilings, the identical additive
 and checkpoint groups are unchanged and the +4188 B from the symmetry surface
 makes 30/51 KiB the minimal no-slack increases. When

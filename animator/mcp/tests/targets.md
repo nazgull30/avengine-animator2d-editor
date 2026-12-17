@@ -214,8 +214,8 @@ in the same request. Neither case advances the revision or changes history.
 ### Skeleton construction from anchors and links
 `build_skeleton` constructs skeleton nodes from explicit rest-space coordinates,
 without reading an image, attachment geometry or any recognition result. It is
-advertised inside `animator_patch` as a closed operation, so the tool count stays
-at eighteen and both standalone and bridge modes share the same code path.
+advertised inside `animator_patch` as a closed operation, so it adds no tool
+entry and both standalone and bridge modes share the same code path.
 ```json
 {
   "op": "build_skeleton",
