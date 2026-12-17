@@ -108,6 +108,7 @@ fn document(vertices: Vec<Vec2>, triangles: Vec<[u16; 3]>) -> AnimDocument {
             },
         ],
         bone_weight_locks: Vec::new(),
+        corrective_shapes: Vec::new(),
     };
     document
 }

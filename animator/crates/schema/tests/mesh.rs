@@ -106,6 +106,7 @@ fn mesh_document(
         triangles,
         bone_influences: Vec::new(),
         bone_weight_locks: Vec::new(),
+        corrective_shapes: Vec::new(),
     };
     doc
 }
@@ -187,6 +188,7 @@ fn mesh_roundtrips_through_ron_and_json() {
             triangles,
             bone_influences,
             bone_weight_locks,
+            corrective_shapes: _,
         } => {
             assert_eq!(asset.as_str(), "hero_body");
             assert_eq!(*region, Some([0, 0, 64, 64]));

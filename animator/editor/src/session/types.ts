@@ -17,6 +17,7 @@ export type ClipId = string;
 export type PoseId = string;
 export type EventId = string;
 export type AssetId = string;
+export type CorrectiveShapeId = string;
 
 export type Vec2 = { x: number; y: number };
 
@@ -135,6 +136,15 @@ export type AttachmentKind =
        * documents without locks round-trip unchanged.
        */
       bone_weight_locks?: MeshBoneWeightLock[];
+      /**
+       * Optional pose-driven corrective shapes. Each shape blends its sparse
+       * attachment-local offsets by its driver bone's sampled local rotation
+       * over the directed degree arc `from_deg..to_deg`, wrapping through
+       * ±180° when `to_deg` is smaller, and is added once on top of keyed
+       * deformation. Omitted when empty, so meshes without correctives
+       * round-trip unchanged.
+       */
+      corrective_shapes?: MeshCorrectiveShape[];
     }
   // Linked textured mesh. Reuses the geometry, UVs and bone weights of a
   // concrete mesh attachment in the same slot of any skin, while carrying its
@@ -145,7 +155,18 @@ export type AttachmentKind =
       source: AttachmentId;
       asset: AssetId;
       region: ImageRegion | null;
+
     };
+
+/** One pose-driven corrective mesh shape; offsets reuse `MeshVertexOffset`. */
+export type MeshCorrectiveShape = {
+  id: CorrectiveShapeId;
+  name: string;
+  driver: NodeId;
+  from_deg: number;
+  to_deg: number;
+  offsets: MeshVertexOffset[];
+};
 
 /** Persistent weight locks for one mesh bone over a set of vertex indices. */
 export type MeshBoneWeightLock = { bone: NodeId; vertices: number[] };

@@ -73,8 +73,8 @@ pub use angle::{
 };
 pub use mesh::{
     MeshBindingError, MeshDeformOverride, MeshDeformSample, MeshDraw, clip_mesh_deform_offsets,
-    mesh_drawables, mesh_drawables_with_deform, sample_mesh_deform_offsets, skin_mesh_slot,
-    skin_mesh_slot_with_deform,
+    corrective_shape_weight_deg, mesh_drawables, mesh_drawables_with_deform,
+    sample_mesh_deform_offsets, skin_mesh_slot, skin_mesh_slot_with_deform,
 };
 pub use mesh_diagnostics::{
     DEFAULT_MESH_MIN_AREA_RATIO, MAX_MESH_DIAGNOSTIC_ISSUES, MAX_MESH_DIAGNOSTIC_SAMPLES,

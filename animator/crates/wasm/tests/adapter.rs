@@ -738,11 +738,9 @@ fn mesh_triangle_diagnostics_are_read_only_and_bounded() {
 
     // The deform track folds vertex 2 below the baseline at t = 1, so exactly
     // triangle 0 of the slot winds backwards at the final sample.
-    let full = parse(
-        &animator.diagnose_mesh_triangles_json(
-            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,"base_revision":0}"#,
-        ),
-    );
+    let full = parse(&animator.diagnose_mesh_triangles_json(
+        r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,"base_revision":0}"#,
+    ));
     assert_eq!(full["ok"], true);
     assert_eq!(full["revision"], 0);
     let report = &full["report"];
@@ -765,15 +763,15 @@ fn mesh_triangle_diagnostics_are_read_only_and_bounded() {
 
     // A flat transform collapses both triangles along a line at t = 1;
     // collapse is reported per triangle with its index and sample time.
-    let collapsed = parse(
-        &animator.diagnose_mesh_triangles_json(
-            r#"{"clip":"flatten","pose":null,"skin":"default","sample_count":2}"#,
-        ),
-    );
+    let collapsed = parse(&animator.diagnose_mesh_triangles_json(
+        r#"{"clip":"flatten","pose":null,"skin":"default","sample_count":2}"#,
+    ));
     assert_eq!(collapsed["ok"], true);
     assert_eq!(collapsed["report"]["collapsed_evaluations"], 2);
     assert_eq!(collapsed["report"]["truncated"], false);
-    let collapsed_issues = collapsed["report"]["issues"].as_array().expect("issues array");
+    let collapsed_issues = collapsed["report"]["issues"]
+        .as_array()
+        .expect("issues array");
     assert_eq!(collapsed_issues.len(), 2);
     assert_eq!(collapsed_issues[0]["kind"], "collapsed");
     assert_eq!(collapsed_issues[0]["triangle"], 0);
@@ -781,39 +779,31 @@ fn mesh_triangle_diagnostics_are_read_only_and_bounded() {
     assert_eq!(collapsed_issues[0]["time_s"], 1.0);
     assert_eq!(collapsed_issues[0]["area_ratio"], serde_json::Value::Null);
 
-    let budget = parse(
-        &animator.diagnose_mesh_triangles_json(
-            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":0}"#,
-        ),
-    );
+    let budget = parse(&animator.diagnose_mesh_triangles_json(
+        r#"{"clip":"probe","pose":null,"skin":"default","sample_count":0}"#,
+    ));
     assert_eq!(budget["ok"], false);
     assert_eq!(budget["error"]["code"], "mesh_error");
     assert_eq!(budget["error"]["kind"], "invalid_sample_count");
     assert_eq!(budget["error"]["min_samples"], 1);
     assert_eq!(budget["error"]["max_samples"], 512);
 
-    let unknown = parse(
-        &animator.diagnose_mesh_triangles_json(
-            r#"{"clip":"missing","pose":null,"skin":"default","sample_count":2}"#,
-        ),
-    );
+    let unknown = parse(&animator.diagnose_mesh_triangles_json(
+        r#"{"clip":"missing","pose":null,"skin":"default","sample_count":2}"#,
+    ));
     assert_eq!(unknown["error"]["code"], "mesh_error");
     assert_eq!(unknown["error"]["kind"], "unknown_clip");
 
-    let bad_threshold = parse(
-        &animator.diagnose_mesh_triangles_json(
-            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,
+    let bad_threshold = parse(&animator.diagnose_mesh_triangles_json(
+        r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,
                "thresholds":{"min_area_ratio":-1.0}}"#,
-        ),
-    );
+    ));
     assert_eq!(bad_threshold["error"]["code"], "mesh_error");
     assert_eq!(bad_threshold["error"]["kind"], "invalid_threshold");
 
-    let stale = parse(
-        &animator.diagnose_mesh_triangles_json(
-            r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,"base_revision":7}"#,
-        ),
-    );
+    let stale = parse(&animator.diagnose_mesh_triangles_json(
+        r#"{"clip":"probe","pose":null,"skin":"default","sample_count":2,"base_revision":7}"#,
+    ));
     assert_eq!(stale["error"]["code"], "stale_revision");
     assert_eq!(stale["error"]["expected"], 7);
     assert_eq!(stale["error"]["actual"], 0);
@@ -975,7 +965,10 @@ fn motion_issue_thresholds_are_optional_exact_and_bounded() {
     let negative_floor = parse(&animator.diagnose_motion_json(
         r#"{"clip":"wave","skin":"orbit","sample_count":3,"thresholds":{"ground_y_units":-1000.0,"ground_nodes":["head"]}}"#,
     ));
-    assert_eq!(negative_floor["ok"], true, "negative floor: {negative_floor}");
+    assert_eq!(
+        negative_floor["ok"], true,
+        "negative floor: {negative_floor}"
+    );
     assert_eq!(negative_floor["revision"], 0);
     assert_eq!(negative_floor["report"]["issues"], serde_json::json!([]));
     assert_eq!(negative_floor["report"]["truncated"], false);
@@ -2236,11 +2229,7 @@ fn retarget_target_json_with_enabled_stack() -> String {
     doc.to_string()
 }
 
-fn retarget_request_with_target_stack(
-    source: &str,
-    target_clip: &str,
-    mode: Value,
-) -> Value {
+fn retarget_request_with_target_stack(source: &str, target_clip: &str, mode: Value) -> Value {
     let mut request = retarget_request(source, "json", target_clip);
     request["target_stack"] = mode;
     request
@@ -2251,14 +2240,16 @@ fn retarget_json_target_stack_modes_and_required_schema_version() {
     let mut animator = AnimatorWasm::new();
     let target = retarget_target_json_with_enabled_stack();
     assert_eq!(parse(&animator.load_json(&target))["ok"], true);
-    assert_eq!(parse(&animator.snapshot_json())["document"]["schema_version"], 1);
+    assert_eq!(
+        parse(&animator.snapshot_json())["document"]["schema_version"],
+        1
+    );
     let before = parse(&animator.snapshot_json());
     let source = retarget_source_json(true, true);
 
     // Omission keeps the historical strict rejection of an enabled target stack.
-    let omitted = parse(&animator.retarget_json(
-        &retarget_request(&source, "json", "idle_tall").to_string(),
-    ));
+    let omitted =
+        parse(&animator.retarget_json(&retarget_request(&source, "json", "idle_tall").to_string()));
     assert_eq!(omitted["ok"], false);
     assert_eq!(omitted["revision"], 0);
     assert_eq!(omitted["error"]["code"], "retarget_error");
@@ -2269,10 +2260,12 @@ fn retarget_json_target_stack_modes_and_required_schema_version() {
 
     // `live` accepts the stack: the returned clip carries no influence tracks
     // and stays schema v1 compatible, so the target stack modifies it later.
-    let live = parse(&animator.retarget_json(
-        &retarget_request_with_target_stack(&source, "idle_live", serde_json::json!("live"))
-            .to_string(),
-    ));
+    let live = parse(
+        &animator.retarget_json(
+            &retarget_request_with_target_stack(&source, "idle_live", serde_json::json!("live"))
+                .to_string(),
+        ),
+    );
     assert_eq!(live["ok"], true, "live preview failed: {live}");
     assert_eq!(live["revision"], 0);
     assert_eq!(live["schema_version"], 1);
@@ -2286,15 +2279,20 @@ fn retarget_json_target_stack_modes_and_required_schema_version() {
 
     // `suppress` accepts the stack and returns one zero key per target
     // constraint id, disabled entries included, using only target ids.
-    let suppressed = parse(&animator.retarget_json(
-        &retarget_request_with_target_stack(
-            &source,
-            "idle_suppressed",
-            serde_json::json!("suppress"),
-        )
-        .to_string(),
-    ));
-    assert_eq!(suppressed["ok"], true, "suppress preview failed: {suppressed}");
+    let suppressed = parse(
+        &animator.retarget_json(
+            &retarget_request_with_target_stack(
+                &source,
+                "idle_suppressed",
+                serde_json::json!("suppress"),
+            )
+            .to_string(),
+        ),
+    );
+    assert_eq!(
+        suppressed["ok"], true,
+        "suppress preview failed: {suppressed}"
+    );
     assert_eq!(suppressed["revision"], 0);
     // The v1 target must be raised to v2 for the inserted clip to validate.
     assert_eq!(suppressed["schema_version"], 2);
@@ -2321,17 +2319,16 @@ fn retarget_json_target_stack_modes_and_required_schema_version() {
         suppressed["clip"]["transform_tracks"],
         live["clip"]["transform_tracks"]
     );
-    assert_eq!(
-        suppressed["clip"]["events"],
-        live["clip"]["events"]
-    );
+    assert_eq!(suppressed["clip"]["events"], live["clip"]["events"]);
     assert_eq!(parse(&animator.snapshot_json()), before);
 
     // An unknown mode is a strict parse error, not a silent default.
-    let bad = parse(&animator.retarget_json(
-        &retarget_request_with_target_stack(&source, "idle_bad", serde_json::json!("bogus"))
-            .to_string(),
-    ));
+    let bad = parse(
+        &animator.retarget_json(
+            &retarget_request_with_target_stack(&source, "idle_bad", serde_json::json!("bogus"))
+                .to_string(),
+        ),
+    );
     assert_eq!(bad["ok"], false);
     assert_eq!(bad["error"]["code"], "parse_error");
     assert_eq!(parse(&animator.snapshot_json()), before);
@@ -2576,7 +2573,15 @@ fn mesh_json_skins_weighted_meshes_through_the_runtime_helper() {
     document["skins"][0]["slots"][0]["attachments"][0]["kind"]["bone_influences"] =
         serde_json::json!([{"bone": "root", "weights": [1.0, 1.0, 1.0]}]);
     let content = document.to_string();
-    assert_eq!(parse(&AnimDocument::from_json(&content).unwrap().to_json().unwrap())["schema_version"], 2);
+    assert_eq!(
+        parse(
+            &AnimDocument::from_json(&content)
+                .unwrap()
+                .to_json()
+                .unwrap()
+        )["schema_version"],
+        2
+    );
 
     let mut animator = AnimatorWasm::new();
     assert_eq!(parse(&animator.load_json(&content))["ok"], true);
@@ -2590,7 +2595,10 @@ fn mesh_json_skins_weighted_meshes_through_the_runtime_helper() {
             {"x": 8.0, "y": 9.0}
         ])
     );
-    assert_eq!(response["meshes"][0]["indices"], serde_json::json!([0, 1, 2]));
+    assert_eq!(
+        response["meshes"][0]["indices"],
+        serde_json::json!([0, 1, 2])
+    );
 
     // Non-mesh documents return an empty list, never an error or stale mesh.
     let mut rect = AnimatorWasm::new();
@@ -2604,7 +2612,8 @@ fn mesh_json_skins_weighted_meshes_through_the_runtime_helper() {
 fn mesh_json_reports_binding_errors_without_mutation() {
     let mut animator = AnimatorWasm::new();
     assert_eq!(parse(&animator.load_json(RIGID_MESH_JSON))["ok"], true);
-    let missing = parse(&animator.mesh_json(r#"{"clip":null,"pose":null,"skin":"nope","time_s":0.0}"#));
+    let missing =
+        parse(&animator.mesh_json(r#"{"clip":null,"pose":null,"skin":"nope","time_s":0.0}"#));
     assert_eq!(missing["ok"], false);
     assert_eq!(missing["error"]["code"], "sample_error");
     assert_eq!(missing["revision"], 0);

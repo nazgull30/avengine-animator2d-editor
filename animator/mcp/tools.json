@@ -903,6 +903,46 @@
             {
               "additionalProperties": false,
               "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "shape": {
+                  "$ref": "#/$defs/corrective_shape"
+                },
+                "type": {
+                  "const": "set_mesh_corrective_shape"
+                }
+              },
+              "required": [
+                "type",
+                "attachment",
+                "shape"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "shape": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "remove_mesh_corrective_shape"
+                }
+              },
+              "required": [
+                "type",
+                "attachment",
+                "shape"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "commands": {
                   "items": {
                     "$ref": "#/$defs/command"
@@ -920,6 +960,46 @@
               "type": "object"
             }
           ]
+        },
+        "corrective_shape": {
+          "additionalProperties": false,
+          "description": "Pose-driven corrective shape; a present id replaces that shape in place.",
+          "properties": {
+            "driver": {
+              "type": "string"
+            },
+            "from_deg": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "default": "",
+              "type": "string"
+            },
+            "offsets": {
+              "items": {
+                "$ref": "#/$defs/offset"
+              },
+              "maxItems": 65536,
+              "type": "array"
+            },
+            "to_deg": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "driver",
+            "from_deg",
+            "to_deg"
+          ],
+          "type": "object"
         },
         "interp": {
           "oneOf": [

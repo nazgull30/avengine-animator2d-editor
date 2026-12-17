@@ -894,3 +894,110 @@ fn detach_copies_weight_state_and_persistent_locks() {
         .expect_err("the copied lock pins the arm weight");
     assert_eq!(rejected.code, ErrorCode::InvalidArgument);
 }
+
+/// Corrective shapes of one concrete mesh attachment in the test fixture.
+fn corrective_shapes_of(
+    doc: &AnimDocument,
+    skin: usize,
+    slot: usize,
+    index: usize,
+) -> &[avengine_animator_schema::MeshCorrectiveShape] {
+    let AttachmentKind::Mesh {
+        corrective_shapes, ..
+    } = attachment(doc, skin, slot, index)
+    else {
+        panic!("expected a concrete mesh attachment");
+    };
+    corrective_shapes
+}
+
+#[test]
+fn corrective_shapes_stay_on_the_canonical_source_across_links_and_detach() {
+    let mut store = mesh_store();
+    let shape = avengine_animator_schema::MeshCorrectiveShape {
+        id: avengine_animator_schema::CorrectiveShapeId::from("bend"),
+        name: "Bend".to_owned(),
+        driver: "root".into(),
+        from_deg: 0.0,
+        to_deg: 90.0,
+        offsets: vec![avengine_animator_schema::MeshVertexOffset {
+            vertex: 2,
+            offset: Vec2::new(0.0, -0.5),
+        }],
+    };
+    store
+        .apply(
+            0,
+            Command::SetMeshCorrectiveShape {
+                attachment: AttachmentId::from("body_mesh"),
+                shape: shape.clone(),
+            },
+        )
+        .expect("a corrective shape belongs on the concrete source mesh");
+    // Correctives are a v2 construct, so authoring one keeps the v3 upgrade for
+    // the link itself.
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V2);
+    assert_eq!(
+        corrective_shapes_of(store.document(), 0, 0, 0),
+        std::slice::from_ref(&shape)
+    );
+
+    store
+        .apply(1, create_command("body_mesh", "alt", "body_link"))
+        .expect("link creation");
+    assert_eq!(store.document().schema_version, SCHEMA_VERSION_V3);
+    // The link stores no shapes of its own; it borrows the canonical set, so the
+    // runtime can only ever apply them once.
+    assert!(matches!(
+        attachment(store.document(), 1, 0, 0),
+        AttachmentKind::LinkedMesh { .. }
+    ));
+    assert_eq!(
+        corrective_shapes_of(store.document(), 0, 0, 0),
+        std::slice::from_ref(&shape)
+    );
+
+    // A direct corrective edit on the link is rejected instead of forking the
+    // shared geometry's correction set.
+    let rejected = store
+        .apply(
+            2,
+            Command::SetMeshCorrectiveShape {
+                attachment: AttachmentId::from("body_link"),
+                shape: shape.clone(),
+            },
+        )
+        .expect_err("a linked mesh cannot own corrective shapes");
+    assert_eq!(rejected.code, ErrorCode::InvalidArgument);
+
+    // Detaching copies the shapes once, so the new concrete mesh owns its set.
+    store
+        .apply(
+            2,
+            Command::DetachLinkedMeshAttachment {
+                slot: SlotId::from("body"),
+                attachment: AttachmentId::from("body_link"),
+            },
+        )
+        .expect("detach");
+    assert_eq!(
+        corrective_shapes_of(store.document(), 1, 0, 0),
+        std::slice::from_ref(&shape)
+    );
+
+    // Source edits no longer reach the detached copy, which stays independent.
+    store
+        .apply(
+            3,
+            Command::RemoveMeshCorrectiveShape {
+                attachment: AttachmentId::from("body_mesh"),
+                shape: avengine_animator_schema::CorrectiveShapeId::from("bend"),
+            },
+        )
+        .expect("remove the source shape");
+    assert!(corrective_shapes_of(store.document(), 0, 0, 0).is_empty());
+    assert_eq!(
+        corrective_shapes_of(store.document(), 1, 0, 0),
+        std::slice::from_ref(&shape)
+    );
+}

@@ -1343,7 +1343,12 @@ fn suppressed_target_stack_writes_one_zero_key_per_target_constraint() {
 fn suppress_on_an_empty_target_stack_is_a_no_op() {
     let source = fixture_without_constraints();
     let target = fixture_without_constraints();
-    assert!(target.constraints.iter().all(|constraint| !constraint.enabled));
+    assert!(
+        target
+            .constraints
+            .iter()
+            .all(|constraint| !constraint.enabled)
+    );
 
     let mut request = base_request();
     request.target_stack = Some(TargetStack::Suppress);
@@ -1421,7 +1426,10 @@ fn target_stack_request_field_is_optional_and_strictly_typed() {
     assert!(omitted.get("target_stack").is_none());
 
     // Both modes round-trip through the wire as snake_case.
-    for (mode, wire) in [(TargetStack::Live, "live"), (TargetStack::Suppress, "suppress")] {
+    for (mode, wire) in [
+        (TargetStack::Live, "live"),
+        (TargetStack::Suppress, "suppress"),
+    ] {
         let request = RetargetRequest {
             target_stack: Some(mode),
             ..base_request()
@@ -1465,7 +1473,10 @@ fn baked_source_with_an_active_target_stack_is_transferable_in_both_modes() {
     let mut request = base_request();
     request.target_stack = Some(TargetStack::Suppress);
     let clip = retarget_clip(&source, &suppress_target, &request).unwrap();
-    assert_eq!(clip.influence_tracks.len(), suppress_target.constraints.len());
+    assert_eq!(
+        clip.influence_tracks.len(),
+        suppress_target.constraints.len()
+    );
     for (track, constraint) in clip
         .influence_tracks
         .iter()
@@ -1537,5 +1548,10 @@ fn partial_transfers_and_legacy_requests_keep_their_contract_under_target_stack_
         suppress.influence_tracks.len(),
         constrained_target.constraints.len()
     );
-    assert!(suppress.transform_tracks.iter().all(|track| track.node.as_str() == "body"));
+    assert!(
+        suppress
+            .transform_tracks
+            .iter()
+            .all(|track| track.node.as_str() == "body")
+    );
 }

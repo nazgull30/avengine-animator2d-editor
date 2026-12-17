@@ -4,10 +4,10 @@
 
 use avengine_animator_document::{Command, DocumentStore, ErrorCode, KeyValue, TransformChannel};
 use avengine_animator_schema::{
-    AnimDocument, ClipId, ConstraintId, ConstraintKind, Interpolation, NodeId, Vec2, DEFAULT_BLEND,
-    SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    AnimDocument, ClipId, ConstraintId, ConstraintKind, DEFAULT_BLEND, Interpolation, NodeId,
+    SCHEMA_VERSION, SCHEMA_VERSION_V2, Vec2,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const ORBIT_JSON: &str = include_str!("../../../editor/demo/orbit.json");
 

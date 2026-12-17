@@ -15,8 +15,8 @@ use std::fmt;
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKey, AttachmentTrack, Clip, ClipId, ConstraintId,
     DrawOrderKey, DrawOrderTrack, EventKey, InfluenceTrack, Interpolation, MaskId, Node, NodeId,
-    NodeTransformTrack, SCHEMA_VERSION_V2, ScalarKey, SlotId, Transform2d, Vec2, Vec2Key, is_valid_id,
-    validate::validate_document,
+    NodeTransformTrack, SCHEMA_VERSION_V2, ScalarKey, SlotId, Transform2d, Vec2, Vec2Key,
+    is_valid_id, validate::validate_document,
 };
 use serde::{Deserialize, Serialize};
 

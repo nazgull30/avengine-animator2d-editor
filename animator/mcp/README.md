@@ -114,9 +114,12 @@ Stable error codes match the document store: `stale_revision`,
   `convert_image_attachment_to_mesh`, the six mesh weight commands in
   [Mesh weight commands](#mesh-weight-commands), the two linked mesh commands
   in [Linked mesh commands](#linked-mesh-commands), the three mesh vertex
-  commands in [Mesh vertex commands](#mesh-vertex-commands) and the three mesh
+  commands in [Mesh vertex commands](#mesh-vertex-commands), the three mesh
   deformation key commands in
-  [Mesh deformation key commands](#mesh-deformation-key-commands), `batch`) or the `commands`
+  [Mesh deformation key commands](#mesh-deformation-key-commands), the mesh
+  diagonal flip and the two pose corrective shape commands in
+  [Pose corrective shape commands](#pose-corrective-shape-commands), `batch`)
+  or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
   `alpha` (`width`, `height`, row-major `coverage`, optional `threshold` and
@@ -346,31 +349,34 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-eight `type`-tagged variants, the nested `batch`
+lists all twenty-nine `type`-tagged variants, the nested `batch`
 `commands`, and the nine `kind` payloads in `#/$defs/kinds`; `vec2`,
 `transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the nested
-`path`/`path_segment` shapes and the
+`path`/`path_segment` shapes, the closed `corrective_shape` payload and the
 five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
 `vertex_locks`, `bone_influences`) are compact shared definitions too,
 together with the shared `u16` index range reused across commands. Field
-names, required and optional fields, defaults (`name: ""`, `blend: 1`, linear
-`interpolation`, unit `coefficients`) and the limits the document crate
+names, required and optional fields, defaults (`name: ""`, `blend: 1`,
+linear `interpolation`, unit `coefficients`) and the limits the document crate
 enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
 `value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, optional
 positive spring `mass` (default `1`), positive `tolerance`/`max_offset`,
-optional `stretch_limit >= 0` and `squash_limit 0..=1` for `two_bone_ik`) are
-visible there; the document crate remains the
-authority on validation. The nine legacy tools keep one compact `$defs` block
-with every variant closed and bounded, but the combined mesh weight, linked
-mesh, mesh vertex, sparse mesh deformation, mesh diagonal and mesh triangle
-diagnostic surface no longer fits the original 17 KiB standalone projection.
-Sharing every repeated shape and shortening the internal definition names paid
-for most of the growth; the merged surface measures 21377 B, inside the 21 KiB
-(21504 B) ceiling the closed bone path schema needed, since its start, line and
-cubic segments, bounded chain and spacing each require their own `$defs`
-shapes. The additive projection measures 8863 B inside its 10 KiB budget. The
-bridge projection measures 41034 B, so its budget moves to the next whole KiB,
-41 KiB (41984 B), because the bridge-only tools repeat those path shapes.
+optional `stretch_limit >= 0` and `squash_limit 0..=1` for `two_bone_ik`)
+are visible there; the document crate remains the authority on validation. The
+nine legacy tools keep one compact `$defs` block with every variant closed and
+bounded, but the combined mesh weight, linked mesh, mesh vertex, sparse mesh
+deformation, mesh diagonal, mesh triangle diagnostic, bone path constraint
+with its authored path, and pose corrective shape surface no longer fits the
+original 17 KiB standalone projection. Sharing every repeated shape,
+shortening the internal definition names and tightening the descriptions paid
+for most of that growth; the merged surface measures 22305 B, 801 B over the
+20 KiB ceiling the two branches had each approached separately, and that
+excess is exactly the linked mesh, corrective shape and authored path
+documentation neither branch could share. Deleting the schema documentation to
+win those bytes would make a command undiscoverable, so the ceiling moves to
+the next whole KiB, 22 KiB (22528 B), leaving 223 B of headroom. The additive
+tools keep their 10 KiB budget (measured 8863 B) and the bridge projection
+moves to 41 KiB (41984 B) around the merged surface (measured 41962 B).
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -508,14 +514,14 @@ command they commit one revision and one undo state through `animator_apply`.
 - `create_linked_mesh_attachment` inserts a `linked_mesh` attachment in `skin`
   for the slot that owns the concrete mesh `source`. The link stores only its
   own `id`, `name`, `pivot`, `asset` and `region`; geometry, UVs, triangles,
-  bone influences and weight locks stay on `source` and are resolved one hop at
-  sample time. `skin` may be any skin that references the source's slot,
+  bone influences, weight locks and pose corrective shapes stay on `source`
+  and are resolved one hop at sample time. `skin` may be any skin that references the source's slot,
   including the skin that owns the source; a skin with no entry for that slot
   gets an empty group first. A link needs schema v3, so a v1 or v2 document is
   upgraded in the same revision, and undo restores the previous version.
 - `detach_linked_mesh_attachment` replaces one link owned by `slot` with an
   independent concrete mesh that copies the source's current vertices, UVs,
-  triangles, influences and locks. The attachment keeps its own id, name,
+  triangles, influences, locks and corrective shapes. The attachment keeps its own id, name,
   pivot, asset and region, so nothing on screen moves at the moment of
   detaching; later source edits no longer reach it.
 
@@ -650,6 +656,52 @@ quad against the committed WebAssembly package, checks the preserved uvs,
 weights, locks and sparse offsets, proves a rejected intersecting flip spends
 no revision and pushes no undo state, and covers stale revisions, malformed
 edges and undo/redo.
+
+## Pose corrective shape commands
+
+Two more `Command` variants author pose-driven corrective shapes on one mesh
+attachment through the same `animator_apply` route. The blend arc, the sparse
+offset encoding, the additive composition with keyed deformation and every
+error are specified in
+[`../crates/schema/src/document.rs`](../crates/schema/src/document.rs) and
+[`../crates/document/README.md#pose-corrective-shapes`](../crates/document/README.md#pose-corrective-shapes).
+
+| `type` | fields |
+| --- | --- |
+| `set_mesh_corrective_shape` | `attachment`, `shape` (`#/$defs/corrective_shape`) |
+| `remove_mesh_corrective_shape` | `attachment`, `shape` (corrective shape id) |
+
+A corrective is addressed by attachment and by its own id, so these commands
+never name a slot or a clip: a driver reads the sampled local rotation of its
+skeleton node, not a key, and the same mesh is corrected for every slot that
+draws it. The advertised schema closes both variants and the nested
+`corrective_shape` payload, bounds `from_deg` and `to_deg` to `-180..=180`
+degrees and reuses the shared `#/$defs/offset` entry with `maxItems: 65536` for
+the sparse list. The identifier grammar, a driver node missing from the
+skeleton, a zero-span arc, out-of-range, duplicated, unsorted or non-finite
+offsets, and non-mesh attachments stay with Rust. A present `shape.id` replaces
+exactly that shape in place and keeps its blend position, so a blend order set
+by earlier writes survives a later edit and every other shape stays untouched.
+
+A corrective set belongs to the canonical concrete mesh, exactly like a
+deformation track: a `linked_mesh` applies the source set once per draw and
+stores none of its own, addressing a link here is `invalid_argument`, and
+`detach_linked_mesh_attachment` copies the set into the new independent mesh so
+the detached copy keeps its correction while later source edits no longer reach
+it.
+
+```json
+{"base_revision": 4, "command": {"type": "set_mesh_corrective_shape", "attachment": "orbit.thigh.L", "shape": {"id": "knee.fold", "name": "Knee Fold", "driver": "thigh.L", "from_deg": -90, "to_deg": 0, "offsets": [{"vertex": 4, "offset": {"x": 0, "y": 0.5}}]}}}
+```
+
+`tests/standalone-mesh-correctives.mjs` creates and updates a shape against the
+committed WebAssembly package, proves the shipped sampling path displaces only
+the corrected vertex and does so linearly in the authored offset while a shape
+at the start of its arc is bit-identical to no shape, removes one shape while a
+missing one is `unknown_id`, rejects every invalid shape, arc and attachment
+without spending a revision, and covers a stale revision, undo/redo, the
+interpolated corrective offset a vertex insert appends, the index remap a vertex
+removal applies and the rejection of removing a corrected vertex.
 
 ## Optional browser bridge transport
 
@@ -1026,6 +1078,7 @@ node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, E
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
+node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
@@ -1066,10 +1119,14 @@ the Rust field types (boolean locks, optional numeric automatic locks, non-empty
 selections and influences, the `u16` vertex ceiling and the `u32` smoothing
 iteration range), checks the two linked mesh, the three mesh vertex,
 the three sparse mesh deformation and the mesh diagonal variants the same way,
-the diagonal keeping its exact `edge` pair closed and bounded, keeps the bone
-path constraint and its nested path closed and bounded, and keeps the three
-size budgets — 21 KiB standalone, 10 KiB additive, 41 KiB bridge. When
+the diagonal keeping its exact `edge` pair closed and bounded, keeps the
+bone path constraint closed over a contiguous chain, an authored open or
+closed path, positive spacing and a finite start, keeps the corrective shape
+variants and their closed `corrective_shape` payload bounded to the authored
+degree range and the `u16` offset ceiling, and keeps the three size budgets —
+22 KiB standalone, 10 KiB additive, 41 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
+
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).

@@ -115,6 +115,7 @@ fn mesh_document(bone_influences: Vec<MeshBoneInfluence>) -> AnimDocument {
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         bone_influences,
         bone_weight_locks: Vec::new(),
+        corrective_shapes: Vec::new(),
     };
     doc
 }
