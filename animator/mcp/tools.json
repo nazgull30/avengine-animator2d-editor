@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts and ids, a snapshot, the effective constraint evaluation order with the driver pre-pass first, or a node's effective rotation limits with optional acceptance.",
+    "description": "Inspect: summary counts, snapshot, constraint order or rotation limits.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -52,7 +52,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. set_slot_range_mask authors a schema v4 inclusive slot range clip over one bone-anchored polygon, remove_slot_range_mask deletes it by id. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent re-solves the moved node at its base, bind and clip reference frames so its world survives the hierarchy change, creating keys when only ancestors were animated.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. set_slot_range_mask authors a schema v4 inclusive slot range clip over one bone-anchored polygon, remove_slot_range_mask deletes it by id. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent re-solves the moved node at its base, bind and clip reference frames so its world survives the hierarchy change, creating keys when only ancestors were animated. Optional variants and sample compare two batches at requested times.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -1856,6 +1856,11 @@
           "required": [
             "commands"
           ]
+        },
+        {
+          "required": [
+            "variants"
+          ]
         }
       ],
       "properties": {
@@ -1875,6 +1880,56 @@
         "preview": {
           "description": "Return a bounded diff and write nothing.",
           "type": "boolean"
+        },
+        "sample": {
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nodes": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "pose": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skin": {
+              "type": "string"
+            },
+            "times_s": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 16,
+              "type": "array"
+            }
+          },
+          "required": [
+            "skin",
+            "times_s"
+          ],
+          "type": "object"
+        },
+        "variants": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/command"
+            },
+            "type": "array"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
         }
       },
       "required": [

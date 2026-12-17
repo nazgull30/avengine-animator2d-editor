@@ -55,6 +55,7 @@ export type PreviewBackend = {
   snapshot_json(): string;
   load_json(text: string): string;
   apply_command_json(text: string): string;
+  sample_json(text: string): string;
   free(): void;
 };
 
@@ -435,7 +436,13 @@ export function sortedValue(value: unknown): unknown {
   return sorted;
 }
 
-type ParsedEnvelope = { ok?: unknown; revision?: unknown; document?: unknown; error?: unknown };
+type ParsedEnvelope = {
+  ok?: unknown;
+  revision?: unknown;
+  document?: unknown;
+  sample?: unknown;
+  error?: unknown;
+};
 
 function parseEnvelope(text: string): ParsedEnvelope | null {
   try {
@@ -448,6 +455,596 @@ function parseEnvelope(text: string): ParsedEnvelope | null {
 
 function failure(revision: number, code: string, message: string): PreviewFailure {
   return { ok: false, revision, error: { code, message } };
+}
+
+/** One value a variant comparison can sample at a requested time. */
+export type VariantSample = {
+  time_s?: unknown;
+  nodes?: unknown;
+  slots?: unknown;
+};
+
+/** A two-proposal sampled comparison request. */
+export type VariantRequest = {
+  create: () => PreviewBackend;
+  live: PreviewBackend;
+  base_revision: number;
+  variants: unknown[][];
+  sample: {
+    clip: string | null;
+    pose: string | null;
+    skin: string;
+    times_s: number[];
+    nodes: string[] | null;
+  };
+};
+
+/** Bounds applied to a two-variant sampled comparison. */
+export const VARIANT_LIMITS = Object.freeze({
+  max_times: 16,
+  max_nodes: 32,
+  max_slots: 16,
+  max_field_differences: 64,
+});
+
+export type VariantLimits = {
+  max_times: number;
+  max_nodes: number;
+  max_slots: number;
+  max_field_differences: number;
+};
+
+export type VariantField = {
+  field: string;
+  original: unknown;
+  first: unknown;
+  second: unknown;
+};
+
+export type VariantNodeDifference = {
+  node: string;
+  world_changed: boolean;
+  fields: VariantField[];
+};
+
+export type VariantSlotDifference = {
+  slot: string;
+  fields: VariantField[];
+};
+
+export type VariantSampleComparison = {
+  nodes: VariantNodeDifference[];
+  slots: VariantSlotDifference[];
+  difference_count: number;
+  truncated: boolean;
+};
+
+export type VariantSampleTime = {
+  time_s: number | null;
+  difference_count: number;
+  truncated: boolean;
+  nodes: VariantNodeDifference[];
+  slots: VariantSlotDifference[];
+};
+
+export type VariantSamples = {
+  times: VariantSampleTime[];
+  difference_count: number;
+  truncated: boolean;
+};
+
+export type VariantComparison = {
+  index: number;
+  next_revision: number;
+  change_count: number;
+  truncated: boolean;
+  changed_node_ids: string[];
+  clips: CompareClip[];
+};
+
+export type VariantPreviewSuccess = {
+  ok: true;
+  revision: number;
+  preview: true;
+  variants: VariantComparison[];
+  sample: {
+    clip: string | null;
+    pose: string | null;
+    skin: string;
+    times_s: number[];
+    times: VariantSampleTime[];
+    difference_count: number;
+    truncated: boolean;
+  };
+};
+
+export type VariantPreviewFailure = {
+  ok: false;
+  revision: number;
+  variant?: number;
+  error: PreviewFailure["error"];
+};
+
+export type VariantPreviewEnvelope = VariantPreviewSuccess | VariantPreviewFailure;
+
+/** Local channel fields compared on every sampled node, in a fixed order. */
+const NODE_FIELDS = [
+  "rotation_rad",
+  "scale.x",
+  "scale.y",
+  "translation.x",
+  "translation.y",
+] as const;
+
+/** Effective slot state fields compared on every sampled slot. */
+const SLOT_FIELDS = ["attachment_id", "blend_mode", "draw_order", "visible"] as const;
+
+/** World matrix fields, compared as one flag rather than as six numbers. */
+const WORLD_FIELDS = ["m11", "m12", "m21", "m22", "tx", "ty"] as const;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Local channel values of one sampled node, keyed like `NODE_FIELDS`. */
+function nodeChannels(node: unknown): Record<(typeof NODE_FIELDS)[number], unknown> {
+  const local = isRecord(node) && isRecord(node.local) ? node.local : {};
+  const translation = isRecord(local.translation) ? local.translation : {};
+  const scale = isRecord(local.scale) ? local.scale : {};
+  return {
+    rotation_rad: local.rotation_rad,
+    "scale.x": scale.x,
+    "scale.y": scale.y,
+    "translation.x": translation.x,
+    "translation.y": translation.y,
+  };
+}
+
+/** Effective state of one sampled slot, keyed like `SLOT_FIELDS`. */
+function slotChannels(slot: unknown): Record<(typeof SLOT_FIELDS)[number], unknown> {
+  const value = isRecord(slot) ? slot : {};
+  return {
+    attachment_id: value.attachment_id ?? null,
+    blend_mode: value.blend_mode ?? "normal",
+    draw_order: value.draw_order ?? null,
+    visible: value.visible ?? null,
+  };
+}
+
+/** Whether two channel values are the same scalar, `null` included. */
+const sameValue = (left: unknown, right: unknown): boolean =>
+  Object.is(left ?? null, right ?? null);
+
+/** Whether the two proposals' world matrices differ. */
+function worldChanged(first: unknown, second: unknown): boolean {
+  const world = (node: unknown): unknown[] => {
+    const values = isRecord(node) && isRecord(node.world) ? node.world : {};
+    return WORLD_FIELDS.map((name) => values[name] ?? null);
+  };
+  const left = world(first);
+  const right = world(second);
+  return WORLD_FIELDS.some((_, index) => !Object.is(left[index], right[index]));
+}
+
+/**
+ * Compare one sampled time across the original document and two proposals.
+ *
+ * A port of `compareSample` in `animator/mcp/preview.mjs`: only channels where
+ * the proposals disagree are listed, each carrying the original value, and a
+ * child moved through an edited ancestor reports `world_changed` without
+ * fields.
+ */
+export function compareSample(
+  original: VariantSample | undefined,
+  first: VariantSample | undefined,
+  second: VariantSample | undefined,
+  limits: Partial<VariantLimits> & { nodes?: string[] | null } = {},
+): VariantSampleComparison {
+  const options = { ...VARIANT_LIMITS, ...limits };
+  const nodes: VariantNodeDifference[] = [];
+  const slots: VariantSlotDifference[] = [];
+  let differenceCount = 0;
+  let listed = 0;
+  let truncated = false;
+
+  const recordField = (field: string, values: unknown[]): VariantField | null => {
+    differenceCount += 1;
+    if (listed >= options.max_field_differences) {
+      truncated = true;
+      return null;
+    }
+    listed += 1;
+    return {
+      field,
+      original: values[0] ?? null,
+      first: values[1] ?? null,
+      second: values[2] ?? null,
+    };
+  };
+
+  const byId = (sample: VariantSample | undefined, key: "nodes" | "slots"): Map<string, unknown> => {
+    const map = new Map<string, unknown>();
+    const items = Array.isArray(sample?.[key]) ? (sample[key] as unknown[]) : [];
+    for (const item of items) {
+      const id = isRecord(item) && typeof item.id === "string" ? item.id : null;
+      if (id !== null) map.set(id, item);
+    }
+    return map;
+  };
+  const originalNodes = byId(original, "nodes");
+  const firstNodes = byId(first, "nodes");
+  const secondNodes = byId(second, "nodes");
+  const nodeIds: string[] = [];
+  const seenNodes = new Set<string>();
+  for (const id of [...originalNodes.keys(), ...firstNodes.keys(), ...secondNodes.keys()]) {
+    if (seenNodes.has(id)) continue;
+    seenNodes.add(id);
+    nodeIds.push(id);
+  }
+  const selected =
+    Array.isArray(options.nodes) && options.nodes.length > 0
+      ? nodeIds.filter((id) => options.nodes?.includes(id))
+      : nodeIds;
+
+  for (const id of selected.slice(0, options.max_nodes)) {
+    const base = nodeChannels(originalNodes.get(id));
+    const left = nodeChannels(firstNodes.get(id));
+    const right = nodeChannels(secondNodes.get(id));
+    const fields: VariantField[] = [];
+    for (const field of NODE_FIELDS) {
+      const values = [base[field], left[field], right[field]];
+      if (sameValue(values[1], values[2])) continue;
+      const entry = recordField(field, values);
+      if (entry !== null) fields.push(entry);
+    }
+    const moved = worldChanged(firstNodes.get(id), secondNodes.get(id));
+    if (fields.length > 0 || moved) nodes.push({ node: id, world_changed: moved, fields });
+  }
+  if (selected.length > options.max_nodes) truncated = true;
+
+  const originalSlots = byId(original, "slots");
+  const firstSlots = byId(first, "slots");
+  const secondSlots = byId(second, "slots");
+  const slotIds: string[] = [];
+  const seenSlots = new Set<string>();
+  for (const id of [...originalSlots.keys(), ...firstSlots.keys(), ...secondSlots.keys()]) {
+    if (seenSlots.has(id)) continue;
+    seenSlots.add(id);
+    slotIds.push(id);
+  }
+
+  for (const id of slotIds.slice(0, options.max_slots)) {
+    const base = slotChannels(originalSlots.get(id));
+    const left = slotChannels(firstSlots.get(id));
+    const right = slotChannels(secondSlots.get(id));
+    const fields: VariantField[] = [];
+    for (const field of SLOT_FIELDS) {
+      const values = [base[field], left[field], right[field]];
+      if (sameValue(values[1], values[2])) continue;
+      const entry = recordField(field, values);
+      if (entry !== null) fields.push(entry);
+    }
+    if (fields.length > 0) slots.push({ slot: id, fields });
+  }
+  if (slotIds.length > options.max_slots) truncated = true;
+
+  return { nodes, slots, difference_count: differenceCount, truncated };
+}
+
+/**
+ * Compare two proposals against one original animation at several sample times.
+ *
+ * A port of `compareVariantSamples` in `animator/mcp/preview.mjs`; the Node
+ * parity test keeps both implementations byte-identical under every bound.
+ */
+export function compareVariantSamples(
+  original: VariantSample[],
+  first: VariantSample[],
+  second: VariantSample[],
+  limits: Partial<VariantLimits> & { requested?: number[]; nodes?: string[] | null } = {},
+): VariantSamples {
+  const options = { ...VARIANT_LIMITS, ...limits };
+  const requested = options.requested ?? [];
+  const times: VariantSampleTime[] = [];
+  let differenceCount = 0;
+  let truncated = false;
+  const count = Math.min(original.length, first.length, second.length, options.max_times);
+  if (original.length > count) truncated = true;
+  for (let index = 0; index < count; index += 1) {
+    const compared = compareSample(original[index], first[index], second[index], options);
+    if (compared.truncated) truncated = true;
+    differenceCount += compared.difference_count;
+    const time = original[index]?.time_s;
+    times.push({
+      time_s: typeof time === "number" ? time : (requested[index] ?? null),
+      difference_count: compared.difference_count,
+      truncated: compared.truncated,
+      nodes: compared.nodes,
+      slots: compared.slots,
+    });
+  }
+  return { times, difference_count: differenceCount, truncated };
+}
+
+const BOUNDED_MESSAGE_CHARS = 512;
+const SHORT_TAG_CHARS = 32;
+
+function shortTag(tag: string): string {
+  const chars = [...tag];
+  return chars.length > SHORT_TAG_CHARS ? `${chars.slice(0, SHORT_TAG_CHARS).join("")}...` : tag;
+}
+
+function boundedMessage(message: string): string {
+  const chars = [...message];
+  if (chars.length <= BOUNDED_MESSAGE_CHARS) return message;
+  return `${chars.slice(0, BOUNDED_MESSAGE_CHARS).join("")}...`;
+}
+
+/** Re-derive the Rust server's context prefix for one failing command entry. */
+function commandContext(label: string, command: unknown): { context: string; redactions: string[] } {
+  let context = label;
+  const redactions: string[] = [];
+  const type = isRecord(command) && typeof command.type === "string" ? command.type : undefined;
+  const kind =
+    isRecord(command) && isRecord(command.kind) && typeof command.kind.kind === "string"
+      ? command.kind.kind
+      : undefined;
+  for (const [name, tag] of [
+    ["type", type],
+    ["kind", kind],
+  ] as const) {
+    if (tag === undefined) continue;
+    context += ` ${name} \`${shortTag(tag)}\``;
+    if ([...tag].length > SHORT_TAG_CHARS) redactions.push(tag);
+  }
+  return { context: `${context}: `, redactions };
+}
+
+function storeError(
+  raw: unknown,
+  fallbackCode = "parse_error",
+  fallbackMessage = "the proposed command was refused",
+): PreviewFailure["error"] {
+  if (!isRecord(raw)) return { code: fallbackCode, message: fallbackMessage };
+  return {
+    ...raw,
+    code: typeof raw.code === "string" ? raw.code : fallbackCode,
+    message: typeof raw.message === "string" ? raw.message : fallbackMessage,
+  };
+}
+
+/** Sample one throwaway store at every requested time. */
+function sampleStore(
+  store: PreviewBackend,
+  request: VariantRequest["sample"],
+): { samples: VariantSample[] } | { error: PreviewFailure["error"] } {
+  const samples: VariantSample[] = [];
+  for (const time of request.times_s) {
+    let envelope: ParsedEnvelope | null;
+    try {
+      envelope = parseEnvelope(
+        store.sample_json(
+          JSON.stringify({
+            clip: request.clip,
+            pose: request.pose,
+            skin: request.skin,
+            time_s: time,
+          }),
+        ),
+      );
+    } catch {
+      envelope = null;
+    }
+    if (envelope === null || envelope.ok !== true) {
+      return {
+        error: storeError(
+          envelope?.error,
+          "invalid_argument",
+          "the sample request was refused",
+        ),
+      };
+    }
+    samples.push(envelope.sample as VariantSample);
+  }
+  return { samples };
+}
+
+/** Probe one command's deserialization without writing the live store. */
+function probeCommand(live: PreviewBackend, command: unknown): string | null {
+  const probeBaseRevision = Math.trunc(live.revision()) + 1;
+  let envelope: ParsedEnvelope | null;
+  try {
+    envelope = parseEnvelope(
+      live.apply_command_json(
+        JSON.stringify({ base_revision: probeBaseRevision, command }),
+      ),
+    );
+  } catch {
+    return "parse request: invalid command";
+  }
+  if (envelope === null) return "parse request: invalid command";
+  const error = envelope.error;
+  if (!isRecord(error)) return null;
+  if (error.code === "stale_revision" && error.expected === probeBaseRevision) return null;
+  return typeof error.message === "string" ? error.message : "parse request: invalid command";
+}
+
+/**
+ * Apply two proposed batches to independent throwaway copies of the live
+ * document and compare the poses both sample at the requested times.
+ *
+ * Three stores are loaded from one live snapshot: the baseline samples the
+ * original and one copy per proposal runs the same Rust validation, revision
+ * check and atomic batch commit as a real write. The live document, revision,
+ * undo/redo stacks and staged entries stay untouched on success and every
+ * refusal. A refused batch carries its own error body plus `variant` (0 or 1);
+ * unparsable commands are refused with their `variants[i].commands[j]` place.
+ */
+export function previewVariants(request: VariantRequest): VariantPreviewEnvelope {
+  const current = request.live.revision();
+  const entries: Array<[string, unknown]> = request.variants.flatMap((batch, batchIndex) =>
+    batch.map((command, index): [string, unknown] => [
+      `variants[${batchIndex}].commands[${index}]`,
+      command,
+    ]),
+  );
+  for (const [label, command] of entries) {
+    const parseMessage = probeCommand(request.live, command);
+    if (parseMessage === null) continue;
+    const { context, redactions } = commandContext(label, command);
+    let detail = parseMessage.replace(/^parse request: /, "").replace(/ at line \d+ column \d+$/, "");
+    for (const tag of redactions) detail = detail.split(tag).join(`${shortTag(tag)}...`);
+    return failure(
+      current,
+      "parse_error",
+      boundedMessage(`parse arguments: ${context}${detail}`),
+    );
+  }
+  if (request.base_revision !== current) {
+    return {
+      ok: false,
+      revision: current,
+      error: {
+        code: "stale_revision",
+        message: `base_revision ${request.base_revision} does not match current revision ${current}`,
+        expected: request.base_revision,
+        actual: current,
+      },
+    };
+  }
+  const liveSnapshot = parseEnvelope(request.live.snapshot_json());
+  if (liveSnapshot === null || liveSnapshot.ok !== true) {
+    return failure(current, "invalid_document", "the live document could not be copied for preview");
+  }
+  const liveText = JSON.stringify(liveSnapshot.document);
+  const stores: PreviewBackend[] = [];
+  const open = (): PreviewBackend | null => {
+    let store: PreviewBackend;
+    try {
+      store = request.create();
+    } catch {
+      return null;
+    }
+    stores.push(store);
+    try {
+      const loaded = parseEnvelope(store.load_json(liveText));
+      return loaded !== null && loaded.ok === true ? store : null;
+    } catch {
+      return null;
+    }
+  };
+  try {
+    const baselineStore = open();
+    if (baselineStore === null) {
+      return failure(current, "invalid_document", "the live document could not be copied for preview");
+    }
+    const baselineSnapshot = parseEnvelope(baselineStore.snapshot_json());
+    if (baselineSnapshot === null || baselineSnapshot.ok !== true) {
+      return failure(current, "invalid_document", "the live document could not be copied for preview");
+    }
+    const original = sampleStore(baselineStore, request.sample);
+    if ("error" in original) {
+      return { ok: false, revision: current, error: original.error };
+    }
+    if (request.sample.nodes !== null) {
+      const available = new Set(
+        ((original.samples[0]?.nodes ?? []) as unknown[])
+          .map((node) => (isRecord(node) && typeof node.id === "string" ? node.id : null))
+          .filter((id): id is string => id !== null),
+      );
+      for (const node of request.sample.nodes) {
+        if (available.has(node)) continue;
+        return failure(current, "unknown_id", `unknown node ${node}`);
+      }
+    }
+
+    const results: Array<{ index: number; nextRevision: number; diff: PreviewDiff; summary: CompareSummary }> = [];
+    const sampled: VariantSample[][] = [];
+    for (let index = 0; index < request.variants.length; index += 1) {
+      const store = open();
+      if (store === null) {
+        return failure(current, "invalid_document", "the live document could not be copied for preview");
+      }
+      const shadowRevision = Math.trunc(store.revision());
+      let applied: ParsedEnvelope | null;
+      try {
+        applied = parseEnvelope(
+          store.apply_command_json(
+            JSON.stringify({
+              base_revision: shadowRevision,
+              command: { type: "batch", commands: request.variants[index] },
+            }),
+          ),
+        );
+      } catch {
+        applied = null;
+      }
+      if (applied === null || applied.ok !== true) {
+        return {
+          ok: false,
+          revision: current,
+          variant: index,
+          error:
+            applied === null
+              ? { code: "parse_error", message: "the proposed command was refused" }
+              : storeError(applied.error),
+        };
+      }
+      const appliedRevision =
+        typeof applied.revision === "number" && Number.isFinite(applied.revision)
+          ? applied.revision
+          : undefined;
+      const nextRevision =
+        appliedRevision === undefined ? current : current + (appliedRevision - shadowRevision);
+      const afterSnapshot = parseEnvelope(store.snapshot_json());
+      if (afterSnapshot === null || afterSnapshot.ok !== true) {
+        return failure(current, "invalid_document", "the proposed document could not be read for preview");
+      }
+      const diff = diffDocuments(
+        sortedValue(baselineSnapshot.document),
+        sortedValue(afterSnapshot.document),
+      );
+      const samples = sampleStore(store, request.sample);
+      if ("error" in samples) {
+        return { ok: false, revision: current, variant: index, error: samples.error };
+      }
+      results.push({
+        index,
+        nextRevision,
+        diff,
+        summary: summarizeDocumentDiff(diff),
+      });
+      sampled.push(samples.samples);
+    }
+
+    const comparison = compareVariantSamples(original.samples, sampled[0] ?? [], sampled[1] ?? [], {
+      requested: request.sample.times_s,
+      nodes: request.sample.nodes,
+    });
+    return {
+      ok: true,
+      revision: current,
+      preview: true,
+      variants: results.map((result) => ({
+        index: result.index,
+        next_revision: result.nextRevision,
+        change_count: result.diff.change_count,
+        truncated: result.summary.truncated,
+        changed_node_ids: result.summary.changed_node_ids,
+        clips: result.summary.clips,
+      })),
+      sample: {
+        clip: request.sample.clip,
+        pose: request.sample.pose,
+        skin: request.sample.skin,
+        times_s: [...request.sample.times_s],
+        times: comparison.times,
+        difference_count: comparison.difference_count,
+        truncated: comparison.truncated,
+      },
+    };
+  } finally {
+    for (const store of stores) store.free();
+  }
 }
 
 /**

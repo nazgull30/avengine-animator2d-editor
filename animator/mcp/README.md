@@ -37,7 +37,7 @@ unbounded, which is the parity default.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
-| `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` |
+| `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
 | `tools.json` | The single copy of the eighteen `tools/list` definitions, bridge-only tools last |
@@ -64,8 +64,10 @@ bridge mode advertises all eighteen and also accepts `animator_preview`,
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes, and the additive names and `animator_checkpoint` are the
 only additions — no protocol revision changes. The one additive argument is
-`animator_apply`'s optional `preview` switch, which changes nothing when it is
-omitted; see [Previewing a batch](#previewing-a-batch).
+`animator_apply`'s optional `preview` switch, together with the `variants` and
+`sample` members that compare two proposals; each changes nothing when it is
+omitted. See [Previewing a batch](#previewing-a-batch) and
+[Comparing two proposals](#comparing-two-proposals).
 
 `animator_select` and `animator_patch` are composed in `server.mjs` from the
 legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
@@ -160,7 +162,9 @@ Stable error codes match the document store: `stale_revision`,
   history step: one `animator_undo` reverts every command it contained and one
   `animator_redo` restores them all. Optional `preview: true` proposes the same
   payload instead of committing it; see
-  [Previewing a batch](#previewing-a-batch).
+  [Previewing a batch](#previewing-a-batch). With `variants` and `sample` the
+  same switch compares two proposals instead of one; see
+  [Comparing two proposals](#comparing-two-proposals).
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -415,6 +419,115 @@ one rendered value is cut at 120 characters, and the traversal stops after
 20000 visited values. `change_count` counts every difference seen and
 `truncated` reports that a bound cut the list or the traversal short, so a client
 never reads a partial list as the whole change set.
+
+## Comparing two proposals
+
+`animator_apply { base_revision, variants: [batchA, batchB], preview: true,
+sample: { skin, times_s, clip?, pose?, nodes? } }` answers with what each
+proposal would change and how the two would sample. `variants` is exactly two
+non-empty command arrays, each committed as one atomic batch; `sample.times_s`
+holds 1 to 16 finite times and `nodes` (at most 32) narrows the comparison to
+the nodes a caller cares about. `sample.skin` is required, and `clip` and `pose`
+are optional like they are for `animator_sample`. Omitting `variants` keeps both
+the commit path and the single-proposal preview byte-identical to before.
+
+Three throwaway stores are loaded from the same live snapshot: one samples the
+original animation and one runs each batch through the same Rust deserializer,
+revision check and rollback as a commit. The live document, its revision, both
+history stacks and every checkpoint stay exactly where they were, on success and
+on every refusal, so a comparison can be repeated or skipped without
+bookkeeping. A stale revision is `stale_revision` with `expected` and `actual`.
+A refused batch returns the store's own error body plus `variant` (0 or 1) and
+writes nothing; an unparsable command is refused before any copy runs and names
+its place, `variants[1].commands[0]`. A node id the original skeleton lacks is
+`unknown_id`, the same failure `animator_sample` gives.
+
+The reply keeps the preview envelope and adds two members:
+
+- `variants` — one entry per proposal with `index`, `next_revision`,
+  `change_count`, `truncated`, `changed_node_ids` and `clips`: the bounded
+  document diff summary a checkpoint comparison reports, measured against the
+  original animation.
+- `sample` — the echoed `skin`, `clip`, `pose` and `times_s` plus `times`: the
+  normalized `time_s` the sampler used and the fields where the two proposals
+  disagree, with the original value as context.
+
+```json
+{
+  "ok": true,
+  "preview": true,
+  "revision": 0,
+  "variants": [
+    {
+      "index": 0,
+      "next_revision": 1,
+      "change_count": 1,
+      "truncated": false,
+      "changed_node_ids": ["pelvis"],
+      "clips": [
+        { "clip": "wave", "first_time_s": 0.25, "last_time_s": 0.25, "change_count": 1, "node_ids": ["pelvis"] }
+      ]
+    },
+    {
+      "index": 1,
+      "next_revision": 1,
+      "change_count": 1,
+      "truncated": false,
+      "changed_node_ids": ["pelvis"],
+      "clips": [
+        { "clip": "wave", "first_time_s": 0.25, "last_time_s": 0.25, "change_count": 1, "node_ids": ["pelvis"] }
+      ]
+    }
+  ],
+  "sample": {
+    "skin": "orbit",
+    "clip": "wave",
+    "pose": null,
+    "times_s": [0, 0.25, 0.5],
+    "difference_count": 1,
+    "truncated": false,
+    "times": [
+      { "time_s": 0, "difference_count": 0, "truncated": false, "nodes": [], "slots": [] },
+      {
+        "time_s": 0.25,
+        "difference_count": 1,
+        "truncated": false,
+        "nodes": [
+          {
+            "node": "pelvis",
+            "world_changed": true,
+            "fields": [
+              { "field": "rotation_rad", "original": -0.02617993877991494, "first": 0.4, "second": 0.9 }
+            ]
+          },
+          { "node": "chest", "world_changed": true, "fields": [] }
+        ],
+        "slots": []
+      },
+      { "time_s": 0.5, "difference_count": 0, "truncated": false, "nodes": [], "slots": [] }
+    ]
+  }
+}
+```
+
+A node entry lists `rotation_rad`, `scale.x`, `scale.y`, `translation.x` and
+`translation.y`; a slot entry lists `attachment_id`, `blend_mode`, `draw_order`
+and `visible`. Only channels where the proposals disagree are listed, so an
+all-empty answer says they sample the same pose however far both are from the
+original, and a proposal's own distance from the original is what its
+`change_count` and `clips` entry report. `world_changed` without `fields` marks
+a child one proposal moved through an edited ancestor. The comparison is bounded
+by `VARIANT_LIMITS` in `preview.mjs`: 16 times, 32 nodes, 16 slots and 64 listed
+fields, every time entry reports its own `truncated`, and `difference_count`
+keeps counting what a bound cut.
+
+Bridge mode forwards the same arguments to the editor, which runs the same
+three-throwaway-store comparison through its WASM session and returns the same
+envelopes, including `variant` on a refused batch and the indexed parse-error
+message. The live document, revision, UI, undo/redo stacks and staged redo entry
+stay untouched; `tests/preview-apply.mjs` covers the editor module over the
+committed WASM package and `bridge-simulated-peer.mjs` checks verbatim
+forwarding with its comparison and refusal envelopes echoed.
 
 ## Comparing a checkpoint
 
@@ -1672,6 +1785,7 @@ node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, E
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
+node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
@@ -1699,11 +1813,20 @@ the proposal-versus-commit comparison (the reported diff equals the difference
 the commit actually makes), a stale revision and an invalid late command
 returning the commit's own refusal, a staged redo surviving any number of
 previews, the `preview.mjs` bounds and key alignment, and the unchanged commit
-path when the switch is omitted. `bridge-simulated-peer.mjs` runs one
+path when the switch is omitted. `standalone-variants.mjs` covers the two
+proposal comparison over the same real stores: both batches applied to
+independent copies of one original animation, the three-way sampled values and
+world propagation to a child that kept its own locals, a node filter, identical
+proposals agreeing at every time, a stale revision and a refused or unparsable
+second batch carrying their own error and `variant`, argument validation, and
+the document, revision, undo, redo and checkpoints staying put on success and on
+every refusal, plus the `VARIANT_LIMITS` bounds. `bridge-simulated-peer.mjs` runs one
 ephemeral listener with a simulated browser peer: exact-Origin and secret
 authentication, verbatim `animator_generate` forwarding and result passthrough,
 a batch `animator_apply` forwarded as one request with its refusal echoed back,
-a `preview` request refused instead of forwarded as a write, correlated success
+a `preview` request refused instead of forwarded as a write, a two-variant
+comparison forwarded verbatim with its comparison and variant refusal envelopes
+echoed, correlated success
 and `isError` proxying, preview text-plus-image results,
 checkpoint comparison envelopes accepted and malformed ones refused,
 invalid and oversized results, the full `animator_export_video`
