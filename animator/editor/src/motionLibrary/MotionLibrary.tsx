@@ -42,6 +42,7 @@ export function MotionLibrary({
   const [clip, choose] = useState(doc.clips[0]);
   const [label, rename] = useState(clip?.name ?? "");
   const [group, classify] = useState(categoryOf(clip?.id ?? ""));
+  const [query, search] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -160,37 +161,55 @@ export function MotionLibrary({
     }
   }
 
-  const personal = useMemo(
+  const saved = useMemo(
     () =>
-      entries
-        .filter((entry) => entry.category === category)
-        .map((entry) => ({
-          entry,
-          motion: {
-            key: entry.id,
-            category,
-            label: entry.label,
-            clipId: entry.clip_id,
-            read: async () => {
-              const record = await store.get(entry.id);
-              if (record.updated_at !== entry.updated_at)
-                throw Error(
-                  "Saved motion changed. Reopen Transfer clip to refresh the library.",
-                );
-              return record.document.ron;
-            },
+      entries.map((entry) => ({
+        entry,
+        motion: {
+          key: entry.id,
+          category: entry.category,
+          label: entry.label,
+          clipId: entry.clip_id,
+          read: async () => {
+            const record = await store.get(entry.id);
+            if (record.updated_at !== entry.updated_at)
+              throw Error(
+                "Saved motion changed. Reopen Transfer clip to refresh the library.",
+              );
+            return record.document.ron;
           },
-        })),
-    [entries, category, store],
+        },
+      })),
+    [entries, store],
   );
+  const personal = saved.filter(({ entry }) => entry.category === category);
   const presets = bundled.filter((motion) => motion.category === category);
-  const motions = pack?.motions ?? [
-    ...personal.map((item) => item.motion),
-    ...presets,
-  ];
+  // A query searches every category of the current source, not just the open one.
+  const queryText = query.trim().toLowerCase();
+  const found = (motion: MotionSource) =>
+    !queryText ||
+    `${motion.label} ${motion.clipId ?? ""}`.toLowerCase().includes(queryText);
+  const savedMatches = saved.filter(({ motion }) => found(motion));
+  const presetMatches = bundled.filter(found);
+  const motions = queryText
+    ? pack
+      ? pack.motions.filter(found)
+      : [...savedMatches.map((item) => item.motion), ...presetMatches]
+    : (pack?.motions ?? [
+        ...personal.map((item) => item.motion),
+        ...presets,
+      ]);
   const preview = [hover, focus, selected]
     .map((key) => motions.find((m) => m.key === key))
     .find(Boolean);
+  const rows = queryText ? savedMatches : personal;
+  const choices = pack
+    ? queryText
+      ? pack.motions.filter(found)
+      : pack.motions
+    : queryText
+      ? presetMatches
+      : presets;
   function button(motion: MotionSource) {
     return (
       <button
@@ -357,9 +376,29 @@ export function MotionLibrary({
               ))}
             </div>
           )}
+          <div className="motionSearch">
+            <input
+              type="search"
+              aria-label="Search motions"
+              placeholder="Search motions"
+              value={query}
+              disabled={busy}
+              onChange={(e) => {
+                search(e.target.value);
+                setHover(undefined);
+                setFocus(undefined);
+                notify("");
+              }}
+            />
+            {queryText && (
+              <span role="status">
+                {motions.length} {motions.length === 1 ? "match" : "matches"}
+              </span>
+            )}
+          </div>
           <div className="motionChoices">
             {!pack &&
-              personal.map(({ entry, motion }) => (
+              rows.map(({ entry, motion }) => (
                 <div className="personalMotion" key={entry.id}>
                   {button(motion)}
                   <button
@@ -371,10 +410,12 @@ export function MotionLibrary({
                   </button>
                 </div>
               ))}
-            {(pack?.motions ?? presets).map(button)}
+            {choices.map(button)}
             {!motions.length && (
               <span>
-                No motions here yet. Load a project ZIP or save a clip.
+                {queryText
+                  ? "No motions match this search."
+                  : "No motions here yet. Load a project ZIP or save a clip."}
               </span>
             )}
           </div>

@@ -4,7 +4,7 @@ import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
 import { Gizmos } from "./gizmo/Gizmos";
-import type { StagePosing } from "./gizmo/pose";
+import type { Handle, StagePosing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
 import { drawInfluence, type InfluenceTarget } from "./influence";
 import { WeightBrush } from "./WeightBrush";
@@ -194,8 +194,12 @@ type Props = (
       setupBones?: (nodes: StageSample["nodes"]) => React.ReactNode;
       images?: ImageAssets;
       overlays?: Overlays;
+      /** One captured pose drawn stationary behind the current sample. */
+      pinned?: StageSample;
       influenceMesh?: InfluenceTarget;
       brush?: Brush & { identity: string };
+      /** Direct motion-path points for authored keys outside the playhead. */
+      pathPoints?: Handle[];
       selected: string;
       select: (id: string) => void;
     }
@@ -257,6 +261,11 @@ export function scene(app: Application) {
     .fill({ color: 0x06080c, alpha: 0.4 });
   const sampled = sampleLayers(art);
   const motion = overlayLayers(art);
+  const ghostPose = sampleLayers(art);
+  ghostPose.body.tint = 0x9fe8ff;
+  ghostPose.body.alpha = 0.3;
+  ghostPose.overlay.alpha = 0.55;
+  ghostPose.body.eventMode = ghostPose.overlay.eventMode = "none";
   const influence = new Graphics();
   influence.eventMode = "none";
   app.stage.addChild(
@@ -264,6 +273,8 @@ export function scene(app: Application) {
     body,
     overlay,
     motion.ghosts,
+    ghostPose.body,
+    ghostPose.overlay,
     sampled.body,
     sampled.overlay,
     motion.trail,
@@ -299,6 +310,10 @@ export function scene(app: Application) {
     body.visible = !p.sample;
     overlay.visible = !p.sample && p.bones && !p.preview;
     sampled.body.visible = !!p.sample;
+    const pinned = p.sample && !p.preview ? p.pinned : undefined;
+    if (p.sample && pinned)
+      ghostPose.update(pinned, () => {}, () => {}, p.images);
+    ghostPose.body.visible = ghostPose.overlay.visible = !!pinned;
     sampled.overlay.visible = !!p.sample && (p.preview ? !!p.previewBones : p.bones);
     const overlays = p.sample && !p.preview ? p.overlays : undefined;
     if (!p.sample) motion.update(undefined, "", undefined, scale, undefined);
@@ -514,7 +529,7 @@ export function Stage(props: Props) {
         brush={brush} x={x} y={y} scale={scale} />}
       {props.sample && posing && Number.isFinite(scale) && scale > 0 && (
         <Gizmos key={"pathId" in posing ? `path:${posing.pathId}` : "pose"} posing={posing} selected={props.selected} select={props.select}
-          base={props.sample} view={{ x, y, scale }} preview={setDraft} />
+          base={props.sample} view={{ x, y, scale }} preview={setDraft} pathPoints={props.pathPoints} />
       )}
       {!props.preview && props.grid && (
         <>

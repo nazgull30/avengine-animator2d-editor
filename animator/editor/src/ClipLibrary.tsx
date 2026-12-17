@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { RetargetDialog, type TransferTarget } from "./RetargetDialog";
 import { GenerateDialog } from "./GenerateDialog";
-import { Copy, Import, Plus, Settings2, Trash2, WandSparkles } from "lucide-react";
+import { Copy, Import, Plus, Settings2, Shuffle, Trash2, WandSparkles } from "lucide-react";
 import type { AnimDocument, Clip } from "./session/types";
 
 type Action = "New clip" | "Duplicate clip" | "Clip settings";
@@ -11,10 +11,11 @@ type Props = {
   clips: Clip[];
   clip?: Clip;
   pause: () => void;
+  variants: () => void;
   commit: (clips: Clip[], selected?: string, schemaVersion?: AnimDocument["schema_version"]) => void;
 };
 
-export function ClipLibrary({ target, clips, clip, pause, commit }: Props) {
+export function ClipLibrary({ target, clips, clip, pause, variants, commit }: Props) {
   type LibraryAction = Action | "Transfer clip" | "Generate clip";
   const [action, open] = useState<LibraryAction | null>(null);
   function start(next: LibraryAction) {
@@ -62,6 +63,16 @@ export function ClipLibrary({ target, clips, clip, pause, commit }: Props) {
         onClick={() => start("Generate clip")}
       >
         <WandSparkles size={16} />
+      </button>
+      <button
+        title="Motion variants · Compare and bake an interval"
+        aria-label="Motion variants"
+        onClick={() => {
+          pause();
+          variants();
+        }}
+      >
+        <Shuffle size={16} />
       </button>
       {action === "Generate clip" ? (
         <GenerateDialog

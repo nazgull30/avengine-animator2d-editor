@@ -22,6 +22,9 @@ import {
   Grid2X2,
   Ghost,
   Spline,
+  Pin,
+  Eye,
+  EyeOff,
   Hand,
   Layers,
   Minus,
@@ -46,6 +49,12 @@ import { Stage, zoomBy, type Camera } from "./Stage";
 import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler, speedPathSampler } from "./overlays";
+import {
+  pinPose,
+  pinnedPoseLabel,
+  pinnedStageSample,
+  type PinnedPose,
+} from "./pinnedPose";
 import { formatSpeed, speedGradientCss } from "./motionPath";
 import {
   balanceRelationLabel,
@@ -64,11 +73,12 @@ import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
 import { requiredImageIds } from "./assets/ImageBindings";
 import { SlotSetup } from "./SlotSetup";
-import { previewGesture } from "./gizmo/pose";
+import { keyedTranslationHandles, previewGesture } from "./gizmo/pose";
 import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
 import { ClipLibrary } from "./ClipLibrary";
+import { VariantsDialog } from "./VariantsDialog";
 import { EditingLocks } from "./EditingLocks";
 import { PoseLibrary } from "./PoseLibrary";
 import { LayerManager } from "./LayerManager";
@@ -292,6 +302,8 @@ function AnimatorEditor({
     [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
     [trail, setTrail] = useState(false),
+    [pinned, setPinned] = useState<PinnedPose>(),
+    [pinnedShown, showPinned] = useState(true),
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
@@ -312,9 +324,12 @@ function AnimatorEditor({
     setFrame(0);
     setExact(null);
   }, [clip?.id, clip?.duration_s]);
+  // A pinned pose belongs to one opened rig, so another project starts clean.
+  React.useLayoutEffect(() => setPinned(undefined), [project.filename]);
   React.useLayoutEffect(() => setLoop(clip?.looping ?? false), [clip?.id, clip?.looping]);
   const time_s = clip ? Math.min(exact ?? frame / fps, clip.duration_s) : 0;
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
+  const [variantsOpen, openVariants] = React.useState(false);
   const library = (
     <ClipLibrary
       key={JSON.stringify([revision, clip?.id, selected, skin])}
@@ -322,6 +337,7 @@ function AnimatorEditor({
       clips={doc.clips}
       clip={clip}
       pause={() => play(false)}
+      variants={() => openVariants(true)}
       commit={(clips, selectedId, schema_version = doc.schema_version) => {
         session.apply(revision, {
           type: "replace_document",
@@ -409,6 +425,17 @@ function AnimatorEditor({
       };
     }
   }, [mode, speedOn, clip, skin, selected, session, snapshot, sampleError]);
+  // Direct path points for authored keys away from the playhead. Dragging one
+  // writes that key at its own time and leaves the current pose alone.
+  const pathPoints = React.useMemo(() => {
+    if (mode !== "Animate" || !speedOn || !clip || sampleError || !sample || playing)
+      return undefined;
+    return keyedTranslationHandles(
+      { session, snapshot, clip, skin, time_s, autoKey, mutate },
+      selected,
+      (keyTime) => sampleForStage(session, { clip: clip.id, skin, pose: null, time_s: keyTime }),
+    );
+  }, [mode, speedOn, clip, skin, selected, session, snapshot, time_s, autoKey, playing, sampleError, sample]);
   const balanceOverlay = React.useMemo(() => {
     if (mode !== "Animate" || !balanceOn || !sample || sampleError)
       return undefined;
@@ -580,7 +607,7 @@ function AnimatorEditor({
           e.target.closest(".project, .connection"))
       )
         return;
-      if (mode === "Animate" && multi.shortcut(e)) return;
+      if ((mode === "Animate" || graph) && multi.shortcut(e)) return;
       if (e.code === "Space") {
         e.preventDefault();
         if (!e.repeat) toggle();
@@ -652,7 +679,7 @@ function AnimatorEditor({
   }
   const multi = useMultiKeys({
     doc, session, revision, mutate, fps, choose, node: selected, time_s,
-    clip: mode === "Animate" ? clip?.id : undefined,
+    clip: mode === "Animate" || graph ? clip?.id : undefined,
   });
   const selection = {
     track: j?.track,
@@ -965,6 +992,31 @@ function AnimatorEditor({
                       active={balanceOn}
                       onClick={() => setBalanceOn(!balanceOn)}
                     />
+                    <Tool
+                      label="Pin reference pose"
+                      icon={Pin}
+                      active={!!pinned}
+                      onClick={() => {
+                        if (!sample || sampleError) return;
+                        setPinned(pinPose(sample, clip.id, skin, time_s));
+                        showPinned(true);
+                      }}
+                    />
+                    {pinned && (
+                      <>
+                        <Tool
+                          label="Show pinned pose"
+                          icon={pinnedShown ? Eye : EyeOff}
+                          active={pinnedShown}
+                          onClick={() => showPinned(!pinnedShown)}
+                        />
+                        <Tool
+                          label="Clear pinned pose"
+                          icon={X}
+                          onClick={() => setPinned(undefined)}
+                        />
+                      </>
+                    )}
                   </>
                 )}
               </>
@@ -1062,7 +1114,9 @@ function AnimatorEditor({
                 : undefined}
               {...{
                 sample: meshPreview ?? sample,
+                pathPoints,
                 overlays,
+                pinned: pinnedStageSample(pinned, pinnedShown),
                 selected,
                 select,
                 images,
@@ -1079,6 +1133,11 @@ function AnimatorEditor({
             />
           ) : (
             <p role="alert">{sampleError}</p>
+          )}
+          {!preview && pinned && pinnedShown && (
+            <div className="pinnedLegend" role="group" aria-label="Pinned pose">
+              {pinnedPoseLabel(pinned)}
+            </div>
           )}
           {!preview && j && speedPath && (
             <div
@@ -1463,12 +1522,14 @@ function AnimatorEditor({
               <em />
               <code>F {pad(frame)}</code>
             </div>
-            {mode === "Animate" && <KeyToolbar multi={multi} />}
+            {(mode === "Animate" || graph) && <KeyToolbar multi={multi} />}
             {graph ? (
               <CurveEditor
                 {...selection}
                 activate={activate}
                 name={j.name}
+                multi={multi}
+                fps={fps}
                 duration={clip.duration_s}
                 identity={JSON.stringify([revision, clip.id, selected])}
                 pause={() => play(false)}
@@ -1669,6 +1730,22 @@ function AnimatorEditor({
             report("");
             refresh(session.snapshot());
           }}
+        />
+      )}
+      {variantsOpen && !preview && (
+        <VariantsDialog
+          session={session}
+          revision={revision}
+          doc={doc}
+          clip={clip}
+          skin={skin}
+          apply={(command) => {
+            play(false);
+            const { metrics } = session.applyWithMetrics(revision, command);
+            refresh(session.snapshot());
+            return metrics;
+          }}
+          close={() => openVariants(false)}
         />
       )}
       <footer>

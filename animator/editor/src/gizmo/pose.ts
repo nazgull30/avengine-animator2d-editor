@@ -23,13 +23,17 @@ export type StagePosing = Posing | (Omit<Posing, "clip"> & {
 });
 
 export type Handle = {
-  kind: "joint" | "target" | "aim" | "lock" | "pole" | "anchor" | "control";
+  kind: "joint" | "target" | "aim" | "lock" | "pole" | "anchor" | "control" | "point";
   id: string;
   label: string;
   point: Vec2;
   link?: Vec2;
   blocked?: string;
   proposed?: boolean;
+  /** Authored key time a direct path point edits, independent of the playhead. */
+  time_s?: number;
+  /** Keep the stage pose on the playhead while the point itself moves. */
+  detached?: boolean;
   command: (point: Vec2) => Command;
 };
 
@@ -114,6 +118,35 @@ export function handles(p: Posing, sample: StageSample, selected: string, scale:
     });
   }
   return result;
+}
+
+// Direct motion-path point editing: one handle per authored translation key of
+// the selected joint outside the playhead. Each handle captures the parent
+// frame and local offset at its own key time, so a drag writes that key
+// without seeking the playhead or touching its neighbours.
+export function keyedTranslationHandles(
+  p: Posing,
+  selected: string,
+  sampleAt: (time_s: number) => StageSample,
+): Handle[] {
+  const keys = p.clip.transform_tracks.find(t => t.node === selected)?.translation ?? [];
+  const times = [...new Set(keys.map(key => key.time_s))]
+    .filter(time_s => time_s !== p.time_s)
+    .sort((left, right) => left - right);
+  return times.flatMap(time_s => {
+    try {
+      const sample = sampleAt(time_s);
+      const handle = handles({ ...p, time_s }, sample, selected, 1)
+        .find(candidate => candidate.kind === "joint");
+      return handle
+        ? [{ ...handle, kind: "point" as const, time_s, detached: true,
+            label: `${handle.label} · path point at ${time_s}s` }]
+        : [];
+    } catch {
+      // A key time the sampler cannot resolve stays undraggable, not broken.
+      return [];
+    }
+  });
 }
 
 // The runtime is initialized by the live session. Sample each candidate from

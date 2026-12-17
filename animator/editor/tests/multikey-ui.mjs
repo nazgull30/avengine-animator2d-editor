@@ -108,6 +108,48 @@ try {
   await button("Scale time").click();
   await count(4);
   await verify("scaled", t => 0.2 + (t - 0.2) * 0.5);
+  // A timing scale around the playhead frame holds that frame fixed even when
+  // no key sits on it, and moves keys on both sides across every channel.
+  await pick();
+  await page.getByLabel("Timing pivot").selectOption("playhead");
+  await timing.fill("0.5");
+  await button("Scale time").click();
+  await count(4);
+  await verify("stretched-frame", t => 0.8 + (t - 0.8) * 0.5);
+  // A destination occupied by an untouched key rejects the whole stretch.
+  await joint("Arm");
+  await key("Rotation", 0.4).click();
+  await key("Rotation", 0.8).click(toggle);
+  await count(2);
+  await timing.fill("2");
+  await button("Scale time").click();
+  assert.match(
+    await page.getByRole("alert").first().innerText(),
+    /untouched key already occupies arm rotation at 0s/,
+  );
+  await count(2);
+  assert.deepEqual(await save("refused-stretch-collision"), base);
+  await button("Clear key selection").click();
+  await count(0);
+  // A locked bone rejects the stretch before any key moves or history opens.
+  await button("Lock selected bone").click();
+  await button("Unlock selected bone").waitFor();
+  await key("Rotation", 0.4).click();
+  await key("Rotation", 0.8).click(toggle);
+  await count(2);
+  await timing.fill("0.5");
+  await button("Scale time").click();
+  assert.match(
+    await page.getByRole("alert").first().innerText(),
+    /bone "arm" is locked/,
+  );
+  await count(2);
+  const refusedStretchLock = await save("refused-stretch-lock");
+  delete refusedStretchLock.locked_bones;
+  assert.deepEqual(refusedStretchLock, base);
+  await button("Unlock selected bone").click();
+  await button("Lock selected bone").waitFor();
+  await timing.fill("1.5");
   await pick();
   await page.keyboard.press("Shift+ArrowRight");
   await count(4);
@@ -148,8 +190,9 @@ try {
   assert.deepEqual(await save("restored"), base);
   await pick();
   await button("Graph").click();
+  await count(4);
   await button("Animate").click();
-  await count(0);
+  await count(4);
   assert.deepEqual(errors, []);
   console.log("Range, cross-joint selection, shortcuts, timing scale, nudge, drag, deletion, fractional keys, interpolation, one-step undo and redo, and a locked-group rollback passed");
 } finally {

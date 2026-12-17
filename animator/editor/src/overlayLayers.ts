@@ -11,12 +11,12 @@ export function overlayLayers(art: (index: number) => Graphics) {
     path = new Graphics(),
     balance = new Graphics();
   ghosts.eventMode = trail.eventMode = path.eventMode = balance.eventMode = "none";
-  function side(color: number) {
+  function side(color: number, bodyAlpha: number) {
     const layer = sampleLayers(art);
     ghosts.addChild(layer.body, layer.overlay);
     layer.body.tint = color;
-    layer.body.alpha = 0.32;
-    layer.overlay.alpha = 0.65;
+    layer.body.alpha = bodyAlpha;
+    layer.overlay.alpha = Math.min(0.9, bodyAlpha * 2);
     return (
       neighbors: Neighbor[],
       options: Overlays | undefined,
@@ -164,8 +164,8 @@ export function overlayLayers(art: (index: number) => Graphics) {
         .stroke({ width: 1 / scale, color: 0x18202d, alpha: 0.9 });
     }
   }
-  const past = side(0x56caff),
-    future = side(0xff799e);
+  const past = side(0x56caff, 0.4),
+    future = side(0xff799e, 0.24);
   function update(
     options: Overlays | undefined,
     selected: string,

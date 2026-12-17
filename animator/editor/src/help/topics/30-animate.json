@@ -233,6 +233,7 @@
         "title": "Stamp at the playhead",
         "paragraphs": [
           "**Stamp at playhead** keys the pose's local position, rotation and scale in the active clip at the exact current time. New keys are stepped, so the stamped value holds until the next key on each channel.",
+          "**Channels to stamp** chooses translation, rotation and scale independently. A channel left unchecked keeps its existing keys and sampled value at that time, so a rotation-only stamp does not disturb position or scale keys. **Relative to current pose** adds the pose's rest-relative translation and rotation offsets to the evaluated pose at the playhead, and multiplies its scale by the saved/rest ratio, so a nonzero baseline keeps its motion.",
           "Deleting a pose leaves stamped keys in place. The keys are ordinary clip data once written and no longer depend on the pose."
         ]
       },
@@ -240,7 +241,8 @@
         "title": "Replace keys and masks",
         "paragraphs": [
           "If the destination time already has keys on the affected channels, **Replace keys** asks once for all overlaps and keeps their existing interpolation. Declining the confirmation leaves the document unchanged.",
-          "A clip mask that excludes any captured joint blocks the entire stamp rather than writing a partial pose. Widen the mask or capture a smaller selection instead."
+          "A clip mask that excludes any captured joint blocks the entire stamp rather than writing a partial pose. Widen the mask or capture a smaller selection instead.",
+          "A locked joint refuses the stamp and the dialog reports the lock instead of writing keys; unlock it in Editing locks first."
         ]
       },
       {

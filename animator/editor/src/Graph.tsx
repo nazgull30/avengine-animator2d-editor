@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { transformFields } from "./live";
 import type { Clip, Interpolation, Vec2 } from "./session/types";
 import type { TransformChannel } from "./session/commands";
 import "./graph.css";
 import { CurvePresets, defaultCubic } from "./CurvePresets";
+import type { MultiKeys } from "./MultiKeys";
 
 type Cubic = Extract<Interpolation, { mode: "cubic_bezier" }>;
 type Props = {
@@ -17,6 +18,8 @@ type Props = {
   choose: (channel: TransformChannel, time: number) => void;
   scrub: (seconds: number) => void;
   pause: () => void;
+  multi: MultiKeys;
+  fps: number;
   commit: (
     channel: TransformChannel,
     index: number,
@@ -83,15 +86,21 @@ function CurveDetail({
   track,
   time,
   duration,
-  choose,
   scrub,
   commit,
   pause,
+  multi,
+  fps,
 }: Props & {
   field: (typeof transformFields)[number];
   index: number;
 }) {
   const [draft, preview] = useState<Cubic>();
+  const [ghost, setGhost] = useState<{ x: number; frame: number }>();
+  const drag = useRef<{ pointer: number; x: number; width: number } | null>(
+    null,
+  );
+  const dragged = useRef(false);
   const [title, , axis, unit] = field;
   const keys = track?.[active] ?? [];
   const selected = keys[index];
@@ -188,19 +197,78 @@ function CurveDetail({
             />
             {points.map((p, i) => {
               const seconds = keys[i].time_s;
+              const picked = multi.has(active, seconds);
+              const group = picked && multi.count > 1;
+              function cancel() {
+                drag.current = null;
+                setGhost(undefined);
+              }
               return (
                 <button
                   className="curveKey"
                   key={seconds}
                   aria-label={`${title} key at ${seconds}s`}
-                  title={`${seconds}s · ${p.y}${unit}`}
-                  aria-pressed={index === i}
+                  title={`${seconds}s · ${p.y}${unit} · Ctrl/⌘ click to toggle, Shift click for range, drag or Shift + ←/→ to move`}
+                  aria-pressed={picked}
                   style={{ left: percent(p.x), top: percent(top(p)) }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => choose(active, seconds)}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (e.button !== 0 || !e.isPrimary) return;
+                    dragged.current = false;
+                    multi.pick(active, seconds, e);
+                    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    drag.current = {
+                      pointer: e.pointerId,
+                      x: e.clientX,
+                      width: e.currentTarget.parentElement!.clientWidth,
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    const start = drag.current;
+                    if (start?.pointer !== e.pointerId) return;
+                    const dx = e.clientX - start.x;
+                    if (Math.abs(dx) < 3) {
+                      setGhost(undefined);
+                      return;
+                    }
+                    const at = seconds + (dx * duration) / start.width;
+                    setGhost({ x: at, frame: at * fps });
+                  }}
+                  onLostPointerCapture={cancel}
+                  onPointerCancel={cancel}
+                  onPointerUp={(e) => {
+                    const start = drag.current;
+                    if (start?.pointer !== e.pointerId) return;
+                    const dx = e.clientX - start.x;
+                    cancel();
+                    if (Math.abs(dx) < 3) return;
+                    dragged.current = true;
+                    const frames = Math.round(
+                      (dx * duration * fps) / start.width,
+                    );
+                    if (frames !== 0) multi.shift(frames);
+                  }}
+                  onClick={(e) => {
+                    if (!e.detail) multi.pick(active, seconds, e);
+                    else if (
+                      group &&
+                      !dragged.current &&
+                      !(e.ctrlKey || e.metaKey || e.shiftKey)
+                    )
+                      multi.single(active, seconds);
+                  }}
                 />
               );
             })}
+            {ghost && (
+              <span
+                className="keyGhost"
+                style={{ left: percent(clamp(ghost.x / duration)) }}
+              >
+                F {+ghost.frame.toFixed(3)}
+              </span>
+            )}
           </div>
         )}
       </div>

@@ -60,6 +60,11 @@
   margin: 8px 0 0;
   padding: 0;
 }
+.retargetDialog .rigCompatibility {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.3;
+}
 .retargetDialog .clipActions button:disabled {
   opacity: 0.5;
   cursor: not-allowed;

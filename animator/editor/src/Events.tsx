@@ -244,8 +244,11 @@ export function EventEditor({
               throw new Error(
                 "Payload must be a JSON object with string values.",
               );
+            const id = String(data.get("id"));
+            if (id !== event?.id && clip.events.some((key) => key.id === id))
+              throw new Error(`Event ID “${id}” is already used in this clip.`);
             save({
-              id: String(data.get("id")),
+              id,
               time_s: Number(data.get("time")),
               payload,
             });
