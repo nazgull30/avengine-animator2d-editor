@@ -684,6 +684,80 @@ fn texture_references_survive_revisions_undo_redo_and_roundtrips() {
 }
 
 #[test]
+fn repeated_undo_redo_cycles_restore_exact_reference_snapshots() {
+    let mut store = DocumentStore::new(orbit_document()).expect("valid store");
+    let origin = store.snapshot();
+
+    // A single keyframe write.
+    assert_eq!(store.apply(0, set_rotation(0.25, 0.5)).unwrap(), 1);
+    let after_first = store.snapshot();
+
+    // Removing an existing keyframe of another bone.
+    assert_eq!(
+        store
+            .apply(
+                1,
+                Command::RemoveKeyframe {
+                    clip: ClipId::from("wave"),
+                    node: NodeId::from("forearm.R"),
+                    channel: TransformChannel::Rotation,
+                    time_s: 0.5,
+                },
+            )
+            .unwrap(),
+        2
+    );
+    let after_second = store.snapshot();
+
+    // One grouped transaction mixing a translation write and a rotation write.
+    let batch = Command::Batch {
+        commands: vec![
+            Command::SetKeyframe {
+                clip: ClipId::from("wave"),
+                node: NodeId::from("head"),
+                channel: TransformChannel::Translation,
+                time_s: 0.5,
+                value: KeyValue::Vec2(Vec2::new(1.0, 2.0)),
+                interpolation: Interpolation::Linear,
+            },
+            set_rotation(1.0, -0.25),
+        ],
+    };
+    assert_eq!(store.apply(2, batch).unwrap(), 3);
+    let after_batch = store.snapshot();
+
+    // A further single edit on top of the grouped transaction.
+    assert_eq!(store.apply(3, set_rotation(1.5, 0.8)).unwrap(), 4);
+    let after_fourth = store.snapshot();
+
+    let references = [after_first, after_second, after_batch, after_fourth];
+
+    // Two full rounds: four undos back to the origin, then four redos.
+    for round in 0..2 {
+        let mut revision = 4 + round * 8;
+        for reference in references[..3].iter().rev() {
+            assert_eq!(store.undo(revision).unwrap(), revision + 1);
+            revision += 1;
+            assert_eq!(store.revision(), revision);
+            assert_eq!(store.snapshot().document, reference.document);
+        }
+        assert_eq!(store.undo(revision).unwrap(), revision + 1);
+        revision += 1;
+        assert_eq!(store.snapshot().document, origin.document);
+        assert_eq!(store.revision(), revision);
+        assert_eq!(store.snapshot().revision, revision);
+
+        for reference in references.iter() {
+            assert_eq!(store.redo(revision).unwrap(), revision + 1);
+            revision += 1;
+            assert_eq!(store.revision(), revision);
+            assert_eq!(store.snapshot().document, reference.document);
+        }
+    }
+    assert_eq!(store.revision(), 20);
+}
+
+#[test]
 fn edited_legacy_fixture_reopens_at_revision_zero_without_history() {
     let legacy = AnimDocument::from_ron(LEGACY_RON).expect("legacy fixture is valid");
     let mut store = DocumentStore::new(legacy.clone()).expect("legacy store");
