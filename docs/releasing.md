@@ -135,7 +135,7 @@ running. Never stop or reconfigure a user's own launcher. Point the browser at
 `examples/tank` from the checkout to confirm the five example packs still open;
 they are not shipped inside the archive. Vine and Tank are licensed art, so
 confirm each pack still has its `license.txt` beside `animator.ron` and that the
-**Characters** entry still shows the noncommercial notice.
+**Examples** entry still shows the noncommercial notice.
 
 ## 6. Tag and publish
 

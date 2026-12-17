@@ -4,7 +4,7 @@
 //
 // The example is original art plus a weighted mesh: `examples/fabric/` holds the
 // rig document and the pattern PNG the document's own `textures` map names. This
-// test opens it the way a user does, from the **Characters** picker, and reads
+// test opens it the way a user does, from the **Examples** picker, and reads
 // text metrics from the stage pixels rather than comparing an image:
 //
 //   1. texture binding: the stage shows the navy and cream colours that only
@@ -122,7 +122,7 @@ try {
   async function openFabric(on) {
     await on.goto(server.resolvedUrls.local[0]);
     await on.locator(".stage canvas").waitFor();
-    await on.getByRole("button", { name: "Characters", exact: true }).click();
+    await on.getByRole("button", { name: "Examples", exact: true }).click();
     const item = on.getByRole("menuitem", { name: "Fabric", exact: true });
     await item.waitFor();
     await item.click();

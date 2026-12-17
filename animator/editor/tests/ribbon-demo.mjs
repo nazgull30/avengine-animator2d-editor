@@ -5,7 +5,7 @@
 // The example is original art plus a six-bone chain pinned to an authored cubic
 // path by `bone_path` constraints: `examples/ribbon/` holds the rig document and
 // the two generated PNGs its own `textures` map names. This test opens it the
-// way a user does, from the **Characters** picker, and reads text metrics from
+// way a user does, from the **Examples** picker, and reads text metrics from
 // the stage pixels rather than comparing an image:
 //
 //   1. texture binding: the stage shows the mint and coral ribbon and the gold
@@ -145,7 +145,7 @@ try {
   async function openRibbon(on) {
     await on.goto(server.resolvedUrls.local[0]);
     await on.locator(".stage canvas").waitFor();
-    await on.getByRole("button", { name: "Characters", exact: true }).click();
+    await on.getByRole("button", { name: "Examples", exact: true }).click();
     const item = on.getByRole("menuitem", { name: "Ribbon", exact: true });
     await item.waitFor();
     await item.click();

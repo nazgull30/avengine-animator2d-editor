@@ -37,7 +37,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
   const shot = (name) => page.screenshot({ path: join(dir, `${name}.png`) });
-  const trigger = button("Characters");
+  const trigger = button("Examples");
   const clip = page.getByRole("combobox", { name: "Clip", exact: true });
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
@@ -65,7 +65,7 @@ try {
     // carry third-party art, and only those entries are marked.
     const packs = ["Fabric", "Orbit", "Ribbon", "Tank", "Vine"];
     await trigger.press("ArrowDown");
-    const menu = page.getByRole("menu", { name: "Characters" });
+    const menu = page.getByRole("menu", { name: "Examples" });
     await menu.waitFor();
     const licensed = new Set(["Tank", "Vine"]);
     const items = menu.getByRole("menuitem");
@@ -109,11 +109,11 @@ try {
     // The pack keeps that licence beside its document and the studio never
     // renames or drops it.
     const shipped = [
-      { id: "fabric", label: "Fabric", firstClip: "breeze", art: true },
-      { id: "orbit", label: "Orbit", firstClip: "wave", art: false },
-      { id: "ribbon", label: "Ribbon", firstClip: "travel", art: true },
-      { id: "tank", label: "Tank", firstClip: "drive", art: true, licensed: true },
-      { id: "vine", label: "Vine", firstClip: "grow", art: true, licensed: true },
+      { id: "fabric", label: "Fabric", skin: "fabric", firstClip: "breeze", art: true },
+      { id: "orbit", label: "Orbit", skin: "orbit", firstClip: "wave", art: false },
+      { id: "ribbon", label: "Ribbon", skin: "ribbon", firstClip: "travel", art: true },
+      { id: "tank", label: "Tank", skin: "tank", firstClip: "drive", art: true, licensed: true },
+      { id: "vine", label: "Vine", skin: "vine", firstClip: "grow", art: true, licensed: true },
     ];
     let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
@@ -122,8 +122,8 @@ try {
       // A licensed entry's accessible name carries the notice, so the entry is
       // addressed by position rather than by an exact label match.
       await items.nth(index).click();
-      await page.waitForFunction((id) =>
-        document.querySelector('select[aria-label="Skin"]')?.value === id, pack.id);
+      await page.waitForFunction((skin) =>
+        document.querySelector('select[aria-label="Skin"]')?.value === skin, pack.skin);
       assert.equal(await clip.inputValue(), pack.firstClip);
       const clips = await clip.locator("option").evaluateAll((items) =>
         items.map((item) => item.value));
