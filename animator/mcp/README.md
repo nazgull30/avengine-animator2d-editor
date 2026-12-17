@@ -37,6 +37,7 @@ unbounded, which is the parity default.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
+| `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
 | `tools.json` | The single copy of the seventeen `tools/list` definitions, bridge-only tools last |
@@ -63,7 +64,9 @@ tools it can actually serve; bridge mode advertises all seventeen and also
 accepts `animator_preview`, `animator_export_video`, `animator_view`,
 `animator_assets`, `animator_library` and `animator_screenshot`. The nine
 standalone tools keep their names, arguments, results and error codes, and the
-additive names are the only addition — no protocol revision changes.
+additive names are the only addition — no protocol revision changes. The one
+additive argument is `animator_apply`'s optional `preview` switch, which changes
+nothing when it is omitted; see [Previewing a batch](#previewing-a-batch).
 
 `animator_select` and `animator_patch` are composed in `server.mjs` from the
 legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
@@ -136,7 +139,9 @@ Stable error codes match the document store: `stale_revision`,
   completely, keeps the revision, and leaves both history stacks untouched, so a
   redo staged before the failed batch still applies. A committed batch is one
   history step: one `animator_undo` reverts every command it contained and one
-  `animator_redo` restores them all.
+  `animator_redo` restores them all. Optional `preview: true` proposes the same
+  payload instead of committing it; see
+  [Previewing a batch](#previewing-a-batch).
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — pure runtime
@@ -272,6 +277,70 @@ Stable error codes match the document store: `stale_revision`,
   Optional/defaulted fields match the runtime serde types: `name` is optional
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
+
+## Previewing a batch
+
+`animator_apply { base_revision, command? | commands?, preview: true }` answers
+with a bounded description of what the same payload would change, and writes
+nothing. The document, the revision, the undo stack and any staged redo entry
+stay exactly as they were, so a preview is safe while someone is editing and can
+be repeated or skipped without bookkeeping.
+
+The proposal runs through the real store: the server loads the live snapshot
+into a second WebAssembly store and applies the command or atomic batch there,
+with the same Rust deserializer, revision check and rollback. Preview therefore
+adds no second copy of the command rules, and it fails exactly where a commit
+fails. The reply is a success envelope in the usual canonical JSON form:
+
+```json
+{
+  "ok": true,
+  "revision": 3,
+  "next_revision": 4,
+  "preview": true,
+  "change_count": 2,
+  "truncated": false,
+  "changes": [
+    {
+      "path": "/clips/wave/transform_tracks/pelvis/rotation/0.5/value",
+      "change": "changed",
+      "before": "-0.05235987755982988",
+      "after": "0"
+    },
+    {
+      "path": "/clips/wave/transform_tracks/upper_arm.L/rotation/0.25",
+      "change": "added",
+      "after": "{\"interpolation\":{\"mode\":\"linear\"},\"time_s\":0.25,\"value\":0.5}"
+    }
+  ]
+}
+```
+
+`revision` is the unchanged live revision and `next_revision` is the revision a
+matching commit would leave behind (a batch is one history step). `path` is a
+JSON Pointer into the document, `change` is `added`, `removed` or `changed`, and
+`before`/`after` are the bounded JSON text of each side. An array of objects that
+all carry a unique `id`, `node` or `time_s` is addressed by that field instead of
+by index, so a path survives an insertion into the same track; every other array
+is compared positionally.
+
+The diff is bounded on purpose (`preview.mjs`): at most 32 changes are listed,
+one rendered value is cut at 120 characters, and the traversal stops after
+20000 visited values. `change_count` counts every difference seen and
+`truncated` reports that a bound cut the list or the traversal short, so a client
+never reads a partial list as the whole change set.
+
+A refusal is the store's own failure envelope at the live revision and the same
+`isError` result a commit returns, so an invalid late command in a batch reports
+its index and message (`parse_error` or `unknown_id`) without a diff, and a stale
+`base_revision` reports `stale_revision` with `expected`/`actual`. Omitting
+`preview` or passing `false` keeps the commit path byte-identical to before.
+
+The browser bridge does not implement preview yet: it holds no local store and
+the editor owns the only document, so a bridge session refuses
+`animator_apply { preview: true }` with `error.code = "unsupported"` instead of
+forwarding a write. Previewing over the bridge needs an editor-side (and possibly
+`crates/wasm`) proposal path; until then the switch is a standalone feature.
 
 ## Modifier stack commands
 
@@ -1333,11 +1402,17 @@ and a clean EOF exit with stdout carrying JSON-RPC only. `standalone.mjs`
 exercises the factory directly, asserting on the rendered `CallToolResult` text,
 envelope shape and revision behaviour, including a batch that fails on its last
 command: the document and revision stay put, a redo staged before the failure
-still applies, and a committed batch is one undo step. `bridge-simulated-peer.mjs` runs one
+still applies, and a committed batch is one undo step. Its preview checks cover
+the proposal-versus-commit comparison (the reported diff equals the difference
+the commit actually makes), a stale revision and an invalid late command
+returning the commit's own refusal, a staged redo surviving any number of
+previews, the `preview.mjs` bounds and key alignment, and the unchanged commit
+path when the switch is omitted. `bridge-simulated-peer.mjs` runs one
 ephemeral listener with a simulated browser peer: exact-Origin and secret
 authentication, verbatim `animator_generate` forwarding and result passthrough,
 a batch `animator_apply` forwarded as one request with its refusal echoed back,
-correlated success and `isError` proxying, preview text-plus-image results,
+a `preview` request refused instead of forwarded as a write, correlated success
+and `isError` proxying, preview text-plus-image results,
 invalid and oversized results, the full `animator_export_video`
 begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
 result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token close
@@ -1368,8 +1443,8 @@ two two-bone IK/FK switch variants and the parameter driver closed and
 complete, keeps the bone path constraint closed over a contiguous chain, an
 authored open or closed path, positive spacing and a finite start, keeps the
 corrective shape variants and their closed `corrective_shape` payload bounded
-to the authored degree range and the `u16` offset ceiling, and keeps the three
-size budgets — 24 KiB standalone, 10 KiB additive, 44 KiB bridge. When
+to the authored degree range and the `u16` offset ceiling, and keeps the three size budgets — 25 KiB standalone,
+10 KiB additive, 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

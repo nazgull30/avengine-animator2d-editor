@@ -23,6 +23,8 @@
 
 import { readFile } from "node:fs/promises";
 
+import { diffDocuments } from "./preview.mjs";
+
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
 // `URL.pathname` back into a module specifier would percent-encode it again and
@@ -264,6 +266,36 @@ const numberValue = (node) => (node?.kind === "number" ? Number(node.raw) : unde
 const booleanValue = (node) => (node?.kind === "boolean" ? node.value : undefined);
 const itemsOf = (node) => (node?.kind === "array" ? node.items : []);
 
+/// Convert one raw envelope tree into a plain JavaScript value, so a pure
+/// helper such as the preview diff can walk it. Prototype keys are written with
+/// `Object.defineProperty`, so a document key named `__proto__` stays data.
+function plainValue(node) {
+  switch (node?.kind) {
+    case "object": {
+      const out = {};
+      for (const [key, , value] of node.entries) {
+        Object.defineProperty(out, key, {
+          value: plainValue(value),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
+    }
+    case "array":
+      return node.items.map(plainValue);
+    case "string":
+      return node.value;
+    case "number":
+      return Number(node.raw);
+    case "boolean":
+      return node.value;
+    default:
+      return null;
+  }
+}
+
 /// `{ ok, revision }`, the Rust `SuccessResponse` declaration order.
 const successEnvelope = (revision) => emitTree(object([["ok", bool(true)], ["revision", num(revision)]]));
 
@@ -436,6 +468,11 @@ function expectVariant(value, variants) {
 function expectArray(value) {
   if (Array.isArray(value)) return value;
   throw new ArgumentError(`invalid type: ${describeJson(value)}, expected a sequence`);
+}
+
+function expectBoolean(value) {
+  if (typeof value === "boolean") return value;
+  throw new ArgumentError(`invalid type: ${describeJson(value)}, expected a boolean`);
 }
 
 // ---------------------------------------------------------------------------
@@ -674,11 +711,13 @@ export async function createStandalone() {
     let baseRevision;
     let command;
     let commands;
+    let preview = false;
     try {
-      rejectUnknownFields(requireObject(args, "ApplyArgs"), ["base_revision", "command", "commands"]);
+      rejectUnknownFields(requireObject(args, "ApplyArgs"), ["base_revision", "command", "commands", "preview"]);
       baseRevision = expectU64(requireField(args, "base_revision"));
       command = Object.hasOwn(args, "command") && args.command !== null ? args.command : undefined;
       commands = Object.hasOwn(args, "commands") && args.commands !== null ? expectArray(args.commands) : undefined;
+      preview = Object.hasOwn(args, "preview") && args.preview !== null ? expectBoolean(args.preview) : false;
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
       return toolText(
@@ -718,8 +757,108 @@ export async function createStandalone() {
       base_revision: baseRevision,
       command: command !== undefined ? command : { type: "batch", commands },
     };
+    if (preview) return previewApply(baseRevision, payload.command);
     const envelope = parseTree(animator.apply_command_json(JSON.stringify(payload)));
     return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+  }
+
+  /// Apply a proposed command or batch to a throwaway copy of the document and
+  /// describe the difference.
+  ///
+  /// The copy is a second WebAssembly store loaded from the live snapshot, so the
+  /// proposal runs through the same Rust deserializer, revision check and atomic
+  /// batch commit as a real write. The live store is only read: the document, the
+  /// revision and both history stacks stay exactly where they were, which is what
+  /// makes a preview safe to run while someone is editing. A refusal is the
+  /// store's own failure envelope with the live revision, so a preview of an
+  /// invalid or stale payload reads exactly like the commit it stands in for.
+  function previewApply(baseRevision, proposed) {
+    const current = revision();
+    if (baseRevision !== current) {
+      return toolText(
+        failureEnvelope(current, {
+          code: "stale_revision",
+          message: `base_revision ${baseRevision} does not match current revision ${current}`,
+          expected: baseRevision,
+          actual: current,
+        }),
+        true,
+      );
+    }
+    const liveDocument = field(parseTree(animator.snapshot_json()), "document");
+    const shadow = new glue.Animator();
+    try {
+      const loaded = parseTree(shadow.load_json(emitTree(liveDocument)));
+      if (booleanValue(field(loaded, "ok")) !== true) {
+        return toolText(
+          failureEnvelope(
+            current,
+            simpleError("invalid_document", "the live document could not be copied for preview"),
+          ),
+          true,
+        );
+      }
+      // Compare the copy with itself rather than with the live snapshot, so a
+      // load-time normalisation is never reported as a proposed change. Both
+      // sides are key-sorted first, because `animator_inspect` canonicalises the
+      // document it reports while the adapter's own text keeps insertion order.
+      const baseline = field(sortedTree(parseTree(shadow.snapshot_json())), "document");
+      const shadowRevision = Math.trunc(shadow.revision());
+      const applied = parseTree(
+        shadow.apply_command_json(
+          JSON.stringify({ base_revision: shadowRevision, command: proposed }),
+        ),
+      );
+      if (booleanValue(field(applied, "ok")) !== true) {
+        // The store's own error body, so the refusal reads like the commit's.
+        const error =
+          field(applied, "error") ??
+          object([
+            ["code", rawStr("parse_error")],
+            ["message", rawStr("the proposed command was refused")],
+          ]);
+        return toolText(
+          emitTree(object([["ok", bool(false)], ["revision", num(current)], ["error", error]])),
+          true,
+        );
+      }
+      // The revision a matching commit would leave behind: the copy started at a
+      // revision of its own, so only the advance it reports is portable.
+      const appliedRevision = numberValue(field(applied, "revision"));
+      const nextRevision =
+        appliedRevision === undefined ? current : current + (appliedRevision - shadowRevision);
+      const after = field(sortedTree(parseTree(shadow.snapshot_json())), "document");
+      const diff = diffDocuments(plainValue(baseline), plainValue(after));
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["next_revision", num(nextRevision)],
+              ["preview", bool(true)],
+              ["change_count", num(diff.change_count)],
+              ["truncated", bool(diff.truncated)],
+              ["changes", array(diff.changes.map(changeTree))],
+            ]),
+          ),
+        ),
+        false,
+      );
+    } finally {
+      shadow.free();
+    }
+  }
+
+  /// One `changes` entry: a JSON Pointer into the document, the kind of change,
+  /// and the bounded JSON text of each side.
+  function changeTree(change) {
+    const entries = [];
+    if (change.before !== undefined) entries.push(["before", str(change.before)]);
+    if (change.after !== undefined) entries.push(["after", str(change.after)]);
+    entries.push(["change", str(change.change)]);
+    entries.push(["path", str(change.path)]);
+    return object(entries);
   }
 
   const BOUNDED_MESSAGE_CHARS = 512;

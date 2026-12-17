@@ -304,6 +304,39 @@ test('tools/call forwards a CallToolResult and defaults isError to false', async
   assert.equal(broken.messages[0].error.message, 'Internal error: animator_undo returned no content items');
 });
 
+test('a preview argument reaches the owner unchanged', async () => {
+  const preview = {
+    ok: true,
+    revision: 3,
+    next_revision: 4,
+    preview: true,
+    change_count: 1,
+    truncated: false,
+    changes: [{ path: '/clips/wave/name', change: 'changed', before: '"Wave"', after: '"Waving"' }],
+  };
+  const outcome = await run({
+    parts: [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: 'animator_apply', arguments: { base_revision: 3, commands: [], preview: true } },
+      }),
+    ],
+    owner: stubOwner({
+      call: () => ({ content: [{ type: 'text', text: JSON.stringify(preview) }], isError: false }),
+    }),
+  });
+  // The transport neither strips the switch nor repairs the envelope: the
+  // document owner sees the exact proposal and preview body.
+  assert.deepEqual(outcome.owner.calls[0], [
+    'animator_apply',
+    { base_revision: 3, commands: [], preview: true },
+  ]);
+  assert.deepEqual(JSON.parse(outcome.messages[0].result.content[0].text), preview);
+  assert.equal(outcome.messages[0].result.isError, false);
+});
+
 test('a throwing owner becomes one internal error with the secret redacted', async () => {
   const secret = 'nodestdio-super-secret-value';
   const output = sink();

@@ -27,7 +27,7 @@ The meaning of each tool, its arguments, its envelopes, its error codes and the 
 `animator_apply`, `animator_generate`, `animator_undo` and `animator_redo` carry `base_revision` and return the new revision. `animator_open` is the exception: it takes `content` only (RON or JSON text, format detected from the content) and replaces the store at revision `0` with fresh undo history.
 
 1. Read the current revision with `animator_inspect` in its default summary mode. Use `mode: "snapshot"` only when you genuinely need the document body; a summary keeps the context small and still gives clip, node and skin ids.
-2. Send one atomic request. Prefer `commands` for related edits so they commit as a single revision and one undo step; use `command` for a lone change.
+2. Send one atomic request. Prefer `commands` for related edits so they commit as a single revision and one undo step; use `command` for a lone change. Add `preview: true` to see the proposed diff first: it returns `{ ok, revision, next_revision, change_count, truncated, changes }` with JSON Pointer paths and bounded before/after text, and writes nothing — no revision, document or history change. Preview is a standalone feature; a bridge session refuses it with `unsupported`.
 3. Read the returned `revision` and use it as the next `base_revision`.
 
 Because `animator_open` resets the revision and history, use it to load a document into a private session or when the request explicitly replaces the project. In a live session it discards the user's open project and its history — the editor asks them to confirm, so never send one to "reopen" or "refresh" a live project.

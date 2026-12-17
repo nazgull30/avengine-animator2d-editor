@@ -184,6 +184,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
   ]);
   assert.deepEqual(apply.inputSchema.properties.command, { $ref: '#/$defs/command' });
   assert.deepEqual(apply.inputSchema.properties.commands.items, { $ref: '#/$defs/command' });
+  // The preview switch is the only argument that changes nothing when present:
+  // it returns a bounded diff of the same payload instead of committing it.
+  assert.equal(apply.inputSchema.properties.preview.type, 'boolean');
   assert.deepEqual(apply.inputSchema.required, ['base_revision']);
   assert.deepEqual(apply.inputSchema.anyOf, [
     { required: ['command'] },
@@ -775,19 +778,20 @@ test('the advertised list stays inside its size budget', () => {
   // triangle diagnostic, bone path constraint, authored path, pose corrective
   // shape families, the schema v3 parameter driver family, the independent
   // rotation/scale inheritance flags and the slot blend mode reference, together
-  // with the optional two-bone IK stretch and squash limits. After the merge of
-  // both branches the closed `set_node_inheritance` command, the patch node
-  // flags, the driver's nine-field kind and the shared blend mode definition
-  // measure 24388 B, inside the 24 KiB ceiling (24576 B, 188 B of headroom), so
+  // with the optional two-bone IK stretch and squash limits and the
+  // `animator_apply` preview switch that proposes a batch without writing it.
+  // With the preview switch the closed `set_node_inheritance` command, the patch
+  // node flags, the driver's nine-field kind and the shared blend mode definition
+  // measure 24556 B, inside the 25 KiB ceiling (25600 B, 1044 B of headroom), so
   // no compaction was needed to keep the switch variants, the blend modes or the
   // driver's dependency-order note in discovery. The additive projection stays
   // inside 10 KiB (9116 B after the slot blend mode reference). The bridge
   // projection, which repeats the switch schema for the bridge-only tools,
-  // measures 44298 B inside 44 KiB (45056 B, 758 B of headroom): the alternative
+  // measures 44497 B inside 44 KiB (45056 B, 559 B of headroom): the alternative
   // was dropping the switch command names or the driver's dependency-order note
   // from discovery.
-  const standaloneKiB = 24; // 24576 B, 188 B of headroom
-  const bridgeKiB = 44; // 45056 B, 758 B of headroom
+  const standaloneKiB = 25; // 25600 B, 1044 B of headroom
+  const bridgeKiB = 44; // 45056 B, 559 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

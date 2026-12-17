@@ -262,6 +262,43 @@ test("a batch apply is forwarded as one request and its refusal is echoed", asyn
   assert.deepEqual(await next, committed);
 });
 
+test("a preview request is refused instead of being forwarded as a write", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const command = {
+    type: "set_keyframe",
+    clip: "wave",
+    node: "forearm.R",
+    channel: "rotation",
+    time_s: 0.5,
+    value: 0.25,
+    interpolation: { mode: "linear" },
+  };
+
+  // The browser peer has no preview executor, so the switch is answered here:
+  // silently forwarding it would commit a batch the caller asked to inspect.
+  const refused = await bridge.call("animator_apply", { base_revision: 2, command, preview: true });
+  assert.equal(refused.isError, true);
+  const body = JSON.parse(refused.content[0].text);
+  assert.equal(body.ok, false);
+  assert.equal(body.error.code, "unsupported");
+  assert.match(body.error.message, /preview/);
+
+  // Nothing was written to the peer: the next request still takes the first id,
+  // and the same proposal without the switch is forwarded unchanged.
+  const pending = bridge.call("animator_apply", { base_revision: 2, command });
+  const request = await peer.nextJson();
+  assert.deepEqual(request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_apply",
+    arguments: { base_revision: 2, command },
+  });
+  const committed = textResult({ ok: true, revision: 3 }, false);
+  peer.sendText({ type: "tool_result", id: "1", result: committed });
+  assert.deepEqual(await pending, committed);
+});
+
 test("no peer and lost peers are errors, never a local fallback", async (t) => {
   const { bridge } = await startBridge(t);
   await assert.rejects(bridge.call("animator_inspect", {}), (error) => {

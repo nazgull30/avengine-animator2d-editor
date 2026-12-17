@@ -71,6 +71,24 @@ export function bridgeEnabled(env = process.env) {
   return env.AVENGINE_ANIMATOR_MCP_BRIDGE === "1";
 }
 
+/** The tool whose `preview` switch has no browser counterpart yet. */
+const APPLY_TOOL_NAME = "animator_apply";
+
+/** Bounded refusal returned for a bridge preview instead of a forwarded write. */
+const PREVIEW_UNSUPPORTED = Object.freeze({
+  ok: false,
+  error: Object.freeze({
+    code: "unsupported",
+    message:
+      "animator_apply preview is not available over the bridge: the browser peer has no preview executor yet, so use a standalone session",
+  }),
+});
+
+/** Whether one `animator_apply` call asks for a proposal instead of a commit. */
+function isPreviewRequest(arguments_) {
+  return isObject(arguments_) && arguments_.preview === true;
+}
+
 /**
  * Start the bridge and wait for the first browser peer. The bound port is
  * reported on stderr without the secret or origin.
@@ -160,6 +178,15 @@ class BridgeRuntime {
    */
   async call(name, arguments_) {
     if (this.stopped || this.state === "shutdown") throw new BridgeError("shutdown");
+    if (name === APPLY_TOOL_NAME && isPreviewRequest(arguments_)) {
+      // The browser peer owns the only document store and has no preview
+      // executor yet, so a proposal is refused instead of being forwarded as a
+      // write that would silently commit.
+      return {
+        content: [{ type: "text", text: JSON.stringify(PREVIEW_UNSUPPORTED) }],
+        isError: true,
+      };
+    }
     const id = String(this.nextId);
     this.nextId += 1;
     let kind;
