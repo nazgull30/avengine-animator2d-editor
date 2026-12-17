@@ -138,7 +138,7 @@
         "image": "duplicate.png",
         "caption": "Type over the selected name to rename the copy before you click Create clip.",
         "paragraphs": [
-          "In **Animate** or **Graph**, use **New clip**, **Duplicate clip** or **Clip settings** beside the clip selector. When the project has no clips at all, the inspector offers **New clip**.",
+          "In **Animate** or **Graph**, the clip selector is followed by icon buttons: **New clip**, **Duplicate clip**, **Clip settings**, **Time map**, **Transfer clip**, **Generate clip** and **Motion variants**. When the project has no clips at all, the inspector offers **New clip**.",
           "A blank clip starts with no tracks and no events. A duplicate keeps every authored track, key and event under a new identifier, which makes it the fast route to a variation.",
           "**Delete clip** asks for confirmation, including when it is the last clip in the project. Each of these actions is one undo step."
         ]
