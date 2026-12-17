@@ -1744,7 +1744,8 @@ p {
 .poseChannels { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; padding: 0; border: 0; }
 .poseChannels legend { color: var(--muted); padding: 0; margin-bottom: 4px; flex-basis: 100%; line-height: 1.4; }
 .poseChannels label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-.poseLibrary fieldset.poseChannels input { width: 15px; height: 15px; min-width: 15px; }
+.poseRelative { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.poseLibrary fieldset.poseChannels input, .poseLibrary .poseRelative input { width: 15px; height: 15px; min-width: 15px; }
 .poseLibrary input, .poseLibrary select, .poseLibrary button {
   min-width: 0;
   width: 100%;

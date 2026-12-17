@@ -151,9 +151,105 @@ try {
     "4s end {}",
     "4s begin {}",
   ]);
+  // Clip edits keep event seconds and payloads through undo, redo and reopen.
+  const cues = structuredClone(once);
+  cues.clips[0].looping = false;
+  cues.clips[0].transform_tracks = [];
+  cues.clips[0].attachment_tracks = [];
+  cues.clips[0].draw_order_tracks = [];
+  cues.clips[0].events = [key("begin", 0, { cue: "开场" }), key("end", 2)];
+  await open(cues);
+  await button("Events: begin at 0s").click();
+  await id.fill("end");
+  await button("Save event").click();
+  assert.match(
+    await page.getByRole("alert").innerText(),
+    /already used in this clip/,
+  );
+  await button("Close event").click();
+  assert.deepEqual(await save("clip-dup-reject"), cues);
+
+  await button("Clip settings").click();
+  await page.getByLabel("Clip name").fill("Cued");
+  await page.getByLabel("Duration (seconds)").fill("3");
+  await button("Save changes").click();
+  const renamed = structuredClone(cues);
+  renamed.clips[0].name = "Cued";
+  renamed.clips[0].duration_s = 3;
+  assert.deepEqual(await save("clip-rename"), renamed);
+  await button("Events: begin at 0s").click();
+  await payload.fill('{"cue":"开场","tier":"two"}');
+  await button("Save event").click();
+  const cued = structuredClone(renamed);
+  cued.clips[0].events[0] = key("begin", 0, { cue: "开场", tier: "two" });
+  assert.deepEqual(await save("clip-event-edit"), cued);
+  await button("Undo").click();
+  assert.deepEqual(await save("clip-event-undo"), renamed);
+  await button("Redo").click();
+  assert.deepEqual(await save("clip-event-redo"), cued);
+
+  await button("Clip settings").click();
+  await page.getByLabel("Duration (seconds)").fill("2");
+  await page.getByLabel("Authored looping").check();
+  await button("Save changes").click();
+  assert.match(
+    await page.getByRole("alert").innerText(),
+    /Event “end” at 2s must be before the end of the clip/,
+  );
+  await page.getByLabel("Authored looping").uncheck();
+  await page.getByLabel("Duration (seconds)").fill("1.5");
+  await button("Save changes").click();
+  assert.match(
+    await page.getByRole("alert").innerText(),
+    /Event “end” at 2s must be at or before the end of the clip/,
+  );
+  await button("Cancel").click();
+  assert.deepEqual(await save("clip-boundary-reject"), cued);
+
+  await button("Duplicate clip").click();
+  await page
+    .getByRole("dialog", { name: "Duplicate clip" })
+    .getByLabel("Clip name")
+    .fill("Copy");
+  await button("Create clip").click();
+  const duplicated = await save("clip-duplicate");
+  assert.equal(duplicated.clips.length, 2);
+  const copy = duplicated.clips[1];
+  assert.notEqual(copy.id, duplicated.clips[0].id);
+  assert.equal(copy.duration_s, 3);
+  assert.deepEqual(copy.events, cued.clips[0].events);
+  assert.equal(await page.locator(".eventLane button").count(), 2);
+  await button("Undo").click();
+  assert.equal((await save("clip-duplicate-undo")).clips.length, 1);
+  await button("Redo").click();
+  assert.equal((await save("clip-duplicate-redo")).clips.length, 2);
+  await button("Events: begin at 0s").click();
+  await id.fill("begin-copy");
+  await button("Save event").click();
+  const copyEdited = structuredClone(duplicated);
+  copyEdited.clips[1].events[0] = key("begin-copy", 0, {
+    cue: "开场",
+    tier: "two",
+  });
+  assert.deepEqual(await save("clip-copy-edit"), copyEdited);
+  await open(await save("clip-export"));
+  await button("Events: begin at 0s").waitFor();
+  await page.getByLabel("Clip", { exact: true }).selectOption(copy.id);
+  await button("Events: begin-copy at 0s").waitFor();
+  assert.deepEqual(await save("clip-reopen"), copyEdited);
+  const legacy = structuredClone(copyEdited);
+  legacy.clips[0].events = [key("same", 0), key("same", 0.5, { keep: "yes" })];
+  await open(legacy);
+  await page.getByLabel("Clip", { exact: true }).selectOption(legacy.clips[0].id);
+  await button("Events: same at 0s").click();
+  await page.getByLabel("Time (s)", { exact: true }).fill("0.25");
+  await button("Save event").click();
+  const legacyEdited = structuredClone(legacy);
+  legacyEdited.clips[0].events[0] = key("same", 0.25);
+  assert.deepEqual(await save("clip-legacy-dup"), legacyEdited);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS events: exact ties, payload validation, atomic edit/add/delete, undo/redo, export/reopen, scrub, pause/resume and loop zero",
+    "PASS events: exact ties, payload validation, atomic edit/add/delete, undo/redo, export/reopen, scrub, pause/resume, loop zero, unique ids and clip-edit survival",
     await rows(),
   );
 } finally {

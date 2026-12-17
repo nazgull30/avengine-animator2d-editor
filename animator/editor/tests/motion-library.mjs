@@ -77,8 +77,20 @@ try {
   await page.reload();
   await open();
   await click("Run");
+  const searchBox = field("Search motions");
+  await searchBox.fill("my leap");
+  await button("My leap").waitFor();
+  assert.equal(await button("Wave · Orbit").count(), 0);
+  await searchBox.fill("wave");
+  await button("Wave · Orbit").waitFor();
+  assert.equal(await button("My leap").count(), 0);
+  await searchBox.fill("no such motion");
+  await dialog.getByText(/No motions match/).waitFor();
+  await searchBox.fill("");
+  await button("My leap").waitFor();
   await click("My leap");
   assert.equal(await field("Source clip").inputValue(), "jump_test");
+  await dialog.getByText(/Compatible rig: all \d+ source joints map to Library test/).waitFor();
   await click("Preview transfer");
   await button("Insert clip").waitFor();
   await dialog.locator("canvas").waitFor();
@@ -127,9 +139,42 @@ try {
   assert.equal(await current.inputValue(), inserted);
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   assert.equal(await current.locator(`option[value="${inserted}"]`).count(), 0);
+  assert.equal(await current.locator(`option[value="${inserted}"]`).count(), 0);
+  await page
+    .getByRole("button", { name: "Transfer clip", exact: true })
+    .click();
+  const incompatible = structuredClone(doc);
+  const rename = new Map(
+    incompatible.skeleton.nodes.map((node, i) => [node.id, `joint_${i}`]),
+  );
+  for (const node of incompatible.skeleton.nodes) {
+    node.id = rename.get(node.id);
+    node.name = `Joint ${node.id}`;
+    node.parent = node.parent ? rename.get(node.parent) : null;
+  }
+  for (const slot of incompatible.slots) slot.bone = rename.get(slot.bone);
+  for (const clip of incompatible.clips)
+    for (const track of clip.transform_tracks)
+      if (rename.has(track.node)) track.node = rename.get(track.node);
+  const clipsBefore = await current.locator("option").allTextContents();
+  const revisionBefore = await page.locator("footer").innerText();
+  await dialog.getByLabel("Source project").setInputFiles({
+    name: "unrelated.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(incompatible)),
+  });
+  await dialog.getByText(/Incompatible rig: no source joint matches/).waitFor();
+  await capture("incompatible");
+  await click("Preview transfer");
+  await dialog.getByRole("alert").waitFor();
+  assert.match(await dialog.getByRole("alert").innerText(), /map|mapped/i);
+  assert.equal(await page.locator("footer").innerText(), revisionBefore);
+  await click("Cancel");
+  await dialog.waitFor({ state: "detached" });
+  assert.deepEqual(await current.locator("option").allTextContents(), clipsBefore);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: save, duplicate, reload, pick, preview, insert/undo, dismiss/confirm delete, bundled categories",
+    "PASS: save, duplicate, reload, search across categories, compatible/incompatible transfer, preview, insert/undo, preserved refusal, dismiss/confirm delete, bundled categories",
   );
 } catch (error) {
   const page = browser?.contexts()[0]?.pages()[0];

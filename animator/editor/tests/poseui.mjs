@@ -114,6 +114,8 @@ try {
   await library();
   await field("Saved poses").selectOption(subset.poses[0].id);
   const channelBox = (name) => page.getByRole("checkbox", { name, exact: true });
+  const relativeBox = () =>
+    page.getByRole("checkbox", { name: "Relative to current pose", exact: true });
   await channelBox("Translation").uncheck();
   await channelBox("Scale").uncheck();
   await capture("channels");
@@ -145,10 +147,63 @@ try {
     /is locked/,
   );
   await capture("locked");
+  await relativeBox().check();
+  await click("Stamp at playhead");
+  assert.match(
+    await page.locator(".poseLibrary [role=alert]").innerText(),
+    /is locked/,
+  );
   await close();
   assert.deepEqual(await save("lock-guard"), lockedBase);
   await btn("Unlock bone Upper arm.R").click();
   assert.deepEqual(await save("unlock-guard"), stamped);
+  // Relative stamp adds rest-relative offsets to the evaluated keyed pose.
+  await selectArm();
+  await page.locator('[aria-label="Rotation key at 0.25s"]').click();
+  await library();
+  await field("Saved poses").selectOption(subset.poses[0].id);
+  await channelBox("Translation").uncheck();
+  await channelBox("Scale").uncheck();
+  await relativeBox().check();
+  await click("Stamp at playhead");
+  assert.match(await alert.innerText(), /already exists on upper_arm.R/);
+  await click("Replace keys");
+  const relativeOnce = await save("relative-once");
+  const restRotation = relativeOnce.skeleton.nodes.find(
+    (n) => n.id === arm,
+  ).rest.rotation_rad;
+  const baseline = key(stamped, "rotation", 0.25).value;
+  assert(
+    Math.abs(
+      key(relativeOnce, "rotation", 0.25).value -
+        (baseline + rotation - restRotation),
+    ) < 1e-9,
+  );
+  for (const c of ["translation", "scale"])
+    assert.deepEqual(armTrack(relativeOnce)[c], armTrack(stamped)[c]);
+  assert.deepEqual(
+    key(relativeOnce, "rotation", 0.25).interpolation,
+    key(stamped, "rotation", 0.25).interpolation,
+  );
+  // A second relative stamp compounds from the newly evaluated pose.
+  await library();
+  await field("Saved poses").selectOption(subset.poses[0].id);
+  await channelBox("Translation").uncheck();
+  await channelBox("Scale").uncheck();
+  await relativeBox().check();
+  await click("Stamp at playhead");
+  await click("Replace keys");
+  const relativeTwice = await save("relative-twice");
+  assert(
+    Math.abs(
+      key(relativeTwice, "rotation", 0.25).value -
+        (baseline + 2 * (rotation - restRotation)),
+    ) < 1e-9,
+  );
+  await click("Undo");
+  assert.deepEqual(await save("relative-undo"), relativeOnce);
+  await click("Undo");
+  assert.deepEqual(await save("relative-undo-2"), stamped);
   await selectArm();
   await page.locator('[aria-label="Rotation key at 0.25s"]').click();
   await library();
@@ -200,6 +255,7 @@ try {
   masked.clips[0].mask = "only_root";
   await open("masked", masked);
   await library();
+  await relativeBox().check();
   await click("Stamp at playhead");
   assert.match(await alert.innerText(), /mask excludes/);
   assert.equal(await btn("Replace keys").count(), 0);
@@ -233,7 +289,7 @@ try {
   assert.deepEqual(await save("constraint-guard"), guarded);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS sampled subset and whole rig, exact fractional stamp, collision rejection and replacement, channel-selected stamp with the other channels preserved, locked-bone refusal, rename/delete, history, stale draft, reopen, mask and constraint guards",
+    "PASS sampled subset and whole rig, exact fractional stamp, collision rejection and replacement, channel-selected stamp with the other channels preserved, relative stamps from a nontrivial baseline with repeat and one-step undo, locked-bone and mask refusals, rename/delete, history, stale draft, reopen and constraint guards",
   );
 } finally {
   await browser?.close();

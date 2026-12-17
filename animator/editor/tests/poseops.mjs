@@ -67,6 +67,9 @@ try {
   console.log(
     "PASS rename/delete guards and order, exact fractional stamping, collision reject/replace, interpolation preservation, channel subsets, masks and atomic failures",
   );
+  console.log(
+    "PASS rest-relative stamping from a nontrivial evaluated baseline, absolute parity, repeated application, one-step undo and relative guards",
+  );
   console.log("PASS RON reopen and revision accounting");
   console.log(JSON.stringify({ pkgDir, result }));
 } finally {
