@@ -375,8 +375,11 @@ excess is exactly the linked mesh, corrective shape and authored path
 documentation neither branch could share. Deleting the schema documentation to
 win those bytes would make a command undiscoverable, so the ceiling moves to
 the next whole KiB, 22 KiB (22528 B), leaving 223 B of headroom. The additive
-tools keep their 10 KiB budget (measured 8863 B) and the bridge projection
-moves to 41 KiB (41984 B) around the merged surface (measured 41962 B).
+tools keep their 10 KiB budget (measured 8692 B) and the bridge projection
+moves to 41 KiB (41984 B) around the merged surface (measured 41791 B,
+193 B of headroom). The additive patch schema declares the nullable animator
+ID reference once as `$defs.idOrNull` and reuses it for the parent, mask and
+default-attachment fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
