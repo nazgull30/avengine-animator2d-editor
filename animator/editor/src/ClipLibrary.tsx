@@ -1,8 +1,18 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { RetargetDialog, type TransferTarget } from "./RetargetDialog";
 import { GenerateDialog } from "./GenerateDialog";
-import { Copy, Import, Plus, Settings2, Shuffle, Trash2, WandSparkles } from "lucide-react";
-import type { AnimDocument, Clip } from "./session/types";
+import {
+  Copy,
+  Import,
+  Plus,
+  Settings2,
+  Shuffle,
+  Timer,
+  Trash2,
+  WandSparkles,
+} from "lucide-react";
+import type { AnimDocument, Clip, ClipTimeMap } from "./session/types";
+import { MAX_TIME_MAP_SPEED, MIN_TIME_MAP_SPEED, segmentTimeMap } from "./timeMap";
 
 type Action = "New clip" | "Duplicate clip" | "Clip settings";
 
@@ -16,7 +26,7 @@ type Props = {
 };
 
 export function ClipLibrary({ target, clips, clip, pause, variants, commit }: Props) {
-  type LibraryAction = Action | "Transfer clip" | "Generate clip";
+  type LibraryAction = Action | "Transfer clip" | "Generate clip" | "Time map";
   const [action, open] = useState<LibraryAction | null>(null);
   function start(next: LibraryAction) {
     pause();
@@ -47,6 +57,13 @@ export function ClipLibrary({ target, clips, clip, pause, variants, commit }: Pr
             onClick={() => start("Clip settings")}
           >
             <Settings2 size={16} />
+          </button>
+          <button
+            title="Time map · Playback speed for a segment"
+            aria-label="Time map"
+            onClick={() => start("Time map")}
+          >
+            <Timer size={16} />
           </button>
         </>
       )}
@@ -86,6 +103,16 @@ export function ClipLibrary({ target, clips, clip, pause, variants, commit }: Pr
           insert={(result, version) => commit([...clips, result], result.id, version)}
           close={() => open(null)}
         />
+      ) : action === "Time map" ? (
+        clip && (
+          <TimeMapDialog
+            clip={clip}
+            clips={clips}
+            schemaVersion={target.snapshot.document.schema_version}
+            commit={commit}
+            close={() => open(null)}
+          />
+        )
       ) : (
         action && (
           <ClipDialog
@@ -98,6 +125,125 @@ export function ClipLibrary({ target, clips, clip, pause, variants, commit }: Pr
         )
       )}
     </div>
+  );
+}
+
+function TimeMapDialog({
+  clip,
+  clips,
+  schemaVersion,
+  commit,
+  close,
+}: {
+  clip: Clip;
+  clips: Clip[];
+  schemaVersion: AnimDocument["schema_version"];
+  commit: Props["commit"];
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [error, report] = useState("");
+  useLayoutEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    return () => modal.close();
+  }, []);
+
+  function replace(time_map: ClipTimeMap | undefined, version?: AnimDocument["schema_version"]) {
+    try {
+      commit(
+        clips.map((item) => (item === clip ? { ...item, time_map } : item)),
+        clip.id,
+        version,
+      );
+      close();
+    } catch (e) {
+      report(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function apply(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      const map = segmentTimeMap(
+        clip.duration_s,
+        Number(data.get("start")),
+        Number(data.get("end")),
+        Number(data.get("speed")),
+      );
+      replace(map, Math.max(schemaVersion, 5) as AnimDocument["schema_version"]);
+    } catch (e) {
+      report(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="timeMapDialog" aria-label="Time map" onCancel={close}>
+      <form onSubmit={apply} noValidate>
+        <strong>Time map</strong>
+        <small>{clip.id}</small>
+        <p>
+          Retime one authored segment without moving its keys or events. The
+          selected segment plays at the chosen speed; the rest of the clip is
+          retimed so its duration and endpoints stay fixed. Reference audio is a
+          separate session track and is not retimed.
+        </p>
+        <p className="timeMapStatus">
+          {clip.time_map
+            ? `Active · ${clip.time_map.points.length} tie points`
+            : "Inactive · keys play at 1×"}
+        </p>
+        <label>
+          Segment start (s)
+          <input
+            type="number"
+            name="start"
+            step="any"
+            min="0"
+            max={clip.duration_s}
+            defaultValue={0}
+          />
+        </label>
+        <label>
+          Segment end (s)
+          <input
+            type="number"
+            name="end"
+            step="any"
+            min="0"
+            max={clip.duration_s}
+            defaultValue={clip.duration_s}
+          />
+        </label>
+        <label>
+          Speed (×)
+          <input
+            type="number"
+            name="speed"
+            step="any"
+            min={MIN_TIME_MAP_SPEED}
+            max={MAX_TIME_MAP_SPEED}
+            defaultValue={1}
+          />
+        </label>
+        {error && <div role="alert">{error}</div>}
+        <div className="clipActions">
+          <button
+            type="button"
+            disabled={!clip.time_map}
+            onClick={() => replace(undefined)}
+          >
+            Reset time map
+          </button>
+          <div className="space" />
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button type="submit">Apply time map</button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 

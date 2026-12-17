@@ -147,6 +147,7 @@
         "title": "Settings that do not rename",
         "paragraphs": [
           "**Clip settings** change the display name, the duration in seconds and the authored looping flag. The clip identifier never changes, so references from automation, exports and other tools stay valid.",
+          "**Time map** retimes one authored segment at 0.1–4× without moving keys or events. The selected segment plays at the chosen speed and the rest of the clip is retimed so the duration and endpoints stay fixed. **Reset time map** removes the map and returns to 1× without changing keys, events or duration. Reference audio and ghost media stay on the playback clock and are not retimed.",
           "Changing duration or switching clips resets the playhead. Nothing in the document is trimmed, so shortening a clip can leave keys outside the new duration, and the settings dialog reports that instead of deleting them."
         ]
       },

@@ -1132,6 +1132,9 @@ dd {
 }
 .transfer > strong { font-size: 18px; }
 .clipLibrary dialog.generator { width: min(890px, 94vw); }
+.timeMapDialog { width: min(440px, 92vw); }
+.timeMapDialog p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.timeMapDialog .timeMapStatus { color: var(--mint); }
 .generateGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
