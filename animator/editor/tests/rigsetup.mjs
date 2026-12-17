@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile } from "node:fs/promises";
 import { preview } from "vite";
+import { Animator, initSync } from "../../crates/wasm/pkg/avengine_animator_wasm.js";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
 assert(dir, "Usage: node tests/rigsetup.mjs <capture-dir>");
@@ -117,6 +118,7 @@ try {
   await capture("hierarchy");
   await click("Hand");
   await input("parent").selectOption("root");
+  await input("preserveWorld").uncheck(); // Legacy local-space workflow.
   await click("Apply joint");
   await click("Delete joint");
   assert.equal(await input("name").inputValue(), "Root");
@@ -299,6 +301,83 @@ try {
   const singular = await save("singular");
   await drag(true);
   assert.deepEqual(await save("singular-blocked"), singular);
+  // Only the old parent is keyed. Sample saved documents with the production runtime.
+  const fixture = structuredClone(keyed);
+  const [, shoulder, hand] = fixture.skeleton.nodes;
+  hand.parent = shoulder.id;
+  fixture.skeleton.nodes.push({ ...structuredClone(shoulder), id: "skew", name: "Skew",
+    local: { ...shoulder.local, rotation_rad: -0.3 } });
+  const times = [0, 0.5, 1];
+  fixture.clips[0].transform_tracks[0].rotation = times.map(time_s => ({
+    time_s, value: time_s * 1.5, interpolation: { mode: "linear" },
+  }));
+  initSync({ module: await readFile(new URL("../../crates/wasm/pkg/avengine_animator_wasm_bg.wasm", import.meta.url)) });
+  function positions(doc) {
+    const runtime = new Animator();
+    try {
+      assert(JSON.parse(runtime.load_json(JSON.stringify(doc))).ok);
+      return [null, ...times].map(time => {
+        const { sample } = JSON.parse(runtime.sample_json(JSON.stringify({
+          clip: time === null ? null : doc.clips[0].id, time_s: time ?? 0,
+          pose: null, skin: doc.default_skin,
+        })));
+        const { tx, ty } = sample.nodes.find(n => n.id === hand.id).world;
+        return [tx, ty];
+      });
+    } finally {
+      runtime.free();
+    }
+  }
+  const project = page.getByLabel("Project file");
+  await project.setInputFiles({ name: "ancestor.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fixture)) });
+  await button("Skew").first().waitFor();
+  await click("Setup");
+  await click("Arm");
+  const before = await save("ancestor");
+  const reference = positions(before);
+  assert.notDeepEqual(reference[1], reference[2]);
+  function verify(label, doc) {
+    const actual = positions(doc);
+    const error = Math.max(...actual.map(([x, y], i) => Math.hypot(x - reference[i][0], y - reference[i][1])));
+    console.log(label, actual, "max world error", error);
+    assert(error < 1e-9);
+  }
+  const descendant = input("parent").locator(`option[value="${hand.id}"]`);
+  assert(await descendant.isDisabled());
+  // Even a forced submission must not bypass the cycle check.
+  await descendant.evaluate(option => { option.disabled = false; option.selected = true; });
+  await click("Apply joint");
+  assert.match(await page.locator("footer").innerText(), /outside this branch/);
+  assert.deepEqual(await save("cycle-refused"), before);
+  await click("Hand");
+  await input("parent").selectOption("skew");
+  await click("Apply joint");
+  assert.match(await page.locator("footer").innerText(), /shear.*uniformly scaled/i);
+  assert.deepEqual(await save("shear-refused"), before);
+  await input("parent").selectOption("root");
+  await input("name").fill("Renamed");
+  await click("Apply joint");
+  assert.match(await page.locator("footer").innerText(), /original parent first/);
+  assert.deepEqual(await save("mixed-refused"), before);
+  await input("name").fill(hand.name);
+  await click("Apply joint");
+  const moved = await save("moved");
+  assert.equal(moved.skeleton.nodes[2].parent, "root");
+  assert(moved.clips[0].transform_tracks.some(track => track.node === hand.id));
+  verify("reparent", moved);
+  await click("Undo");
+  const undone = await save("moved-undo");
+  assert.deepEqual(undone, before);
+  verify("undo", undone);
+  await click("Redo");
+  const redone = await save("moved-redo");
+  assert.deepEqual(redone, moved);
+  verify("redo", redone);
+  await project.setInputFiles(`${dir}/moved.json`);
+  await page.locator(".rigSetup").waitFor({ state: "hidden" });
+  const reopened = await save("moved-reopened");
+  assert.equal(reopened.skeleton.nodes[2].parent, "root");
+  verify("reload", reopened);
   assert.deepEqual(errors, []);
   console.log("rig setup OK");
 } catch (e) {

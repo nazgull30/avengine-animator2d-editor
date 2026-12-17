@@ -69,11 +69,59 @@ RON:
   observes a half-written pair; an unknown node is `unknown_id`. The schema
   defaults both to `true` and omits them while true, so a legacy document that
   never set them keeps its exact world transform and byte-compatible form.
+- `set_node_parent { node, parent }` — move one node under another node (or
+  under `null` when it is the only remaining root) while keeping its sampled
+  world pose. The command solves the new `local` and `rest` plus every
+  transform-key time in each unmasked clip of the moved node, its whole
+  subtree, its old ancestor chain and the new parent's ancestor chain. It writes
+  all three channels at those reference frames so the whole local, not only a
+  keyed channel, is compensated, and a clip that had no track for the moved node
+  gains one instead of silently drifting under ancestor animation. It respects
+  the moved node's independent inheritance flags and the new parent's
+  transformed world. A self-parent, a cycle, a missing parent or a required
+  shear/singular frame is rejected atomically in one revision. Reference poses
+  are compared within the runtime's `AFFINE_TRS_TOLERANCE` (1e-9 scaled matrix
+  units); fixtures measure errors below 1e-12. Limitations: interpolation
+  between reference frames, constraints that run after the compensated locals,
+  named poses, and clips whose mask excludes the moved node are not re-solved,
+  so an animated new parent can still drift between reference frames. Undo and
+  redo cover the parent, `local`, `rest` and key writes as one step.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one
   redo restores them all. A rejected batch leaves the undo stack and any pending
   redo entries untouched, so a redo staged before the failure still applies.
+
+### Slot range clipping masks
+
+Two commands author the schema v4 `slot_range_masks` collection. They follow
+the same store contract as every other command: one staged clone, whole-document
+validation, one revision and one notification, with one bounded undo state, and
+a failed command leaves the document, revision and history untouched. A `batch`
+of them commits as one revision.
+
+- `set_slot_range_mask { id, name?, bone, polygon, first, last, invert? }` —
+  insert or replace the mask with that `ClipMaskId`. `name` defaults to `""`
+  and `invert` to `false`. Re-using an existing id replaces that entry in place,
+  so the collection order and every other mask stay as they were. The polygon is
+  at least three finite points in rig units relative to `bone`; the runtime
+  transforms it by the bone's sampled world matrix, so it follows the skeleton
+  and honours `inherit_rotation` / `inherit_scale` on that bone.
+- `remove_slot_range_mask { id }` — delete exactly that mask; an unknown id is
+  `unknown_id` rather than a silent no-op.
+
+The range is inclusive in document slot order: every drawable whose slot lies in
+`first..=last` carries the mask id, slots outside every range stay unclipped, and
+clipping never hides a slot or changes draw order. A reversed range, a slot or
+bone that does not exist, a polygon with fewer than three points and two ranges
+covering the same slot are all `invalid_document`, because the schema rejects
+them before commit, so undo never steps over a half-applied mask. One slot is
+clipped by at most one mask.
+
+A mask is inspected from the ordinary `snapshot` document (`schema_version` and
+the `slot_range_masks` array) and resolved by sampling
+(`slot_clips` plus each drawable's `clip_mask`), so no separate read command
+exists.
 
 ### Modifier-stack constraints
 
@@ -616,6 +664,10 @@ and are never downgraded:
   maximum over its commands.
 - Deleting the last v2 constraint or influence track leaves the document at v2,
   and detaching the last linked mesh leaves it at v3.
+- `set_slot_range_mask` upgrades a v1, v2 or v3 document to
+  `schema_version: 4`, because a slot range clipping mask is the only v4
+  construct. Removing the last mask leaves the document at v4, and undo restores
+  the previous version exactly.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.

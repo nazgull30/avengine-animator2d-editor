@@ -36,9 +36,10 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, Constraint, ConstraintId,
+    AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
+    ConstraintId,
     ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
-    SlotId, Transform2d, Vec2, Vec2Key,
+    SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -347,6 +348,10 @@ pub struct SlotSample {
     /// Whether layer visibility, layer mask and attachment resolution all allow
     /// this slot to be drawn.
     pub visible: bool,
+    /// Slot range clipping mask applied to this slot, when its slot order falls
+    /// inside a schema v4 [`avengine_animator_schema::SlotRangeMask`] range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_mask: Option<ClipMaskId>,
 }
 
 /// Visible drawable in final draw order.
@@ -363,6 +368,29 @@ pub struct Drawable {
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
+    /// Slot range clipping mask the renderer must apply to this drawable, when
+    /// the slot falls inside a schema v4 range. Clipping does not hide the
+    /// drawable; it only restricts the covered area to the mask polygon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_mask: Option<ClipMaskId>,
+}
+
+/// One resolved slot range clipping mask.
+///
+/// `polygon` is the mask outline already transformed into document space by the
+/// mask bone's sampled world matrix, so previews and exports can build the same
+/// clip path without repeating the transform. Draw order is unaffected: only
+/// drawables whose `SlotSample::clip_mask` / `Drawable::clip_mask` names this id
+/// are clipped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotClip {
+    pub id: ClipMaskId,
+    pub bone: NodeId,
+    pub range: SlotRange,
+    pub invert: bool,
+    /// Non-empty mask outline in document space.
+    pub polygon: Vec<Vec2>,
 }
 
 /// Complete immutable sample result.
@@ -381,11 +409,75 @@ pub struct Sample {
     pub slots: Vec<SlotSample>,
     /// Visible drawables sorted by `(layer index, draw_order, slot index)`.
     pub drawables: Vec<Drawable>,
+    /// Resolved slot range clipping masks in document order. Empty unless the
+    /// document declares a schema v4 slot range mask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_clips: Vec<SlotClip>,
 }
 
 /// Evaluate a validated document and request into a deterministic sample.
 pub fn sample(document: &AnimDocument, request: &SampleRequest) -> Result<Sample, SampleError> {
     <Sample as Sampler>::evaluate(document, request)
+}
+
+/// Sample the skeleton's animated locals and worlds at one clip time.
+///
+/// This is the same base-pose and clip-track overlay as [`sample`], followed by
+/// forward kinematics, but it stops before the constraint pass and before slot
+/// or skin resolution. It therefore never needs an active skin and never
+/// reports [`SampleError::InvalidConstraint`]. Clips keep their looping rules:
+/// the returned locals correspond to [`normalize_time`]'s wrapped or clamped
+/// `time_s`, exactly like a full sample.
+///
+/// Callers that must compare poses across a hierarchy edit use this to read the
+/// authored animation instead of a modified result.
+pub fn sample_skeleton(
+    document: &AnimDocument,
+    clip: Option<&ClipId>,
+    time_s: f64,
+) -> Result<Vec<NodeSample>, SampleError> {
+    if !time_s.is_finite() {
+        return Err(SampleError::NonFiniteTime);
+    }
+    let clip = match clip {
+        Some(id) => Some(
+            document
+                .clips
+                .iter()
+                .find(|clip| &clip.id == id)
+                .ok_or_else(|| SampleError::UnknownClip { clip: id.clone() })?,
+        ),
+        None => None,
+    };
+    let time_s = normalize_time(clip, time_s);
+    let mut locals: Vec<Transform2d> = document
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.local)
+        .collect();
+    let clip_mask = clip.and_then(|clip| {
+        clip.mask
+            .as_ref()
+            .and_then(|id| document.masks.iter().find(|mask| &mask.id == id))
+    });
+    if let Some(clip) = clip {
+        apply_transform_tracks(clip, clip_mask, document, time_s, &mut locals);
+    }
+    Ok(forward_kinematics(document, &locals))
+}
+
+/// Resolve every node's bind/rest pose through the shared inheritance-aware
+/// composition used by sampling and mesh binding.
+#[must_use]
+pub fn rest_skeleton(document: &AnimDocument) -> Vec<NodeSample> {
+    let locals: Vec<Transform2d> = document
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.rest)
+        .collect();
+    forward_kinematics(document, &locals)
 }
 
 /// Extension trait offering the same evaluation as [`sample`] as a method.
@@ -497,7 +589,7 @@ impl Sample {
 
         let nodes = forward_kinematics(document, &locals);
         let discrete = clip_discrete_tracks(clip, clip_mask, time_s);
-        let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
+        let (slots, drawables, slot_clips) = resolve_slots(document, skin, &nodes, &discrete);
         Ok(Sample {
             time_s,
             clip: request.clip.clone(),
@@ -506,6 +598,7 @@ impl Sample {
             nodes,
             slots,
             drawables,
+            slot_clips,
         })
     }
 }
@@ -1658,6 +1751,84 @@ pub fn compose_world(parent_world: Option<Affine2>, node: &Node, local: Transfor
     }
 }
 
+/// Tolerance, in matrix units scaled by the largest compared entry, accepted
+/// when an affine matrix is decomposed back into a `T * R * S` local.
+///
+/// A matrix that needs shear cannot be written as [`Transform2d`]; a reparent
+/// that would produce one is rejected rather than approximated.
+pub const AFFINE_TRS_TOLERANCE: f64 = 1e-9;
+
+/// Decompose a finite affine matrix into the `T * R * S` transform that
+/// reproduces it exactly within [`AFFINE_TRS_TOLERANCE`].
+///
+/// Returns `None` for a non-finite matrix, a matrix containing shear, or one
+/// whose columns cannot be represented by [`Affine2::from_transform`]. The
+/// zero-`x`-scale case is read from the second column, so degenerate but
+/// representable matrices still round-trip.
+#[must_use]
+pub fn affine_to_transform(matrix: Affine2) -> Option<Transform2d> {
+    if !matrix.is_finite() {
+        return None;
+    }
+    let scale_x = matrix.m11.hypot(matrix.m21);
+    let transform = if scale_x > 0.0 {
+        let determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21;
+        Transform2d {
+            translation: Vec2::new(matrix.tx, matrix.ty),
+            rotation_rad: matrix.m21.atan2(matrix.m11),
+            scale: Vec2::new(scale_x, determinant / scale_x),
+        }
+    } else {
+        let scale_y = matrix.m12.hypot(matrix.m22);
+        Transform2d {
+            translation: Vec2::new(matrix.tx, matrix.ty),
+            rotation_rad: if scale_y > 0.0 {
+                (-matrix.m12).atan2(matrix.m22)
+            } else {
+                0.0
+            },
+            scale: Vec2::new(0.0, scale_y),
+        }
+    };
+    if !transform.translation.is_finite()
+        || !transform.rotation_rad.is_finite()
+        || !transform.scale.is_finite()
+    {
+        return None;
+    }
+    let rebuilt = Affine2::from_transform(transform);
+    let close = |actual: f64, expected: f64| {
+        (actual - expected).abs() <= AFFINE_TRS_TOLERANCE * (1.0 + actual.abs().max(expected.abs()))
+    };
+    let exact = close(rebuilt.m11, matrix.m11)
+        && close(rebuilt.m12, matrix.m12)
+        && close(rebuilt.m21, matrix.m21)
+        && close(rebuilt.m22, matrix.m22)
+        && close(rebuilt.tx, matrix.tx)
+        && close(rebuilt.ty, matrix.ty);
+    exact.then_some(transform)
+}
+
+/// Local transform that keeps `world` unchanged when `node` is composed under
+/// `new_parent_world` with its current inheritance flags.
+///
+/// `None` means the requested parent frame is singular or the required local
+/// would contain shear, so no [`Transform2d`] can represent the world exactly.
+/// Callers should reject the edit instead of writing an approximation.
+#[must_use]
+pub fn reparent_local(
+    world: Affine2,
+    new_parent_world: Option<Affine2>,
+    node: &Node,
+) -> Option<Transform2d> {
+    let Some(parent) = new_parent_world else {
+        return affine_to_transform(world);
+    };
+    let frame = inherited_parent_frame(parent, node);
+    let inverse = frame.try_inverse()?;
+    affine_to_transform(inverse.mul(world))
+}
+
 fn copy_ratio(target: f64, parent: f64) -> f64 {
     if parent == 0.0 {
         target
@@ -1891,7 +2062,7 @@ fn resolve_slots(
     skin: &avengine_animator_schema::Skin,
     nodes: &[NodeSample],
     discrete: &DiscreteTracks,
-) -> (Vec<SlotSample>, Vec<Drawable>) {
+) -> (Vec<SlotSample>, Vec<Drawable>, Vec<SlotClip>) {
     let node_index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
@@ -1914,10 +2085,45 @@ fn resolve_slots(
         .map(|slot_skin| (slot_skin.slot.as_str(), slot_skin))
         .collect();
 
+    // Resolve slot range clipping masks first: their transformed outlines are
+    // returned alongside the per-slot association below.
+    let mut slot_clips = Vec::with_capacity(document.slot_range_masks.len());
+    let mut clip_by_position: HashMap<usize, ClipMaskId> = HashMap::new();
+    for mask in &document.slot_range_masks {
+        let bone_world = nodes[*node_index
+            .get(mask.bone.as_str())
+            .expect("validated slot range mask bone must exist")]
+        .world;
+        let first = document
+            .slots
+            .iter()
+            .position(|slot| slot.id == mask.range.first)
+            .expect("validated range first slot exists");
+        let last = document
+            .slots
+            .iter()
+            .position(|slot| slot.id == mask.range.last)
+            .expect("validated range last slot exists");
+        for position in first..=last {
+            clip_by_position.insert(position, mask.id.clone());
+        }
+        slot_clips.push(SlotClip {
+            id: mask.id.clone(),
+            bone: mask.bone.clone(),
+            range: mask.range.clone(),
+            invert: mask.invert,
+            polygon: mask
+                .polygon
+                .iter()
+                .map(|point| bone_world.transform_point(*point))
+                .collect(),
+        });
+    }
     let mut slots = Vec::with_capacity(document.slots.len());
     let mut drawables = Vec::new();
 
-    for slot in &document.slots {
+    for (slot_position, slot) in document.slots.iter().enumerate() {
+        let clip_mask = clip_by_position.get(&slot_position).cloned();
         let layer_position = *layer_index
             .get(slot.layer.as_str())
             .expect("validated slot layer must exist");
@@ -1984,6 +2190,7 @@ fn resolve_slots(
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
+                    clip_mask: clip_mask.clone(),
                 },
             ));
         }
@@ -1999,6 +2206,7 @@ fn resolve_slots(
             kind,
             attachment_world,
             visible,
+            clip_mask,
         });
     }
 
@@ -2011,7 +2219,7 @@ fn resolve_slots(
         (*layer_position, drawable.draw_order, slot_position)
     });
     let drawables = drawables.into_iter().map(|(_, item)| item).collect();
-    (slots, drawables)
+    (slots, drawables, slot_clips)
 }
 
 fn last_key_at_or_before<'a, K>(

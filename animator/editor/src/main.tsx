@@ -1060,6 +1060,7 @@ function AnimatorEditor({
                     revision={revision}
                     images={images}
                     imageIds={imageIds}
+                    applyMask={(command) => mutate(() => session.apply(revision, command))}
                     commit={(document, done, active = skin) => mutate(() => {
                       session.apply(revision, { type: "replace_document", document });
                       setSkin(active);
@@ -1068,6 +1069,12 @@ function AnimatorEditor({
                   >
                     <RigSetup
                       pose={sample?.nodes ?? []}
+                      report={report}
+                      reparent={(parent) => mutate(() => {
+                        session.apply(revision, { type: "set_node_parent", node: selected, parent });
+                        search("");
+                        fold([]);
+                      }, "Reparent refused. For shear or singular transforms, choose a uniformly scaled parent or uncheck Keep world. ")}
                       setInheritance={(inherit_rotation, inherit_scale) => mutate(() => {
                         session.apply(revision, {
                           type: "set_node_inheritance", node: selected, inherit_rotation, inherit_scale,

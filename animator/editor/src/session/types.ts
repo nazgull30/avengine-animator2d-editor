@@ -13,6 +13,18 @@ export type SkinId = string;
 export type AttachmentId = string;
 export type LayerId = string;
 export type MaskId = string;
+export type ClipMaskId = string;
+export type SlotRange = { first: SlotId; last: SlotId };
+export type SlotRangeMask = {
+  id: ClipMaskId;
+  name: string;
+  bone: NodeId;
+  range: SlotRange;
+  invert: boolean;
+  polygon: Vec2[];
+};
+/** Unlike the bone-local document polygon, this outline is in world space. */
+export type SlotClip = Omit<SlotRangeMask, "name">;
 export type ConstraintId = string;
 export type ClipId = string;
 export type PoseId = string;
@@ -47,7 +59,7 @@ export type Affine2 = {
 };
 
 export type AnimDocument = {
-  schema_version: 1 | 2 | 3;
+  schema_version: 1 | 2 | 3 | 4;
   name: string;
   units: Units;
   skeleton: Skeleton;
@@ -57,6 +69,7 @@ export type AnimDocument = {
   constraints: Constraint[];
   layers: Layer[];
   masks: Mask[];
+  slot_range_masks?: SlotRangeMask[];
   clips: Clip[];
   poses: Pose[];
   /**
@@ -360,6 +373,7 @@ export type NodeSample = {
 };
 
 export type SlotSample = {
+  clip_mask?: ClipMaskId;
   id: SlotId;
   bone: NodeId;
   layer: LayerId;
@@ -374,6 +388,7 @@ export type SlotSample = {
 };
 
 export type Drawable = {
+  clip_mask?: ClipMaskId;
   slot: SlotId;
   attachment_id: AttachmentId;
   layer: LayerId;
@@ -392,6 +407,7 @@ export type Sample = {
   skin: SkinId;
   nodes: NodeSample[];
   slots: SlotSample[];
+  slot_clips?: SlotClip[];
   drawables: Drawable[];
 };
 
