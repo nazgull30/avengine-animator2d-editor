@@ -536,8 +536,11 @@ let report = diagnose_motion(&document, &request)?;
   be finite and non-negative. Sliding is measured as the maximum world-origin
   distance from the node's origin at `start_s` across the interior grid samples
   and the exact start/end samples. Reports carry node id, window index, times,
-  anchor, `max_slide_units`, `max_slide_time_s`, tolerance and
-  `exceeds_tolerance`. Ties keep the earliest time.
+  anchor, `max_slide_units`, `max_slide_time_s`, `displacement_units`,
+  tolerance and `exceeds_tolerance`. `displacement_units` is the world-origin
+  distance between the exact start and end samples, so a path that returns to
+  its anchor by the end of the interval reports zero displacement while
+  `max_slide_units` still reports the excursion. Ties keep the earliest time.
 - **Local joint limits.** Each optional `JointAngleLimit { node, min_rad,
   max_rad }` is explicit and unique per node. Bounds are inclusive radians
   compared against sampled local `rotation_rad` (raw authored local angles,

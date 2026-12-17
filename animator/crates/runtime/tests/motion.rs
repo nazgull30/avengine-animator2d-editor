@@ -413,6 +413,58 @@ fn planted_contact_has_zero_slide_and_sliding_contact_reports_deviation() {
 }
 
 #[test]
+fn contact_displacement_reports_interval_endpoints_for_stationary_moving_and_returning_paths() {
+    let mut request = base_request(false);
+    request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(0.0),
+    }];
+
+    let stationary = diagnose_motion(&base_document(), &request).expect("stationary contact");
+    approx(stationary.contacts[0].displacement_units, 0.0, 0.0);
+    approx(stationary.contacts[0].max_slide_units, 0.0, 0.0);
+
+    // Moving path with non-grid endpoints: 0 -> 3 units over 1 s, so
+    // [0.15, 0.85] displaces exactly 2.1 units.
+    let moving_doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 3.0)]);
+    request.contact_windows[0].start_s = 0.15;
+    request.contact_windows[0].end_s = 0.85;
+    request.contact_windows[0].max_slide_units = None;
+    let moving = diagnose_motion(&moving_doc, &request).expect("moving contact");
+    let moving_contact = &moving.contacts[0];
+    approx(moving_contact.displacement_units, 2.1, 1e-12);
+    approx(moving_contact.max_slide_units, 2.1, 1e-12);
+    approx(moving_contact.max_slide_time_s, 0.85, 1e-12);
+    assert_eq!(
+        moving,
+        diagnose_motion(&moving_doc, &request).expect("deterministic repeat")
+    );
+
+    // A path that leaves the anchor and returns to it by the end of the
+    // interval has zero displacement but still reports its excursion slide.
+    let returning_doc = doc_with_body_keys(false, vec![(0.0, 0.0), (0.5, 3.0), (1.0, 0.0)]);
+    request.contact_windows[0].start_s = 0.0;
+    request.contact_windows[0].end_s = 1.0;
+    let returning = diagnose_motion(&returning_doc, &request).expect("returning contact");
+    let returning_contact = &returning.contacts[0];
+    approx(returning_contact.displacement_units, 0.0, 1e-12);
+    approx(returning_contact.max_slide_units, 3.0, 1e-12);
+    approx(returning_contact.max_slide_time_s, 0.5, 1e-12);
+
+    // Reports written before interval displacement existed still parse.
+    let mut json = serde_json::to_value(&moving).expect("report serializes");
+    json["contacts"][0]
+        .as_object_mut()
+        .expect("contact object")
+        .remove("displacement_units");
+    let restored: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_value(json).expect("legacy report parses");
+    approx(restored.contacts[0].displacement_units, 0.0, 0.0);
+}
+
+#[test]
 fn joint_angle_limit_violations_report_node_time_angle_and_deviation() {
     let mut doc = base_document();
     doc.clips[0].looping = false;
@@ -600,6 +652,18 @@ fn invalid_requests_are_rejected_explicitly() {
         MotionDiagnosticsError::InvalidContactWindow { .. }
     ));
     bad_window.contact_windows[0].end_s = f64::NAN;
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow { .. }
+    ));
+    bad_window.contact_windows[0].start_s = 0.5;
+    bad_window.contact_windows[0].end_s = 0.5;
+    assert!(matches!(
+        diagnose_motion(&doc, &bad_window).unwrap_err(),
+        MotionDiagnosticsError::InvalidContactWindow { .. }
+    ));
+    bad_window.contact_windows[0].start_s = 0.0;
+    bad_window.contact_windows[0].end_s = f64::INFINITY;
     assert!(matches!(
         diagnose_motion(&doc, &bad_window).unwrap_err(),
         MotionDiagnosticsError::InvalidContactWindow { .. }
