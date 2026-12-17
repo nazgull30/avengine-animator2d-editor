@@ -16,9 +16,9 @@
       {
         "title": "Open Help",
         "image": "help-button.png",
-        "caption": "The question mark next to Save JSON opens Help.",
+        "caption": "The question mark beside the project controls opens Help.",
         "paragraphs": [
-          "Click the question mark next to **Save JSON** or press F1 in the editor when no other dialog is open.",
+          "Click the question-mark **Help** button in the header beside the project buttons, or press F1 when no other dialog is open.",
           "Choose a chapter on the left. On the right, use the section buttons under the chapter summary to jump to a step. You can also search for a word in a chapter title or a step.",
           "Opening Help pauses playback and leaves the playhead where it stopped. Escape closes the guide and returns you to the editor. While the guide is open, the playback and step keys belong to the guide, so the clip cannot move behind your back."
         ]
@@ -65,7 +65,7 @@
           "Return to **Animate**, press F1 to look up the graph chapter, then press Escape and press **Fit** to reframe the rig."
         ],
         "tips": [
-          "Do not save yet. Open, save and image rebinding have their own chapters, and reloading the page always brings back the default Orbit project."
+          "Do not save yet. Open, save, recovery and image rebinding have their own chapters; reloading starts the default Orbit project again."
         ]
       }
     ]
@@ -78,8 +78,8 @@
       {
         "title": "Toolbar and project buttons",
         "paragraphs": [
-          "The top toolbar holds the project buttons and the view controls. **New** and **Open** replace the workspace, **Save RON** and **Save JSON** download the current project, and **Undo** and **Redo** walk the edit history. The mode switch sits beside them.",
-          "The right side of the toolbar holds the skin selector, the hand tool for panning, **Zoom out** and **Zoom in** around a readout of the current zoom percentage, **Fit**, the **Show grid** toggle, the **Show skeleton** toggle, **Onion skin**, **Motion trail**, **Motion path**, the **Help** button and the **MCP** button."
+          "The header holds the project controls and the mode switch. **Project** opens a menu with **Open Project folder**, **Import PSD layers…**, **Save Project**, **Save Project As…**, **Pack texture atlas…**, **Open Package** and **Export Package ZIP**. **New** and **Open** replace the workspace, **Save RON** and **Save JSON** download only the document, and **Undo** and **Redo** walk the edit history.",
+          "The header also holds **Characters**, the autosave history button labelled **Autosave & recovery**, **Export Video**, **Help** and **Keyboard shortcuts**. The viewport toolbar holds **Select joint**, **Pan**, **Undo**, **Redo**, **Layers and masks**, **Show grid**, **Show skeleton**, **Bone influence**, **Onion skin**, **Motion trail**, **Motion path**, **Silhouette and balance** and **Pin reference pose**. Its right end holds the **Skin** selector, **Zoom out**, the zoom percentage, **Zoom in** and **Fit**."
         ]
       },
       {
@@ -112,7 +112,7 @@
   {
     "id": "open-new-project",
     "title": "New and open a project",
-    "summary": "How New and Open replace the workspace, which guards protect unsaved edits, and what resets when a project loads.",
+    "summary": "How New, Open, the Project menu and PSD import replace the workspace, which guards protect unsaved edits, and what resets when a project loads.",
     "sections": [
       {
         "title": "New project",
@@ -124,12 +124,13 @@
       {
         "title": "Open a file",
         "steps": [
-          "Press **Open**. The system file picker accepts files with the extensions `.ron` and `.json`.",
-          "Pick a project file and wait for the read to finish. The button shows **Opening…** while the file is being loaded.",
+          "Press **Open**. The file picker accepts `.psd`, `.ron` and `.json`.",
+          "Pick a project file or use **Project → Open Project folder** / **Open Package** and wait for the read to finish. The button shows **Opening…** while the file is being loaded.",
           "Confirm the discard prompt if the current project has unsaved edits. Cancelling keeps the current project and its history."
         ],
         "paragraphs": [
           "Open checks the candidate project before replacing the workspace. A malformed file, an unknown format version or an invalid project reports an error and leaves the current project and its undo history intact.",
+          "A `.psd` becomes a new rig built from its raster layers and needs no existing project source. A folder or package brings its images with the document, while a loose `.ron` or `.json` does not.",
           "Because the check happens before the swap, a project that opens successfully is already drawable and playable, and it opens in **Animate** at frame zero."
         ]
       },
@@ -143,7 +144,7 @@
       {
         "title": "What resets on an open",
         "paragraphs": [
-          "A successful open starts at frame zero with fresh undo history, no selection carry-over and no image bindings. The missing image count appears in the binding panel when the project references images, and clicking it opens the binding controls.",
+          "A successful open starts at frame zero with fresh undo history and no selection carry-over. A folder, package or PSD brings its own images; a loose RON or JSON does not, so the missing image count appears in the binding panel when the project references images. Clicking it opens the binding controls.",
           "Opening a project while the connection panel shows a connected local server shares that project with the server. Read the MCP chapter before doing that with private work."
         ]
       }
@@ -152,7 +153,7 @@
   {
     "id": "save-and-rebind-images",
     "title": "Save and rebind images",
-    "summary": "Downloads in both formats, what the unsaved indicator compares, and why image files must be rebound after every open.",
+    "summary": "Loose downloads, folder and package saves, image rebinding and the autosave drafts that survive a reload.",
     "sections": [
       {
         "title": "Save RON and Save JSON",
@@ -162,8 +163,8 @@
           "Reopen the downloaded file with **Open** to confirm it loads."
         ],
         "paragraphs": [
-          "Both buttons export the current project only. Undo history, selection, camera, panel sizes, preview settings and image bindings are not part of the download, and the original file is never overwritten.",
-          "The two formats describe the same project with the same field names, so both can be reopened interchangeably."
+          "**Save RON** and **Save JSON** download only the document. Undo history, selection, camera, panel sizes, preview settings and image bindings are not part of the download, and the original file is never overwritten. Use **Project → Save Project**, **Save Project As…** or **Export Package ZIP** to write the images with the document.",
+          "**Save Project** writes into the current folder, **Save Project As…** asks for a folder and **Export Package ZIP** downloads a `.zip`; **Open Package** reopens that archive. The two document formats describe the same project with the same field names, so both can be reopened interchangeably."
         ]
       },
       {
@@ -182,7 +183,7 @@
           "Check that the stage now draws the bound artwork instead of the flat placeholder rectangle."
         ],
         "paragraphs": [
-          "Saved projects store image identifiers and never image bytes, so every project needs its local files again after an open or a reload. Bindings live outside the project, are not recorded in undo history and are never written to the download.",
+          "Document downloads store image identifiers and never image bytes, so a loose RON or JSON needs its local files again after an open or a reload. Project folders, packages and PSD imports load their images with the project. Bindings live outside the document, are not recorded in undo history and are never written into a loose download.",
           "Two attachments that share one image identifier share a single binding. Binding a new file for that identifier updates every attachment that uses it.",
           "A failed decode or an unsupported file leaves the previous binding in place, so a mistaken drop never destroys working artwork."
         ]
@@ -191,7 +192,52 @@
         "title": "Limits and recovery",
         "paragraphs": [
           "The browser cannot confirm that a download finished, and it cannot confirm that a file landed in the place you expected. Treat a save as complete only after you can see the file.",
-          "Reloading the page discards the workspace and loads the default Orbit project again. Save first if the current work matters."
+          "Reloading the page loads the default Orbit project again. The **Autosave & recovery** history button keeps a draft of the current project in this browser; **Restore** opens an unsaved copy and leaves the saved file unchanged, **Save** writes that copy to a file, and **Delete** removes it. Drafts never include custom images or reference media, so rebind them after restoring."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "project-files",
+    "title": "Project folders, PSD and export",
+    "summary": "The Project menu, folder and package saves, PSD layer import, the texture atlas and video export, and which actions change the open project.",
+    "sections": [
+      {
+        "title": "Project menu and folders",
+        "paragraphs": [
+          "The **Project** menu beside **New** holds the project-level actions. **Open Project folder** loads `animator.ron` together with its images, **Save Project** writes the document and images back to the folder and **Save Project As…** chooses a new folder. **Open Package** and **Export Package ZIP** do the same with a portable `.zip`.",
+          "A loose **Save RON** or **Save JSON** download contains only the document. Use **Save Project**, **Save Project As…** or **Export Package ZIP** when the artwork must travel with the project."
+        ]
+      },
+      {
+        "title": "Import PSD layers",
+        "steps": [
+          "Choose **Project → Import PSD layers…** and pick a `.psd` file.",
+          "Wait for the import to finish and read the count in the footer, for example **Imported 3 raster layers**.",
+          "Open **Setup** to inspect the new slots and attachments, then **Save Project** or **Export Package ZIP** to keep the imported pixels."
+        ],
+        "paragraphs": [
+          "Each visible raster layer becomes a slot with an image attachment, keeping its stacking order, offset, size, opacity and blend mode. Hidden layers are skipped and reported, and a file with no visible raster layers is refused.",
+          "The import builds a new project, so it replaces the workspace like New or Open and asks before discarding unsaved edits."
+        ]
+      },
+      {
+        "title": "Pack a texture atlas",
+        "steps": [
+          "Choose **Project → Pack texture atlas…**.",
+          "Check the image count, sheet size and gutter in **Pack texture atlas**.",
+          "Press **Download atlas** and open the ZIP to find the PNG sheet and its JSON region map."
+        ],
+        "paragraphs": [
+          "The dialog previews the plan before writing anything. **Download atlas** saves the sheet and its region map; the open document, its images and its history are not changed.",
+          "A project with no bound images has nothing to pack, and an oversized sheet reports the limit instead of producing a partial atlas."
+        ]
+      },
+      {
+        "title": "Export a video",
+        "paragraphs": [
+          "**Export Video** in the header opens a dialog with **Export profile**, **Clip**, **Skin**, **Preset**, **Repeats per clip**, **File limit (KB)** and **Background**. The formats are **MP4**, **WebM**, **GIF**, **WebP**, **PNG sequence** and **Sprite sheet**; the static formats add **Cell width (px)**, **Cell height (px)**, **Padding (px)** and **Columns**.",
+          "**Export** starts the encode and shows a progress bar. When it finishes, a **Download** link saves the file, and **Cancel export** stops a running job without changing the project. Profiles and their settings are stored in this browser by **Save profile**."
         ]
       }
     ]

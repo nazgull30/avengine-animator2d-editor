@@ -80,7 +80,7 @@
         "title": "Asset IDs and image files",
         "paragraphs": [
           "For image artwork, enter a stable asset ID such as `arm.stripe` and then bind a local PNG or WebP file in the binding panel. Reusing an asset ID shares one file and one binding across every attachment that uses it.",
-          "Saved projects store asset IDs, not image bytes, so the same rebinding step is required after every open or reload. Bindings are local and sit outside undo history."
+          "Saved projects store asset IDs, not image bytes, so a loose RON or JSON needs rebinding after an open or reload. A project folder or package loads its images with the document. Bindings are local and sit outside undo history."
         ]
       },
       {

@@ -138,7 +138,7 @@
         "image": "duplicate.png",
         "caption": "Введите новое имя вместо выделенного, чтобы переименовать копию до нажатия Create clip.",
         "paragraphs": [
-          "В **Animate** или **Graph** используйте **New clip**, **Duplicate clip** или **Clip settings** рядом с селектором Clip. Когда в проекте нет ни одного Clip, инспектор предлагает **New clip**.",
+          "В **Animate** или **Graph** за селектором Clip идут кнопки-значки: **New clip**, **Duplicate clip**, **Clip settings**, **Time map**, **Transfer clip**, **Generate clip** и **Motion variants**. Когда в проекте нет ни одного Clip, инспектор предлагает **New clip**.",
           "Пустой Clip начинается без Track и без Event. Дубликат сохраняет каждый заданный Track, key и Event под новым идентификатором, поэтому это быстрый путь к вариации.",
           "**Delete clip** просит подтверждения, в том числе для последнего Clip в проекте. Каждое из этих действий — один шаг Undo."
         ]
