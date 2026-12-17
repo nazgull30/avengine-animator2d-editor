@@ -124,8 +124,33 @@ export function deletionBlock(doc: AnimDocument, { id, parent }: Node) {
     return "Used by a constraint.";
 }
 
+// Runtime decomposition puts handedness on scale Y. After a world reflection,
+// rotation-only frames need a local Y flip, scale-only frames already flip Y,
+// and full inheritance carries the entire reflection (including shear).
+function mirrorRig(nodes: Node[], pose: readonly Pick<NodeSample, "id" | "world">[], axis: "x" | "y") {
+  const collapsed = new Set(pose.filter(({ world }) => world.m11 === 0 && world.m21 === 0).map(n => n.id));
+  return nodes.map(node => {
+    const { parent, local, inherit_rotation = true, inherit_scale = true } = node;
+    if (parent !== null && inherit_rotation && inherit_scale) return node;
+    let x = axis === "x" ? -1 : 1;
+    let y = -x;
+    // With no X basis the runtime uses zero rotation and unsigned Y length.
+    if (parent !== null && !collapsed.has(parent)) {
+      if (inherit_rotation) [x, y] = [1, -1];
+      else if (inherit_scale) y = -y;
+    }
+    if (x === 1 && y === 1) return node;
+    return { ...node, local: {
+      translation: { x: x * local.translation.x, y: y * local.translation.y },
+      rotation_rad: x * y * local.rotation_rad,
+      scale: { x: x * local.scale.x, y: y * local.scale.y },
+    } };
+  });
+}
+
 export function RigSetup({
   doc,
+  pose,
   node,
   nextNumber,
   setInheritance,
@@ -133,6 +158,7 @@ export function RigSetup({
 }: {
   doc: AnimDocument;
   node: Node;
+  pose: readonly Pick<NodeSample, "id" | "world">[];
   nextNumber: () => number;
   setInheritance: (rotation: boolean, scale: boolean) => void;
   commit: (nodes: Node[], selected: string) => void;
@@ -181,6 +207,11 @@ export function RigSetup({
           Add child
         </button>
       </h3>
+      <div className="inheritance">
+        <button onClick={() => commit(mirrorRig(nodes, pose, "x"), id)}>Mirror rig X</button>
+        <button onClick={() => commit(mirrorRig(nodes, pose, "y"), id)}>Mirror rig Y</button>
+      </div>
+      <small>Flip the entire base pose about the origin. Rest and keys stay unchanged.</small>
       <div className="inheritance">
         <label>
           <input type="checkbox" disabled={parent === null} checked={rotation}
