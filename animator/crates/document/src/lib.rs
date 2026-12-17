@@ -14,6 +14,7 @@
 pub mod annotations;
 pub mod auto_weights;
 pub mod image_mesh;
+pub mod mass;
 pub mod mesh_corrective_edit;
 pub mod mesh_deform_edit;
 pub mod mesh_diagonal_edit;
@@ -30,6 +31,10 @@ pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
+};
+pub use mass::{
+    SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
+    set_segment_mass,
 };
 pub use mesh_diagonal_edit::{MeshDiagonalEditError, MeshDiagonalFlipSummary, flip_mesh_diagonal};
 pub use mesh_vertex_edit::{

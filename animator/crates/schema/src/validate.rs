@@ -2357,6 +2357,46 @@ fn validate_annotation_labels(
     Ok(())
 }
 
+/// Validate the optional top-level `segment_masses` list.
+///
+/// Mass assignments are version-neutral. Each entry must name an existing
+/// skeleton node once, and its mass must be finite and strictly greater than
+/// zero; an absent mass is rejected rather than guessed.
+fn validate_segment_masses(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let node_ids: HashSet<&str> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, assignment) in doc.segment_masses.iter().enumerate() {
+        let path = format!("segment_masses[{i}]");
+        check_id("node", assignment.node.as_str())?;
+        check_reference(
+            "node",
+            &format!("{path}.node"),
+            assignment.node.as_str(),
+            node_ids.contains(assignment.node.as_str()),
+        )?;
+        if !seen.insert(assignment.node.0.clone()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "segment mass",
+                path: "segment_masses".to_owned(),
+                target: assignment.node.0.clone(),
+            });
+        }
+        check_finite(&format!("{path}.mass"), assignment.mass)?;
+        if !(assignment.mass > 0.0) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.mass"),
+                message: "mass must be greater than zero".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `annotations` list.
 ///
 /// Annotations are version-neutral: every supported schema version may carry
@@ -2502,5 +2542,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     )?;
     validate_poses(doc, &node_ids)?;
     validate_annotations(doc)?;
+    validate_segment_masses(doc)?;
     Ok(())
 }
