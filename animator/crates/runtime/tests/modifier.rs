@@ -667,6 +667,113 @@ fn influence_curve_overrides_blend_with_clamped_interpolated_values() {
 }
 
 #[test]
+fn keyed_influence_zero_half_one_drives_the_visible_pose() {
+    let mut doc = v2_base();
+    // The keyed curve replaces this zero legacy blend entirely.
+    doc.constraints
+        .push(rotation_limit("arm_limit", "arm", 0.15, 0.2, 0.0, true));
+    clip_mut(&mut doc, "aim_cycle").influence_tracks = vec![influence_track(
+        "arm_limit",
+        vec![
+            linear_key(0.0, 0.0),
+            linear_key(0.5, 0.5),
+            linear_key(1.0, 1.0),
+        ],
+    )];
+    // A non-looping clip reaches the key at exactly 1.0 s; a looping clip wraps
+    // that sample time to 0.0 before any influence curve is evaluated.
+    clip_mut(&mut doc, "aim_cycle").looping = false;
+    doc.validate().unwrap();
+
+    // The clip rotates the arm 0.0 -> 0.5 over one second. At these key times
+    // and between them, the curve must equal a legacy constraint whose constant
+    // `blend` is that sampled value, including the resolved slots and drawables.
+    for (time_s, influence) in [
+        (0.0, 0.0),
+        (0.25, 0.25),
+        (0.5, 0.5),
+        (0.75, 0.75),
+        (1.0, 1.0),
+    ] {
+        let sampled = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let mut legacy = doc.clone();
+        for clip in &mut legacy.clips {
+            clip.influence_tracks.clear();
+        }
+        legacy.constraints[0].blend = influence;
+        legacy.validate().unwrap();
+        let legacy_sample = sample(&legacy, &request(Some("aim_cycle"), time_s)).unwrap();
+
+        assert_eq!(sampled.nodes, legacy_sample.nodes, "influence at {time_s}");
+        assert_eq!(sampled.slots, legacy_sample.slots, "slots at {time_s}");
+        assert_eq!(
+            sampled.drawables, legacy_sample.drawables,
+            "drawables at {time_s}"
+        );
+    }
+
+    let zero = sample(&doc, &request(Some("aim_cycle"), 0.0)).unwrap();
+    let half = sample(&doc, &request(Some("aim_cycle"), 0.5)).unwrap();
+    let full = sample(&doc, &request(Some("aim_cycle"), 1.0)).unwrap();
+    let bare = sample(&v2_base(), &request(Some("aim_cycle"), 0.0)).unwrap();
+
+    // Zero influence is an exact no-op in the nodes and the visible pose.
+    assert_eq!(zero.nodes, bare.nodes);
+    assert_eq!(zero.slots, bare.slots);
+    assert_eq!(zero.drawables, bare.drawables);
+    // Half a key blends the clamped candidate into the clip rotation: the clip's
+    // 0.25 rad at 0.5 s clamps to 0.2 rad at influence 0.5.
+    approx(rotation(&half, "arm"), 0.25 + (0.2 - 0.25) * 0.5, 1e-12);
+    // Full influence applies the clamp: the clip's 0.5 rad becomes 0.2 rad.
+    approx(rotation(&full, "arm"), 0.2, 1e-12);
+    // The resolved visible pose follows the same influence: zero, half and full
+    // cannot share the arm slot or its drawable transform.
+    assert_ne!(zero.slots, half.slots);
+    assert_ne!(half.slots, full.slots);
+    assert_ne!(zero.drawables, full.drawables);
+}
+
+#[test]
+fn stepped_influence_holds_the_left_key_between_keys() {
+    let mut doc = v2_base();
+    doc.constraints
+        .push(rotation_limit("arm_limit", "arm", 0.15, 0.2, 0.0, true));
+    let stepped = |time_s: f64, value: f64| scalar_key(time_s, value, Interpolation::Stepped);
+    clip_mut(&mut doc, "aim_cycle").influence_tracks = vec![influence_track(
+        "arm_limit",
+        vec![stepped(0.0, 0.0), stepped(0.5, 0.5), stepped(1.0, 1.0)],
+    )];
+    // Non-looping so the 1.0 s key is reachable instead of wrapping to 0.0 s.
+    clip_mut(&mut doc, "aim_cycle").looping = false;
+    doc.validate().unwrap();
+
+    // Between keys a stepped curve keeps its left key: 0.0 at 0.25 s and 0.5
+    // at 0.75 s, which must match the equivalent constant legacy blend.
+    for (time_s, influence) in [(0.25, 0.0), (0.5, 0.5), (0.75, 0.5), (1.0, 1.0)] {
+        let sampled = sample(&doc, &request(Some("aim_cycle"), time_s)).unwrap();
+        let mut legacy = doc.clone();
+        for clip in &mut legacy.clips {
+            clip.influence_tracks.clear();
+        }
+        legacy.constraints[0].blend = influence;
+        legacy.validate().unwrap();
+        let legacy_sample = sample(&legacy, &request(Some("aim_cycle"), time_s)).unwrap();
+        assert_eq!(
+            sampled.nodes, legacy_sample.nodes,
+            "stepped influence at {time_s}"
+        );
+        assert_eq!(
+            sampled.slots, legacy_sample.slots,
+            "stepped slots at {time_s}"
+        );
+        assert_eq!(
+            sampled.drawables, legacy_sample.drawables,
+            "stepped drawables at {time_s}"
+        );
+    }
+}
+
+#[test]
 fn influence_curve_is_sampled_at_the_normalized_looping_time() {
     let mut doc = v2_base();
     doc.constraints
