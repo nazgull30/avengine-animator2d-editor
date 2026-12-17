@@ -35,9 +35,21 @@ export type PackId = string;
 export type RigSources = {
   readonly document: () => Promise<string>;
   readonly parts: Readonly<Record<string, () => Promise<string>>>;
+  /**
+   * Optional `license.txt` beside the document, as exact UTF-8 text. A pack that
+   * carries licensed art ships that file next to `animator.ron`, and it is read
+   * unchanged so the caller can show or forward the upstream terms verbatim.
+   */
+  readonly license?: () => Promise<string>;
 };
 
 export type BundledRigTable = Readonly<Record<string, RigSources>>;
+
+/**
+ * The third-party licence a pack keeps beside its document. It is a fixed name
+ * at the rig directory root, never a path a document may point at.
+ */
+const LICENSE_PATH = "license.txt";
 
 /** A rig or skin id: a plain directory-level identifier, never a path. */
 const CHARACTER_ID = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
@@ -117,6 +129,14 @@ export type CharacterPack = {
   readonly characters: readonly string[];
   /** Character id when the pack holds exactly one document. */
   readonly single: string | undefined;
+  /**
+   * Character ids whose pack carries a `license.txt`, sorted. The file is third
+   * party text: it is never parsed, rewritten or dropped, and it always sits
+   * beside the `animator.ron` it licenses.
+   */
+  readonly licensed: readonly string[];
+  /** Exact `license.txt` text of one character, or undefined when it has none. */
+  licenseText(character: string): Promise<string | undefined>;
   /** Raw document text of one character, or undefined when absent. */
   documentText(character: string): Promise<string | undefined>;
   /** Original bytes of one part as a `File`, or undefined when absent. */
@@ -196,9 +216,14 @@ export function createBundledPack(
     label: options.label ?? "Example rigs",
     characters: ids,
     single: ids.length === 1 ? ids[0] : undefined,
+    licensed: Object.freeze(ids.filter((id) => table[id].license !== undefined)),
     async documentText(character) {
       const sources = rig(character);
       return sources ? await sources.document() : undefined;
+    },
+    async licenseText(character) {
+      const sources = rig(character);
+      return sources?.license ? await sources.license() : undefined;
     },
     async partFile(character, path) {
       const sources = rig(character);
@@ -240,11 +265,27 @@ export function createSourcePack(
 ): CharacterPack {
   const documentPath = options.documentPath ?? "animator.ron";
   const single = options.character ? assertCharacterId(options.character) : undefined;
+  // A project opened from a folder or a ZIP lists its own files, so the licence
+  // is found by name beside the document instead of being guessed.
+  const licensed = source.files.some(({ path }) => path === LICENSE_PATH);
   return {
     id: options.id ?? "project",
     label: options.label ?? "Project pack",
     characters: single ? Object.freeze([single]) : Object.freeze([]),
     single,
+    licensed: Object.freeze(single && licensed ? [single] : []),
+    async licenseText(character) {
+      if (!licensed) return undefined;
+      if (single !== undefined && isCharacterId(character) && character !== single)
+        return undefined;
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(
+          await source.readFile(LICENSE_PATH),
+        );
+      } catch {
+        return undefined;
+      }
+    },
     async documentText(character) {
       if (single !== undefined && isCharacterId(character) && character !== single)
         return undefined;
@@ -439,8 +480,13 @@ export async function packFiles(
 export function rigTableFrom(
   documents: Readonly<Record<string, () => Promise<string>>>,
   parts: Readonly<Record<string, () => Promise<string>>>,
+  licenses: Readonly<Record<string, () => Promise<string>>> = {},
 ): BundledRigTable {
-  type Entry = { document: () => Promise<string>; parts: Record<string, () => Promise<string>> };
+  type Entry = {
+    document: () => Promise<string>;
+    parts: Record<string, () => Promise<string>>;
+    license?: () => Promise<string>;
+  };
   const table: Record<string, Entry> = {};
   const segmentsOf = (path: string) => path.split("/");
 
@@ -473,11 +519,23 @@ export function rigTableFrom(
     if (entry) entry.parts[relative] = load;
   }
 
+  // A licence only joins a rig directory this table already holds, so a stray
+  // `license.txt` never invents a character and never attaches to a neighbour.
+  for (const [path, load] of Object.entries(licenses)) {
+    const segments = segmentsOf(path);
+    if (segments[segments.length - 1] !== LICENSE_PATH) continue;
+    const entry = table[segments[segments.length - 2]];
+    if (entry) entry.license = load;
+  }
+
   const frozen: Record<string, RigSources> = {};
-  for (const id of Object.keys(table).sort())
+  for (const id of Object.keys(table).sort()) {
+    const entry = table[id];
     frozen[id] = Object.freeze({
-      document: table[id].document,
-      parts: Object.freeze(table[id].parts),
+      document: entry.document,
+      parts: Object.freeze(entry.parts),
+      ...(entry.license === undefined ? {} : { license: entry.license }),
     });
+  }
   return Object.freeze(frozen);
 }

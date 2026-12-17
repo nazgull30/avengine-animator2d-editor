@@ -40,6 +40,13 @@ function openedProject() {
 
 const textOf = (bytes) => new TextDecoder().decode(bytes);
 
+// The upstream terms a licensed example keeps beside its document, with the
+// CRLF line endings the file arrived with.
+const LICENSE_TEXT =
+  "Copyright (c) 2016, Example Holder LLC\r\n\r\n" +
+  "The images may not be used for commercial use of any kind.\r\n";
+const LICENSE_BYTES = bytesOf(LICENSE_TEXT);
+
 test("plan writes textures first and animator.ron last", async () => {
   const root = openedProject();
   const source = await io.openProjectDirectory(root);
@@ -55,6 +62,55 @@ test("plan writes textures first and animator.ron last", async () => {
   assert.deepEqual(plan.writes[0].bytes, PNG_BYTES);
   assert.equal(textOf(plan.writes[2].bytes), V2_DOCUMENT);
   assert.equal(plan.totalBytes, PNG_BYTES.length + WEBP_BYTES.length + bytesOf(V2_DOCUMENT).length);
+});
+
+test("plan carries a project licence beside the document, byte for byte", async () => {
+  const root = openedProject();
+  root.addFile("license.txt", LICENSE_BYTES);
+  const source = await io.openProjectDirectory(root);
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { head: "parts/head.webp", body: "parts/body.png" },
+  });
+  // The document stays last; the licence sits with the payload it covers.
+  assert.deepEqual(
+    plan.writes.map((write) => write.path),
+    ["parts/body.png", "parts/head.webp", "license.txt", "animator.ron"],
+  );
+  const written = plan.writes.find((write) => write.path === "license.txt");
+  assert.deepEqual(written.bytes, LICENSE_BYTES);
+  assert.ok(plan.reused.includes("license.txt"));
+  assert.equal(plan.totalBytes,
+    PNG_BYTES.length + WEBP_BYTES.length + LICENSE_BYTES.length +
+    bytesOf(V2_DOCUMENT).length);
+});
+
+test("a project without a licence writes none", async () => {
+  const source = await io.openProjectDirectory(openedProject());
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { head: "parts/head.webp", body: "parts/body.png" },
+  });
+  assert.equal(plan.writes.some((write) => write.path === "license.txt"), false);
+});
+
+test("a ZIP export keeps the licence bytes unchanged", async () => {
+  const root = openedProject();
+  root.addFile("license.txt", LICENSE_BYTES);
+  const zipBytes = zip.buildZip([
+    { path: "animator.ron", bytes: bytesOf(V2_DOCUMENT) },
+    { path: "parts/body.png", bytes: PNG_BYTES },
+    { path: "parts/head.webp", bytes: WEBP_BYTES },
+    { path: "license.txt", bytes: LICENSE_BYTES },
+  ]);
+  const reopened = await io.openProjectZip(new Blob([zipBytes]));
+  const plan = await io.planProjectWrite(reopened, {
+    documentText: V2_DOCUMENT,
+    textures: { head: "parts/head.webp", body: "parts/body.png" },
+  });
+  const written = plan.writes.find((write) => write.path === "license.txt");
+  assert.deepEqual(written.bytes, LICENSE_BYTES);
+  assert.match(textOf(written.bytes), /commercial use/);
 });
 
 test("a supplied readTexture wins over the source bytes", async () => {

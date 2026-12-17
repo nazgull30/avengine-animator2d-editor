@@ -62,6 +62,13 @@ export {
 /** The document file name at the project root. Paths are relative to it. */
 export const DOCUMENT_PATH = "animator.ron";
 
+/**
+ * The third-party terms a licensed project keeps beside its document. It is
+ * copied byte for byte and is never treated as project data: it carries no
+ * asset id, no path grammar rule and no re-encoding.
+ */
+export const LICENSE_PATH = "license.txt";
+
 export type TextureMap = Readonly<Record<string, string>>;
 
 export type ProjectFileInfo = {
@@ -542,6 +549,17 @@ export async function planProjectWrite(
     totalBytes += bytes.length;
     checkLimit(totalBytes, limits.maxTotalBytes, "project size", path);
     writes.push({ path, bytes });
+  }
+  // The licence sits next to the document and travels with it. Its bytes are
+  // reused from the source unchanged, so a ZIP written from a licensed folder
+  // carries the exact same text, line endings included.
+  if (source?.files.some(({ path }) => path === LICENSE_PATH)) {
+    const bytes = await source.readFile(LICENSE_PATH);
+    checkLimit(bytes.length, limits.maxDocumentBytes, LICENSE_PATH, LICENSE_PATH);
+    totalBytes += bytes.length;
+    checkLimit(totalBytes, limits.maxTotalBytes, "project size", LICENSE_PATH);
+    writes.push({ path: LICENSE_PATH, bytes });
+    reused.push(LICENSE_PATH);
   }
   totalBytes += documentBytes.length;
   checkLimit(totalBytes, limits.maxTotalBytes, "project size", DOCUMENT_PATH);

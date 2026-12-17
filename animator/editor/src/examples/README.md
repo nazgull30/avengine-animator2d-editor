@@ -5,19 +5,22 @@ art and never read anything outside the repository. Example packs are optional: 
 checkout without `examples/` builds and runs with an empty pack table and empty
 character list, so every bundled lookup is a no-op, not a failure.
 
-- `bundledRigGlobs.ts` — the only file that mentions the `examples/` tree: two
-  lazy `import.meta.glob` tables (rig documents `?raw`, part images `?url`) folded
-  by `rigTableFrom` into `BUNDLED_RIG_TABLE` / `BUNDLED_RIG_IDS`.
+- `bundledRigGlobs.ts` — the only file that mentions the `examples/` tree: three
+  lazy `import.meta.glob` tables (rig documents `?raw`, part images `?url`,
+  licences `?raw`) folded by `rigTableFrom` into `BUNDLED_RIG_TABLE` /
+  `BUNDLED_RIG_IDS`.
 - `characterPacks.ts` — the pack abstraction and binder; Vite-free and
   `ImageAssets`-free at runtime, so `node --test` imports it directly.
 - `bundledCharacters.ts` — the pack exports (`BUNDLED_PACK`,
-  `loadExampleProjectText`, `createBundledPackAssets`).
+  `BUNDLED_PACK_LICENSED`, `loadExampleProjectText`, `loadBundledLicenseText`,
+  `createBundledPackAssets`).
 
 ## Pack layout
 
 ```
 examples/<id>/animator.ron          rig document (optional per pack)
 examples/<id>/parts/<name>.webp     part images, when the rig declares art
+examples/<id>/license.txt           upstream terms, when the art is licensed
 ```
 
 The id is the pack directory name and is also the character id the document names
@@ -37,7 +40,12 @@ await bindPackCharacter(images, pack, { character?, document, strict?, signal? }
 ```
 
 `CharacterPack.documentText` and `partFile` return `undefined` when the build or
-pack lacks that rig, never an error. A part path comes from the document's own
+pack lacks that rig, never an error. `CharacterPack.licensed` lists, without
+reading anything, the packs that ship a `license.txt` beside the document, and
+`licenseText` returns that file's text verbatim; the editor's portable writer
+copies the same bytes into a saved folder or ZIP. See
+[`examples/README.md`](../../../../examples/README.md) for the licensed packs and
+their limits. A part path comes from the document's own
 `textures` map and is validated by `texturePath` (shared `portable/path.ts`
 grammar), so absolute paths, `..`, backslashes, empty or dot segments, `:`,
 controls, `?`, `#` and encoded escapes fail with `PortableIoError` before any
@@ -73,13 +81,19 @@ and report a thrown `CharacterPackError` as a plain failure line.
 
 `src/CharacterPicker.tsx` lists `BUNDLED_PACK_CHARACTERS`; it renders nothing when
 the build carries no example pack, so the menu cannot open a character the build
-does not have.
+does not have. An entry whose pack ships a licence is marked **Noncommercial
+art** and titled with the pack's own `license.txt`. The menu shows the pack's
+name only: the copyright holder is credited in the notices and in that file, and
+no upstream product or vendor name appears in the UI or in an importer.
 
 ## Checks
 
 - `node --test tests/bundled-characters-pack.mjs` — Node only, no browser and no
   example tree: presence and absence, path rejection, identity, source-pack bytes,
   save part list.
+- `node --test scripts/example-licenses.test.mjs` — the licensed packs, read off
+  disk: the file beside the document, its exact bytes through the ZIP writer, the
+  notices, and the vendor-neutral menu and pack table.
 - `node tests/bundled-characters.mjs <dir>` and `tests/bundled-images.mjs <dir>
   [dist] [repro]` — browser fixtures needing `vite` and the repository's
   Playwright Chromium.

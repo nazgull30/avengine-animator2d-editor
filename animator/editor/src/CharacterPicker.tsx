@@ -1,13 +1,21 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { BUNDLED_PACK_CHARACTERS } from "./examples/bundledCharacters";
+import {
+  BUNDLED_PACK_CHARACTERS,
+  hasBundledLicense,
+} from "./examples/bundledCharacters";
 import "./characterPicker.css";
 
+// An example whose art ships under third-party terms is still just its own name
+// here: the menu names the pack, never an upstream product or vendor. The entry
+// carries the licence notice instead, and the exact terms stay in the pack's own
+// `license.txt` beside `animator.ron`.
 const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
   id,
   label: id
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (letter) => letter.toUpperCase()),
+  licensed: hasBundledLicense(id),
 }));
 
 type Props = {
@@ -93,18 +101,26 @@ export function CharacterPicker({ disabled, onOpen }: Props) {
             event.stopPropagation();
           }}
         >
-          {characters.map(({ id, label }, index) => (
+          {characters.map(({ id, label, licensed }, index) => (
             <button
               key={id}
               role="menuitem"
               tabIndex={-1}
               autoFocus={index === 0}
+              title={
+                licensed
+                  ? `Art under a noncommercial licence: read examples/${id}/license.txt before use`
+                  : undefined
+              }
               onClick={() => {
                 close();
                 onOpen(id);
               }}
             >
               {label}
+              {licensed && (
+                <span className="characterPicker-license">Noncommercial art</span>
+              )}
             </button>
           ))}
         </div>
