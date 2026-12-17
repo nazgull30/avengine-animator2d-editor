@@ -164,20 +164,19 @@ try {
   const listed = await rpc("tools/list", {});
   const tools = listed.result.tools;
   assert.deepEqual(tools.map(entry => entry.name).sort(), [
-    "animator_analyze", "animator_apply", "animator_export", "animator_generate",
-    "animator_inspect", "animator_open", "animator_patch", "animator_redo", "animator_sample",
-    "animator_select", "animator_undo",
+    "animator_analyze", "animator_apply", "animator_checkpoint", "animator_export", "animator_generate",
+    "animator_inspect", "animator_open", "animator_patch", "animator_reach", "animator_redo",
+    "animator_sample", "animator_select", "animator_undo", "animator_variants",
   ]);
 
   // `tools/list` advertises both apply request shapes as references into one
-  // shared definition set, so the twelve `Command` variants and the eight
-  // constraint kinds are discoverable from the MCP schema itself.
+  // shared definition set, so every `Command` variant and constraint kind is
+  // discoverable from the MCP schema itself.
   const applySchema = tools.find(entry => entry.name === "animator_apply").inputSchema;
   assert.deepEqual(applySchema.properties.command, { $ref: "#/$defs/command" });
   assert.deepEqual(applySchema.properties.commands, {
     type: "array",
     items: { $ref: "#/$defs/command" },
-    description: "Shorthand for a single atomic batch command.",
   });
   const refs = [];
   const collect = value => {
@@ -192,17 +191,33 @@ try {
   collect(applySchema);
   assert.ok(refs.length > 0);
   for (const ref of refs) {
-    assert.match(ref, /^#\/\$defs\/[a-z0-9_]+$/);
+    assert.match(ref, /^#\/\$defs\/[A-Za-z][A-Za-z0-9_]*$/);
     assert.ok(applySchema.$defs[ref.slice("#/$defs/".length)], `${ref} resolves`);
   }
   assert.deepEqual(applySchema.$defs.command.oneOf.map(variant => variant.properties.type.const), [
     "replace_document", "set_keyframe", "move_keyframe", "remove_keyframe",
+    "set_node_inheritance", "set_node_parent",
     "add_constraint", "update_constraint", "move_constraint", "delete_constraint",
-    "set_influence_key", "remove_influence_key", "bake_modifiers", "batch",
+    "set_symmetric_pair", "remove_symmetric_pair",
+    "set_slot_range_mask", "remove_slot_range_mask",
+    "set_contact_point", "remove_contact_point",
+    "set_influence_key", "remove_influence_key", "bake_modifiers",
+    "bake_procedural_motion", "bake_motion_variant",
+    "convert_image_attachment_to_mesh", "set_mesh_vertex_weights",
+    "assign_automatic_mesh_weights", "normalize_mesh_weights",
+    "smooth_mesh_weights", "prune_mesh_weights", "set_mesh_weight_locks",
+    "create_linked_mesh_attachment", "detach_linked_mesh_attachment",
+    "set_mesh_deform_key", "move_mesh_deform_key", "remove_mesh_deform_key",
+    "move_mesh_vertex", "insert_mesh_vertex", "remove_mesh_vertex",
+    "flip_mesh_diagonal", "set_mesh_corrective_shape", "remove_mesh_corrective_shape",
+    "switch_two_bone_ik_to_fk", "switch_two_bone_fk_to_ik",
+    "filter_clip_motion", "simplify_clip_motion", "repair_clip_loop_seam",
+    "correct_contact_drift", "set_locked_bones", "set_locked_tracks",
+    "set_locked_keys", "set_locked_time_ranges", "apply_proposed_edits", "batch",
   ]);
-  assert.deepEqual(applySchema.$defs.constraint_kind.oneOf.map(variant => variant.properties.kind.const), [
-    "ik", "transform", "look_at", "rotation_limit",
-    "spring_bone", "foot_lock", "two_bone_ik", "copy_transform",
+  assert.deepEqual(applySchema.$defs.kinds.oneOf.map(variant => variant.properties.kind.const), [
+    "ik", "transform", "look_at", "rotation_limit", "spring_bone", "foot_lock",
+    "two_bone_ik", "copy_transform", "bone_path", "parameter_driver", "weighted_path",
   ]);
 
   // Open the tracked schema v1 fixture: JSON is detected by the leading brace.
@@ -494,7 +509,7 @@ try {
   const settled = await exit;
   assert.deepEqual(settled, { code: 0, signal: null }, "server exits cleanly on EOF");
 
-  console.log(`PASS: stdio MCP, 11 tools, v1 open, 7 modifier commands, stale revision, v2 influence, bake parity (mid-frame max deviation ${worstMidFrame.toExponential(2)})`);
+  console.log(`PASS: stdio MCP, 14 tools, v1 open, 7 modifier commands, stale revision, v2 influence, bake parity (mid-frame max deviation ${worstMidFrame.toExponential(2)})`);
 } catch (error) {
   child.kill();
   throw error;

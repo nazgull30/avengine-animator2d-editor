@@ -581,7 +581,7 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises nineteen tools and returns image content items', () => {
+test('bridge mode advertises twenty tools and returns image content items', () => {
   const result = spawnFixture({
     scenario: 'bridge',
     env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },

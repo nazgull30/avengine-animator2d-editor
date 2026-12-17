@@ -44,7 +44,7 @@ import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 import { composeScope } from './scope.mjs';
 
-/** Advertised tool definitions, all nineteen with the bridge-only ones last. */
+/** Advertised tool definitions, all twenty with the bridge-only ones last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
 const FACTORY_MODULES = {
