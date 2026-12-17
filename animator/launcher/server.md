@@ -294,7 +294,11 @@ before the first transfer starts, so an existing file (`output_exists` without
 `--force`) or a missing directory fails with exit `2` and nothing is written.
 Each clip then runs the single-clip path unchanged, so the per-file size,
 sha256, mime and `maxBytes` checks still apply and the bridge never sees more
-than one transfer at a time. Stdout carries one object
+than one transfer at a time. The same batch also exists as one MCP
+`animator_export_video` call: `{"action":"begin","options":{"clips":[...],...}}`
+starts one transfer per clip and answers in one text item with the started
+clips (each with its own id) and a `failures` list, bounded by the bridge's 8
+unfinished transfers instead of the 16 derived files here. Stdout carries one object
 `{ok, clips:[{clip, path, bytes, sha256, mime, format, preset}], failures?}`,
 where each failure is `{clip, code, message}` with a bounded message; the
 remaining clips still run and the command exits `1` when any clip failed.

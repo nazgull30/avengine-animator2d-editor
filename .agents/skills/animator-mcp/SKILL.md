@@ -80,7 +80,7 @@ Diagnostics are read-only: they never change the revision or history, so measure
 ## Export is not saving
 
 - `animator_export` returns the document text in the tool result and writes nothing to disk. Reimporting that text with `animator_open` is the round trip; user-visible saving stays in the editor's project and package commands.
-- `animator_export_video` renders in the browser tab and streams bounded chunks. Even with a CLI, the bytes only reach disk when you pass `--out`.
+- `animator_export_video` renders in the browser tab and streams bounded chunks. Even with a CLI, the bytes only reach disk when you pass `--out`. Its `begin` takes `clip`, or `clips` (one to eight ids) for one separate result per clip in a single tool call with a `failures` list; the CLI writes those as `reel.<clip>.<ext>`.
 - Loose RON and JSON files store image references only, so a document you export and reopen can lose its art bindings. Say so instead of implying a portable project.
 
 ## CLI

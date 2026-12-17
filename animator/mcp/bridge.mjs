@@ -34,6 +34,7 @@ import {
   EXPORT_VIDEO_TOOL_NAME,
   LIBRARY_TOOL_NAME,
   MAX_BRIDGE_MESSAGE_BYTES,
+  MAX_VIDEO_BATCH_CLIPS,
   MAX_VIDEO_TRANSFERS,
   PREVIEW_TOOL_NAME,
   READ_FAIL,
@@ -52,6 +53,7 @@ import {
 } from "./bridge-protocol.mjs";
 import {
   isObject,
+  isVideoBatchRequest,
   previewTextItem,
   previewTimesIfValid,
   validAssetsToolResult,
@@ -67,6 +69,27 @@ import {
   validVideoRunningText,
   videoExportCallIfValid,
 } from "./bridge-validators.mjs";
+
+/** One locally refused batch `begin`, in the tool's own failure envelope. */
+function videoBatchFailure(code, message) {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({ ok: false, error: { code, message } }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+/** Refusal text for a batch `begin` whose options the bridge cannot validate. */
+function videoBatchArgumentFailure() {
+  return videoBatchFailure(
+    "invalid_argument",
+    `clips takes 1..${MAX_VIDEO_BATCH_CLIPS} unique clip ids instead of clip, with the same skin, format, preset, background and repeats for each`,
+  );
+}
 
 /** Whether the environment explicitly enables bridge mode. */
 export function bridgeEnabled(env = process.env) {
@@ -169,6 +192,12 @@ class BridgeRuntime {
       kind = { kind: "preview", times: previewTimesIfValid(arguments_) };
     } else if (name === EXPORT_VIDEO_TOOL_NAME) {
       const parsed = videoExportCallIfValid(arguments_);
+      if (parsed !== null && parsed.call.kind === "begin_batch") {
+        return await this.#beginVideoBatch(parsed.call);
+      }
+      if (parsed === null && isVideoBatchRequest(arguments_)) {
+        return videoBatchArgumentFailure();
+      }
       kind = { kind: "video_export", call: parsed === null ? null : parsed.call };
     } else if (name === SCREENSHOT_TOOL_NAME) {
       kind = { kind: "screenshot", empty_arguments: emptyArguments(arguments_) };
@@ -474,6 +503,61 @@ class BridgeRuntime {
       return validEnvelopeToolResult(result, kind.kind);
     }
     return this.#validVideoResult(kind.call, result);
+  }
+
+  /**
+   * Start one single-clip transfer per clip and return their separate results.
+   *
+   * Every clip reuses the ordinary single-clip `begin` request, so the editor
+   * contract, the closed option schema and the per-transfer bounds stay exactly
+   * as they are. A clip the peer refuses is reported in `failures` while the
+   * remaining clips still start, and each started clip keeps its own id for the
+   * usual status/chunk/end steps.
+   */
+  async #beginVideoBatch(call) {
+    if (this.stopped || this.state === "shutdown") throw new BridgeError("shutdown");
+    if (this.state === "waiting") throw new BridgeError("unavailable");
+    if (this.state === "disconnected") throw new BridgeError("disconnected");
+    if (this.state !== "ready") throw new BridgeError("shutdown");
+    if (this.video.length + call.clips.length > MAX_VIDEO_TRANSFERS) {
+      return videoBatchFailure(
+        "invalid_argument",
+        `the bridge tracks at most ${MAX_VIDEO_TRANSFERS} unfinished video transfers; end the started clips before starting another batch`,
+      );
+    }
+
+    const clips = [];
+    const failures = [];
+    for (const clip of call.clips) {
+      const result = await this.call(EXPORT_VIDEO_TOOL_NAME, {
+        action: "begin",
+        options: { ...call.options, clip },
+      });
+      const text = previewTextItem(result.content[0]);
+      if (result.isError) {
+        let error = null;
+        try {
+          const value = JSON.parse(text);
+          if (isObject(value.error)) error = value.error;
+        } catch {
+          error = null;
+        }
+        failures.push({
+          clip,
+          error: isObject(error) ? error : { code: "invalid_argument", message: "the editor reported an unreadable failure" },
+        });
+        continue;
+      }
+      const value = JSON.parse(text);
+      clips.push({ clip, ...value });
+    }
+
+    const envelope = { state: "batch", started: clips.length, clips };
+    if (failures.length > 0) envelope.failures = failures;
+    return {
+      content: [{ type: "text", text: JSON.stringify(envelope) }],
+      isError: false,
+    };
   }
 
   /**

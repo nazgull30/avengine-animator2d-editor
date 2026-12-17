@@ -12,6 +12,7 @@ import {
   MAX_SCREENSHOT_BASE64_CHARS,
   MAX_SCREENSHOT_SIDE_PX,
   MAX_VIDEO_CHUNK_BYTES,
+  MAX_VIDEO_BATCH_CLIPS,
   MAX_VIDEO_EXPORT_BYTES,
 } from "./bridge-protocol.mjs";
 
@@ -122,6 +123,11 @@ export function videoExportCallIfValid(arguments_) {
   const keys = Object.keys(arguments_);
   if (action === "begin") {
     if (keys.length !== 2 || !("options" in arguments_)) return null;
+    if (isObject(arguments_.options) && Object.hasOwn(arguments_.options, "clips")) {
+      const batch = videoBatchOptionsIfValid(arguments_.options);
+      if (batch === null) return null;
+      return { call: { kind: "begin_batch", clips: batch.clips, options: batch.options } };
+    }
     if (videoOptionsIfValid(arguments_.options) === null) return null;
     return { call: { kind: "begin" } };
   }
@@ -147,6 +153,60 @@ export function videoExportCallIfValid(arguments_) {
     return { call: { kind: "end", id } };
   }
   return null;
+}
+
+/** True when the arguments are a `begin` that carries a batch `clips` list. */
+export function isVideoBatchRequest(arguments_) {
+  return (
+    isObject(arguments_) &&
+    arguments_.action === "begin" &&
+    isObject(arguments_.options) &&
+    Object.hasOwn(arguments_.options, "clips")
+  );
+}
+
+/** Option keys a batch `begin` accepts: `clips` replaces `clip`. */
+const BATCH_OPTION_KEYS = new Set([
+  "clips",
+  "skin",
+  "format",
+  "preset",
+  "background",
+  "repeats",
+  "maxBytes",
+]);
+
+/**
+ * Validate the batch form of one `begin` options object.
+ *
+ * `clips` holds one to `MAX_VIDEO_BATCH_CLIPS` unique clip ids and every other
+ * field is the same explicit setting a single export takes, so one batch reuses
+ * one closed settings object. `clip` and `clips` are mutually exclusive and no
+ * other field is accepted.
+ *
+ * @param {unknown} options
+ * @returns {null|{clips: string[], options: Record<string, unknown>}}
+ */
+export function videoBatchOptionsIfValid(options) {
+  if (!isObject(options)) return null;
+  for (const key of Object.keys(options)) {
+    if (!BATCH_OPTION_KEYS.has(key)) return null;
+  }
+  const clips = options.clips;
+  if (!Array.isArray(clips)) return null;
+  if (clips.length === 0 || clips.length > MAX_VIDEO_BATCH_CLIPS) return null;
+  const seen = new Set();
+  for (const clip of clips) {
+    if (typeof clip !== "string" || clip.length === 0 || clip.length > 256) return null;
+    if (seen.has(clip)) return null;
+    seen.add(clip);
+  }
+  const shared = {};
+  for (const key of ["skin", "format", "preset", "background", "repeats", "maxBytes"]) {
+    if (Object.hasOwn(options, key)) shared[key] = options[key];
+  }
+  if (videoOptionsIfValid({ ...shared, clip: clips[0] }) === null) return null;
+  return { clips: [...clips], options: shared };
 }
 
 /**

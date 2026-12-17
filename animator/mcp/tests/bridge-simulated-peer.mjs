@@ -678,6 +678,208 @@ test("export video transfers keep offset, length and lifecycle bounds", async (t
   await assert.rejects(shortChunk, (error) => error.kind === "protocol");
 });
 
+/** One clip options object: the same explicit settings a single export takes. */
+function batchCase(overrides = {}) {
+  return {
+    skin: "default",
+    format: "webm",
+    preset: "compact",
+    background: "#20242c",
+    repeats: 1,
+    ...overrides,
+  };
+}
+
+test("one batch begin starts a transfer per clip and reports a refused clip", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+
+  const batch = bridge.call("animator_export_video", {
+    action: "begin",
+    options: { clips: ["walk", "run"], ...batchCase() },
+  });
+  let request = await peer.nextJson();
+  assert.equal(request.name, "animator_export_video");
+  assert.deepEqual(request.arguments, {
+    action: "begin",
+    options: { clip: "walk", ...batchCase() },
+  });
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ id: VIDEO_ID, state: "running", progress: 0 }),
+        },
+      ],
+      isError: false,
+    },
+  });
+
+  request = await peer.nextJson();
+  assert.deepEqual(request.arguments, {
+    action: "begin",
+    options: { clip: "run", ...batchCase() },
+  });
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: false,
+            error: { code: "encode_failed", message: "the encoder refused run" },
+          }),
+        },
+      ],
+      isError: true,
+    },
+  });
+
+  const result = await batch;
+  assert.equal(result.isError, false);
+  const envelope = JSON.parse(result.content[0].text);
+  assert.equal(envelope.state, "batch");
+  assert.equal(envelope.started, 1);
+  assert.deepEqual(envelope.clips, [
+    { clip: "walk", id: VIDEO_ID, state: "running", progress: 0 },
+  ]);
+  assert.deepEqual(envelope.failures, [
+    { clip: "run", error: { code: "encode_failed", message: "the encoder refused run" } },
+  ]);
+
+  // The started clip keeps its own id for the usual status/chunk/end steps.
+  const status = bridge.call("animator_export_video", { action: "status", id: VIDEO_ID });
+  request = await peer.nextJson();
+  assert.deepEqual(request.arguments, { action: "status", id: VIDEO_ID });
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            id: VIDEO_ID,
+            state: "ready",
+            size: 8,
+            sha256: "b".repeat(64),
+            mime: "video/webm",
+          }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  const ready = await status;
+  const statusEnvelope = JSON.parse(ready.content[0].text);
+  assert.equal(statusEnvelope.state, "ready");
+  assert.equal(statusEnvelope.size, 8);
+});
+
+test("a batch keeps the transfer bound and refuses a batch that cannot fit", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const clips = Array.from({ length: 8 }, (_, index) => `clip${index}`);
+  const batch = bridge.call("animator_export_video", {
+    action: "begin",
+    options: { clips, ...batchCase() },
+  });
+  for (const [index, clip] of clips.entries()) {
+    const request = await peer.nextJson();
+    assert.equal(request.arguments.options.clip, clip);
+    peer.sendText({
+      type: "tool_result",
+      id: request.id,
+      result: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              id: index.toString(16).padStart(32, "0"),
+              state: "running",
+              progress: 0,
+            }),
+          },
+        ],
+        isError: false,
+      },
+    });
+  }
+  const full = await batch;
+  const envelope = JSON.parse(full.content[0].text);
+  assert.equal(envelope.clips.length, 8);
+  assert.equal(envelope.failures, undefined);
+
+  // Eight unfinished transfers fill the table, so another batch is refused.
+  const refused = await bridge.call("animator_export_video", {
+    action: "begin",
+    options: { clips: ["walk"], ...batchCase() },
+  });
+  assert.equal(refused.isError, true);
+  const failure = JSON.parse(refused.content[0].text);
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error.code, "invalid_argument");
+  assert.match(failure.error.message, /at most 8/);
+});
+
+test("batch arguments the bridge cannot validate never reach the peer", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const cases = [
+    [{ clips: [], ...batchCase() }, /1\.\.8/],
+    [
+      {
+        clips: Array.from({ length: 9 }, (_, index) => `clip${index}`),
+        ...batchCase(),
+      },
+      /1\.\.8/,
+    ],
+    [{ clips: ["walk", "walk"], ...batchCase() }, /1\.\.8/],
+    [{ clips: [""], ...batchCase() }, /1\.\.8/],
+    [{ clips: ["walk"], clip: "walk", ...batchCase() }, /1\.\.8/],
+    [{ clips: ["walk"], action: "begin", ...batchCase() }, /1\.\.8/],
+    [{ clips: ["walk"], ...batchCase({ format: "avi" }) }, /1\.\.8/],
+  ];
+  for (const [options, pattern] of cases) {
+    const refused = await bridge.call("animator_export_video", { action: "begin", options });
+    assert.equal(refused.isError, true, JSON.stringify(options));
+    const failure = JSON.parse(refused.content[0].text);
+    assert.equal(failure.error.code, "invalid_argument");
+    assert.match(failure.error.message, pattern);
+  }
+
+  // Nothing above was forwarded: the next peer frame is this single begin.
+  const single = bridge.call("animator_export_video", {
+    action: "begin",
+    options: { clip: "walk", ...batchCase() },
+  });
+  const request = await peer.nextJson();
+  assert.deepEqual(request.arguments, {
+    action: "begin",
+    options: { clip: "walk", ...batchCase() },
+  });
+  peer.sendText({
+    type: "tool_result",
+    id: request.id,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ id: VIDEO_ID, state: "running", progress: 0 }),
+        },
+      ],
+      isError: false,
+    },
+  });
+  const started = await single;
+  assert.equal(started.isError, false);
+});
+
 test("video results are refused when the request was not valid", async (t) => {
   const { bridge } = await startBridge(t);
   const peer = await authenticatedPeer(bridge);

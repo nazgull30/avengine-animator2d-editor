@@ -2486,6 +2486,9 @@ transport stays a single name with a single schema:
   { "action": "begin", "options": { "clip": null, "skin": "default",
     "format": "webm", "preset": "compact",
     "background": "#20242c", "repeats": 1, "maxBytes": 4000000 } },
+  { "action": "begin", "options": { "clips": ["walk", "run"],
+    "skin": "default", "format": "webm", "preset": "compact",
+    "background": "#20242c", "repeats": 1 } },
   { "action": "status", "id": "<32 lowercase hex>" },
   { "action": "chunk", "id": "<32 lowercase hex>", "offset": 0 },
   { "action": "end", "id": "<32 lowercase hex>" }
@@ -2502,12 +2505,29 @@ skin uses the document default), `format` is `mp4`, `webm`, `gif` or `webp`,
 integer `1..=67108864`. All options except `maxBytes` are required and no other
 field is accepted. The bridge never receives a path, never writes a file and
 never uploads anything; the browser owns the job and the resulting `Blob`.
-One call encodes one clip, so a batch is the agent CLI repeating this tool once
-per clip on one shared settings object and writing one derived file each: the
-`clips` array, the `reel.<clip>.webm` naming, the 16-clip bound and the mixed
-success/failure receipt are CLI behaviour only (see
-[Private IPC and the CLI](../launcher/server.md#private-ipc-and-the-cli)), and
-the bridge schema above stays closed.
+A `begin` may carry `clips` instead of `clip`: one to eight unique clip ids that
+reuse every other option. That is one `tools/call` answering with one separate
+result per clip in a single text item:
+```json
+{ "state": "batch", "started": 1,
+  "clips": [ { "clip": "walk", "id": "<hex>", "state": "running", "progress": 0.1 } ],
+  "failures": [ { "clip": "run", "error": { "code": "encode_failed", "message": "..." } } ] }
+```
+`failures` is omitted when every clip started. The bridge reuses the ordinary
+single-clip `begin` request internally, once per clip and in order, so the
+editor contract, the closed option schema and every per-transfer check stay as
+they were; a clip the browser refuses is reported in `failures` while the
+remaining clips still start. Each started clip keeps its own `id` for the usual
+`status`, `chunk` and `end` steps, so one clip's bytes never travel in another
+clip's transfer. A batch counts against the same bound of `8` unfinished
+transfers per connection: it is refused locally with `invalid_argument` when it
+would not fit, and invalid batch arguments (an empty list, a duplicate id,
+`clip` together with `clips`, an unknown option) are refused the same way
+without reaching the browser.
+The agent CLI writes the same batch as one derived file per clip (`--out
+reel.webm` gives `reel.<clip>.webm`), so `clips` is how one MCP caller asks for
+separate results and the path names stay a CLI concern (see
+[Private IPC and the CLI](../launcher/server.md#private-ipc-and-the-cli)).
 
 The tool never mutates the document and never captures the UI. Successful
 results are one text item holding exactly one of these compact objects:
@@ -2555,7 +2575,9 @@ protocol error (`1002`), exactly like a malformed preview result.
   oversized frames get close `1009`; an oversized outbound request fails
   without sending.
 - Video export: maximum one file `67108864` bytes (64 MiB), maximum one chunk
-  `393216` raw bytes, at most `8` tracked transfers per connection. The
+  `393216` raw bytes, at most `8` tracked transfers per connection. A `clips`
+  batch starts one transfer per clip, so it is bounded at `8` clips and is
+  refused locally when it would not fit with transfers that are still open. The
   transport limits above are unchanged by the chunk size.
 - Handshake timeout: `5 s`; first-message auth timeout: `5 s`; correlated
   `tool_result` timeout: `30 s`; each outbound WebSocket write: `5 s`.
@@ -2639,7 +2661,10 @@ echoed, correlated success
 and `isError` proxying, preview text-plus-image results,
 checkpoint comparison envelopes accepted and malformed ones refused,
 invalid and oversized results, the full `animator_export_video`
-begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
+begin/status/chunk/end lifecycle with bounded chunks, one batch `begin` that
+answers with a started clip and a refused one under the same text item, a batch
+refused locally when it cannot fit the transfer bound or when its arguments are
+not closed, rejected argument and
 result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token close
 `1008`, pending/disconnected tool-call failure without local fallback, and a
 clean stdin-EOF shutdown with WebSocket close `1000`.
