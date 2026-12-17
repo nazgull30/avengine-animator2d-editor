@@ -59,7 +59,11 @@ a directory copy:
 Everything else stays out: source tree, Cargo workspace and lockfiles, tests and
 fixtures, the documentation tree, `examples/`, `runs/`, build caches, `.git`,
 symbolic links, credentials, source maps, the editor build-freshness stamp and a
-GitHub Pages bundle.
+GitHub Pages bundle. The example packs stay out because two of them carry art
+under a noncommercial third-party licence: that art belongs to the pack folder
+with its own `license.txt`, and
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md#4-example-art) records the
+attribution for the repository without shipping the art in a product archive.
 
 ## Running it
 
