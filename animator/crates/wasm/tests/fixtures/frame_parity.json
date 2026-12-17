@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "note": "Shared inputs for the native/browser frame parity check. Both sides load the same documents and sample the same requests, so only the compiled target differs. Paths are relative to the repository root.",
+  "documents": [
+    {
+      "id": "rig_v2",
+      "format": "json",
+      "path": "animator/crates/schema/tests/fixtures/rig_v2.json"
+    },
+    {
+      "id": "marionette",
+      "format": "ron",
+      "path": "reference/marionette/animator.ron"
+    },
+    {
+      "id": "chain",
+      "format": "ron",
+      "path": "reference/chain/animator.ron"
+    },
+    {
+      "id": "mesh_weights",
+      "format": "ron",
+      "path": "animator/crates/wasm/tests/fixtures/frame_parity_mesh.ron"
+    }
+  ],
+  "requests": [
+    {
+      "id": "rig_v2/aim@0.0",
+      "document": "rig_v2",
+      "clip": "aim_cycle",
+      "skin": "default",
+      "time_s": 0.0
+    },
+    {
+      "id": "rig_v2/aim@0.37",
+      "document": "rig_v2",
+      "clip": "aim_cycle",
+      "skin": "default",
+      "time_s": 0.37
+    },
+    {
+      "id": "rig_v2/rest",
+      "document": "rig_v2",
+      "pose": "rest",
+      "skin": "default",
+      "time_s": 0.0
+    },
+    {
+      "id": "marionette/rest",
+      "document": "marionette",
+      "pose": "rest",
+      "skin": "marionette",
+      "time_s": 0.0
+    },
+    {
+      "id": "marionette/salute",
+      "document": "marionette",
+      "pose": "salute",
+      "skin": "marionette",
+      "time_s": 0.0
+    },
+    {
+      "id": "marionette/crouch",
+      "document": "marionette",
+      "pose": "crouch",
+      "skin": "marionette",
+      "time_s": 0.0
+    },
+    {
+      "id": "marionette/wave@0.75",
+      "document": "marionette",
+      "clip": "wave",
+      "skin": "marionette",
+      "time_s": 0.75
+    },
+    {
+      "id": "marionette/stride@0.5",
+      "document": "marionette",
+      "clip": "stride",
+      "skin": "marionette",
+      "time_s": 0.5
+    },
+    {
+      "id": "chain/swing@0.5",
+      "document": "chain",
+      "clip": "swing",
+      "skin": "chain",
+      "time_s": 0.5
+    },
+    {
+      "id": "mesh_weights/bend@0.0",
+      "document": "mesh_weights",
+      "clip": "bend",
+      "skin": "default",
+      "time_s": 0.0
+    },
+    {
+      "id": "mesh_weights/bend@0.5",
+      "document": "mesh_weights",
+      "clip": "bend",
+      "skin": "default",
+      "time_s": 0.5
+    },
+    {
+      "id": "mesh_weights/bend@1.0",
+      "document": "mesh_weights",
+      "clip": "bend",
+      "skin": "default",
+      "time_s": 1.0
+    }
+  ]
+}
