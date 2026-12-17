@@ -178,10 +178,66 @@ try {
   assert(Math.abs(rotation(before[0]) - rotation(before[1])) > 0.1);
   const rounded = value => JSON.parse(JSON.stringify(value, (_, n) => typeof n === "number" ? Number(n.toFixed(8)) : n));
   assert.deepEqual(rounded(after), rounded(before));
-  // Orbit's Wave keys turn the pelvis 0°, −3°, +3°. Map ±2° to the head's
-  // horizontal scale, checking both clamped ends and the interior sample.
   await open("../../examples/orbit/animator.ron");
   await page.locator(".documentName").filter({ hasText: "Orbit" }).waitFor();
+  await toggle();
+  // Two Look at entries compete for the same root. Compare only the rendered
+  // stage, so changing a field or reordering rows cannot satisfy the check.
+  async function pose(name) {
+    const png = await page.locator(".stage canvas").screenshot({ path: `${dir}/${name}.png` });
+    return png.toString("base64");
+  }
+  // SwiftShader can round isolated edge pixels differently on a redraw.
+  async function changedPixels(a, b) {
+    return page.evaluate(async images => {
+      const [left, right] = await Promise.all(images.map(async png => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${png}`;
+        await image.decode();
+        const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, image.width, image.height);
+      }));
+      if (left.width !== right.width || left.height !== right.height) throw Error("Stage resized");
+      const pixels = new Uint32Array(left.data.buffer);
+      const other = new Uint32Array(right.data.buffer);
+      return pixels.reduce((count, pixel, i) => count + Number(pixel !== other[i]), 0);
+    }, [a, b]);
+  }
+  async function checkPoseEdit(name, edit) {
+    const before = await pose(`${name}-before`);
+    await edit();
+    const after = await pose(name);
+    assert(await changedPixels(after, before) > 1000, `${name} must move Orbit`);
+    await click("Undo");
+    assert(await changedPixels(await pose(`${name}-undo`), before) < 20, `${name} undo`);
+    await click("Redo");
+    assert(await changedPixels(await pose(`${name}-redo`), after) < 20, `${name} redo`);
+  }
+  await add("look_at", "Look at");
+  await patch("Name", "Aim right");
+  await patch("Base influence %", "50");
+  await add("look_at", "Look at");
+  await patch("Name", "Aim diagonal");
+  await checkPoseEdit("target", () => patch("Target Y", "1"));
+  await checkPoseEdit("influence", () => patch("Base influence %", "50"));
+  await checkPoseEdit("order", () => click("Move Aim diagonal up"));
+  // Opening a project fits the camera to the solved pose.
+  await click("Fit");
+  const reordered = await pose("ordered-fit");
+  const ordered = await save("ordered");
+  assert.deepEqual(ordered.constraints.slice(-2).map(c => [c.name, c.kind.target.y, c.blend]),
+    [["Aim diagonal", 1, 0.5], ["Aim right", 0, 0.5]]);
+  await open(await save("ordered", "RON"));
+  await panel.waitFor({ state: "hidden" });
+  assert.deepEqual(await save("ordered-reopened"), ordered);
+  assert(await changedPixels(await pose("ordered-reopened"), reordered) < 20, "reopened pose");
+
+  // Orbit's Wave keys turn the pelvis 0°, −3°, +3°. Map ±2° to the head's
+  // horizontal scale, checking both clamped ends and the interior sample.
+  await toggle();
+  await open("../../examples/orbit/animator.ron");
+  await panel.waitFor({ state: "hidden" });
   await toggle();
   await add("parameter_driver", "Parameter driver");
   await patch("Name", "Head width");
