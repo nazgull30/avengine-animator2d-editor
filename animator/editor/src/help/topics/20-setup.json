@@ -30,7 +30,7 @@
         "paragraphs": [
           "Each joint stores a rest transform and a local transform. The rest transform is the bind pose the rig is described by, and the local transform is the default pose used when nothing else overrides it. Editing the local fields does not touch the rest transform.",
           "**Copy local to rest** explicitly replaces the rest transform with the local one. Use it when you have rebuilt a limb and want the new shape to become the bind pose, and remember that every later authoring decision is measured against the rest transform.",
-          "**Joint details** and **Select joint…** let you jump between joints while a chain is being built. Reparenting keeps local coordinates and keys, not world positions, so a rig can look different immediately after a parent change."
+          "**Joint details** and **Select joint…** let you jump between joints while a chain is being built. Apply other edits first. Change **Parent** and click **Apply joint**. **Keep world on reparent** adjusts base and rest and writes keys at transform-key times on the moved branch and both ancestor chains. Check interpolation between those times, constraints, named poses and masked-out clips: these are not compensated. If the move needs shear, try a uniformly scaled parent. Uncheck **Keep world on reparent** to keep local coordinates and keys instead; the branch may jump."
         ]
       },
       {
@@ -46,7 +46,7 @@
           "Open **Setup** on the demo rig and select a limb joint.",
           "Add a child joint with a length of a few stage units and confirm that the solid bone now runs along local X.",
           "Change the local rotation and press **Apply joint**, then press **Undo** and confirm the rotation returns.",
-          "Reparent the new joint to another joint and observe which local values were preserved."
+          "Reparent the new joint and compare its world position and local values. Undo to restore the previous parent and keys."
         ]
       }
     ]

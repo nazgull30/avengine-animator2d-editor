@@ -398,21 +398,25 @@ The merged surface carries both branches: the schema v3 parameter driver kind,
 which reuses one channel enum on both sides and keeps its behaviour description
 because that is what makes the mapping and the dependency order discoverable;
 the closed `set_node_inheritance` command with the two inheritance boolean
-fields it shares with `animator_patch`; the two single-frame two-bone IK/FK
-switch variants with their bounds; and the two closed slot range mask command
-variants that add the schema v4 authoring surface. The slot blend mode adds one
-shared `$defs.blendMode` reference to the slot create and update schemas. The
-merged standalone surface including order inspection measures 25179 B, past the 24 KiB ceiling, so the
-standalone ceiling moves to the next whole KiB, 25 KiB (25600 B, 421 B of
-headroom): the alternative was dropping the switch command names, the mask
-fields or the blend mode reference from discovery. The additive tools keep
-their 10 KiB budget (measured 9116 B after the slot blend mode reference). The
-bridge projection, which repeats the switch schema for the bridge-only tools,
-measures 44998 B and stays inside its current 44 KiB ceiling (45056 B, 58 B of
-headroom), so that ceiling does not move. The additive patch schema
-declares the nullable animator ID reference once as `$defs.idOrNull` and reuses
-it for the parent, mask and default-attachment fields instead of repeating that
-`anyOf` eight times.
+fields it shares with `animator_patch`; the closed `set_node_parent` reparent
+command that preserves sampled worlds and creates compensated keys when only
+ancestors were animated; the two single-frame two-bone IK/FK switch variants
+with their bounds; and the two closed slot range mask command variants that add
+the schema v4 authoring surface. The slot blend mode adds one shared
+`$defs.blendMode` reference to the slot create and update schemas. The merged
+standalone surface including order inspection measures 25842 B, past the old
+25 KiB ceiling, so that budget moves to the smallest
+whole KiB above it, 26 KiB (26624 B, 782 B of headroom): the alternative was
+dropping the switch command names, the reparent variant, the mask fields or the
+blend mode reference from discovery. The additive tools keep their 10 KiB
+budget (measured 9116 B after the slot blend mode reference). The bridge
+projection, which repeats the document, switch and mask schemas for the
+bridge-only tools, measures 45661 B, 605 B past its current 44 KiB ceiling, so
+that ceiling also moves to the smallest whole KiB, 45 KiB (46080 B, 419 B of
+headroom); every closed variant stays discoverable. The additive patch schema
+declares the nullable animator ID reference once as `$defs.idOrNull` and
+reuses it for the parent, mask and default-attachment fields instead of
+repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -1345,6 +1349,7 @@ node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh comman
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
+node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
 node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range masks over real WASM
 node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
@@ -1397,8 +1402,9 @@ authored open or closed path, positive spacing and a finite start, keeps the
 corrective shape variants and their closed `corrective_shape` payload bounded
 to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
-pair and a three-point `vec2` polygon, and keeps the three size budgets —
-25 KiB standalone, 10 KiB additive, 44 KiB bridge. When
+pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
+node, a nullable parent and nothing else, and keeps the three size budgets —
+26 KiB standalone, 10 KiB additive, 45 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

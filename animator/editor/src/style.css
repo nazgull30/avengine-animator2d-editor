@@ -787,7 +787,7 @@ h3 {
   color: #bfc6d1;
 }
 .rigSetup form label:nth-child(-n+2),
-.rigSetup form label:last-of-type,
+.rigSetup form label:has(input[type=checkbox]),
 .rigSetup form small,
 .rigSetup form button {
   grid-column: 1 / -1;
