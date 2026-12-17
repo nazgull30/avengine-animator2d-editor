@@ -127,9 +127,9 @@ npm run animator:call -- animator_export_video '{
 ```
 
 Every option is explicit (`clip` and `skin` accept `null` for all clips and the
-default skin; `format` is `mp4`, `webm` or `gif`; `preset` is `compact`,
-`standard` or `high`; `background` is `#RRGGBB`, or `transparent` for `webm` and
-`gif`; `repeats` is an integer 1..10; `maxBytes` is an optional cap up to 64
+default skin; `format` is `mp4`, `webm`, `gif` or `webp`; `preset` is `compact`,
+`standard` or `high`; `background` is `#RRGGBB`, or `transparent` for `webm`,
+`gif` and `webp`; `repeats` is an integer 1..10; `maxBytes` is an optional cap up to 64
 MiB). `--out` is required and an existing file is refused unless you add
 `--force`. The bytes never reach stdout: the command polls the browser-side job,
 checks every reply's export id, offset, chunk length and mime, writes the chunks

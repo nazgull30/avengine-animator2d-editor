@@ -155,6 +155,7 @@ const MIME = {
   mp4: "video/mp4",
   webm: "video/webm",
   gif: "image/gif",
+  webp: "image/webp",
 };
 
 function toolResult(text, isError = false) {

@@ -2490,7 +2490,8 @@ transport stays a single name with a single schema:
 
 `options` is the editor `VideoOptions`: `clip` and `skin` are a string or
 `null` (`null` clip exports every clip as one reel in document order, `null`
-skin uses the document default), `format` is `mp4`, `webm` or `gif`, `preset` is
+skin uses the document default), `format` is `mp4`, `webm`, `gif` or `webp`,
+`preset` is
 `compact` (360 px, 24 fps), `standard` (512 px, 30 fps) or `high` (720 px,
 60 fps), `background` is `#RRGGBB` or `transparent` (rejected for `mp4`),
 `repeats` is an integer `1..=10` per clip, and the optional `maxBytes` is an
@@ -2509,7 +2510,8 @@ results are one text item holding exactly one of these compact objects:
 ```
 
 `begin` answers `running`; `status` answers `running` until the browser reports
-`ready` with `mime` exactly `video/mp4`, `video/webm` or `image/gif`, then
+`ready` with `mime` exactly `video/mp4`, `video/webm`, `image/gif` or
+`image/webp`, then
 repeats `ready`; `chunk` answers `chunk`; `end` answers `ended` and frees the
 browser buffer. `progress` is a finite number in `0..=1`, `id` is exactly 32
 lowercase hex characters, `sha256` is exactly 64 lowercase hex characters and

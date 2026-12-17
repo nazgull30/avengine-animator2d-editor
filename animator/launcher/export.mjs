@@ -112,7 +112,7 @@ export function parseVideoOptions(raw) {
   if (transparent && format === "mp4") {
     throw exportError(
       "usage",
-      "a transparent background is not supported for mp4; choose webm or gif",
+      "a transparent background is not supported for mp4; choose webm, gif or webp",
     );
   }
   if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) {
