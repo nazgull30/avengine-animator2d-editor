@@ -16,6 +16,7 @@
     "test:animator-export": "node --test animator/launcher/export.test.mjs",
     "test:launcher": "node --test animator/launcher/start.test.mjs animator/launcher/server.test.mjs animator/launcher/export.test.mjs",
     "test:animator-bench": "node --test animator/bench/tests/project.test.mjs",
-    "bench:animator-project": "node animator/bench/run.mjs"
+    "bench:animator-project": "node animator/bench/run.mjs",
+    "bench:animator-browser": "node animator/bench/browser-metrics.mjs"
   }
 }

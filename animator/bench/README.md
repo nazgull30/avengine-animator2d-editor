@@ -5,19 +5,38 @@ open and validation, per-frame pose sampling, edit latency, serialization, and
 the memory held by duplicated `MeshGeometryBinding` snapshots across clips and
 by the undo/redo history.
 
-Everything runs in Node against the committed WebAssembly package
-(`animator/crates/wasm/pkg`), which is the same Rust document store, sampler and
-history the editor uses. No browser, launcher, port or Rust toolchain is needed,
-and nothing is written outside `runs/` when you redirect the output.
+`run.mjs` measures the Rust store in Node against the committed WebAssembly
+package (`animator/crates/wasm/pkg`), which is the same document store, sampler
+and history the editor uses; no browser, launcher, port or Rust toolchain is
+needed. `browser-metrics.mjs` measures the same fixture inside Chromium: the
+production editor bundle for playback frame intervals and UI edit latency, and a
+plain page for exact WebAssembly memory and in-browser store latency. Both write
+only under `runs/`.
 
 ## Run
 
 ```sh
-node animator/bench/run.mjs            # table plus raw JSON
+node animator/bench/run.mjs            # Node table plus raw JSON
 node animator/bench/run.mjs --json     # JSON only
 node animator/bench/run.mjs --scenario edit --json
 npm run bench:animator-project
 ```
+
+The Chromium half needs an editor build and a local Playwright install, both
+kept in ignored directories:
+
+```sh
+npm --prefix animator/editor ci
+npm --prefix animator/editor run build
+mkdir -p runs/pw && cd runs/pw && npm init -y && npm i playwright
+npx playwright install chromium   # skipped when the cached build already matches
+cd - && node animator/bench/browser-metrics.mjs      # both launch modes
+node animator/bench/browser-metrics.mjs --modes gpu --frames 300 --json
+```
+
+`PLAYWRIGHT_MODULE` overrides where Playwright is resolved from. The script
+serves `animator/editor/dist` for the app and a read-only repository server for
+the WebAssembly harness page, both on loopback with ephemeral ports.
 
 Each top-level scenario runs in its own child process, so WebAssembly memory
 growth belongs to one scenario and cannot leak into the next measurement. The
@@ -39,13 +58,27 @@ the default workload stays deterministic and bounded. No timing is asserted.
 | `edit` | 32 mesh deformation key edits, 32 transform key edits, 32 undo and 32 redo operations, snapshot cost after the edits |
 | `scaling` | the same open measurement at 1, 8 and 32 clips, to price per-clip geometry duplication |
 | `history` | edits at history depths 1, 8, 16, 32 and 64, with exact WebAssembly heap growth per retained history state |
+| `browser-metrics.mjs` app | open to first stage paint, presented `requestAnimationFrame` intervals over three playback runs, rotation edit to store commit and to painted frames, JS heap used and reserved, RSS of the whole Chromium process tree, canvas renderer string |
+| `browser-metrics.mjs` wasm | in-Chromium load time, frame sampling, store edits, snapshot serialization, exact reserved capacity before and after load and edits, capacity and per-state cost at history depths 8 and 64, memory still held after undoing every state |
 
 Memory is read from the module export itself
-(`exports.memory.buffer.byteLength` after `initSync`), so it is the real heap the
-Rust store allocates from, not an estimate. The retainer is the document clone
-that `DocumentStore::commit` pushes onto the undo stack
-(`animator/crates/document/src/lib.rs`), so one history state costs one full
-document including every clip's geometry snapshot.
+(`exports.memory.buffer.byteLength` after `initSync`). It is reported as three
+separate things and never called "heap usage":
+
+- **reserved capacity**: `memory.buffer.byteLength`, the WebAssembly pages the
+  linear memory reserves; the allocator cannot return them to the host;
+- **capacity increment**: how much that reservation grew because of a load or
+  the edits that left history states behind, which is the usage that forced new
+  pages;
+- **live document**: the serialized document payload (`snapshot_json`), which is
+  the data actually held, not allocator overhead.
+
+Process RSS and the CDP JS heap are separate lines again: RSS covers the whole
+Chromium tree (browser, renderer, GPU and utility processes, including all
+WebAssembly reservations), and the JS heap has its own used and reserved split.
+The retainer for history is the document clone that `DocumentStore::commit`
+pushes onto the undo stack (`animator/crates/document/src/lib.rs`), so one
+history state costs one full document including every clip's geometry snapshot.
 
 ## Results
 
@@ -118,16 +151,86 @@ allocator reserved at open, and every later edit costs one clone.
 Undo and redo are pointer swaps, which is why they measure 0.01 ms while the
 edit that fills the stack pays for the clone.
 
+
+### Chromium
+
+Measured the same day on the same host with Playwright 1.66 and Chrome for
+Testing 160.0.8195.19 from the cached `ms-playwright` install. Three full runs at
+1-minute load averages 10.33, 9.55 and 7.86; numbers below are medians of the
+three run medians, ranges are given where the shared host moved them. Both modes
+are headless; the first is software rasterization through SwiftShader, the second
+is hardware through ANGLE Metal on the Apple M1.
+
+| Mode | Open to first stage paint | Playback interval median | p95 | Long frames over 25 ms | UI edit to commit | UI edit to painted frames |
+| --- | --- | --- | --- | --- | --- | --- |
+| headless, ANGLE Metal (Apple M1) | 190 ms | 16.7 ms | 16.8 ms | 0 of 897 (0%) | 127.5 ms | 130.4 ms |
+| headless, SwiftShader | 244 ms (241-540) | 16.7 ms | 16.8 ms (max 83-267) | 3.6% (2.9-9.6%) | 123.3 ms | 146.3 ms |
+
+Playback is vsync-limited at 16.7 ms in both modes, so the median interval alone
+does not separate them: the software renderer misses 3-10% of frame deadlines
+with single stalls up to 267 ms, while the Metal path never exceeded 17 ms across
+all 897 intervals of the three runs. The UI edit number is the rotation commit
+counted from the `r<revision>` footer marker, so it includes the store apply, the
+document snapshot the editor rebuilds after every commit, and the React render;
+it is about 13x the 9.6 ms in-browser store edit below, which means the large
+project's UI cost is snapshot and UI work rather than the Rust edit.
+
+Memory for the same run. JS heap comes from CDP `Performance.getMetrics`, RSS sums
+the whole Chromium process tree of that launch (marker switch plus parent links):
+
+| Mode | JS heap used after load | JS heap reserved after load | JS heap used after edits | RSS after load | RSS after edits |
+| --- | --- | --- | --- | --- | --- |
+| ANGLE Metal | 26.8 MiB | 39.4 MiB | 127.4 MiB | 431 MiB | 560 MiB |
+| SwiftShader | 27.4 MiB | 39.4 MiB | 127.6 MiB | 445 MiB | 698 MiB |
+
+Five UI edits alone raise the used JS heap from 27 MiB to 127 MiB because each
+commit rebuilds a snapshot of the 32-clip document and the old one stays
+reachable during the render; RSS includes the WebAssembly reservation, the
+renderer, the GPU or SwiftShader process and the snapshot strings, so it is much
+larger than either heap and is never a WASM usage number.
+
+### WebAssembly in Chromium
+
+The plain harness page loads the committed package directly, so these are the
+same Rust numbers as the Node run but inside Chromium and without a Vite bundle:
+
+| Cost | Median | p95 | Max |
+| --- | --- | --- | --- |
+| in-store frame sample | 1.9 ms | 2.3 ms | 2.6 ms |
+| store edit | 9.6 ms | 10.4 ms | 11.5 ms |
+| snapshot serialize | 13.3 ms | | |
+
+| Point | Reserved capacity | Increment | Live document |
+| --- | --- | --- | --- |
+| before load | 1.19 MiB | | |
+| after load | 7.00 MiB | 5.81 MiB | 3.11 MiB |
+| after 32 edits | 73.88 MiB | 66.88 MiB | 3.11 MiB |
+
+| History depth | Capacity after edits | History increment | Per state | Still held after full undo |
+| --- | --- | --- | --- | --- |
+| 8 | 21.38 MiB | 14.38 MiB | 1.80 MiB | 14.38 MiB |
+| 64 | 143.75 MiB | 136.75 MiB | 2.14 MiB | 136.75 MiB |
+
+The 32 edits reserve 66.88 MiB of history while the live document stays 3.11
+MiB. Undoing all of them releases nothing: every undone state moves to the redo
+stack and keeps its clone, so the reservation is unchanged until the redo stack is
+cleared by a new edit. The reserved capacity is 47 times the live document at
+depth 64 and matches the Node run byte for byte (143.75 MiB), which is the
+strongest evidence that the memory cost is the store's clone history and not the
+runtime.
+
 ## Limits and gaps
 
 - No pass/fail thresholds. Timings move with machine load, so the script records
   the load average and CPU instead of asserting a limit. Memory is stable enough
   to compare across runs byte for byte.
-- Rendering is not measured. Stage frame times with PixiJS on a real GPU need
-  the editor build, Playwright and Chromium, none of which are installed in this
-  environment; the `sample` scenario covers the Rust half of a frame. Use the
-  browser suites in `animator/editor/README.md` on a host with Chromium when you
-  need page-presented frame intervals.
+- Only headless Chromium is measured. The Metal run is hardware ANGLE inside
+  headless Chrome, not a headed desktop browser with its compositor and window
+  server, so presented intervals under 16.7 ms and compositor stalls are out of
+  scope. Measured frame intervals are honest for headless CI-style rendering.
+- Frame intervals are wall-clock `requestAnimationFrame` spacing, which is the
+  presented cadence; they do not attribute time to JavaScript, layout or the GPU.
+  Add a DevTools trace when the split matters.
 - One project shape. The generator scales nodes, clips, mesh tracks, geometry and
   key counts but not rig topology, IK constraints, expressions or timeline
   length. Add a `--params` override when a different shape matters.
