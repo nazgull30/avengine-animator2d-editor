@@ -6379,62 +6379,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: -1.4907963267948965,
+                            value: 1.5707963267948966,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 0.22,
-                            value: -1.4907963267948965,
+                            time_s: 0.125,
+                            value: 1.461610953858315,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 2.55,
-                            value: -1.6007963267948966,
+                            time_s: 0.25,
+                            value: 1.4823408452638838,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 3.833333,
-                            value: -1.5357963267948966,
+                            time_s: 0.375,
+                            value: 1.502414964116505,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: 1.5165411724506803,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: 1.5232809129401448,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: 1.5140365508686218,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: 1.505811517638373,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 1.492341753687782,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: 1.5142471699232372,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: 1.612146143420343,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: 1.6973743915043746,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: 1.766714638981712,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: 1.8081863591504008,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: 1.8376963292248616,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 1.855098761762549,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: 1.8654455242124757,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: 1.863232647969591,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: 1.8425985168192784,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: 1.8292101474900389,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 1.8149898475572308,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: 1.8002064249146872,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: 1.7736710393009478,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 1.7328878805791292,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: 1.7000939256500736,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6442,55 +6557,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.05,
+                                y: 0.18332999999999997,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 2.15,
+                            time_s: 0.125,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 0.09227261513216944,
+                                y: 0.23939606901374488,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 3.15,
+                            time_s: 0.25,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 0.17836988126177095,
+                                y: 0.29412513663518264,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.375,
+                            value: (
+                                x: 0.25555099942393517,
+                                y: 0.34749505932594194,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 0.32578191912928034,
+                                y: 0.3994823539608361,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 0.3920462188554952,
+                                y: 0.4500620525652497,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 0.4501419447579253,
+                                y: 0.4992075336698035,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 0.5078585814188489,
+                                y: 0.5468903251665925,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 0.5574869478267458,
+                                y: 0.5930798721049615,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 0.6371575163350623,
+                                y: 0.6637940508147616,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 0.7278111251169974,
+                                y: 0.7464611315231747,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 0.8057653756263293,
+                                y: 0.8224433674070917,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 0.8766686403626497,
+                                y: 0.8913220245507926,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 0.9336257867736693,
+                                y: 0.9448663830274956,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.0108240191527014,
+                                y: 1.0149872628330954,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 1.0800026497374815,
+                                y: 1.0701222591647477,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 1.1442412003053608,
+                                y: 1.100330077636657,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 1.1431885778927842,
+                                y: 1.1012019170754144,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 1.1341873757066314,
+                                y: 1.1150764228561658,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 1.1115024199009866,
+                                y: 1.1369281660675898,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 1.073354215802956,
+                                y: 1.172336644147552,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 1.0336837812937514,
+                                y: 1.21692374820266,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 1.020275028943714,
+                                y: 1.2658898224876234,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 1.0016237853643533,
+                                y: 1.3252327370858086,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 0.9477949376167828,
+                                y: 1.4003482745757725,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6501,62 +6812,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.141,
+                            value: -0.02046027936780027,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 1.17,
-                            value: 0.141,
+                            time_s: 0.125,
+                            value: 0.09409371400661648,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 3.5,
-                            value: -0.1,
+                            time_s: 0.25,
+                            value: 0.30413286201373413,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.783333,
-                            value: -0.035,
+                            time_s: 0.375,
+                            value: 0.517379280095099,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: 0.6612968503220047,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: 0.734051988748944,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: 0.7579056935030103,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: 0.7514905673006873,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 0.7273568269136583,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: 0.6663556029721318,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: 0.5660390561647681,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: 0.4541374459810933,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: 0.3415207570946953,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: 0.24285283070973757,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: 0.1214853651030946,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 0.030620668732087863,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: -0.05726947414855093,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: -0.0563532533943605,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: -0.04751030783357812,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: -0.022777133754158314,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 0.024074392689227023,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: 0.06732027465806899,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: 0.06157200289308211,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 0.05164686985826248,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: 0.06595100895228925,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6564,73 +6990,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.435216619654109,
+                                y: 1.002600917379452,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 0.95,
+                            time_s: 0.125,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.377969144234266,
+                                y: 1.0249837899498384,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 3.1,
+                            time_s: 0.25,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 1.0622323615532756,
+                                y: 1.0743213768940956,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.1,
+                            time_s: 0.375,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 0.9959127876879054,
+                                y: 1.098953604472774,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 1.002751221921125,
+                                y: 1.090850105323493,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 1.0273500945676337,
+                                y: 1.0689429857195172,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 1.0629627115082096,
+                                y: 1.0529121330320028,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 1.0914060882969956,
+                                y: 1.0365330738772884,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 1.1141333217308804,
+                                y: 1.028714079872462,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 1.1330290690346492,
+                                y: 1.0161759521676346,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 1.133612548171876,
+                                y: 1.007436727268623,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 1.1250728618490509,
+                                y: 1.0040164796641522,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 1.1006793243309785,
+                                y: 1.0018888184968364,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 1.0788099664020112,
+                                y: 1.0007001686756634,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.0474344924630232,
+                                y: 1.000060610363493,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 1.013920053523899,
+                                y: 0.999991464015421,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 0.997804529256964,
+                                y: 0.9998766778452972,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 0.9986775734589124,
+                                y: 0.9998856207992464,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 1.005113140737088,
+                                y: 0.9999623139863558,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 1.0185171540736426,
+                                y: 1.0000120011483409,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 1.042548633347114,
+                                y: 1.000055899327805,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 1.0767450578275826,
+                                y: 1.0008728922740602,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 1.0867505368122388,
+                                y: 1.001020689492,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 1.102408808306578,
+                                y: 1.0009996217519828,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 1.1552214502265106,
+                                y: 1.0025656178258564,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6641,62 +7245,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.202,
+                            value: 0.02764358089712774,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 2.12,
-                            value: 0.202,
+                            time_s: 0.125,
+                            value: 0.17288809218802692,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.45,
-                            value: -0.03,
+                            time_s: 0.25,
+                            value: 0.3876379898428407,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.733333,
-                            value: 0.035,
+                            time_s: 0.375,
+                            value: 0.41190672353996455,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: 0.32971541017686234,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: 0.2274818582988456,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: 0.1205498628584332,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: -0.008671552939436852,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: -0.1572026039815624,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: -0.4022321545886658,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: -0.664929605756122,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: -0.8131035024201733,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: -0.8942258431004027,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: -0.9277958941460956,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: -0.9455389013908314,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: -0.9320496330806848,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: -0.8938113834755729,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: -0.8817502690948422,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: -0.8356065330142809,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: -0.8673281588184998,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: -0.9291285249995924,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: -0.9487224457693418,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: -0.8374289841877876,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: -0.6649726740037104,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: -0.5401247060357011,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6704,73 +7423,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.0268022038663411,
+                                y: 0.9972189009809004,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 1.9,
+                            time_s: 0.125,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.8618057812144357,
+                                y: 1.096890274382018,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.05,
+                            time_s: 0.25,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 0.8177552099078081,
+                                y: 1.21785504583761,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.05,
+                            time_s: 0.375,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 0.8687304384129482,
+                                y: 1.161739586031097,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 0.93444587332163,
+                                y: 1.0811326744355734,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 0.970802444844695,
+                                y: 1.0339402243580809,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 0.9805375838812198,
+                                y: 1.0121135513711073,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 0.9788615495079772,
+                                y: 0.99938614744817,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 0.9681477639304442,
+                                y: 0.9894594081253244,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 0.9592483181555944,
+                                y: 0.9728666821048728,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 0.9959487108410234,
+                                y: 0.9521153658852458,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 1.0023913687299897,
+                                y: 0.9427101533574764,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 1.0060826779537655,
+                                y: 0.9484009320304914,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 1.0098560511164676,
+                                y: 0.9577964440899392,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.0264627834099174,
+                                y: 0.9725111983066056,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 1.0605484780933894,
+                                y: 0.985667713660848,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 1.0881367352248583,
+                                y: 0.9760522450880504,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 1.0853041077187993,
+                                y: 0.9770661224261424,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 1.065843234776531,
+                                y: 0.9872652033779624,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 1.047170556012714,
+                                y: 1.0029927672833152,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 1.0238214361276472,
+                                y: 1.0287222747912144,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 0.98206752128374,
+                                y: 1.0513373538614776,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 0.9539109027578264,
+                                y: 1.0659489372762634,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 0.9378323776227252,
+                                y: 1.0644268679295832,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 0.91747934109743,
+                                y: 1.0525463847147756,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6781,62 +7678,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.263,
+                            value: 0.10749021994873188,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 3.07,
-                            value: 0.263,
+                            time_s: 0.125,
+                            value: 0.2809200614167387,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.4,
-                            value: -0.1,
+                            time_s: 0.25,
+                            value: 0.24414420929826464,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.683333,
-                            value: -0.035,
+                            time_s: 0.375,
+                            value: 0.11125416071589483,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.0011434458830987184,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: -0.13858698306683018,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: -0.3304768823643809,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: -0.538330684327631,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: -0.6321506885603578,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: -0.6915243963507587,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: -0.7340640425089903,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: -0.7194790408854809,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: -0.5999234541230406,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: -0.4409977020888052,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: -0.1489466295394967,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 0.16675819913834347,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: 0.47253161423312184,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: 0.4784044603983641,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: 0.4619568690451163,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: 0.38227960735063543,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 0.2093636243342249,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: 0.05009165571816617,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: 0.08483871487378927,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 0.11878788390887512,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: 0.05911499096964887,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6844,73 +7856,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.3047621586204967,
+                                y: 1.0270223624242452,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.125,
+                            value: (
+                                x: 0.9885208091569062,
+                                y: 1.306893537574896,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.25,
+                            value: (
+                                x: 0.9494621067620156,
+                                y: 1.2052616180670832,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.375,
+                            value: (
+                                x: 1.020822266036408,
+                                y: 1.0540687670442783,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 1.0418289041604498,
+                                y: 0.999694269746048,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 1.0436764958487574,
+                                y: 0.9798031460412896,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 1.0233960623239138,
+                                y: 0.96937345512529,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 1.038274035279439,
+                                y: 0.9609283552676924,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 1.0707632503872608,
+                                y: 0.9518266576949602,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 1.106604976059548,
+                                y: 0.9406781101166092,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 1.0674152178823806,
+                                y: 0.9247255043726924,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 1.0937054276368856,
+                                y: 0.9336300008869284,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 1.0984281054025522,
+                                y: 0.9545629015137248,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 1.0592502738254923,
+                                y: 0.9717754780828636,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 0.9939691505978424,
+                                y: 0.9935227460926368,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                         (
                             time_s: 2.85,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.9383455984015584,
+                                y: 1.001663599472438,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.0,
+                            time_s: 3.233333,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 0.9324202987001364,
+                                y: 0.9946857862365726,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.0,
+                            time_s: 3.4,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 0.9342973105195324,
+                                y: 0.9946458138332996,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 0.947012005230486,
+                                y: 0.9946121955809692,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 0.946547900201202,
+                                y: 0.9926735655756652,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 0.9534161522683536,
+                                y: 0.9905058678879932,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 0.9826902609515672,
+                                y: 0.9953288348992032,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 1.002523107974458,
+                                y: 0.9882167264327,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 1.0352909491671385,
+                                y: 0.9790548645328396,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 1.076676007699149,
+                                y: 0.9862321919403316,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6921,62 +8111,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.324,
+                            value: 0.13432840101064608,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.02,
-                            value: 0.324,
+                            time_s: 0.125,
+                            value: 0.19631472171168907,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.35,
-                            value: -0.03,
+                            time_s: 0.25,
+                            value: 0.06758634388433384,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 7.633333,
-                            value: 0.035,
+                            time_s: 0.375,
+                            value: -0.030246395966480627,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.17912570068455352,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: -0.4255366641474704,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: -0.5412709966989548,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: -0.5207112822294905,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: -0.5646689616166839,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: -0.6330239086035911,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: -0.315839928096209,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: 0.17191858339803182,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: 0.547446199498082,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: 0.734954877653895,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: 0.8517244389185719,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 0.7917451979435054,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: 0.6236284777476704,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: 0.6014394125512853,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: 0.5617549976348026,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: 0.6750184502171946,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 0.8662917694932053,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: 0.9163315605339328,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: 0.8017152794977174,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 0.6350985952397004,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: 0.5299865175048946,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -6984,73 +8289,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.0989265183018833,
+                                y: 1.0732793549208146,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 3.8,
+                            time_s: 0.125,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.8721448596198156,
+                                y: 1.2606579204978947,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.95,
+                            time_s: 0.25,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 1.0064293221763585,
+                                y: 1.0637846309838912,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.95,
+                            time_s: 0.375,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 1.057332073116498,
+                                y: 0.9852092422936928,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 1.0639396500973282,
+                                y: 0.9573055423710848,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 1.0503956726736006,
+                                y: 0.9546812949758042,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 1.076689658991541,
+                                y: 0.96798772958587,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 1.0473684784656323,
+                                y: 0.9698485086354944,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 1.0197034948514332,
+                                y: 0.9638007870232644,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 1.030061365792034,
+                                y: 0.9565614509944388,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 1.0497681305847797,
+                                y: 0.9791982775367232,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 0.967505974544281,
+                                y: 1.0065487372069457,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 0.9397120878601416,
+                                y: 1.0034051677731886,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 0.967196544569944,
+                                y: 1.003901071871237,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.0008988230698452,
+                                y: 1.0091930122788046,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 1.058622938742137,
+                                y: 0.9967744063202016,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 1.1032378230640858,
+                                y: 0.9658815705631156,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 1.101191028307485,
+                                y: 0.9671837178041915,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 1.082315247064106,
+                                y: 0.9762910414814888,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 1.085805562481731,
+                                y: 0.9902751695839324,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 1.0552444891532262,
+                                y: 1.0096289868680937,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 1.0217726261853433,
+                                y: 1.0119173068236933,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 1.0391074377197085,
+                                y: 1.0138042542563002,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 1.060960848688166,
+                                y: 1.007522588873899,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 1.0880380790883215,
+                                y: 0.9900390155490264,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7061,62 +8544,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.385,
+                            value: 0.2326443558627023,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.97,
-                            value: 0.385,
+                            time_s: 0.125,
+                            value: 0.14334133130943535,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 7.3,
-                            value: -0.1,
+                            time_s: 0.25,
+                            value: 0.006803216725182495,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 8.583333,
-                            value: -0.035,
+                            time_s: 0.375,
+                            value: -0.13171372127895684,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.4055120332459627,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: -0.4369397784586963,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: -0.4278159863527628,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: -0.5705385324937448,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: -0.4871861524377722,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: 0.11011874977109064,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: 0.6399759785836965,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: 0.7163751488249225,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: 0.6917473752166959,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: 0.6369996770981352,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: 0.39390055427498794,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 0.008282789634734004,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: -0.374227927048312,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: -0.39561653941455105,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: -0.36152831756218407,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: -0.24152412743627255,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 0.05298581215940018,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: 0.35567347282955136,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: 0.21887648518907493,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 0.04855766877028722,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: 0.048184183951280136,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7124,73 +8722,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.28686816089931266,
+                                y: 1.172934555038195,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 4.75,
+                            time_s: 0.125,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.4903607757286946,
+                                y: 1.2270110255728817,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.9,
+                            time_s: 0.25,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 0.7459544826273788,
+                                y: 1.0064751158747671,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 7.9,
+                            time_s: 0.375,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 0.8907750989311748,
+                                y: 0.9423754667919602,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 0.9663141906341344,
+                                y: 0.9354339862680764,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 0.9863742807463078,
+                                y: 0.9779512819447602,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 0.93692412640729,
+                                y: 0.9840629661709732,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 0.9838720728342712,
+                                y: 0.9669615551744568,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 1.039609095612268,
+                                y: 0.9662146341766644,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 0.9755635620728408,
+                                y: 1.0076431516423725,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 0.9970888729197634,
+                                y: 1.009805843841593,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 1.0351054028471898,
+                                y: 0.99725264353558,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 1.0838854436993035,
+                                y: 0.9691385489607628,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 1.0948251377406244,
+                                y: 0.9651734613751132,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.0647093080245449,
+                                y: 0.9832329769961876,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 1.0068157960072923,
+                                y: 0.9999542697472104,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 0.9793912357263034,
+                                y: 1.0013020171708062,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 0.9768647661687788,
+                                y: 1.0012989475863483,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 0.9765109211344358,
+                                y: 1.0014689046575749,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 0.9653627040595558,
+                                y: 0.994767270044882,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 0.9738512903507496,
+                                y: 1.0030649189048293,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 0.9697981004395942,
+                                y: 1.040300739323744,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 0.9284748530755303,
+                                y: 1.03432170697048,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 0.8937827176151192,
+                                y: 1.0075626779197309,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 0.8412992412002911,
+                                y: 1.007547553549893,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7201,62 +8977,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.446,
+                            value: 0.02903909016943711,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.92,
-                            value: 0.446,
+                            time_s: 0.125,
+                            value: 0.018358150650980565,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 8.25,
-                            value: -0.03,
+                            time_s: 0.25,
+                            value: -0.04140656428113578,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 9.533333,
-                            value: 0.035,
+                            time_s: 0.375,
+                            value: -0.22693925848017915,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.29987938959811183,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: -0.3466359077801483,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: -0.5118741623407023,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: -0.1681341053292029,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 0.3415760906830672,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: 0.5952393610659656,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: 0.6235010925104155,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: 0.6010434988615561,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: 0.28763245335736526,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: -0.07685385438928233,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: -0.4923469497767357,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: -0.6497587047526675,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: -0.5651627895593325,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: -0.5466007912379572,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: -0.4691247170488224,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: -0.5842738251993235,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: -0.7392750319532851,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: -0.6835046756279712,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: -0.6127002826959064,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: -0.48464552850109865,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: -0.3808422493367391,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7264,73 +9155,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 3.000581879277496,
+                                y: 1.091667361475566,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 5.7,
+                            time_s: 0.125,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.657233870526168,
+                                y: 1.0601921004801262,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 7.85,
+                            time_s: 0.25,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 1.4274945952905984,
+                                y: 0.9485050883966374,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 8.85,
+                            time_s: 0.375,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 1.2959385501687857,
+                                y: 0.918924926087905,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 1.144749128229874,
+                                y: 0.9871083311270968,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 1.0266010086689286,
+                                y: 0.9969723727446466,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 1.0779122922917508,
+                                y: 0.9920940383205964,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 1.0630613553288404,
+                                y: 0.99087224204085,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 0.9737653165814546,
+                                y: 1.0151904610303104,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 1.0229520032941788,
+                                y: 1.0183980937769137,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 1.0181759545442584,
+                                y: 0.9563498861050468,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 1.0405643120287538,
+                                y: 0.9633375826880674,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 1.0069579529526227,
+                                y: 0.9869617540627889,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 0.9503870439146798,
+                                y: 1.002582754964587,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 0.936012285319251,
+                                y: 1.0021296973865406,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 0.990045276636446,
+                                y: 0.9800825071483308,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 1.032232799525627,
+                                y: 0.9691697078759112,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 1.0325030150045031,
+                                y: 0.9704521039867202,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 1.0237892056374804,
+                                y: 0.9824004986355648,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 1.0439428400737814,
+                                y: 0.9799157777800088,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 1.0311247866764324,
+                                y: 0.9768446127199136,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 1.0062312930074702,
+                                y: 0.9610167367484704,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 1.0660437414602506,
+                                y: 0.9635015996385852,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 1.1273845091059664,
+                                y: 0.9851821696133508,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 1.1942049858738164,
+                                y: 0.9944671669874312,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7341,62 +9410,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.507,
+                            value: 0.13755254649919493,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.87,
-                            value: 0.507,
+                            time_s: 0.125,
+                            value: 0.017950934863113423,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 9.2,
-                            value: -0.1,
+                            time_s: 0.25,
+                            value: -0.11241662491685488,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 10.483333,
-                            value: -0.035,
+                            time_s: 0.375,
+                            value: -0.3458494655185666,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.2743256320650121,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: -0.506886225313638,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: -0.0007185835272812638,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: 0.4947946313700153,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 0.48537942542458695,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: 0.5652612283764368,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: 0.4381478396630424,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: -0.1104729876294496,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: -0.5174198637887859,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: -0.5730304991352315,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: -0.36015450078380207,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 0.07134111350978228,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: 0.4730850407656853,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: 0.4771778472477168,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: 0.4279498454347357,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: 0.43740090826742295,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 0.15380288365561753,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: -0.3345588508441174,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: -0.12442320139025131,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 0.1088748022376389,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: 0.09727041941804351,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7404,73 +9588,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.6523962453706245,
+                                y: 1.162955786773962,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 6.65,
+                            time_s: 0.125,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.81314952065903,
+                                y: 1.035966631992549,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 8.8,
+                            time_s: 0.25,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 0.9962836056550142,
+                                y: 0.9083384178265528,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 9.8,
+                            time_s: 0.375,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 1.029949012128342,
+                                y: 0.9559418510162744,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 0.925906091121965,
+                                y: 1.005588976912854,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 0.9830540276252084,
+                                y: 1.0119689455271454,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 0.9723084178344974,
+                                y: 1.0000122602061636,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 0.9733182331324178,
+                                y: 1.0108369202464844,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 1.032191242832136,
+                                y: 1.00510831056504,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 0.982386284254923,
+                                y: 0.9744615709328898,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 1.0752897866428512,
+                                y: 0.9603481409086578,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 0.978143142471446,
+                                y: 1.007133815873727,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 0.9740089301741373,
+                                y: 1.0110935598297284,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 1.00849505674642,
+                                y: 1.0025581693443428,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.044742908454705,
+                                y: 0.9841994588999744,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 0.9813737590947104,
+                                y: 1.0040641222598312,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 0.9835653631074848,
+                                y: 1.0148358772715944,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 0.9869153106176324,
+                                y: 1.0142866375748356,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 0.9908137151284632,
+                                y: 1.0096004624441035,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 0.97573322088225,
+                                y: 1.0033704865975313,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 0.9355300124593772,
+                                y: 0.998855691344974,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: (
+                                x: 0.9833481254780908,
+                                y: 1.0144802504140575,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: (
+                                x: 0.9502243948041028,
+                                y: 1.0102741102732675,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: (
+                                x: 0.9525973208847012,
+                                y: 0.9893075548384526,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 0.9412898778515976,
+                                y: 0.987880328099544,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7481,62 +9843,177 @@
                     rotation: [
                         (
                             time_s: 0.0,
-                            value: 0.568,
+                            value: 0.07244175262625412,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 7.82,
-                            value: 0.568,
+                            time_s: 0.125,
+                            value: -0.0057245183176979275,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 10.15,
-                            value: -0.03,
+                            time_s: 0.25,
+                            value: -0.1631482479998108,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.375,
+                            value: -0.17111464708995358,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: -0.4529103304097899,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: -0.04482175410028216,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: 0.4226457993821777,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: 0.38575672038775766,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 0.4966382941244039,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: 0.44035249967803813,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: -0.23791219939167535,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: -0.5328256716017958,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: -0.40807734259391554,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: -0.013190426517307396,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: 0.399064527134641,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: 0.26661952690143104,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: -0.13867906289206627,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: -0.1474912567575254,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: -0.12418020205400508,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: 0.0127519152623692,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: 0.4757693840904062,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 7.6,
+                            value: 0.6315922650284338,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 8.75,
+                            value: 0.458231847955777,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 10.0,
+                            value: 0.19902371011715755,
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                         (
                             time_s: 11.433333,
-                            value: 0.035,
+                            value: 0.15069183992203075,
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                     ],
@@ -7544,73 +10021,251 @@
                         (
                             time_s: 0.0,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 0.35610403473745844,
+                                y: 1.1400704115820928,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.125,
+                            value: (
+                                x: 0.6520722294100582,
+                                y: 0.9858837467776324,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.25,
+                            value: (
+                                x: 0.898365300325482,
+                                y: 0.8853411764637269,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.375,
+                            value: (
+                                x: 0.8363641436628279,
+                                y: 0.9931853239341204,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: (
+                                x: 0.8933790434803841,
+                                y: 1.0303568236784508,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.625,
+                            value: (
+                                x: 0.943449394490336,
+                                y: 1.001472634487512,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.75,
+                            value: (
+                                x: 0.9922367151143135,
+                                y: 0.9946861866339856,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.875,
+                            value: (
+                                x: 0.9968488994126338,
+                                y: 0.9937658002496024,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 0.9688166273270078,
+                                y: 0.9839297686099736,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2,
+                            value: (
+                                x: 1.0722569519988496,
+                                y: 0.9650574116537848,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.45,
+                            value: (
+                                x: 0.9728709771569544,
+                                y: 1.0147977755625264,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.7,
+                            value: (
+                                x: 1.004978693820115,
+                                y: 1.0112400653846332,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.95,
+                            value: (
+                                x: 1.0396951445086533,
+                                y: 0.9846109392525908,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.166667,
+                            value: (
+                                x: 1.000376564969534,
+                                y: 0.9997208422287434,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.5,
+                            value: (
+                                x: 1.0131041466045116,
+                                y: 1.008112639361199,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.85,
+                            value: (
+                                x: 1.0522489240034507,
+                                y: 1.0126193797718808,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.233333,
+                            value: (
+                                x: 1.0210983390817034,
+                                y: 1.0000828979359584,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 3.4,
+                            value: (
+                                x: 1.017944059695305,
+                                y: 1.0000839358896838,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 4.333333,
+                            value: (
+                                x: 1.0119681443509811,
+                                y: 0.9998748059515168,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 5.25,
+                            value: (
+                                x: 1.016190393259211,
+                                y: 0.999853956736728,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 6.4,
+                            value: (
+                                x: 1.078492496066882,
+                                y: 1.0134714975155268,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                         (
                             time_s: 7.6,
                             value: (
-                                x: 0.81,
-                                y: 1.0,
+                                x: 1.032989694259878,
+                                y: 0.997699521213203,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 9.75,
+                            time_s: 8.75,
                             value: (
-                                x: 1.012,
-                                y: 1.0,
+                                x: 1.0294362572182807,
+                                y: 0.9905134595472816,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
                             ),
                         ),
                         (
-                            time_s: 10.75,
+                            time_s: 10.0,
                             value: (
-                                x: 1.0,
-                                y: 1.0,
+                                x: 0.9635595229209132,
+                                y: 0.99052841679293,
                             ),
                             interpolation: (
-                                mode: "cubic_bezier",
-                                control1: (
-                                    x: 0.37,
-                                    y: 0.0,
-                                ),
-                                control2: (
-                                    x: 0.63,
-                                    y: 1.0,
-                                ),
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 11.433333,
+                            value: (
+                                x: 0.9076699926180848,
+                                y: 0.989070755403811,
+                            ),
+                            interpolation: (
+                                mode: "linear",
                             ),
                         ),
                     ],
