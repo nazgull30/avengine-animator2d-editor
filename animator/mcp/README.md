@@ -167,11 +167,30 @@ Stable error codes match the document store: `stale_revision`,
   `invalid_threshold`, `triangle_budget_exceeded`).
 
   `target: "motion"` reports the clip header, node count, worst velocity and
-  acceleration peaks, loop-gap count and worst gap, contact and joint-limit
-  counts and worst slide/deviation, plus `issue_count`, `issue_error_count`,
-  `issue_warning_count` and `issues_truncated`; the full report adds per-node
-  peaks/bounds/loop gaps, contact sliding and joint-angle diagnostics, and the
-  bounded `issues` list with its `truncated` flag.
+  acceleration peaks, worst path-turn peak, loop-gap count and worst gap,
+  contact and joint-limit counts and worst slide/deviation, plus `issue_count`,
+  `issue_error_count`, `issue_warning_count` and `issues_truncated`; the full
+  report adds per-node peaks/bounds/loop gaps and `path_turn`, contact sliding
+  and joint-angle diagnostics, and the bounded `issues` list with its
+  `truncated` flag.
+
+  Path turns come from the same uniform grid as velocity and acceleration, with
+  no extra sampling: consecutive nonzero world-origin displacements define a
+  direction, and `path_turn` reports the largest single-vertex change
+  (`max_turn_rad`, radians) and its earliest vertex time, the sum of all changes
+  (`total_turn_rad`, radians, not wrapped) and the dimensionless
+  `corner_ratio = max_turn_rad / total_turn_rad` (`0` when the path never
+  turns). The summary `path_turn_peak` repeats the same fields for the node with
+  the largest maximum turn. Stationary or repeated positions are skipped rather
+  than adding a turn or a `NaN`, and the loop seam is not folded in. A polyline
+  corner aligned with a sample reports its full authored angle at any sample
+  rate; a smooth arc spreads the same total across its steps, so for a uniformly
+  sampled arc `corner_ratio` is about `1 / (sample_count - 2)` while
+  `max_turn_rad` is rate-dependent. Angles survive translation and uniform
+  scale but shift under non-uniform scale, and an off-sample corner
+  under-reports the maximum; only world-origin paths are measured, not node
+  rotation or scale. Path turns add no issue threshold and stay out of
+  `issues`.
 
   `target: "mesh"` reports complete evaluation counts (samples, triangle
   evaluations, skipped triangles, collapsed and inverted evaluations) and one
@@ -660,6 +679,73 @@ pixels belongs to the renderer.
 `normal` removes the field again. Any other value is refused as
 `invalid_value` before a revision is written, and the schema parser rejects it
 in a whole-document replacement as well.
+
+## Object annotations
+
+An annotation attaches caller-owned `roles` and `tags` to one existing project
+object. The document format, label grammar, canonical ordering and validation
+rules are specified in
+[`../README.md#object-annotations`](../README.md#object-annotations); the MCP
+surface only exposes them through the two existing target tools, so no tool
+name, argument envelope or protocol revision changes.
+
+`animator_patch` accepts two atomic operations next to the structural ones.
+`set_annotation` replaces the target's roles and tags; an empty pair removes the
+entry. `remove_annotation` drops the entry and leaves the object untouched. The
+target is addressed by `kind` and stable `id`, plus `clip` for an event, and
+`kind` is one of the eleven closed object kinds:
+
+```json
+{
+  "base_revision": 4,
+  "operations": [
+    { "op": "set_annotation", "target": { "kind": "node", "id": "chest" },
+      "roles": ["socket"], "tags": ["upper_body"] },
+    { "op": "set_annotation", "target": { "kind": "event", "clip": "walk", "id": "footstep" },
+      "roles": ["contact"] },
+    { "op": "remove_annotation", "target": { "kind": "texture", "id": "atlas" } }
+  ]
+}
+```
+
+A target that does not resolve is `dangling_reference`, an unknown kind is
+`unknown_kind`, an event without `clip` is `invalid_argument`, `clip` on any
+other kind is `unknown_field`, and a label outside the 1..=64 byte grammar or a
+repeated label is `invalid_value`; none of them writes a revision. The whole
+operation list is still one `replace_document`, so a mix of annotation and
+structural edits commits or rolls back together. Deleting an annotated object
+in the same patch drops its annotation, which keeps the resulting document
+valid and matches the store, where deleting an object drops its annotation in
+the same revision. The document stores one entry per target in canonical
+`ObjectRef` order and omits `annotations` while it is empty, so a legacy
+document keeps its exact bytes.
+
+`animator_select` reads annotations as one bounded page. Request
+`kinds: ["annotation"]` and optionally narrow by `role`, `tag`, `ids` or
+`limit`; the reply uses the same `counts`, `returned` and `truncated` fields as
+every other target page, and each entry carries the flat `target` an annotation
+operation accepts plus the stored `roles` and `tags`:
+
+```json
+{ "kinds": ["annotation"], "role": "socket", "limit": 32 }
+```
+
+```json
+{ "ok": true, "kinds": ["annotation"], "counts": { "annotation": 2 },
+  "returned": 2, "truncated": false, "targets": [
+    { "kind": "annotation", "id": "chest",
+      "target": { "kind": "node", "id": "chest", "clip": null },
+      "roles": ["socket"], "tags": ["upper_body"] } ] }
+```
+
+`role` and `tag` are only valid together with the `annotation` kind; a page
+never materializes the whole list beyond `limit`. Filtering happens before the
+page is cut, so a filtered traversal uses the same `next_cursor` and
+`stale_cursor` rules as every other target page: pass the cursor back with the
+same `role`, `tag` and revision to read the rest. The same annotations are
+visible in the `animator_inspect` snapshot, which is the canonical whole
+document, and the whole-document parser still rejects a dangling or duplicate
+annotation on `animator_open` and on a raw `replace_document`.
 
 ## Mesh weight commands
 

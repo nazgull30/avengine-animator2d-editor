@@ -995,6 +995,17 @@ export async function createStandalone() {
 
     const velocityPeak = peak(nodes, "velocity_peak_units_per_s");
     const accelerationPeak = peak(nodes, "acceleration_peak_units_per_s2");
+    const turnField = (node, name) => {
+      const turn = field(node, "path_turn");
+      if (turn === undefined || turn.kind === "null") return 0;
+      return numberValue(field(turn, name)) ?? 0;
+    };
+    let pathTurnPeak;
+    for (const node of nodes) {
+      if (pathTurnPeak === undefined || turnField(node, "max_turn_rad") > turnField(pathTurnPeak, "max_turn_rad")) {
+        pathTurnPeak = node;
+      }
+    }
     let maxLoopGap;
     for (const node of nodes) {
       const gap = field(node, "loop_gap");
@@ -1039,6 +1050,18 @@ export async function createStandalone() {
               ["node", field(accelerationPeak, "node") ?? str("")],
               ["units_per_s2", field(accelerationPeak, "acceleration_peak_units_per_s2") ?? num(0)],
               ["time_s", field(accelerationPeak, "acceleration_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      [
+        "path_turn_peak",
+        pathTurnPeak === undefined
+          ? nul
+          : object([
+              ["node", field(pathTurnPeak, "node") ?? str("")],
+              ["max_turn_rad", num(turnField(pathTurnPeak, "max_turn_rad"))],
+              ["time_s", num(turnField(pathTurnPeak, "max_turn_time_s"))],
+              ["total_turn_rad", num(turnField(pathTurnPeak, "total_turn_rad"))],
+              ["corner_ratio", num(turnField(pathTurnPeak, "corner_ratio"))],
             ]),
       ],
       ["loop_gap_count", num(loopGapCount)],

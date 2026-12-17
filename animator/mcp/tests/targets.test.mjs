@@ -19,6 +19,7 @@ import { after, before, describe, test } from "node:test";
 import {
   MAX_TARGET_LIMIT,
   MAX_TARGET_PAGE_BYTES,
+  SELECT_KINDS,
   TARGET_KINDS,
   TargetsError,
   patchTargets,
@@ -405,6 +406,94 @@ describe("selectTargets", () => {
       codeOf(() => selectTargets(doc, { attachment: MESH_ATTACHMENT, cursor: first.next_cursor })),
       "invalid_argument",
     );
+  });
+
+  test("a filtered annotation read pages without gaps and refuses stale cursors", () => {
+    assert.equal(MAX_TARGET_PAGE_BYTES, 64 * 1024);
+    const doc = largeDocument(1200);
+    const longRole = `socket_${"r".repeat(57)}`;
+    const longTag = `rig_${"t".repeat(60)}`;
+    doc.annotations = doc.skeleton.nodes.map((node, index) => ({
+      target: { kind: "node", node: node.id },
+      roles: [index % 4 === 0 ? "socket" : "prop", longRole],
+      tags: [longTag],
+    }));
+    const expected = doc.skeleton.nodes
+      .filter((_node, index) => index % 4 === 0)
+      .map((node) => node.id)
+      .sort();
+    const propCount = doc.skeleton.nodes.length - expected.length;
+    const revision = 7;
+
+    const readAll = () => {
+      const ids = [];
+      let cursor = null;
+      let pages = 0;
+      for (;;) {
+        const query = { kinds: ["annotation"], role: "socket", tag: longTag, limit: MAX_TARGET_LIMIT };
+        if (cursor !== null) query.cursor = cursor;
+        const page = selectTargets(doc, query, { revision });
+        pages += 1;
+        assert.equal(page.counts.annotation, expected.length);
+        assert.ok(JSON.stringify(page.targets).length <= MAX_TARGET_PAGE_BYTES);
+        ids.push(...page.targets.map((target) => target.id));
+        if (page.next_cursor === null) {
+          assert.equal(page.truncated, false);
+          break;
+        }
+        assert.equal(page.truncated, true);
+        cursor = page.next_cursor;
+      }
+      return { ids, pages };
+    };
+
+    const first = readAll();
+    assert.ok(first.pages > 1, "the annotation page must be narrowed by bytes or limit");
+    assert.deepEqual(first.ids, expected);
+    assert.equal(new Set(first.ids).size, expected.length);
+    assert.deepEqual(readAll().ids, first.ids);
+
+    const broad = selectTargets(doc, { kinds: ["annotation"], limit: MAX_TARGET_LIMIT }, { revision });
+    assert.equal(broad.counts.annotation, doc.annotations.length);
+    assert.equal(
+      selectTargets(doc, { kinds: ["annotation"], role: "prop" }, { revision }).counts.annotation,
+      propCount,
+    );
+
+    const page = selectTargets(
+      doc,
+      { kinds: ["annotation"], role: "socket", tag: longTag, limit: 10 },
+      { revision },
+    );
+    const last = page.targets[page.targets.length - 1].id;
+    assert.equal(
+      codeOf(() =>
+        selectTargets(
+          doc,
+          { kinds: ["annotation"], role: "socket", tag: longTag, cursor: page.next_cursor },
+          { revision: revision + 1 },
+        ),
+      ),
+      "stale_cursor",
+    );
+    const edited = clone(doc);
+    edited.annotations = edited.annotations.filter((entry) => entry.target.node !== last);
+    assert.equal(
+      codeOf(() =>
+        selectTargets(
+          edited,
+          { kinds: ["annotation"], role: "socket", tag: longTag, cursor: page.next_cursor },
+          { revision },
+        ),
+      ),
+      "stale_cursor",
+    );
+    const refiltered = selectTargets(
+      edited,
+      { kinds: ["annotation"], role: "socket", tag: longTag, limit: 10 },
+      { revision },
+    );
+    assert.equal(refiltered.counts.annotation, expected.length - 1);
   });
 
   test("prototype keys are refused instead of ignored", () => {
@@ -906,13 +995,15 @@ describe("patchTargets", () => {
   });
 
   test("exported tool schemas describe the same operations", () => {
-    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.$defs.targetKind.enum.length, TARGET_KINDS.length);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.$defs.targetKind.enum.length, SELECT_KINDS.length);
     assert.equal(SELECT_TARGETS_INPUT_SCHEMA.additionalProperties, false);
     assert.deepEqual(Object.keys(SELECT_TARGETS_INPUT_SCHEMA.properties), [
       "kinds",
       "ids",
       "clip",
       "limit",
+      "role",
+      "tag",
       "slot",
       "attachment",
       "vertices",
@@ -943,14 +1034,22 @@ describe("patchTargets", () => {
       "delete slot",
       "delete layer",
       "delete event",
+      "set object annotation",
+      "remove object annotation",
       "duplicate clip",
     ]);
     for (const entry of cases) {
       assert.equal(entry.additionalProperties, false);
       assert.ok(entry.required.includes("op"));
-      assert.ok(entry.required.includes("kind"));
+      if (entry.properties.op.const.endsWith("_annotation")) {
+        assert.ok(entry.required.includes("target"));
+        assert.equal(Object.hasOwn(entry.properties, "kind"), false);
+      } else {
+        assert.ok(entry.required.includes("kind"));
+      }
     }
     assert.ok(TARGETS_SCHEMA_FRAGMENTS.errors.includes("id_rename"));
+    assert.deepEqual(TARGETS_SCHEMA_FRAGMENTS.objectKinds, TARGETS_SCHEMA_FRAGMENTS.$defs.objectKind.enum);
     assert.deepEqual(TARGETS_SCHEMA_FRAGMENTS.$defs, PATCH_TARGETS_INPUT_SCHEMA.$defs);
   });
 });

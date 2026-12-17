@@ -11,6 +11,7 @@
 //! upgrades any older document to v4, inside the same revision; nothing
 //! downgrades a document, and undo restores the previous version byte for byte.
 
+pub mod annotations;
 pub mod auto_weights;
 pub mod image_mesh;
 pub mod mesh_corrective_edit;
@@ -21,6 +22,10 @@ pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 
+pub use annotations::{
+    AnnotationEditError, find_object_annotation, object_roles, object_tags,
+    remove_object_annotation, set_object_annotation, targets_with_role, targets_with_tag,
+};
 pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
@@ -45,7 +50,7 @@ use avengine_animator_runtime::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
-    NodeTransformTrack, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
+    NodeTransformTrack, ObjectRef, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
     ValidationError, Vec2, Vec2Key,
 };
@@ -211,6 +216,25 @@ pub enum Command {
     MoveConstraint { id: ConstraintId, direction: i32 },
     /// Delete a constraint and every clip influence track that references it.
     DeleteConstraint { id: ConstraintId },
+    /// Replace the custom semantic roles and tags attached to one project
+    /// object, keeping at most one annotation per object.
+    ///
+    /// Both lists are caller-owned opaque labels; the command only checks the
+    /// label grammar, rejects duplicates and requires that `target` resolves in
+    /// the document. Supplying no role and no tag removes the annotation, so an
+    /// emptied entry never lingers in the document. The objects themselves are
+    /// never created, renamed or removed by this command.
+    SetObjectAnnotation {
+        target: ObjectRef,
+        #[serde(default)]
+        roles: Vec<String>,
+        #[serde(default)]
+        tags: Vec<String>,
+    },
+    /// Remove one object's annotation, leaving the object and its other data
+    /// untouched. Removing an absent annotation still succeeds, because the
+    /// postcondition (no annotation for `target`) holds either way.
+    RemoveObjectAnnotation { target: ObjectRef },
     /// Insert or replace one schema v4 slot range clipping mask by id.
     ///
     /// The mask clips every drawable whose slot falls in the inclusive
@@ -1164,6 +1188,26 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             for clip in &mut document.clips {
                 clip.influence_tracks.retain(|track| track.constraint != id);
             }
+            // An annotation describes the object it names, so it goes with it.
+            annotations::drop_object_annotations(
+                document,
+                |target| matches!(target, ObjectRef::Constraint { constraint } if *constraint == id),
+            );
+            Ok(())
+        }
+        Command::SetObjectAnnotation {
+            target,
+            roles,
+            tags,
+        } => {
+            check_annotation_target(document, &target)?;
+            annotations::set_object_annotation(document, target, roles, tags)
+                .map(|_| ())
+                .map_err(|error| CommandError::invalid_argument(error.to_string()))
+        }
+        Command::RemoveObjectAnnotation { target } => {
+            check_annotation_target(document, &target)?;
+            annotations::remove_object_annotation(document, &target);
             Ok(())
         }
         Command::SetSlotRangeMask {
@@ -2598,6 +2642,20 @@ fn switch_two_bone_fk_to_ik(
         blend,
     )?;
     verify_two_bone_switch(document, clip_id, time_s, &chain, &before_points)
+}
+
+fn check_annotation_target(
+    document: &AnimDocument,
+    target: &ObjectRef,
+) -> Result<(), CommandError> {
+    if target.resolves_in(document) {
+        Ok(())
+    } else {
+        Err(CommandError::unknown_id(
+            target.kind().as_str(),
+            target.id(),
+        ))
+    }
 }
 
 fn check_constraint_exists(

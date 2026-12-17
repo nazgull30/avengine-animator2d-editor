@@ -58,7 +58,28 @@ export type Affine2 = {
   ty: number;
 };
 
+// Document references use kind-specific keys, unlike MCP patch targets.
+export type ObjectRef =
+  | { kind: "node"; node: NodeId }
+  | { kind: "slot"; slot: SlotId }
+  | { kind: "skin"; skin: SkinId }
+  | { kind: "attachment"; attachment: AttachmentId }
+  | { kind: "layer"; layer: LayerId }
+  | { kind: "mask"; mask: MaskId }
+  | { kind: "constraint"; constraint: ConstraintId }
+  | { kind: "clip"; clip: ClipId }
+  | { kind: "pose"; pose: PoseId }
+  | { kind: "event"; clip: ClipId; event: EventId }
+  | { kind: "texture"; asset: AssetId };
+
+export type ObjectAnnotation = {
+  target: ObjectRef;
+  roles?: string[];
+  tags?: string[];
+};
+
 export type AnimDocument = {
+  annotations?: ObjectAnnotation[];
   schema_version: 1 | 2 | 3 | 4;
   name: string;
   units: Units;
@@ -473,6 +494,13 @@ export type LoopPoseGap = {
   world_scale: number;
 };
 
+export type PathTurnDiagnostic = {
+  max_turn_rad: number;
+  max_turn_time_s: number;
+  total_turn_rad: number;
+  corner_ratio: number;
+};
+
 export type NodeMotionDiagnostic = {
   node: NodeId;
   velocity_peak_units_per_s: number;
@@ -482,6 +510,8 @@ export type NodeMotionDiagnostic = {
   acceleration_peak_time_s: number;
   acceleration_bounds_units_per_s2: Vec2Bounds;
   loop_gap: LoopPoseGap | null;
+  /** Discrete world-origin path turns over the same uniform samples. */
+  path_turn: PathTurnDiagnostic;
 };
 
 export type ContactWindow = {

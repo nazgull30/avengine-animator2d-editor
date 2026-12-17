@@ -113,6 +113,8 @@ export {
   type Node,
   type NodeMotionDiagnostic,
   type NodeId,
+  type ObjectAnnotation,
+  type ObjectRef,
   type NodeSample,
   type NodeTransformTrack,
   type Pivot,
