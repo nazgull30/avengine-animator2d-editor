@@ -266,11 +266,12 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are three deliberate exceptions: `textures`
+  versions they do not know. There are four deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
-  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)) and
-  `annotations` (see [Object annotations](#object-annotations)).
-  All three are optional fields accepted at every supported version and skipped
+  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
+  `annotations` (see [Object annotations](#object-annotations)) and
+  `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)).
+  All four are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -309,8 +310,8 @@ suites live in `animator/mcp/tests` and are listed in the
 
 `AnimDocument` contains `schema_version`, `name`, `units`, `skeleton`, `slots`,
 `skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses`, the
-optional v4 `slot_range_masks` list and the optional `textures` map described
-next.
+optional v4 `slot_range_masks` list, the optional `textures` map described
+next, the optional `annotations` list and the optional `symmetric_pairs` list.
 
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
@@ -617,6 +618,64 @@ and nothing in the schema assumes a game, character or rig convention.
   payload, and no rename of a label — a role that must change is written again
   through `set_object_annotation`. Annotations are metadata, never an owner:
   removing an object removes its annotation, and no object is kept alive by one.
+## Symmetric pairs
+`symmetric_pairs` is an optional top-level list that declares two existing
+objects as explicit mirrors of each other. It is deliberately small and
+semantic-neutral: a pair is only two typed object references, with no axis, no
+sign, no transform and no naming convention attached. The schema never infers a
+pair from a name, role or tag, and nothing assumes a game, character or rig
+layout.
+```json
+{
+  "symmetric_pairs": [
+    { "left":  { "kind": "node", "node": "upper_arm.L" },
+      "right": { "kind": "node", "node": "upper_arm.R" } },
+    { "left":  { "kind": "slot", "slot": "slot.hand.L" },
+      "right": { "kind": "slot", "slot": "slot.hand.R" } }
+  ]
+}
+```
+- Both ends are typed references of the same vocabulary as annotation targets
+  (`node`, `slot`, `skin`, `attachment`, `layer`, `mask`, `constraint`, `clip`,
+  `pose`, `event` and `texture`), so a pair can join any two objects and no
+  kind is assumed to be the left or right side. The pair is unordered; the
+  field names `left` and `right` are only for readability. Document commands
+  store both ends in `ObjectRef` order and keep the list sorted, so repeated
+  edits serialize identically.
+- Pairs are version-neutral and additive: every supported `schema_version` may
+  carry them, the field is omitted while empty, and a legacy document without
+  pairs serializes exactly as before. A pair never upgrades a document.
+- An end that does not exist fails validation with
+  `ValidationError::UnknownReference`, so a pair cannot outlive an object it
+  names; a command that removes an object drops its pair in the same revision.
+- A self pair fails with `ValidationError::InvalidValue`, and any object that
+  appears in more than one pair fails with
+  `DuplicateReference { kind: "symmetric pair", .. }`. That covers a repeated
+  pair, the same pair declared in both directions and contradictory pairs that
+  give one object two mirrors. The `SetSymmetricPair` command rejects the same
+  cases as `invalid_argument` (or `unknown_id`) without touching the document,
+  so it never silently replaces or breaks an existing declaration.
+- Resolution is ordered and never guesses. The Rust schema exposes
+  `SymmetryIndex`, which resolves an explicit pair first, then zero or more
+  caller-supplied inferred candidates. Exactly one candidate is `Inferred`,
+  two or more are `Ambiguous` with every tied candidate in deterministic
+  `ObjectRef` order, and none is `Unpaired`; the resolved counterpart is `None`
+  for an ambiguous result. `infer_name_suffix_candidates` is optional
+  convenience inference from a caller-provided suffix vocabulary (for example
+  `("_L", "_R")`); the schema has no built-in vocabulary, prefix-only and
+  multi-segment names are not guessed, and events resolve only inside their
+  owning clip.
+- Commands: `set_symmetric_pair { left, right }` declares a pair and
+  `remove_symmetric_pair { left, right }` removes it in either order. Removing
+  an absent pair succeeds. The Rust document crate also offers
+  `find_symmetric_pair`, `symmetric_counterpart`, `set_symmetric_pair` and
+  `remove_symmetric_pair` for callers that edit a document directly.
+- Limitations: pairs carry no mirror axis, sign, weight or per-role override;
+  there is no transitive or group symmetry, no inference from annotations and
+  no constraint that mirrored objects share a parent or kind. Mirroring a
+  transform is the caller's job: this layer only records and resolves which
+  objects mirror each other, preserving each object's roles, tags and legacy
+  bytes.
 
 ### Constraints, IK and the modifier stack
 
@@ -1122,7 +1181,8 @@ store.subscribe(listener) -> Subscription
 
 `Command` is a serde-tagged enum (`type` field) with `replace_document`,
 `set_keyframe`, `move_keyframe`, `remove_keyframe`, `set_object_annotation`,
-`remove_object_annotation` and `batch`. Whole-document
+`remove_object_annotation`, `set_symmetric_pair`, `remove_symmetric_pair` and
+`batch`. Whole-document
 edits go through `replace_document` until typed commands exist. Every command
 is validated by the same schema `validate_document`; no caller may bypass it.
 Command definitions belong below this schema crate or in a later schema version

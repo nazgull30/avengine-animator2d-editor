@@ -11,6 +11,7 @@ use crate::id::{
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
 use crate::path::PathSpec;
+use crate::symmetry::SymmetricPair;
 
 /// Current schema version accepted by this crate for existing documents.
 ///
@@ -137,6 +138,20 @@ pub struct AnimDocument {
     /// exact RON and JSON bytes. See `animator/README.md` ("Object annotations").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<ObjectAnnotation>,
+    /// Optional explicit symmetric object pairs.
+    ///
+    /// Each entry joins two existing objects through typed
+    /// [`ObjectRef`](crate::ObjectRef)s that explicitly mirror each other. The
+    /// schema stores and validates the declaration but never infers a pair from
+    /// a name, role or tag, so no game, character or rig convention enters the
+    /// format. An object may appear in at most one pair, a pair may not join an
+    /// object to itself, and both ends must resolve in the document; commands
+    /// that remove an object drop its pair in the same revision. The list is
+    /// optional at every supported schema version, omitted while empty, and
+    /// version-neutral, so documents without pairs keep their exact RON and
+    /// JSON bytes. See `animator/README.md` ("Symmetric pairs").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symmetric_pairs: Vec<SymmetricPair>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the

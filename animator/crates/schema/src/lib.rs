@@ -18,6 +18,7 @@ pub mod document;
 pub mod geometry;
 pub mod id;
 pub mod path;
+pub mod symmetry;
 pub mod validate;
 
 pub use annotation::{
@@ -41,6 +42,10 @@ pub use id::{
     MAX_ID_LEN, MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
 pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
+pub use symmetry::{
+    CounterpartResolution, PairSource, SymmetricPair, SymmetryEditError, SymmetryIndex,
+    infer_name_suffix_candidates,
+};
 pub use validate::ValidationError;
 
 use std::fmt;
