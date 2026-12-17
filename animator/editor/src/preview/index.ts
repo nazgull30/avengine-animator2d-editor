@@ -1,4 +1,5 @@
 import { Application, Bounds } from "pixi.js";
+import { destroyApp } from "../pixiApp";
 import { scene, type Camera } from "../Stage";
 import type { ImageAssets } from "../imageAssets";
 import type { MotionPath } from "../motionPath";
@@ -279,7 +280,7 @@ async function renderSheet(
     return png;
   } finally {
     // The session's ImageAssets owns sprite textures and their sources.
-    app.destroy(true, { children: true });
+    destroyApp(app);
     sheet.width = sheet.height = 0;
   }
 }

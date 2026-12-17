@@ -5,6 +5,7 @@
  * camera or selection.
  */
 import { Application } from "pixi.js";
+import { destroyApp } from "../../pixiApp";
 import { scene, type Camera } from "../../Stage";
 import type { ImageAssets } from "../../imageAssets";
 import type { StageSample } from "../../sampleStage";
@@ -94,7 +95,7 @@ export async function openStage(
       if (disposed) return;
       disposed = true;
       // The caller owns ImageAssets and its textures; only the stage goes away.
-      app.destroy(true, { children: true });
+      destroyApp(app);
     },
   };
 }

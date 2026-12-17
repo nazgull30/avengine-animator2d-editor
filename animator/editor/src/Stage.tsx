@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Application, Circle, Container, Graphics, Rectangle } from "pixi.js";
+import { destroyApp } from "./pixiApp";
 import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
@@ -466,7 +467,7 @@ export function Stage(props: Props) {
       })
       .then(() => {
         if (gone) {
-          app.destroy(true, { children: true });
+          destroyApp(app);
           return;
         }
         ready = true;
@@ -481,7 +482,7 @@ export function Stage(props: Props) {
       gone = true;
       resize.disconnect();
       draw.current = null;
-      if (ready) app.destroy(true, { children: true });
+      if (ready) destroyApp(app);
     };
   }, []);
   const drag = useRef<Camera | null>(null),
