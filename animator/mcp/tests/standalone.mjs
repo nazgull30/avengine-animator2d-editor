@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { createStandalone, STANDALONE_TOOL_NAMES } from "../standalone.mjs";
+import { diffDocuments, PREVIEW_LIMITS } from "../preview.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -233,6 +234,179 @@ describe("standalone surface", () => {
     assert.deepEqual((await snapshot()).document, redone.document);
     assert.deepEqual(envelope(await tools.call("animator_redo", { base_revision: 5 })), { ok: true, revision: 6 });
     assert.deepEqual((await snapshot()).document, committed.document);
+  });
+
+  test("preview describes the diff a commit would apply and writes nothing", async () => {
+    await openOrbit(tools);
+    const snapshot = async () => envelope(await tools.call("animator_inspect", { mode: "snapshot" }));
+    const before = await snapshot();
+    const commands = [keyframe("upper_arm.L", 0.25, 0.5), keyframe("forearm.L", 0.5, -0.5)];
+
+    const preview = envelope(await tools.call("animator_apply", { base_revision: 0, commands, preview: true }));
+    assert.equal(preview.ok, true);
+    assert.equal(preview.preview, true);
+    assert.equal(preview.revision, 0);
+    assert.equal(preview.next_revision, 1);
+    assert.equal(preview.truncated, false);
+    assert.equal(preview.change_count, preview.changes.length);
+    assert.ok(preview.change_count > 0);
+    // The proposal changed nothing: same revision, same document, same history.
+    assert.deepEqual(await snapshot(), before);
+
+    // The commit the preview stood in for produces exactly the reported diff.
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 0, commands })),
+      { ok: true, revision: 1 },
+    );
+    const after = await snapshot();
+    const actual = diffDocuments(before.document, after.document);
+    assert.deepEqual(preview.changes, actual.changes);
+    assert.equal(preview.change_count, actual.change_count);
+
+    // A single-command preview is the same surface: the existing key at 0.5
+    // changes its value and its interpolation, so two fields are reported.
+    const single = envelope(
+      await tools.call("animator_apply", { base_revision: 1, command: keyframe("chest", 0.5, 0.1), preview: true }),
+    );
+    assert.equal(single.ok, true);
+    assert.equal(single.revision, 1);
+    assert.equal(single.next_revision, 2);
+    assert.deepEqual(
+      single.changes.map((change) => [change.path, change.change]),
+      [
+        ["/clips/wave/transform_tracks/chest/rotation/0.5/interpolation/mode", "changed"],
+        ["/clips/wave/transform_tracks/chest/rotation/0.5/value", "changed"],
+      ],
+    );
+    assert.deepEqual(await snapshot(), after);
+
+    // Omitting `preview` keeps the legacy write behavior, including its envelope.
+    assert.equal(
+      (await tools.call("animator_apply", { base_revision: 1, command: keyframe("chest", 0.5, 0.1) })).content[0].text,
+      '{"ok":true,"revision":2}',
+    );
+  });
+
+  test("preview refuses a stale revision and an invalid late command like a commit", async () => {
+    await openOrbit(tools);
+    const snapshot = async () => envelope(await tools.call("animator_inspect", { mode: "snapshot" }));
+    const before = await snapshot();
+    const command = keyframe("chest", 0.25, 0.1);
+
+    // A stale preview is byte-identical to the stale commit it stands in for.
+    const stalePreview = await tools.call("animator_apply", { base_revision: 4, command, preview: true });
+    const staleCommit = await tools.call("animator_apply", { base_revision: 4, command });
+    assert.equal(stalePreview.isError, true);
+    assert.equal(stalePreview.content[0].text, staleCommit.content[0].text);
+    assert.deepEqual(envelope(stalePreview), {
+      ok: false,
+      revision: 0,
+      error: {
+        code: "stale_revision",
+        message: "base_revision 4 does not match current revision 0",
+        expected: 4,
+        actual: 0,
+      },
+    });
+
+    // The late invalid command is the store's own error, and nothing is written.
+    const late = await tools.call("animator_apply", {
+      base_revision: 0,
+      preview: true,
+      commands: [
+        keyframe("forearm.R", 0.5, 0.25),
+        { type: "remove_keyframe", clip: "wave", node: "forearm.R", channel: "rotation", time_s: 9.99 },
+      ],
+    });
+    assert.equal(late.isError, true);
+    assert.deepEqual(envelope(late), {
+      ok: false,
+      revision: 0,
+      error: { code: "unknown_id", message: "unknown rotation keyframe at time 9.99" },
+    });
+    assert.deepEqual(await snapshot(), before);
+
+    // An invalid entry is still a parse error at the failing index, not a write.
+    const malformed = envelope(
+      await tools.call("animator_apply", {
+        base_revision: 0,
+        preview: true,
+        commands: [command, { type: "set_keyframe" }],
+      }),
+    );
+    assert.equal(malformed.error.code, "parse_error");
+    assert.match(malformed.error.message, /^parse arguments: commands\[1\] type `set_keyframe`: /);
+
+    const notBoolean = envelope(
+      await tools.call("animator_apply", { base_revision: 0, command, preview: "yes" }),
+    );
+    assert.match(notBoolean.error.message, /parse arguments: invalid type: string "yes", expected a boolean/);
+    assert.deepEqual(await snapshot(), before);
+  });
+
+  test("a preview leaves a staged redo and the history untouched", async () => {
+    await openOrbit(tools);
+    const snapshot = async () => envelope(await tools.call("animator_inspect", { mode: "snapshot" }));
+
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 0, command: keyframe("upper_arm.L", 0.25, 0.5) })),
+      { ok: true, revision: 1 },
+    );
+    const applied = await snapshot();
+    assert.deepEqual(envelope(await tools.call("animator_undo", { base_revision: 1 })), { ok: true, revision: 2 });
+    const undone = await snapshot();
+
+    // Two proposals while a redo entry is staged.
+    for (const commands of [
+      [keyframe("forearm.R", 0.5, 0.25)],
+      [keyframe("chest", 0.25, 0.1), keyframe("head", 0.5, 0.2)],
+    ]) {
+      const preview = envelope(await tools.call("animator_apply", { base_revision: 2, commands, preview: true }));
+      assert.equal(preview.ok, true);
+      assert.equal(preview.revision, 2);
+      assert.ok(preview.change_count > 0);
+      assert.deepEqual(await snapshot(), undone);
+    }
+
+    // The staged redo still applies, to the same document the commit produced.
+    assert.deepEqual(envelope(await tools.call("animator_redo", { base_revision: 2 })), { ok: true, revision: 3 });
+    assert.deepEqual((await snapshot()).document, applied.document);
+    // And a preview after the commit still reports the same live revision.
+    const after = envelope(await tools.call("animator_apply", { base_revision: 3, command: keyframe("head", 0.5, 0.2), preview: true }));
+    assert.equal(after.revision, 3);
+    assert.equal(after.next_revision, 4);
+  });
+
+  test("preview bounds the change list and addresses array items by key", async () => {
+    await openOrbit(tools);
+    const commands = Array.from({ length: 40 }, (_, index) =>
+      keyframe("chest", 0.01 * (index + 1), 0.01 * (index + 1)),
+    );
+    const preview = envelope(await tools.call("animator_apply", { base_revision: 0, commands, preview: true }));
+    assert.equal(preview.ok, true);
+    assert.equal(preview.truncated, true);
+    assert.equal(preview.changes.length, PREVIEW_LIMITS.max_changes);
+    assert.ok(preview.change_count > PREVIEW_LIMITS.max_changes);
+    assert.equal(envelope(await tools.call("animator_inspect", {})).revision, 0);
+
+    // Key alignment keeps a track path stable across an insertion; positional
+    // comparison and value truncation are the two other documented shapes.
+    const before = { clips: [{ id: "walk", keys: [1, 2] }] };
+    const after = { clips: [{ id: "walk", keys: [1, 3] }, { id: "run", keys: [] }] };
+    assert.deepEqual(diffDocuments(before, after), {
+      changes: [
+        { path: "/clips/walk/keys/1", change: "changed", before: "2", after: "3" },
+        { path: "/clips/run", change: "added", after: '{"id":"run","keys":[]}' },
+      ],
+      change_count: 2,
+      truncated: false,
+    });
+    const long = diffDocuments({ name: "a" }, { name: "b".repeat(40) }, { max_value_chars: 12 });
+    assert.equal([...long.changes[0].after].length, 12);
+    assert.ok(long.changes[0].after.endsWith("..."));
+    assert.equal(diffDocuments({ name: "a" }, { name: "a" }).change_count, 0);
+    const deep = diffDocuments({ a: { b: { c: 1 } } }, { a: { b: { c: 2 } } }, { max_depth: 1 });
+    assert.deepEqual(deep, { changes: [], change_count: 0, truncated: true });
   });
 
   test("apply rejects payload errors at the command that failed", async () => {

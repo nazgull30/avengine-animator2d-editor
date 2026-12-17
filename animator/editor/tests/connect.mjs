@@ -1,6 +1,8 @@
 // Exercise the built editor through its visible controls and real stdio MCP only.
 import assert from "node:assert/strict";
 import { spawnServer } from "./mcp-process.mjs";
+import { diffDocuments } from "../../mcp/preview.mjs";
+import { sortedValue } from "../src/session/preview.ts";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -101,6 +103,7 @@ try {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 720 },
   });
+  await page.context().grantPermissions(["local-network-access"], { origin });
   page.setDefaultTimeout(8000);
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (msg) => {
@@ -397,16 +400,63 @@ try {
   assert.equal((await tool("undo", { base_revision: 3 })).revision, 4);
   assert.equal(await rotation.inputValue(), "0");
   assert.deepEqual(await previewPng("wave-before-redo", 4, single), wave);
+  // Exceed the change-list bound with a batch that visibly rotates the rig.
+  const commands = Array.from({ length: 40 }, (_, i) => ({
+    ...key, time_s: i / 32,
+  }));
+  const selectTrack = (name) => page.locator(".trackNames")
+    .getByRole("button", { name, exact: true }).click();
+  await selectTrack("Pelvis");
+  const prior = await state();
+  assert.equal(prior.joint, "Pelvis");
+  assert.equal(prior.snapshot.revision, 4);
+  const stage = await baseline("apply-preview");
+  async function propose(overrides = {}) {
+    const result = await tool("apply", {
+      base_revision: 4, commands, preview: true, ...overrides,
+    });
+    assert.deepEqual(await state(), prior);
+    await assertCanvasSame(await baseline("apply-preview"), stage, "apply-preview");
+    return result;
+  }
+  const proposal = await propose();
+  assert.equal(proposal.changes.length, 32);
+  assert.equal(proposal.truncated, true);
+  assert.deepEqual(await propose(), proposal);
+  const stale = await propose({ base_revision: 3 });
+  assert.equal(stale.error.code, "stale_revision");
+  assert.equal(stale.error.expected, 3);
+  assert.equal(stale.error.actual, 4);
+  const invalid = await propose({ commands: [key, { ...key, node: "missing" }] });
+  assert.equal(invalid.error.code, "unknown_id");
+  for (const rejection of [stale, invalid]) {
+    assert.equal(rejection.ok, false);
+    assert.equal(rejection.revision, 4);
+    assert(!("changes" in rejection));
+  }
+  await selectTrack("Root");
   assert.equal((await tool("redo", { base_revision: 4 })).revision, 5);
   assert.equal(await rotation.inputValue(), "45");
-  await page
-    .locator(".trackNames")
-    .getByRole("button", { name: "Pelvis", exact: true })
-    .click();
-  await page
-    .locator(".identity small")
-    .filter({ hasText: /^pelvis$/ })
-    .waitFor();
+  // Replay from the same document after proving the pending redo still works.
+  assert.equal((await tool("undo", { base_revision: 5 })).revision, 6);
+  await selectTrack("Pelvis");
+  assert.deepEqual((await state()).snapshot.document, prior.snapshot.document);
+  assert.deepEqual(await tool("apply", { base_revision: 6, commands }), {
+    ok: true, revision: 7,
+  });
+  const committed = await state();
+  assert.equal(committed.snapshot.revision, 7);
+  assert.deepEqual(proposal, {
+    ok: true, preview: true, revision: 4, next_revision: 5,
+    ...diffDocuments(
+      sortedValue(prior.snapshot.document),
+      sortedValue(committed.snapshot.document),
+    ),
+  });
+  await assertCanvasChanged(await baseline("apply-commit"), stage, "apply-commit");
+  console.log("Repeated, stale and invalid apply previews preserved UI, snapshot and redo; bounded diff matched commit");
+  await selectTrack("Pelvis");
+  await page.locator(".identity small").filter({ hasText: /^pelvis$/ }).waitFor();
   page.once("dialog", (dialog) => dialog.accept());
   assert.equal((await tool("open", replacement)).revision, 0);
   await page.getByText("Replacement", { exact: true }).waitFor();

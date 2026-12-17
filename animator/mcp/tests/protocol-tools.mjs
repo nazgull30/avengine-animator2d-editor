@@ -184,6 +184,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
   ]);
   assert.deepEqual(apply.inputSchema.properties.command, { $ref: '#/$defs/command' });
   assert.deepEqual(apply.inputSchema.properties.commands.items, { $ref: '#/$defs/command' });
+  // The preview switch is the only argument that changes nothing when present:
+  // it returns a bounded diff of the same payload instead of committing it.
+  assert.equal(apply.inputSchema.properties.preview.type, 'boolean');
   assert.deepEqual(apply.inputSchema.required, ['base_revision']);
   assert.deepEqual(apply.inputSchema.anyOf, [
     { required: ['command'] },
@@ -834,23 +837,22 @@ test('the advertised list stays inside its size budget', () => {
   // rotation/scale inheritance flags, the slot blend mode reference, the two
   // closed slot range mask command variants that add the schema v4 authoring
   // surface, the optional two-bone IK stretch and squash limits, the two
-  // single-frame two-bone IK/FK switch variants, and the closed
+  // single-frame two-bone IK/FK switch variants, the closed
   // `set_node_inheritance` and `set_node_parent` commands with the patch node
-  // flags. Object annotations add one bounded read kind and two closed patch
-  // operations. Each branch met at 25179 B and 25133 B on its own; the merged
-  // list carries slot range masks, the reparent command, the switch names and
-  // the annotation surface and measures 25842 B, so the standalone ceiling
-  // moves from 24 KiB to 26 KiB (26624 B, 782 B of headroom) rather than
-  // dropping any of them from discovery. The additive projection measured
-  // 10659 B when both branches' select descriptions were concatenated, past
-  // 10 KiB by 419 B; the merged description was compacted to name the query
-  // fields, role/tag annotation narrowing, revision-bound next_cursor,
-  // stale_cursor and the byte-capped mesh page once, which brings the additive
-  // projection to 10189 B inside 10 KiB (51 B of headroom), so the next
-  // addition there must reclaim bytes. The bridge projection, which repeats
-  // the document, switch, mask and annotation schemas for the bridge-only
-  // tools, measures 46734 B inside 46 KiB (370 B of headroom); 45 KiB was
-  // exceeded by the annotation surface before compaction, so that ceiling had
+  // flags, the two object annotation patch operations, and the
+  // `animator_apply` preview switch that proposes a batch without writing it.
+  // Each branch met the ceiling on its own; the merged list carries slot range
+  // masks, the reparent command, the switch names, the annotation read kind and
+  // patch operations plus the preview switch, and measures 25928 B, so the
+  // standalone ceiling stays at 26 KiB (26624 B, 696 B of headroom) rather than
+  // dropping any of them from discovery. The additive projection stayed inside
+  // 10 KiB by naming the query fields, role/tag annotation narrowing,
+  // revision-bound next_cursor, stale_cursor and the byte-capped mesh page
+  // once, and measures 10189 B (51 B of headroom), so the next addition there
+  // must reclaim bytes. The bridge projection, which repeats the document,
+  // switch, mask, annotation and preview schemas for the bridge-only tools,
+  // measures 46820 B inside 46 KiB (47104 B, 284 B of headroom); 45 KiB was
+  // exceeded by the merged surface before compaction, so that ceiling had
   // already moved to the smallest whole KiB that fits.
   const standaloneKiB = 26;
   const bridgeKiB = 46;

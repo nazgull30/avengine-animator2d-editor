@@ -279,9 +279,20 @@ Start the [stdio MCP server in bridge mode](../mcp/README.md#optional-browser-br
 
 The [bridge](src/bridge/README.md) uses the editor’s current session, revision and undo history. Remote edits pause playback and discard uncommitted inspector drafts. An incoming open asks before discarding unsaved changes; cancelling preserves the project and history. Replacement starts at revision zero with fresh selection and image bindings. Opening a local project while connected shares that project instead. Disconnect before opening private work.
 
+`animator_apply { preview: true }` proposes a command or an atomic batch and answers with a bounded diff instead of a revision change. The editor loads the live snapshot into a throwaway WASM store, applies the proposal there and diffs the two documents, so the proposal faces the same Rust validation, stale-revision check and batch rollback as a commit while the live document, revision, UI, undo stack and any staged redo entry stay untouched. `node --experimental-strip-types --test tests/preview-apply.mjs` checks that reported-versus-committed diff, stale and invalid-late-command refusals, repeatability, a surviving staged redo and parity with the Node diff under every bound; it needs only the committed WASM package and no browser.
+
 `animator_preview` shares a [PNG preview](src/preview/README.md) of the current project, including locally bound images. It renders authored project samples only: the [Ghost reference](#ghost-reference) and the editor’s Preview pose overrides, including **Use Preview** in Export Video, do not affect it. Pass `{"times_s":[0]}` for one frame or up to 12 times for a contact sheet. The active clip and skin are used unless overridden; `"bones":true` includes the skeleton. Rendering is offscreen and does not seek, change selection or add history. If the project or revision changes during capture, request a fresh preview.
 
 After `npm run build`, run `node tests/connect.mjs <capture-dir>` with the browser setup below; it starts the bundled Node MCP server by default, and `AVENGINE_ANIMATOR_MCP_BIN` replaces it with an external custom bridge binary. It uses ephemeral loopback ports, a temporary in-memory secret and the production preview. It checks bidirectional edits, shared history, guarded replacement, image reset and disconnect, and saves both editor screenshots and decoded MCP PNGs for the example clip, skeleton overlays, edits, image bindings and the IK fixture. The playhead is read from the Frame slider and the transport readout and must show a real frame and time before and after every preview; canvas assertions decode both captures, require the two control reads of the untouched pre-preview canvas to be bit-identical, and then require the post-preview capture to match them exactly, tolerating only a single one-step pixel at a site the control itself recorded as unstable in that run.
+
+The same test previews a 40-key `animator_apply` batch twice, checks stale and invalid requests, and verifies that the Orbit stage, Pelvis selection, playhead, snapshot, revision and pending redo survive. It compares the 32-entry truncated diff with the actual commit. Chromium gets local network access only for the test's ephemeral editor origin. From `animator/editor`, including on Node 22 versions that require explicit TypeScript stripping:
+
+```sh
+npm run build
+npm install --prefix ../../runs playwright@1.66.0
+../../runs/node_modules/.bin/playwright install chromium
+NODE_PATH="$PWD/../../runs/node_modules" node --experimental-strip-types tests/connect.mjs ../../runs/apply-preview
+```
 
 ## Mesh vertices in Setup
 
