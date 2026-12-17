@@ -341,7 +341,7 @@ What that means for this repository:
 - The art may not be used commercially. The sample documents, clips and rig
   behaviour may be reused, because the project files are public domain.
 - The studio credits the copyright holder here and in that file, and nowhere
-  else. The **Characters** menu, the project importers and the launcher show the
+  else. The **Examples** menu, the project importers and the launcher show the
   pack's own name with a noncommercial-art notice and never an upstream product
   or vendor as branding.
 

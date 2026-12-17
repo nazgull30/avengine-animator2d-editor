@@ -24,6 +24,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
   const trigger = button("Examples");
+  const first = page.getByRole("menuitem", { name: "Fabric", exact: true });
   const orbit = page.getByRole("menuitem", { name: "Orbit", exact: true });
   const clip = page.getByLabel("Clip", { exact: true });
   const canvas = page.locator(".stage canvas");
@@ -31,8 +32,9 @@ try {
   await page.goto(server.resolvedUrls.local[0]);
   await canvas.waitFor();
   await trigger.press("Enter");
-  await orbit.waitFor();
-  assert(await orbit.evaluate((item) => item === document.activeElement));
+  await first.waitFor();
+  // The menu opens on its first entry, which is the alphabetically first pack.
+  assert(await first.evaluate((item) => item === document.activeElement));
   await page.screenshot({ path: `${dir}/characters.png` });
   await page.keyboard.press("Escape");
   await orbit.waitFor({ state: "hidden" });
