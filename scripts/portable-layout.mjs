@@ -83,6 +83,7 @@ export const MCP_FILES = [
   "bridge.mjs",
   "bridge-protocol.mjs",
   "bridge-validators.mjs",
+  "generate-feedback.mjs",
   "tools.json",
 ];
 

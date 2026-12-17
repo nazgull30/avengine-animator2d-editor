@@ -1,6 +1,6 @@
 {
   "name": "avengine-animator2d-editor",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Node entry points for the Animator 2D studio: one launcher command, the CLI bridge and their Node test suites.",
   "engines": {
