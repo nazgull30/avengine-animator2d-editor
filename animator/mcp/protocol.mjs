@@ -84,6 +84,20 @@ export const STANDALONE_TOOL_NAMES = Object.freeze([
  */
 export const TARGET_TOOL_NAMES = Object.freeze(['animator_select', 'animator_patch']);
 
+/**
+ * Checkpoint tools present in both modes, advertised after the additive tools.
+ *
+ * The name is shared, the owner is not: standalone stdio snapshots the MCP
+ * process's own document store, while bridge mode forwards the call to the
+ * connected editor, which keeps one isolated snapshot namespace per loaded
+ * document. The advertised schema is identical, so discovery stays mode-neutral.
+ * The actions are not folded into `animator_undo` or `animator_redo`: those are
+ * legacy parity names whose schemas must stay byte-identical to the previous
+ * server, and both remain advertised in bridge mode, so a checkpoint action on
+ * either would change a shared legacy schema.
+ */
+export const CHECKPOINT_TOOL_NAMES = Object.freeze(['animator_checkpoint']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([
   ...STANDALONE_TOOL_NAMES,
@@ -126,12 +140,14 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all seventeen tools in three blocks: the nine legacy
- * standalone names, the two additive target tools, then the bridge-only entries
- * last. Standalone mode filters the bridge-only names by name and bridge mode
- * advertises the full list, so the two target tools are live in both modes and
- * `animator_view`, `animator_assets`, `animator_library` and
- * `animator_screenshot` stay bridge-only.
+ * `tools.json` lists all eighteen tools in four blocks: the nine legacy
+ * standalone names, the two additive target tools, the checkpoint tool, then
+ * the bridge-only entries last. Standalone mode filters the bridge-only names
+ * by name; bridge mode advertises every entry, so the two target tools and
+ * `animator_checkpoint` are live in both modes and `animator_view`,
+ * `animator_assets`, `animator_library` and `animator_screenshot` stay
+ * bridge-only. The checkpoint schema is one definition for both owners, so its
+ * cost is budgeted on its own rather than folded into either mode's ceiling.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.

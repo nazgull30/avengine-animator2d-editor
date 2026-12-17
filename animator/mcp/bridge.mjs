@@ -23,6 +23,7 @@
 import net from "node:net";
 
 import {
+  CHECKPOINT_TOOL_NAME,
   ASSETS_TOOL_NAME,
   BRIDGE_AUTH_TIMEOUT_MS,
   BRIDGE_HANDSHAKE_TIMEOUT_MS,
@@ -54,6 +55,7 @@ import {
   previewTextItem,
   previewTimesIfValid,
   validAssetsToolResult,
+  validCheckpointToolResult,
   validEnvelopeToolResult,
   validPreviewToolResult,
   validScreenshotToolResult,
@@ -176,6 +178,8 @@ class BridgeRuntime {
       kind = { kind: "library" };
     } else if (name === VIEW_TOOL_NAME) {
       kind = { kind: "view" };
+    } else if (name === CHECKPOINT_TOOL_NAME) {
+      kind = { kind: "checkpoint" };
     } else {
       kind = { kind: "generic" };
     }
@@ -465,6 +469,7 @@ class BridgeRuntime {
       return validScreenshotToolResult(result);
     }
     if (kind.kind === "assets") return validAssetsToolResult(result);
+    if (kind.kind === "checkpoint") return validCheckpointToolResult(result);
     if (kind.kind === "library" || kind.kind === "view") {
       return validEnvelopeToolResult(result, kind.kind);
     }

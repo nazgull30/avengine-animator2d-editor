@@ -3167,6 +3167,40 @@
     }
   },
   {
+    "name": "animator_checkpoint",
+    "description": "In-session snapshots for recovering the loaded document. save captures the validated document at the current revision and refuses to overwrite an existing name unless replace is true; storage is bounded to 8 checkpoints, 64-character names and 4 MiB of snapshot text. Standalone keeps the snapshots beside the MCP document store and a successful animator_open starts an empty namespace; bridge mode forwards the call to the connected editor, which keeps one namespace per loaded document and clears it whenever that document is opened or reset. restore, given a name and base_revision, commits the snapshot as one replace_document revision: a stale base_revision returns stale_revision and writes nothing, the revision increments and the replaced document stays undoable. restore and drop never happen implicitly, and list and drop keep the revision. Returns {ok:true,revision,operation,checkpoint,checkpoints,limit,total_bytes} with snapshots sorted by name.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "maxLength": 64,
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "save",
+            "list",
+            "restore",
+            "drop"
+          ],
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "animator_preview",
     "description": "Bridge-only: render the current document at requested times in the browser. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {
