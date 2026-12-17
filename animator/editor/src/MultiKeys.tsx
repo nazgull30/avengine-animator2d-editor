@@ -77,9 +77,14 @@ export function useMultiKeys({
     });
   }
   const shift = (frames: number) => commit(() => planMoveKeys(doc, { ...source, delta_s: frames / fps }));
-  const scale = (factor: number) => commit(() => {
+  const scale = (
+    factor: number,
+    pivot: "earliest" | "playhead" = "earliest",
+  ) => commit(() => {
     // Canonical key order is joint-first, not chronological across tracks.
-    const anchor_s = ids.reduce((min, id) => Math.min(min, parseKeyId(id)!.time_s), Infinity);
+    const anchor_s = pivot === "playhead"
+      ? time_s
+      : ids.reduce((min, id) => Math.min(min, parseKeyId(id)!.time_s), Infinity);
     return planRescaleKeys(doc, { ...source, factor, anchor_s });
   });
   const remove = () => commit(() => planDeleteKeys(doc, source));
@@ -113,6 +118,7 @@ export type MultiKeys = ReturnType<typeof useMultiKeys>;
 
 export function KeyToolbar({ multi }: { multi: MultiKeys }) {
   const [factor, setFactor] = useState("1.5");
+  const [pivot, setPivot] = useState<"earliest" | "playhead">("earliest");
   const { count, copied, shift, scale, copy, paste, remove, clear } = multi;
   return (
     <div className="multiKeys" role="group" aria-label="Key editing">
@@ -121,8 +127,21 @@ export function KeyToolbar({ multi }: { multi: MultiKeys }) {
       <button title="Paste at playhead (Ctrl/⌘ V)" disabled={!copied} onClick={paste}><ClipboardPaste size={14} />Paste{copied ? ` (${copied})` : ""}</button>
       <button aria-label="Nudge keys left" title="Move one frame earlier" disabled={!count} onClick={() => shift(-1)}><ArrowLeft size={15} /></button>
       <button aria-label="Nudge keys right" title="Move one frame later" disabled={!count} onClick={() => shift(1)}><ArrowRight size={15} /></button>
+      <select
+        aria-label="Timing pivot"
+        title="Frame holds the current playhead still; Earliest key holds the first selected time"
+        value={pivot}
+        onChange={e => setPivot(e.target.value as "earliest" | "playhead")}
+      >
+        <option value="earliest">Earliest key</option>
+        <option value="playhead">Frame</option>
+      </select>
       <input type="number" aria-label="Timing factor" min="0" step="0.1" value={factor} onChange={e => setFactor(e.target.value)} />×
-      <button title="Scale time from earliest key" disabled={count < 2 || !(+factor > 0) || +factor === 1} onClick={() => scale(+factor)}>Scale time</button>
+      <button
+        title={pivot === "playhead" ? "Scale time around the playhead frame" : "Scale time from earliest key"}
+        disabled={count < 2 || !(+factor > 0) || +factor === 1}
+        onClick={() => scale(+factor, pivot)}
+      >Scale time</button>
       <button aria-label="Delete selected keys" title="Delete selected keys" disabled={!count} onClick={remove}><Trash2 size={14} /></button>
       <button aria-label="Clear key selection" title="Clear selection (Esc)" disabled={!count} onClick={clear}><X size={15} /></button>
       <span>Ctrl/⌘ click to toggle · Shift click for range</span>
