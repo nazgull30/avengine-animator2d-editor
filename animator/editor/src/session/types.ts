@@ -109,7 +109,8 @@ export type ObjectRef =
   | { kind: "clip"; clip: ClipId }
   | { kind: "pose"; pose: PoseId }
   | { kind: "event"; clip: ClipId; event: EventId }
-  | { kind: "texture"; asset: AssetId };
+  | { kind: "texture"; asset: AssetId }
+  | { kind: "point"; point: string };
 
 export type ObjectAnnotation = {
   target: ObjectRef;
@@ -117,8 +118,15 @@ export type ObjectAnnotation = {
   tags?: string[];
 };
 
+/** Two existing objects that explicitly mirror each other. */
+export type SymmetricPair = {
+  left: ObjectRef;
+  right: ObjectRef;
+};
+
 export type AnimDocument = {
   annotations?: ObjectAnnotation[];
+  symmetric_pairs?: SymmetricPair[];
   schema_version: 1 | 2 | 3 | 4;
   name: string;
   units: Units;
@@ -752,7 +760,7 @@ export type RigRoleAssignment = {
 export type RigSummary = {
   roles: RigRoleAssignment[];
   total_roles: number;
-  symmetric_pairs: { left: ObjectRef; right: ObjectRef }[];
+  symmetric_pairs: SymmetricPair[];
   total_symmetric_pairs: number;
   chains: string[][];
   total_chains: number;
