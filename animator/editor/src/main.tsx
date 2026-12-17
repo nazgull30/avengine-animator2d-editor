@@ -94,6 +94,16 @@ import {
   saveMix,
   type MixState,
 } from "./mixer/store";
+import { LayoutMenu } from "./layout/LayoutMenu";
+import {
+  browserLayoutStorage,
+  clampLayout,
+  defaultLayout,
+  loadLayout,
+  saveLayout,
+  type LayoutState,
+  type PanelId,
+} from "./layout/store";
 import { AnglePanel, useAngle } from "./Angle";
 import { KeyLabels, KeyLanes } from "./KeyLanes";
 import {
@@ -308,9 +318,37 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
-  const [left, setLeft] = useState(249),
-    [right, setRight] = useState(267),
-    [bottom, setBottom] = useState(Math.round(innerHeight * 0.3));
+  const [layout, setLayout] = useState<LayoutState>(() =>
+    loadLayout(browserLayoutStorage(), {
+      width: innerWidth,
+      height: innerHeight,
+    }),
+  );
+  const { left, right, bottom } = layout;
+  const fitLayout = (next: LayoutState) =>
+    clampLayout(next, { width: innerWidth, height: innerHeight });
+  const togglePanel = (panel: PanelId) =>
+    setLayout((current) =>
+      fitLayout({
+        ...current,
+        hidden: current.hidden.includes(panel)
+          ? current.hidden.filter((id) => id !== panel)
+          : [...current.hidden, panel],
+      }),
+    );
+  const resetLayout = () =>
+    setLayout(defaultLayout({ width: innerWidth, height: innerHeight }));
+  // Placement is editor state, not project data: persist it and shrink it when
+  // the window becomes smaller than the sizes it was saved with.
+  React.useEffect(() => saveLayout(browserLayoutStorage(), layout), [layout]);
+  React.useEffect(() => {
+    const fit = () =>
+      setLayout((current) =>
+        clampLayout(current, { width: innerWidth, height: innerHeight }),
+      );
+    addEventListener("resize", fit);
+    return () => removeEventListener("resize", fit);
+  }, []);
   const [query, search] = useState(""),
     [collapsed, fold] = useState<string[]>([]);
   const preview = mode === "Preview",
@@ -782,24 +820,31 @@ function AnimatorEditor({
           Avengine <span>Animator</span>
           {!pages && connection && <Connection {...connection} />}
         </div>
-        <nav>
-          {modes.map((m, i) => {
-            const Icon = icons[i];
-            return (
-              <button
-                key={m}
-                aria-pressed={mode === m}
-                onClick={() => {
-                  setMode(m);
-                  if (m === "Setup") seek(0);
-                }}
-              >
-                <Icon size={15} />
-                {m}
-              </button>
-            );
-          })}
-        </nav>
+        <div className="headerModes">
+          <nav>
+            {modes.map((m, i) => {
+              const Icon = icons[i];
+              return (
+                <button
+                  key={m}
+                  aria-pressed={mode === m}
+                  onClick={() => {
+                    setMode(m);
+                    if (m === "Setup") seek(0);
+                  }}
+                >
+                  <Icon size={15} />
+                  {m}
+                </button>
+              );
+            })}
+          </nav>
+          <LayoutMenu
+            hidden={layout.hidden}
+            toggle={togglePanel}
+            reset={resetLayout}
+          />
+        </div>
         <ProjectFiles
           portableGuard={portableGuard}
           onFileWork={invalidateAssets}
@@ -832,7 +877,7 @@ function AnimatorEditor({
         />
       </header>
       <div className="workspace">
-        {!preview && (
+        {!preview && !layout.hidden.includes("hierarchy") && (
           <>
             <aside className="hierarchy">
               <h2>
@@ -924,7 +969,10 @@ function AnimatorEditor({
             </aside>
             <Split
               axis="x"
-              resize={(n) => setLeft((l) => clamp(l + n, 204, 360))}
+              resize={(n) =>
+                setLayout((current) =>
+                  fitLayout({ ...current, left: current.left + n }))
+              }
             />
           </>
         )}
@@ -1245,11 +1293,14 @@ function AnimatorEditor({
             <ReferenceControls controller={ghost} />
           </div>
         )}
-        {!preview && (
+        {!preview && !layout.hidden.includes("inspector") && (
           <>
             <Split
               axis="x"
-              resize={(n) => setRight((r) => clamp(r - n, 230, 370))}
+              resize={(n) =>
+                setLayout((current) =>
+                  fitLayout({ ...current, right: current.right - n }))
+              }
             />
             <aside className="inspector">
               <h2>
@@ -1442,12 +1493,13 @@ function AnimatorEditor({
           </>
         )}
       </div>
-      {!setup && clip && j && (
+      {!setup && clip && j && !layout.hidden.includes("timeline") && (
         <>
           <Split
             axis="y"
             resize={(n) =>
-              setBottom((b) => clamp(b - n, 154, innerHeight * 0.55))
+              setLayout((current) =>
+                fitLayout({ ...current, bottom: current.bottom - n }))
             }
           />
           <section className={"timeline " + (preview ? "preview" : "")}>

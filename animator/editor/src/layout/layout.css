@@ -1,0 +1,62 @@
+.layoutMenu {
+  position: relative;
+  white-space: nowrap;
+}
+.layoutMenu > button {
+  padding: 8px 10px;
+  color: #c6cbd6;
+  border: 1px solid transparent;
+}
+.layoutMenu > button:hover,
+.layoutMenu > button[aria-expanded="true"] {
+  color: var(--mint);
+  border-color: #404551;
+  background: #29423f;
+}
+.layoutMenu [role="menu"] {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 100;
+  width: 186px;
+  max-height: calc(100dvh - 90px);
+  overflow: auto;
+  border: 1px solid #454956;
+  border-radius: 8px;
+  padding: 5px;
+  background: var(--panel);
+  box-shadow: 0 10px 24px #0006;
+}
+.layoutMenu hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 4px;
+}
+.layoutMenu [role="menuitemcheckbox"],
+.layoutMenu [role="menuitem"] {
+  justify-content: flex-start;
+  width: 100%;
+  gap: 8px;
+  padding: 8px 9px;
+  background: transparent;
+  border: none;
+  font-size: 13px;
+}
+.layoutMenu [role="menuitemcheckbox"]:is(:focus, :hover),
+.layoutMenu [role="menuitem"]:is(:focus, :hover) {
+  color: var(--mint);
+  background: #29423f;
+}
+.layoutMenu [role="menuitemcheckbox"] svg,
+.layoutMenu [role="menuitem"] svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+.layoutCheck {
+  display: flex;
+  width: 15px;
+  height: 15px;
+  justify-content: center;
+  color: var(--mint);
+}

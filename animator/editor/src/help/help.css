@@ -3,7 +3,7 @@
   align-items: center;
 }
 @media (max-width: 1200px) {
-  header:has(.projectWithHelp) > nav {
+  header:has(.projectWithHelp) > .headerModes > nav {
     position: static;
     transform: none;
   }
