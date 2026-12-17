@@ -4,6 +4,7 @@ import {
   FileArchive,
   FolderInput,
   FolderOpen,
+  Layers,
   Save,
 } from "lucide-react";
 import "./menu.css";
@@ -12,6 +13,8 @@ type Props = {
   busy: boolean;
   folder?: string;
   openFolder(): void;
+  /** Import one PSD file as a new project built from its raster layers. */
+  importPsd(): void;
   openZip(): void;
   saveFolder(as: boolean): void;
   exportZip(): void;
@@ -21,6 +24,7 @@ export function ProjectMenu({
   busy,
   folder,
   openFolder,
+  importPsd,
   openZip,
   saveFolder,
   exportZip,
@@ -94,6 +98,10 @@ export function ProjectMenu({
           <button role="menuitem" tabIndex={-1} onClick={openFolder}>
             <FolderOpen />
             Open Project folder
+          </button>
+          <button role="menuitem" tabIndex={-1} onClick={importPsd}>
+            <Layers />
+            Import PSD layers…
           </button>
           <button
             role="menuitem"

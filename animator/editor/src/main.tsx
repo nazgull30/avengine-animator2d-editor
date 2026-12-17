@@ -290,7 +290,7 @@ function AnimatorEditor({
     () => imageIds.filter((id) => !images.file(id)).length,
   );
   useEffect(() => () => images.dispose(), [images]);
-  const [error, report] = useState("");
+  const [error, report] = useState(project.notice ?? "");
   const [mode, setMode] = useState<Mode>(project.fresh ? "Setup" : "Animate"),
     [selectionId, select] = useState(doc.skeleton.nodes[0]?.id ?? "");
   const selected = rig.has(selectionId) ? selectionId : doc.skeleton.nodes[0]?.id ?? "";
