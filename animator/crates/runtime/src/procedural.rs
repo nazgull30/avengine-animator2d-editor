@@ -1,9 +1,11 @@
-//! Pure procedural authoring of editable breathing and walk-cycle clips.
+//! Pure procedural authoring of editable breathing, walk-cycle and anticipation
+//! clips.
 //!
-//! Both generators take a validated schema v1 document, explicit node bindings
-//! and finite authoring parameters. They return a new editable [`Clip`] and
-//! never mutate the document. No node or scene names are inspected and no
-//! contact, IK, foot-locking or constraint behaviour is inferred or added.
+//! Every generator takes a validated schema v1 document, explicit node
+//! bindings and finite authoring parameters. They return a new editable
+//! [`Clip`] and never mutate the document. No node or scene names are inspected
+//! and no contact, IK, foot-locking or constraint behaviour is inferred or
+//! added.
 //!
 //! See `README.md` in this crate for the exact API, keyframe format, ranges and
 //! limitations.
@@ -149,6 +151,35 @@ pub struct WalkCyclePhases {
     pub torso_phase_offset_cycles: f64,
 }
 
+/// Serializable anticipation (preparatory motion) generator request.
+///
+/// The explicitly bound node starts at its document `local` baseline and
+/// reaches the prepared pose at `duration_s`: translation adds
+/// `translation_units` (rig units) and rotation adds `rotation_rad` (radians).
+/// The clip is a one-shot (`looping = false`). Only channels with non-zero
+/// amplitude are authored; unkeyed channels keep the document/pose value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnticipationRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    /// Explicit node that performs the preparatory motion; no name inference
+    /// is performed.
+    pub node: NodeId,
+    /// Clip duration and time to reach the prepared pose in seconds,
+    /// `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Local translation delta at the prepared pose, rig units.
+    pub translation_units: Vec2,
+    /// Local rotation delta at the prepared pose, radians.
+    pub rotation_rad: f64,
+    /// Cubic easing for the authored segment.
+    pub easing: CubicEasing,
+}
+
 /// Serializable walk-cycle generator request.
 ///
 /// Positive `leg_swing_rad` puts the left leg at `+leg_swing_rad` local
@@ -201,6 +232,9 @@ pub enum ProceduralError {
         role: BindingRole,
         node: NodeId,
     },
+    UnknownNode {
+        node: NodeId,
+    },
     DuplicateBinding {
         first: BindingRole,
         second: BindingRole,
@@ -236,6 +270,7 @@ impl fmt::Display for ProceduralError {
             Self::UnknownBindingNode { role, node } => {
                 write!(f, "unknown {} binding node {node:?}", role.as_str())
             }
+            Self::UnknownNode { node } => write!(f, "unknown node {node:?}"),
             Self::DuplicateBinding {
                 first,
                 second,
@@ -367,6 +402,99 @@ pub fn generate_breathing_clip(
         name: request.name.clone(),
         duration_s: request.duration_s,
         looping: true,
+        mask: None,
+        transform_tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Generate an editable one-shot anticipation (preparatory motion) clip for
+/// one explicitly bound node.
+///
+/// The returned clip is validated against a clone of `document` and uses only
+/// schema v1 keys with cubic Bezier interpolation. It ramps from the node's
+/// `local` baseline at time `0` to the prepared pose at `duration_s`. Zero
+/// translation omits the translation channel, zero rotation omits the rotation
+/// channel, and both zero yields a clip without transform tracks. The caller
+/// inserts the returned clip; `document` is never modified.
+pub fn generate_anticipation_clip(
+    document: &AnimDocument,
+    request: &AnticipationRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+    let node = node_by_id(document, &request.node).ok_or_else(|| ProceduralError::UnknownNode {
+        node: request.node.clone(),
+    })?;
+    validate_duration(request.duration_s)?;
+    validate_translation_amplitude("translation_units", request.translation_units)?;
+    validate_rotation_amplitude("rotation_rad", request.rotation_rad)?;
+    request.easing.validate()?;
+
+    let base = node.local;
+    let interpolation = request.easing.interpolation();
+    let duration_s = request.duration_s;
+
+    let translation = if request.translation_units == Vec2::ZERO {
+        Vec::new()
+    } else {
+        vec![
+            Vec2Key {
+                time_s: 0.0,
+                value: base.translation,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: duration_s,
+                value: Vec2::new(
+                    base.translation.x + request.translation_units.x,
+                    base.translation.y + request.translation_units.y,
+                ),
+                interpolation,
+            },
+        ]
+    };
+
+    let rotation = if request.rotation_rad == 0.0 {
+        Vec::new()
+    } else {
+        vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: base.rotation_rad,
+                interpolation,
+            },
+            ScalarKey {
+                time_s: duration_s,
+                value: base.rotation_rad + request.rotation_rad,
+                interpolation,
+            },
+        ]
+    };
+
+    let mut transform_tracks = Vec::new();
+    if !translation.is_empty() || !rotation.is_empty() {
+        transform_tracks.push(NodeTransformTrack {
+            node: request.node.clone(),
+            translation,
+            rotation,
+            scale: Vec::new(),
+        });
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s,
+        looping: false,
         mask: None,
         transform_tracks,
         attachment_tracks: Vec::new(),

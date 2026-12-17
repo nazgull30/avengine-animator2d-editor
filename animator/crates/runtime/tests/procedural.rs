@@ -1,8 +1,8 @@
 use avengine_animator_runtime::{
-    BindingRole, BreathingRequest, CubicEasing, MAX_ROTATION_AMPLITUDE_RAD,
+    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, MAX_ROTATION_AMPLITUDE_RAD,
     MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError, Sample, SampleRequest,
-    WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_breathing_clip,
-    generate_walk_cycle_clip, sample,
+    WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_anticipation_clip,
+    generate_breathing_clip, generate_walk_cycle_clip, sample,
 };
 use avengine_animator_schema::{
     AnimDocument, Clip, ClipId, Node, NodeId, Skeleton, Skin, Transform2d, Units, Vec2,
@@ -1233,4 +1233,394 @@ fn generated_clips_are_editable_serializable_and_leave_unbound_nodes_alone() {
     assert_eq!(generated.poses, before.poses);
     assert_eq!(generated.skeleton, before.skeleton);
     assert_eq!(sample_before.time_s, 0.3);
+}
+
+fn anticipation_request() -> AnticipationRequest {
+    AnticipationRequest {
+        clip: "anticipation".into(),
+        name: "Anticipation".into(),
+        node: "left_arm".into(),
+        duration_s: 0.8,
+        translation_units: Vec2::new(-1.5, 0.75),
+        rotation_rad: -0.3,
+        easing: CubicEasing::SMOOTH,
+    }
+}
+
+#[test]
+fn anticipation_ramps_to_prepared_pose_and_preserves_unaffected_motion() {
+    let doc = make_doc();
+    let before = doc.clone();
+    let request = anticipation_request();
+    let clip = generate_anticipation_clip(&doc, &request).expect("anticipation clip generates");
+    assert_eq!(doc, before, "input document must stay unchanged");
+
+    assert_eq!(clip.id.as_str(), "anticipation");
+    assert_eq!(clip.name, "Anticipation");
+    assert_eq!(clip.duration_s, 0.8);
+    assert!(!clip.looping, "preparation is a one-shot clip");
+    assert!(clip.mask.is_none());
+    assert!(clip.attachment_tracks.is_empty());
+    assert!(clip.draw_order_tracks.is_empty());
+    assert!(clip.events.is_empty());
+    assert_eq!(clip.transform_tracks.len(), 1);
+    let track = &clip.transform_tracks[0];
+    assert_eq!(track.node.as_str(), "left_arm");
+    assert!(track.scale.is_empty());
+
+    let expected_interpolation = request.easing.interpolation();
+    assert_eq!(track.translation.len(), 2);
+    assert_eq!(track.translation[0].time_s, 0.0);
+    assert_eq!(track.translation[1].time_s, 0.8);
+    assert_eq!(track.translation[0].value, Vec2::new(-3.0, 4.0));
+    assert_eq!(track.translation[1].value, Vec2::new(-4.5, 4.75));
+    for key in &track.translation {
+        assert_eq!(key.interpolation, expected_interpolation);
+    }
+    assert_eq!(track.rotation.len(), 2);
+    assert_eq!(track.rotation[0].time_s, 0.0);
+    assert_eq!(track.rotation[1].time_s, 0.8);
+    assert_close(track.rotation[0].value, 0.1, 1e-12);
+    assert_close(track.rotation[1].value, -0.2, 1e-12);
+    for key in &track.rotation {
+        assert_eq!(key.interpolation, expected_interpolation);
+    }
+
+    let arm = doc
+        .skeleton
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "left_arm")
+        .unwrap();
+    assert_close(arm.rest.rotation_rad, 0.0, 1e-12);
+    assert_close(arm.local.rotation_rad, 0.1, 1e-12);
+
+    let generated = with_clip(&doc, &clip);
+    let at_start = sample_doc(&generated, "anticipation", 0.0);
+    let at_middle = sample_doc(&generated, "anticipation", 0.4);
+    let at_end = sample_doc(&generated, "anticipation", 0.8);
+    assert_eq!(
+        node_local(&at_start, "left_arm"),
+        Transform2d {
+            translation: Vec2::new(-3.0, 4.0),
+            rotation_rad: 0.1,
+            scale: Vec2::ONE,
+        }
+    );
+    let end = node_local(&at_end, "left_arm");
+    assert_eq!(end.translation, Vec2::new(-4.5, 4.75));
+    assert_close(end.rotation_rad, -0.2, 1e-12);
+    assert_eq!(end.scale, Vec2::ONE);
+    let middle = node_local(&at_middle, "left_arm");
+    assert_close(middle.translation.x, -3.75, 1e-6);
+    assert_close(middle.translation.y, 4.375, 1e-6);
+    assert_close(middle.rotation_rad, -0.05, 1e-6);
+    assert_eq!(middle.scale, Vec2::ONE);
+    assert_eq!(at_start.time_s, 0.0);
+    assert_eq!(at_middle.time_s, 0.4);
+
+    for node_id in ["root", "torso", "left_leg", "right_leg", "right_arm"] {
+        let baseline = doc
+            .skeleton
+            .nodes
+            .iter()
+            .find(|node| node.id.as_str() == node_id)
+            .unwrap()
+            .local;
+        for time_s in [0.0, 0.4, 0.8] {
+            let sample = sample_doc(&generated, "anticipation", time_s);
+            assert_eq!(node_local(&sample, node_id), baseline);
+        }
+    }
+}
+
+#[test]
+fn anticipation_controls_duration_amplitude_and_direction_independently() {
+    let doc = make_doc();
+    let base = anticipation_request();
+
+    let short = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            duration_s: 0.3,
+            ..base.clone()
+        },
+    )
+    .unwrap();
+    let long = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            duration_s: 1.7,
+            ..base.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(short.transform_tracks[0].translation[0].time_s, 0.0);
+    assert_eq!(short.transform_tracks[0].translation[1].time_s, 0.3);
+    assert_eq!(long.transform_tracks[0].translation[0].time_s, 0.0);
+    assert_eq!(long.transform_tracks[0].translation[1].time_s, 1.7);
+    assert_eq!(
+        short.transform_tracks[0].translation[1].value,
+        long.transform_tracks[0].translation[1].value,
+        "duration must not change the prepared pose"
+    );
+    assert_eq!(
+        short.transform_tracks[0].rotation[1].value,
+        long.transform_tracks[0].rotation[1].value
+    );
+    assert_eq!(short.duration_s, 0.3);
+    assert_eq!(long.duration_s, 1.7);
+    let short_mid = node_local(
+        &sample_doc(&with_clip(&doc, &short), "anticipation", 0.15),
+        "left_arm",
+    );
+    let long_mid = node_local(
+        &sample_doc(&with_clip(&doc, &long), "anticipation", 0.85),
+        "left_arm",
+    );
+    assert_eq!(short_mid.translation, long_mid.translation);
+    assert_eq!(short_mid.rotation_rad, long_mid.rotation_rad);
+
+    let small = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            translation_units: Vec2::new(-0.5, 0.25),
+            rotation_rad: -0.1,
+            ..base.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(small.transform_tracks[0].translation[0].time_s, 0.0);
+    assert_eq!(
+        small.transform_tracks[0].translation[1].time_s, 0.8,
+        "amplitude must not change key timing"
+    );
+    assert_eq!(small.transform_tracks[0].rotation[0].time_s, 0.0);
+    assert_eq!(small.transform_tracks[0].rotation[1].time_s, 0.8);
+    assert_eq!(small.duration_s, 0.8);
+    assert_eq!(
+        small.transform_tracks[0].translation[1].value,
+        Vec2::new(-3.5, 4.25)
+    );
+    assert_close(small.transform_tracks[0].rotation[1].value, 0.0, 1e-12);
+
+    let negative = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            translation_units: Vec2::new(1.5, -0.75),
+            rotation_rad: 0.3,
+            ..base
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        negative.transform_tracks[0].translation[1].value,
+        Vec2::new(-1.5, 3.25),
+        "direction follows the translation vector sign"
+    );
+    assert_close(negative.transform_tracks[0].rotation[1].value, 0.4, 1e-12);
+}
+
+#[test]
+fn anticipation_zero_amplitude_omits_tracks_and_channels() {
+    let doc = make_doc();
+    let request = anticipation_request();
+
+    let translation_only = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            rotation_rad: 0.0,
+            ..request.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(translation_only.transform_tracks.len(), 1);
+    assert_eq!(translation_only.transform_tracks[0].translation.len(), 2);
+    assert!(translation_only.transform_tracks[0].rotation.is_empty());
+
+    let rotation_only = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            translation_units: Vec2::ZERO,
+            ..request.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(rotation_only.transform_tracks.len(), 1);
+    assert!(rotation_only.transform_tracks[0].translation.is_empty());
+    assert_eq!(rotation_only.transform_tracks[0].rotation.len(), 2);
+    let rotation_sample = node_local(
+        &sample_doc(&with_clip(&doc, &rotation_only), "anticipation", 0.8),
+        "left_arm",
+    );
+    assert_eq!(rotation_sample.translation, Vec2::new(-3.0, 4.0));
+    assert_close(rotation_sample.rotation_rad, -0.2, 1e-12);
+
+    let empty = generate_anticipation_clip(
+        &doc,
+        &AnticipationRequest {
+            translation_units: Vec2::ZERO,
+            rotation_rad: 0.0,
+            ..request
+        },
+    )
+    .unwrap();
+    assert!(!empty.looping);
+    assert_eq!(empty.duration_s, 0.8);
+    assert!(empty.transform_tracks.is_empty());
+    let generated = with_clip(&doc, &empty);
+    for time_s in [0.0, 0.4, 0.8] {
+        let sample = sample_doc(&generated, "anticipation", time_s);
+        let arm = doc
+            .skeleton
+            .nodes
+            .iter()
+            .find(|node| node.id.as_str() == "left_arm")
+            .unwrap();
+        assert_eq!(node_local(&sample, "left_arm"), arm.local);
+    }
+}
+
+#[test]
+fn anticipation_rejects_invalid_inputs_without_mutating_document() {
+    let doc = make_doc();
+    let before = doc.clone();
+    let base = anticipation_request();
+
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                node: "missing".into(),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::UnknownNode {
+            node: "missing".into()
+        }
+    );
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                clip: "1bad".into(),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::InvalidClipId {
+            clip: "1bad".into()
+        }
+    );
+    let existing = generate_anticipation_clip(&doc, &base).unwrap();
+    let doc_with_clip = with_clip(&doc, &existing);
+    assert_eq!(
+        generate_anticipation_clip(&doc_with_clip, &base).unwrap_err(),
+        ProceduralError::DuplicateClip {
+            clip: "anticipation".into()
+        }
+    );
+
+    for duration_s in [0.0, -1.0, MIN_DURATION_S - 0.001, 3600.5] {
+        assert_eq!(
+            generate_anticipation_clip(
+                &doc,
+                &AnticipationRequest {
+                    duration_s,
+                    ..base.clone()
+                }
+            )
+            .unwrap_err(),
+            ProceduralError::InvalidDuration { duration_s }
+        );
+    }
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                duration_s: f64::NAN,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "duration_s".into()
+        }
+    );
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                translation_units: Vec2::new(f64::INFINITY, 0.0),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "translation_units.x".into()
+        }
+    );
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                translation_units: Vec2::new(0.0, -(MAX_TRANSLATION_AMPLITUDE_UNITS + 1.0)),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::ParameterOutOfRange {
+            parameter: "translation_units.y".into(),
+            value: -(MAX_TRANSLATION_AMPLITUDE_UNITS + 1.0),
+            min: -MAX_TRANSLATION_AMPLITUDE_UNITS,
+            max: MAX_TRANSLATION_AMPLITUDE_UNITS,
+        }
+    );
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                rotation_rad: MAX_ROTATION_AMPLITUDE_RAD + 0.01,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::ParameterOutOfRange {
+            parameter: "rotation_rad".into(),
+            value: MAX_ROTATION_AMPLITUDE_RAD + 0.01,
+            min: -MAX_ROTATION_AMPLITUDE_RAD,
+            max: MAX_ROTATION_AMPLITUDE_RAD,
+        }
+    );
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                rotation_rad: f64::NAN,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "rotation_rad".into()
+        }
+    );
+    assert_eq!(
+        generate_anticipation_clip(
+            &doc,
+            &AnticipationRequest {
+                easing: CubicEasing {
+                    control1: Vec2::new(1.1, 0.0),
+                    control2: Vec2::new(0.63, 1.0),
+                },
+                ..base
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::InvalidEasing {
+            parameter: "easing.control1.x".into()
+        }
+    );
+    assert_eq!(doc, before, "rejected requests must not mutate document");
 }

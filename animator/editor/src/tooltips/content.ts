@@ -92,6 +92,10 @@ const hints: Record<string, Hint> = {
     "Trace the path of the selected joint.",
     "Показать путь выбранного joint.",
   ],
+  "Motion path": [
+    "Color the selected joint's full path by measured speed.",
+    "Раскрасить полный путь выбранного joint по измеренной скорости.",
+  ],
   "Zoom out": ["See more of the stage.", "Уменьшить масштаб сцены."],
   "Zoom in": ["Inspect details on the stage.", "Увеличить масштаб сцены."],
   Fit: [
@@ -297,6 +301,10 @@ const pressed: Record<string, Hint> = {
   "Show skeleton": ["Hide the skeleton overlay.", "Скрыть skeleton на сцене."],
   "Onion skin": ["Hide nearby poses.", "Скрыть соседние poses."],
   "Motion trail": ["Hide the joint path.", "Скрыть путь joint."],
+  "Motion path": [
+    "Hide the speed-colored path and legend.",
+    "Скрыть путь со скоростью и legend.",
+  ],
   Loop: [
     "Stop repeating at the end of the clip.",
     "Не повторять clip после окончания.",

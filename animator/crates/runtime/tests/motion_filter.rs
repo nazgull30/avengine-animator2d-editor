@@ -388,3 +388,40 @@ fn filtering_is_deterministic_and_validates_options() {
         Err(MotionFilterError::InvalidAnchorTime { .. })
     ));
 }
+
+#[test]
+fn vector_components_below_tolerance_stay_bit_exact() {
+    let keys: Vec<Vec2Key> = (0..11)
+        .map(|index| {
+            let time_s = f64::from(index) / 10.0;
+            let noise_x = if index % 2 == 1 { 0.08 } else { 0.0 };
+            let noise_y = if index % 2 == 1 { 1e-8 } else { 0.0 };
+            linear_key(time_s, time_s + noise_x, noise_y)
+        })
+        .collect();
+    let clip = Clip {
+        transform_tracks: vec![translation_track("body", keys.clone())],
+        ..base_document().clips[0].clone()
+    };
+    let filtered = filter_clip_motion(
+        &clip,
+        &MotionFilterOptions {
+            tolerance: 1e-6,
+            ..MotionFilterOptions::default()
+        },
+    )
+    .expect("filters noisy x while ignoring tiny y");
+    let out_keys = &filtered.clip.transform_tracks[0].translation;
+    assert_ne!(
+        key_bits(&out_keys[1]).1,
+        key_bits(&keys[1]).1,
+        "x change above tolerance is written"
+    );
+    for (index, (before, after)) in keys.iter().zip(out_keys).enumerate() {
+        assert_eq!(
+            after.value.y.to_bits(),
+            before.value.y.to_bits(),
+            "y change at or below tolerance leaves key {index} y bit-exact"
+        );
+    }
+}

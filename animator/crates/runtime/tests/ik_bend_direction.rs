@@ -8,9 +8,10 @@
 //!
 //! The solve keeps no live state: each sample derives the elbow branch from the
 //! document-space `pole` side of the base-target line, else from the incoming
-//! pose's elbow side, else from a deterministic positive tie. A pole on that
-//! line, or within rounding noise of it, therefore falls back to the incoming
-//! elbow side exactly like a missing pole.
+//! pose's bend direction (second link turn relative to the first), else from a
+//! deterministic positive tie. A pole on that line, or within rounding noise of
+//! it, therefore falls back to the incoming bend direction exactly like a
+//! missing pole.
 
 use avengine_animator_runtime::{NodeSample, Sample, SampleRequest, sample};
 use avengine_animator_schema::{AnimDocument, Constraint, ConstraintKind, Vec2};
@@ -358,8 +359,8 @@ fn a_pole_within_noise_of_the_line_does_not_flip_the_bend() {
     // A perpendicular offset of 1e-12 below the ray is far below any authored
     // intent, yet it gives the cross product a stable negative sign. That sign
     // must not choose the branch, because the geometric side is undefined at
-    // this scale: the solve has to fall back to the incoming elbow side like the
-    // on-line pole. The incoming fixture elbow sits on the positive side of
+    // this scale: the solve has to fall back to the incoming bend direction like
+    // the on-line pole. The incoming fixture elbow sits on the positive side of
     // this sweep, so the offset pole's own sign would pick the opposite one.
     let offset_pole = Vec2::new(ray_point(3.0).x, ray_point(3.0).y - 1e-12);
     let mut reference = v2_base();
@@ -376,7 +377,7 @@ fn a_pole_within_noise_of_the_line_does_not_flip_the_bend() {
         let sampled = sample_document(&doc);
         assert!(
             elbow_side(&expected, &reference) > 0.0,
-            "the incoming elbow must hold the side the offset pole points away from at reach {reach}"
+            "the incoming bend must hold the side the offset pole points away from at reach {reach}"
         );
         for (left, right) in sampled.nodes.iter().zip(&expected.nodes) {
             assert_eq!(
@@ -510,4 +511,151 @@ fn squash_rescales_the_chain_and_the_fold_ignores_the_pole() {
     let tip = tip_end(&sampled, &doc);
     approx(tip.y, BODY_ORIGIN.y, 1e-9);
     assert!(tip.x > BODY_ORIGIN.x);
+}
+
+fn set_target_at_angle(doc: &mut AnimDocument, reach: f64, angle: f64) {
+    set_target_local(
+        doc,
+        Vec2::new(
+            BODY_ORIGIN.x + reach * angle.cos(),
+            BODY_ORIGIN.y + reach * angle.sin(),
+        ),
+    );
+}
+
+fn set_arm_rotation(doc: &mut AnimDocument, rotation_rad: f64) {
+    doc.skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "arm")
+        .expect("arm node present")
+        .local
+        .rotation_rad = rotation_rad;
+    doc.validate().expect("rotated fixture validates");
+}
+
+// The incoming fixture elbow points along `atan2(0.25, 0.75)`, so a target that
+// sweeps across that direction near maximum reach used to flip the pole-less
+// branch even though the incoming bend never changed.
+#[test]
+fn target_sweeps_near_full_extension_keep_the_incoming_bend_without_a_pole() {
+    let first_offset_angle = 0.25_f64.atan2(0.75);
+    let angles = [0.28, 0.30, first_offset_angle, 0.34, 0.38];
+    let reaches = [
+        REST_REACH - 0.1,
+        REST_REACH - 0.01,
+        REST_REACH - 1e-6,
+        REST_REACH,
+        REST_REACH - 1e-6,
+        REST_REACH - 0.01,
+        REST_REACH - 0.1,
+    ];
+    for (arm_rotation, expected) in [(0.0, 1.0), (0.7, -1.0)] {
+        let mut doc = v2_base();
+        set_arm_rotation(&mut doc, arm_rotation);
+        doc.constraints.push(ik(None, None, None));
+        doc.validate().unwrap();
+
+        for angle in angles {
+            for reach in reaches {
+                set_target_at_angle(&mut doc, reach, angle);
+                let sampled = sample_document(&doc);
+                if reach >= REST_REACH {
+                    assert_straight(&sampled, &doc, "full extension sweep");
+                } else {
+                    approx(sign(elbow_side(&sampled, &doc)), expected, 0.0);
+                }
+                assert_tip_on_target(&sampled, &doc);
+                assert_eq!(
+                    sampled.nodes,
+                    sample_document(&doc).nodes,
+                    "target sweep sampling must be deterministic at angle {angle} reach {reach}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_bend_and_pole_changes_still_flip_the_branch_near_maximum_reach() {
+    let mut doc = v2_base();
+    doc.constraints.push(ik(None, None, None));
+    doc.validate().unwrap();
+    set_target_at_angle(&mut doc, REST_REACH - 0.05, 0.35);
+
+    for (arm_rotation, expected) in [(0.0, 1.0), (0.7, -1.0), (0.0, 1.0)] {
+        set_arm_rotation(&mut doc, arm_rotation);
+        let sampled = sample_document(&doc);
+        approx(sign(elbow_side(&sampled, &doc)), expected, 0.0);
+        assert_tip_on_target(&sampled, &doc);
+    }
+
+    for (pole, expected) in [(POLE_UP, 1.0), (POLE_DOWN, -1.0), (POLE_UP, 1.0)] {
+        doc.constraints[0].kind = ik(Some(pole), None, None).kind;
+        doc.validate().unwrap();
+        let sampled = sample_document(&doc);
+        approx(sign(elbow_side(&sampled, &doc)), expected, 0.0);
+        assert_tip_on_target(&sampled, &doc);
+    }
+}
+
+#[test]
+fn straight_incoming_chain_keeps_the_positive_tie_across_a_target_sweep() {
+    let first_offset_angle = 0.25_f64.atan2(0.75);
+    let mut doc = v2_base();
+    set_arm_rotation(&mut doc, first_offset_angle);
+    doc.constraints.push(ik(None, None, None));
+    doc.validate().unwrap();
+
+    for angle in [0.28, 0.30, first_offset_angle, 0.34, 0.38] {
+        for reach in [REST_REACH - 0.05, REST_REACH - 1e-6, REST_REACH] {
+            set_target_at_angle(&mut doc, reach, angle);
+            let sampled = sample_document(&doc);
+            if reach >= REST_REACH {
+                assert_straight(&sampled, &doc, "straight incoming full extension");
+            } else {
+                approx(sign(elbow_side(&sampled, &doc)), 1.0, 0.0);
+            }
+            assert_tip_on_target(&sampled, &doc);
+            assert_eq!(sampled.nodes, sample_document(&doc).nodes);
+        }
+    }
+}
+
+#[test]
+fn on_line_pole_falls_back_to_the_incoming_bend_in_both_directions() {
+    for (arm_rotation, expected) in [(0.0, 1.0), (0.7, -1.0)] {
+        let mut reference = v2_base();
+        set_arm_rotation(&mut reference, arm_rotation);
+        reference.constraints.push(ik(None, None, None));
+        reference.validate().unwrap();
+        let mut doc = v2_base();
+        set_arm_rotation(&mut doc, arm_rotation);
+        doc.constraints.push(ik(Some(POLE_UP), None, None));
+        doc.validate().unwrap();
+
+        for angle in [0.30, 0.35, 0.40] {
+            for reach in [2.0, REST_REACH - 0.05] {
+                set_target_at_angle(&mut reference, reach, angle);
+                let expected_sample = sample_document(&reference);
+                approx(
+                    sign(elbow_side(&expected_sample, &reference)),
+                    expected,
+                    0.0,
+                );
+                let on_line_pole = Vec2::new(
+                    BODY_ORIGIN.x + reach * angle.cos(),
+                    BODY_ORIGIN.y + reach * angle.sin(),
+                );
+                doc.constraints[0].kind = ik(Some(on_line_pole), None, None).kind;
+                doc.validate().unwrap();
+                set_target_at_angle(&mut doc, reach, angle);
+                let sampled = sample_document(&doc);
+                assert_eq!(
+                    sampled.nodes, expected_sample.nodes,
+                    "an on-line pole must match no pole at angle {angle} reach {reach}"
+                );
+            }
+        }
+    }
 }

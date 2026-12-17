@@ -73,7 +73,7 @@
       {
         "title": "Sampled rather than exact",
         "paragraphs": [
-          "Motion analysis, onion skin, motion trails and the mixer are measurements and previews. Analysis is sampled on a uniform grid and reports the worst sampled value, not a mathematical maximum of a continuous curve. The mixer and the overlays write nothing.",
+          "Motion analysis, onion skin, motion trails, motion paths and the mixer are measurements and previews. Analysis is sampled on a uniform grid and reports the worst sampled value, not a mathematical maximum of a continuous curve. The mixer and the overlays write nothing.",
           "Event playback allows at most one million events in a single advance and refuses a larger range rather than truncating it."
         ]
       }

@@ -1,12 +1,14 @@
 import { Container, Graphics } from "pixi.js";
 import type { ImageAssets } from "./imageAssets";
+import type { MotionPath } from "./motionPath";
 import type { Neighbor, Overlays } from "./overlays";
 import { sampleLayers, type StageSample } from "./sampleStage";
 
 export function overlayLayers(art: (index: number) => Graphics) {
   const ghosts = new Container(),
-    trail = new Graphics();
-  ghosts.eventMode = trail.eventMode = "none";
+    trail = new Graphics(),
+    path = new Graphics();
+  ghosts.eventMode = trail.eventMode = path.eventMode = "none";
   function side(color: number) {
     const layer = sampleLayers(art);
     ghosts.addChild(layer.body, layer.overlay);
@@ -56,6 +58,31 @@ export function overlayLayers(art: (index: number) => Graphics) {
       }
     };
   }
+  function drawPath(motionPath: MotionPath | undefined, scale: number) {
+    path.clear();
+    const points = motionPath?.points ?? [];
+    for (let index = 1; index < points.length; index++) {
+      const previous = points[index - 1],
+        point = points[index];
+      path
+        .moveTo(previous.x, -previous.y)
+        .lineTo(point.x, -point.y)
+        .stroke({
+          width: 3 / scale,
+          color: point.color,
+          alpha: 0.96,
+          cap: "round",
+          join: "round",
+        });
+    }
+    points.forEach((point, index) => {
+      const endpoint = index === 0 || index + 1 === points.length;
+      path
+        .circle(point.x, -point.y, (endpoint ? 4 : 2.3) / scale)
+        .fill({ color: point.color, alpha: 0.98 })
+        .stroke({ width: 1 / scale, color: 0x18202d, alpha: 0.85 });
+    });
+  }
   const past = side(0x56caff),
     future = side(0xff799e);
   function update(
@@ -68,6 +95,7 @@ export function overlayLayers(art: (index: number) => Graphics) {
     trail.clear();
     past(options?.past ?? [], options, selected, current, scale, images);
     future(options?.future ?? [], options, selected, current, scale, images);
+    drawPath(options?.path, scale);
   }
-  return { ghosts, trail, update };
+  return { ghosts, trail, path, update };
 }

@@ -166,8 +166,9 @@ Stable error codes match the document store: `stale_revision`,
   diagonal flip, the two pose corrective shape commands in
   [Pose corrective shape commands](#pose-corrective-shape-commands) and the two
   two-bone IK/FK switch commands in
-  [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), the two
-  contact point commands in
+  [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), the three
+  motion correction commands in [Motion corrections](#motion-corrections), the
+  two contact point commands in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp),
   `batch`)
   or the `commands`
@@ -186,7 +187,8 @@ Stable error codes match the document store: `stale_revision`,
   payload instead of committing it; see
   [Previewing a batch](#previewing-a-batch). With `variants` and `sample` the
   same switch compares two proposals instead of one; see
-  [Comparing two proposals](#comparing-two-proposals).
+  [Comparing two proposals](#comparing-two-proposals). A correction batch
+  returns `metrics` with one measured entry per correction in execution order.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -751,7 +753,7 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all forty `type`-tagged variants, the nested `batch`
+lists all forty-three `type`-tagged variants, the nested `batch`
 `commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
 `transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
 `parameter_channel` enum, the closed eleven-kind `objectRef` union, the nested
@@ -791,7 +793,7 @@ schemas. The shared `objectRef` definition reused by `animator_inspect`'s
 The merged standalone surface including order inspection, the jerk threshold,
 limit inspection, the closed symmetric pair commands, the bounded symmetry and
 rig summary inspection modes, the contact point commands and the variant
-comparison arguments measures 30672 B, inside the 30 KiB ceiling (30720 B, 48 B
+comparison arguments measures 30684 B, inside the 30 KiB ceiling (30720 B, 36 B
 of headroom). Measured against main at be55e36, the identical additive and
 checkpoint schema groups are unchanged at 10137 B and 1857 B, keeping their
 10 KiB and 2 KiB limits. The legacy standalone group grew from 26503 B to
@@ -813,12 +815,13 @@ instead of being folded into either mode's ceiling, and the shared
 legacy, additive or bridge ceilings. The bridge projection, which repeats the
 document, switch, mask, annotation, build_skeleton, preview, analyze threshold,
 limit-reading, symmetry, contact point and variant schemas for the bridge-only
-tools, measures 51512 B for its seventeen original names inside 51 KiB (52224 B,
-712 B of headroom); appending the checkpoint definition makes the eighteen-tool
-bridge list 53368 B and appending reach makes the full nineteen-tool list
-54462 B, i.e. those 51 KiB plus the documented 2 KiB checkpoint and 2 KiB reach
-incremental listing caps rather than a raised blanket ceiling. The additive,
-checkpoint and reach limits are unchanged from the earlier subset; the legacy
+tools, measures 51524 B for its seventeen original names inside 51 KiB (52224 B,
+700 B of headroom); appending the same checkpoint definition makes the
+eighteen-tool bridge list 53380 B and appending reach makes the full
+nineteen-tool list 54474 B, i.e. those 51 KiB plus the documented 2 KiB
+checkpoint and 2 KiB reach incremental listing caps rather than a raised blanket
+ceiling. The additive and checkpoint limits are unchanged from main and reach
+keeps the same 2 KiB limit; the legacy
 and bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required
 by the +4188 B symmetry surface, every closed variant stays discoverable and
 the jerk threshold stays advertised on both surfaces. The
@@ -1667,6 +1670,53 @@ without spending a revision, and covers a stale revision, undo/redo, the
 interpolated corrective offset a vertex insert appends, the index remap a vertex
 removal applies and the rejection of removing a corrected vertex.
 
+## Motion corrections
+
+Three `Command` variants apply the shared runtime's deterministic transform-key
+corrections through the same `animator_apply` route as every other command.
+Fields, defaults, validation and error codes are specified in
+[`../crates/document/README.md#motion-corrections`](../crates/document/README.md#motion-corrections).
+
+| `type` | fields | metrics |
+| --- | --- | --- |
+| `filter_clip_motion` | `clip`, `passes?`, `strength?` (`0..=1`), `tolerance?`, `anchor_times?` | `filtered_keys` |
+| `simplify_clip_motion` | `clip`, `tolerance?`, `samples_per_span?` (`1..=256`) | `keys_before`, `keys_after`, `removed_keys`, `max_error` |
+| `repair_clip_loop_seam` | `clip` | `repaired_keys` |
+
+The commands reuse `filter_clip_motion`, `simplify_clip_motion` and
+`repair_clip_loop_seam` from the Rust runtime; no correction logic is duplicated
+in JavaScript. A batch of them commits as one revision and one undo step, and an
+invalid late correction rolls the entire batch back with the revision and both
+history stacks unchanged. A stale `base_revision` is refused before any write.
+The success envelope adds `metrics` only for correction commands, with one entry
+per correction in execution order; ordinary commands keep the exact `{ok,
+revision}` shape. The runtime contact-drift correction is currently a sampling
+overlay with no persistent clip binding, so it is not exposed as a document
+command here.
+
+```json
+{"base_revision": 0, "commands": [
+  {"type": "filter_clip_motion", "clip": "noisy"},
+  {"type": "simplify_clip_motion", "clip": "linear", "tolerance": 0.0001},
+  {"type": "repair_clip_loop_seam", "clip": "noisy"}]}
+```
+
+returns
+
+```json
+{"ok": true, "revision": 1, "metrics": [
+  {"type": "filter_clip_motion", "filtered_keys": 4},
+  {"type": "simplify_clip_motion", "keys_before": 3, "keys_after": 2, "removed_keys": 1, "max_error": 0.0},
+  {"type": "repair_clip_loop_seam", "repaired_keys": 2}]}
+```
+
+[`tests/standalone-motion-corrections.mjs`](tests/standalone-motion-corrections.mjs)
+runs that batch against the committed WebAssembly package, proves sampled
+motion changes and the reported metrics match, verifies one undo restores the
+whole document and one redo replays it, and covers an invalid late correction
+rollback, runtime option refusals, an unknown clip and a stale revision without
+writing.
+
 ## Two-bone IK/FK switch commands
 
 Two more `Command` variants move one two-bone chain between IK and FK at a
@@ -2204,10 +2254,11 @@ closed over their exact fields, keeps both symmetric pair commands closed over
 their typed `objectRef` references and the closed eleven-kind `objectRef` union
 complete, keeps the `animator_inspect` symmetry fields bounded, keeps the
 `build_skeleton` anchor and link shapes closed and bounded, keeps the contact
-point and two-variant comparison arguments covered, and keeps the four size
-budgets — 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint
-and 51 KiB bridge for its seventeen original names, plus the documented 2 KiB
-incremental cap that covers the shared checkpoint entry in bridge mode.
+point and two-variant comparison arguments covered, and keeps the size budgets
+— 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
+shared reach and 51 KiB bridge for its seventeen original names, plus the
+documented 2 KiB incremental caps that cover the shared checkpoint and reach
+entries in bridge mode.
 Against main's 26/47 KiB standalone and bridge ceilings, the identical additive
 and checkpoint groups are unchanged and the +4188 B from the symmetry surface
 makes 30/51 KiB the minimal no-slack increases. When

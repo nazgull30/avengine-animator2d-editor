@@ -267,12 +267,41 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'remove_mesh_corrective_shape',
     'switch_two_bone_ik_to_fk',
     'switch_two_bone_fk_to_ik',
+    'filter_clip_motion',
+    'simplify_clip_motion',
+    'repair_clip_loop_seam',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
     assert.equal(variant.type, 'object', 'command variants must be objects');
     assert.equal(variant.additionalProperties, false, 'command variants must be closed');
     assert.ok(variant.required.includes('type'), 'every command variant requires type');
+  }
+  const motionFilter = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'filter_clip_motion',
+  );
+  assert.deepEqual(motionFilter.required, ['type', 'clip']);
+  assert.deepEqual(motionFilter.properties.strength, { $ref: '#/$defs/unit' });
+  assert.deepEqual(motionFilter.properties.anchor_times, {
+    items: { type: 'number' },
+    type: 'array',
+  });
+  const motionSimplify = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'simplify_clip_motion',
+  );
+  assert.deepEqual(motionSimplify.required, ['type', 'clip']);
+  assert.deepEqual(motionSimplify.properties.samples_per_span, {
+    maximum: 256,
+    minimum: 1,
+    type: 'integer',
+  });
+  const loopSeam = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'repair_clip_loop_seam',
+  );
+  assert.deepEqual(loopSeam.required, ['type', 'clip']);
+  assert.deepEqual(Object.keys(loopSeam.properties).sort(), ['clip', 'type']);
+  for (const tag of ['filter_clip_motion', 'simplify_clip_motion', 'repair_clip_loop_seam']) {
+    assert.match(apply.description, new RegExp(tag));
   }
 
   // Independent rotation and scale inheritance are one discoverable, closed
@@ -1056,7 +1085,7 @@ test('the advertised list stays inside its size budget', () => {
   // `symmetry` inspection mode, the two closed contact point commands, the
   // optional two-variant comparison arguments, and the closed `build_skeleton`
   // anchor and link shapes. Compact shared descriptions keep the merged list at
-  // 30672 B inside 30 KiB (30720 B, 48 B of headroom), rather than dropping any
+  // 30684 B inside 30 KiB (30720 B, 36 B of headroom), rather than dropping any
   // definition from discovery; the next addition must reclaim bytes. The rig
   // summary mode adds only its enum member and reuses the existing `limit`
   // property while the inspect description was tightened to keep that headroom. The
@@ -1073,16 +1102,16 @@ test('the advertised list stays inside its size budget', () => {
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, build_skeleton, preview, analyze threshold, limit-reading,
   // symmetry and contact-point schemas for the bridge-only tools, measures
-  // 51512 B for the seventeen original names inside 51 KiB (52224 B, 712 B of
+  // 51524 B for the seventeen original names inside 51 KiB (52224 B, 700 B of
   // headroom). The shared checkpoint (1857 B) and IK reach (1095 B) tools are
   // each budgeted on their own incremental listing cap instead of raising that
-  // blanket ceiling: appending checkpoint gives 53368 B and appending reach
-  // gives the full nineteen-tool list at 54462 B, i.e. 51 KiB plus the
+  // blanket ceiling: appending checkpoint gives 53380 B and appending reach
+  // gives the full nineteen-tool list at 54474 B, i.e. 51 KiB plus the
   // documented 2 KiB checkpoint and 2 KiB reach caps.
-  const legacyKiB = 30; // 30720 B, 48 B of headroom over 30672 B
+  const legacyKiB = 30; // 30720 B, 36 B of headroom over 30684 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
-  const bridgeKiB = 51; // 52224 B, 712 B of headroom over 51512 B
+  const bridgeKiB = 51; // 52224 B, 700 B of headroom over 51524 B
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) && !REACH_TOOL_NAMES.includes(tool.name),

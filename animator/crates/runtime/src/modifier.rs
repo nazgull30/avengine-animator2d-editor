@@ -279,7 +279,8 @@ pub(crate) fn solve_copy_transform(
 /// annulus the solve is exact; outside it the chain extends or folds as tightly
 /// as the two links allow. The elbow branch follows the document-space `pole`
 /// side of the root-target line when one is present, otherwise the incoming
-/// elbow side is preserved with a deterministic positive-side tie. Solved
+/// bend direction (its second link's turn relative to its first) with a
+/// deterministic positive-side tie. Solved
 /// rotations are placed on the nearest `2*pi`-equivalent branch to the incoming
 /// locals. A singular parent world, a non-uniform local scale on the root or
 /// mid joint, or a degenerate link length leaves the chain unchanged instead of
@@ -371,7 +372,6 @@ pub(crate) fn solve_two_bone_ik(
         scale: Vec2::new(root_local.scale.x * scale, root_local.scale.y * scale),
         ..root_local
     };
-    let current_elbow = Affine2::from_transform(root_local).transform_point(mid_local.translation);
     let pole_local = pole.map(|pole| inverse_parent.transform_point(pole));
     let Some((root_rotation, mid_rotation)) = solve_two_link_rotations(
         origin,
@@ -380,7 +380,6 @@ pub(crate) fn solve_two_bone_ik(
         second_length,
         mid_local.translation.y.atan2(mid_local.translation.x),
         tip_end_offset.y.atan2(tip_end_offset.x),
-        current_elbow,
         pole_local,
         root_local.rotation_rad,
         mid_local.rotation_rad,
@@ -636,8 +635,6 @@ pub(crate) fn solve_foot_lock(
     let second_length =
         grandparent_scale * parent_scale * foot_local.translation.x.hypot(foot_local.translation.y);
     let origin = grandparent_local.translation;
-    let current_elbow =
-        Affine2::from_transform(grandparent_local).transform_point(parent_local.translation);
     let Some((grandparent_rotation, parent_rotation)) = solve_two_link_rotations(
         origin,
         anchor_local,
@@ -645,7 +642,6 @@ pub(crate) fn solve_foot_lock(
         second_length,
         parent_local.translation.y.atan2(parent_local.translation.x),
         offset_angle,
-        current_elbow,
         None,
         grandparent_local.rotation_rad,
         parent_local.rotation_rad,
@@ -1293,7 +1289,7 @@ const TWO_LINK_REACH_NOISE: f64 = 32.0 * f64::EPSILON;
 
 /// Analytic two-link solve shared by `two_bone_ik` and `foot_lock`.
 ///
-/// `origin`, `target` and `current_elbow` are in the base joint's parent space;
+/// `origin` and `target` are in the base joint's parent space;
 /// `first_length`/`second_length` are the two fixed link lengths, and the link
 /// directions are `base rotation + first_offset_angle` and `base rotation + mid
 /// rotation + second_offset_angle`. Returns the solved `(base, mid)` local
@@ -1311,7 +1307,6 @@ fn solve_two_link_rotations(
     second_length: f64,
     first_offset_angle: f64,
     second_offset_angle: f64,
-    current_elbow: Vec2,
     pole: Option<Vec2>,
     incoming_base_rotation: f64,
     incoming_mid_rotation: f64,
@@ -1325,8 +1320,6 @@ fn solve_two_link_rotations(
         second_length,
         first_offset_angle,
         second_offset_angle,
-        current_elbow.x,
-        current_elbow.y,
         incoming_base_rotation,
         incoming_mid_rotation,
     ]
@@ -1369,7 +1362,14 @@ fn solve_two_link_rotations(
         if !gamma.is_finite() {
             return None;
         }
-        let side = two_link_bend_side(delta, origin, current_elbow, pole);
+        let side = two_link_bend_side(
+            delta,
+            origin,
+            pole,
+            first_offset_angle,
+            second_offset_angle,
+            incoming_mid_rotation,
+        );
         let first_angle = target_angle + side * gamma;
         let elbow = Vec2::new(
             origin.x + first_length * first_angle.cos(),
@@ -1395,19 +1395,32 @@ fn solve_two_link_rotations(
 }
 
 /// Pick the elbow branch: the document-space pole side of the base-target line
-/// when a pole off that line exists, otherwise the incoming elbow side, and
-/// finally the deterministic positive side. A pole within rounding noise of
-/// that line is not off it: [`off_line_side`] treats it as on-line so a
-/// near-collinear pole cannot pick a branch from its own floating-point error.
-fn two_link_bend_side(delta: Vec2, origin: Vec2, current_elbow: Vec2, pole: Option<Vec2>) -> f64 {
+/// when a pole off that line exists, otherwise the incoming bend direction
+/// (its second link's turn relative to its first), and finally the
+/// deterministic positive side. A pole within rounding noise of that line is
+/// not off it: [`off_line_side`] treats it as on-line so a near-collinear pole
+/// cannot pick a branch from its own floating-point error. The incoming bend
+/// tie is likewise insensitive to rounding noise in a straight chain, and
+/// unlike the target-line elbow side it does not reverse when a target sweep
+/// rotates the base-target line past the incoming elbow.
+fn two_link_bend_side(
+    delta: Vec2,
+    origin: Vec2,
+    pole: Option<Vec2>,
+    first_offset_angle: f64,
+    second_offset_angle: f64,
+    incoming_mid_rotation: f64,
+) -> f64 {
     if let Some(pole) = pole {
         let pole_relative = Vec2::new(pole.x - origin.x, pole.y - origin.y);
         if let Some(side) = crate::off_line_side(delta, pole_relative) {
             return side;
         }
     }
-    let elbow_relative = Vec2::new(current_elbow.x - origin.x, current_elbow.y - origin.y);
-    crate::off_line_side(delta, elbow_relative).unwrap_or(1.0)
+    let first_link = Vec2::new(first_offset_angle.cos(), first_offset_angle.sin());
+    let second_direction = incoming_mid_rotation + second_offset_angle;
+    let second_link = Vec2::new(second_direction.cos(), second_direction.sin());
+    crate::off_line_side(second_link, first_link).unwrap_or(1.0)
 }
 
 /// Positive uniform scale, or `None` when the two axes differ or are not

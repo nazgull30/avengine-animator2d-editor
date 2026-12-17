@@ -1,4 +1,5 @@
 import { fps } from "./model";
+import { motionPathFromPositions, type MotionPath } from "./motionPath";
 import { sampleForStage } from "./sampleForStage";
 import type { StageSample } from "./sampleStage";
 import type { AnimatorSession } from "./session";
@@ -9,6 +10,7 @@ export type Overlays = {
   future: Neighbor[];
   onion: boolean;
   trail: boolean;
+  path?: MotionPath;
   error?: string;
 };
 
@@ -61,5 +63,36 @@ export function overlaySampler(
       }
     }
     return result;
+  };
+}
+
+// Measure the selected joint over the whole clip on the frame grid, using the
+// same uniform sample count and finite differences as Motion analysis.
+export function speedPathSampler(
+  session: Pick<AnimatorSession, "sample" | "mesh">,
+  clip: { id: string; duration_s: number },
+  skin: string,
+) {
+  const end = Math.ceil(clip.duration_s * fps);
+  const count = Math.max(2, end + 1);
+  return (node: string): MotionPath => {
+    const positions: { x: number; y: number }[] = [];
+    for (let index = 0; index < count; index++) {
+      const time_s =
+        index + 1 === count
+          ? clip.duration_s
+          : (index * clip.duration_s) / (count - 1);
+      const sample = sampleForStage(session, {
+        clip: clip.id,
+        skin,
+        pose: null,
+        time_s,
+      });
+      const world = sample.nodes.find((candidate) => candidate.id === node)?.world;
+      if (!world)
+        throw new Error(`Joint ${node} is missing from the sampled pose.`);
+      positions.push({ x: world.tx, y: world.ty });
+    }
+    return motionPathFromPositions(positions, clip.duration_s);
   };
 }

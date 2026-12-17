@@ -51,13 +51,16 @@ export async function test([orbit, ik]: string[]) {
     const frames = times_s.map((_, i) => {
       const x = (i % cols) * w,
         y = Math.floor(i / cols) * h;
-      if (times_s.length > 1) {
-        const label = ctx.getImageData(x, y + h - 18, w, 18).data;
-        check(
-          label.some((v, j) => j % 4 === 0 && v > 200),
-          "missing timestamp",
-        );
-      }
+      const label = ctx.getImageData(
+        x,
+        times_s.length > 1 ? y + h - 18 : y + h - 24,
+        w,
+        18,
+      ).data;
+      check(
+        label.some((v, j) => j % 4 === 0 && v > 200),
+        "missing timestamp",
+      );
       const pixels = ctx.getImageData(x, y, w, h - 18).data;
       check(
         pixels.some((v, j) => j % 4 === 0 && v > 80),
@@ -89,6 +92,39 @@ export async function test([orbit, ik]: string[]) {
       columns: 6,
       cell_width: 64,
       cell_height: 64,
+    });
+    // Reference frames come from read-only motion diagnostics: error issues
+    // first, then the other issue peaks and per-node acceleration peaks.
+    const report = session.diagnoseMotion({
+      clip: "wave",
+      pose: null,
+      skin: "orbit",
+      sample_count: 33,
+      thresholds: {
+        ground_y_units: 1e6,
+        ground_nodes: ["head"],
+        speed_units_per_s: 0,
+      },
+    }).report;
+    const errors = report.issues
+      .filter((issue) => issue.severity === "error")
+      .map((issue) => issue.time_s);
+    check(errors.length > 0, "missing diagnostic error peak");
+    const peakTimes = [
+      ...new Set([
+        ...errors,
+        ...report.issues
+          .filter((issue) => issue.severity !== "error")
+          .map((issue) => issue.time_s),
+        ...report.nodes.map((node) => node.acceleration_peak_time_s),
+      ]),
+    ]
+      .slice(0, 12)
+      .sort((left, right) => left - right);
+    check(peakTimes.includes(errors[0]), "error peak dropped");
+    await capture("diagnostic-peaks", {
+      times_s: peakTimes,
+      columns: Math.min(4, peakTimes.length),
     });
     session.loadJson(ik);
     const rig = { clip: "idle", skin: "default", bones: true };

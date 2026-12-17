@@ -61,6 +61,7 @@ mod motion_filter;
 mod motion_simplify;
 mod parameter;
 mod path;
+mod path_smoothing;
 mod playback;
 mod procedural;
 mod retarget;
@@ -139,13 +140,19 @@ pub use path::{
     PATH_MAX_SUBDIVISION_DEPTH, PATH_MIN_TANGENT_SPEED, PATH_PARAMETER_BISECTION_STEPS,
     PATH_ZERO_LENGTH_EPSILON, PathError, PathGeometry, PathSample, PathSegment, PathSpec,
 };
+pub use path_smoothing::{
+    DEFAULT_PATH_SMOOTHING_PASSES, DEFAULT_PATH_SMOOTHING_STRENGTH,
+    DEFAULT_PATH_SMOOTHING_TOLERANCE, PathSmoothingError, PathSmoothingOptions, SmoothedPath,
+    smooth_path,
+};
 pub use playback::{
     EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,
 };
 pub use procedural::{
-    BindingRole, BreathingRequest, CubicEasing, MAX_DURATION_S, MAX_ROTATION_AMPLITUDE_RAD,
-    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError, WalkCycleBindings,
-    WalkCyclePhases, WalkCycleRequest, generate_breathing_clip, generate_walk_cycle_clip,
+    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, MAX_DURATION_S,
+    MAX_ROTATION_AMPLITUDE_RAD, MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError,
+    WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_anticipation_clip,
+    generate_breathing_clip, generate_walk_cycle_clip,
 };
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
@@ -1551,7 +1558,14 @@ fn try_solve_two_link_ik(
             / (2.0 * first_length * distance))
             .clamp(-1.0, 1.0);
         let gamma = cosine.acos();
-        let side = choose_two_link_bend_side(delta, origin, base, offset, inverse_parent, pole);
+        let side = choose_two_link_bend_side(
+            delta,
+            origin,
+            offset_angle,
+            tip_rotation,
+            inverse_parent,
+            pole,
+        );
         let first_angle = target_angle + side * gamma;
         let elbow = Vec2::new(
             origin.x + first_length * first_angle.cos(),
@@ -1608,8 +1622,8 @@ pub(crate) fn off_line_side(delta: Vec2, relative: Vec2) -> Option<f64> {
 fn choose_two_link_bend_side(
     delta: Vec2,
     origin: Vec2,
-    base: Transform2d,
-    offset: Vec2,
+    offset_angle: f64,
+    tip_rotation: f64,
     inverse_parent: Affine2,
     pole: Option<Vec2>,
 ) -> f64 {
@@ -1622,11 +1636,13 @@ fn choose_two_link_bend_side(
             }
         }
     }
-    // Without a pole off the base-target line, preserve the incoming elbow
-    // side when it is defined; otherwise take the deterministic positive side.
-    let current_elbow = Affine2::from_transform(base).transform_point(offset);
-    let elbow_relative = Vec2::new(current_elbow.x - origin.x, current_elbow.y - origin.y);
-    off_line_side(delta, elbow_relative).unwrap_or(1.0)
+    // Without a pole off the base-target line, preserve the incoming bend
+    // direction (the second link's turn relative to the first) rather than the
+    // incoming elbow side of a target line that sweeps past it; a straight
+    // incoming chain takes the deterministic positive side.
+    let first_link = Vec2::new(offset_angle.cos(), offset_angle.sin());
+    let second_link = Vec2::new(tip_rotation.cos(), tip_rotation.sin());
+    off_line_side(second_link, first_link).unwrap_or(1.0)
 }
 
 fn forward_worlds(document: &AnimDocument, locals: &[Transform2d]) -> Vec<Affine2> {
