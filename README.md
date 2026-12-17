@@ -13,7 +13,7 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 
 GitHub Pages serves static files without the local MCP bridge, so every MCP tool — the live editor view, asset and motion-library transfers, stage captures and previews included — needs a [local run](#quick-start).
 
-[Quick start](#quick-start) · [AI-assisted editing](#ai-assisted-editing) · [Try Orbit](#try-orbit) · [Editor guide](animator/editor/README.md) · [Developer tools](#developer-tools)
+[Quick start](#quick-start) · [AI-assisted editing](#ai-assisted-editing) · [Try Orbit](#try-orbit) · [Rust in an engine](#use-the-rust-libraries-in-an-engine) · [Editor guide](animator/editor/README.md) · [Developer tools](#developer-tools)
 
 ![Orbit’s robot rig on the editor stage with the joint hierarchy, inspector and animation timeline](docs/images/editor.png)
 
@@ -111,6 +111,82 @@ Choose **Project > Save Project As…** to keep `animator.ron` and its textures 
 Loose RON and JSON files store image references only. Rebind the artwork when you reopen one. Recovery drafts and saved motions live in the current browser profile, so keep a separate project copy.
 
 See the [editor guide](animator/editor/README.md) for the full workflow, including [image bindings](animator/editor/src/assets/README.md), [layers and masks](animator/editor/src/layers/README.md), [poses](animator/editor/src/poses/README.md) and [portable projects](animator/editor/src/portable/README.md).
+
+## Use the Rust libraries in an engine
+
+The document format, sampler and edit store are plain Rust crates, so a game or engine can load a saved project and evaluate its poses without WebAssembly, React or PixiJS in the build. No crate here is published to a registry: use a checkout or a pinned Git revision.
+
+Place your crate next to this checkout inside the same parent folder:
+
+```text
+my-game/                     # your crate
+avengine-animator2d-editor/  # this checkout, sibling of my-game
+```
+
+Then point Cargo at the two crates a loader and sampler need:
+
+```toml
+# my-game/Cargo.toml
+[dependencies]
+avengine-animator-runtime = { path = "../avengine-animator2d-editor/animator/crates/runtime" }
+avengine-animator-schema = { path = "../avengine-animator2d-editor/animator/crates/schema" }
+```
+
+`avengine-animator-schema` parses and validates the document; `avengine-animator-runtime` samples a clip, resolves slots and orders the drawables. This program loads either saved format, samples **Wave** from Orbit at 0.75 seconds and prints the world position of the head joint:
+
+```rust
+// my-game/src/main.rs
+use std::path::Path;
+
+use avengine_animator_runtime::{SampleRequest, sample};
+use avengine_animator_schema::AnimDocument;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::args().nth(1).ok_or("pass a project document path")?;
+    let text = std::fs::read_to_string(&path)?;
+    let document = if Path::new(&path).extension().is_some_and(|ext| ext == "ron") {
+        AnimDocument::from_ron(&text)?
+    } else {
+        AnimDocument::from_json(&text)?
+    };
+
+    let pose = sample(&document, &SampleRequest::clip("wave", "orbit", 0.75))?;
+    let head = pose
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "head")
+        .ok_or("the project has no head joint")?;
+
+    println!(
+        "{:.2}s: {} nodes, {} drawables, head at ({:.1}, {:.1})",
+        pose.time_s,
+        pose.nodes.len(),
+        pose.drawables.len(),
+        head.world.tx,
+        head.world.ty
+    );
+    Ok(())
+}
+```
+
+```sh
+cargo run -- ../avengine-animator2d-editor/animator/editor/demo/orbit.json
+# 0.75s: 12 nodes, 11 drawables, head at (0.0, 199.0)
+```
+
+Sampling is a pure function of the validated document, clip, pose, skin and time in seconds, so the engine keeps its own playback clock and asks for a pose whenever a frame needs one. The sample carries node locals and world matrices, concrete pivots and a resolved draw order; loading textures, building meshes and drawing them stay in your renderer. The runtime opens no window and needs no graphics device.
+
+Editing is optional. Add `avengine-animator-document` only when an engine writes animation data: its `DocumentStore` applies each command to a staged clone behind a revision check and keeps undo and redo. For a fixed build, replace both path dependencies with one Git revision:
+
+```toml
+[dependencies]
+avengine-animator-runtime = { git = "https://github.com/nazgull30/avengine-animator2d-editor..git", rev = "<commit>" }
+avengine-animator-schema = { git = "https://github.com/nazgull30/avengine-animator2d-editor..git", rev = "<commit>" }
+```
+
+Both entries need the same `rev`: one dependency at a different revision compiles a second copy of the schema types. Commit the resulting `Cargo.lock` so every build resolves that same commit. This project's remote name ends with a dot, so its clone URL keeps the `..git` ending as written.
+
+Read the [sampling contract](animator/README.md#sampling-contract), the [runtime guide](animator/crates/runtime/README.md#api) and the [document guide](animator/crates/document/README.md#api); `cargo doc --open -p avengine-animator-runtime` builds the API reference from the checkout.
 
 ## Developer tools
 
