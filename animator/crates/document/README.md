@@ -473,8 +473,13 @@ and are never downgraded:
   `copy_transform`, `bone_path`), `set_influence_key`, `bake_modifiers`,
   `convert_image_attachment_to_mesh` and every `*_mesh_deform_key` command
   upgrade a v1 document to `schema_version: 2` inside the same revision.
+- `add_constraint` or `update_constraint` with the v3 `kind`
+  `parameter_driver` upgrades a v1 or v2 document directly to
+  `schema_version: 3`. A driver graph validation refuses (a self-dependency, a
+  second writer for one parameter, or an indirect cycle) leaves the document,
+  its version, its history and its subscribers untouched.
 - `create_linked_mesh_attachment` upgrades a v1 or v2 document directly to
-  `schema_version: 3`, because a linked mesh is the only v3 construct. The
+  `schema_version: 3`, because a linked mesh is a v3 construct. The
   upgrade never passes through an intermediate version: the committed document
   carries exactly the highest version its content needs, and a `batch` uses the
   maximum over its commands.

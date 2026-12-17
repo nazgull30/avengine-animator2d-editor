@@ -8,8 +8,9 @@
 //! v1 stays the default and is preserved byte-compatibly. A document declaring
 //! [`SCHEMA_VERSION_V2`] may use the additive modifier-stack extensions and the
 //! version-gated mesh attachment; a document declaring [`SCHEMA_VERSION_V3`]
-//! may additionally use linked mesh attachments. A document declaring an older
-//! version that carries a newer construct fails validation.
+//! may additionally use linked mesh attachments and the `parameter_driver`
+//! constraint kind. A document declaring an older version that carries a newer
+//! construct fails validation.
 
 pub mod document;
 pub mod geometry;
@@ -23,7 +24,8 @@ pub use document::{
     FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
     MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
     Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
-    MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack, Pose,
+    MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
+    ParameterChannel, Pose,
     PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SUPPORTED_SCHEMA_VERSIONS,
     ScalarKey, Skeleton, Skin, Slot, SlotSkin, SpringHistory, SpringSample, Vec2Key,
 };

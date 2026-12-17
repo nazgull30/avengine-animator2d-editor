@@ -1289,7 +1289,7 @@ fn command_required_schema_version(command: &Command) -> u32 {
         Command::AddConstraint { kind, .. }
         | Command::UpdateConstraint {
             kind: Some(kind), ..
-        } if constraint_kind_requires_v2(kind) => SCHEMA_VERSION_V2,
+        } => constraint_kind_required_version(kind),
         Command::SetInfluenceKey { .. } => SCHEMA_VERSION_V2,
         // Baking writes per-clip influence tracks. A v1 document cannot carry
         // them, so the bake upgrades the document in the same revision.
@@ -1487,17 +1487,19 @@ fn find_slot_attachment<'a>(
         .find(|attachment| &attachment.id == id)
 }
 
-fn constraint_kind_requires_v2(kind: &ConstraintKind) -> bool {
-    matches!(
-        kind,
+/// Schema version a constraint kind needs, `SCHEMA_VERSION` for v1 kinds.
+fn constraint_kind_required_version(kind: &ConstraintKind) -> u32 {
+    match kind {
+        ConstraintKind::ParameterDriver { .. } => SCHEMA_VERSION_V3,
         ConstraintKind::LookAt { .. }
-            | ConstraintKind::RotationLimit { .. }
-            | ConstraintKind::SpringBone { .. }
-            | ConstraintKind::FootLock { .. }
-            | ConstraintKind::TwoBoneIk { .. }
-            | ConstraintKind::CopyTransform { .. }
-            | ConstraintKind::BonePath { .. }
-    )
+        | ConstraintKind::RotationLimit { .. }
+        | ConstraintKind::SpringBone { .. }
+        | ConstraintKind::FootLock { .. }
+        | ConstraintKind::TwoBoneIk { .. }
+        | ConstraintKind::CopyTransform { .. }
+        | ConstraintKind::BonePath { .. } => SCHEMA_VERSION_V2,
+        ConstraintKind::Ik { .. } | ConstraintKind::Transform { .. } => SCHEMA_VERSION,
+    }
 }
 
 fn bake_modifiers(

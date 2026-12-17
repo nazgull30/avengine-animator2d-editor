@@ -7,7 +7,8 @@ use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
     MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
-    MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, Pose, ScalarKey,
+    MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, ParameterChannel,
+    Pose, ScalarKey,
     Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
@@ -1092,7 +1093,115 @@ fn validate_constraints(
             &mut seen,
         )?;
     }
+    validate_parameter_driver_graph(doc)?;
     Ok(seen)
+}
+
+/// Label one parameter for driver diagnostics, e.g. `arm.rotation`.
+fn parameter_label(node: &NodeId, channel: ParameterChannel) -> String {
+    format!("{}.{}", node.as_str(), channel.as_str())
+}
+
+/// Reject a `parameter_driver` graph that sampling could not evaluate in one
+/// dependency-ordered pass.
+///
+/// Two rules keep the evaluation total and deterministic without iterating: a
+/// parameter has at most one writer, so the result never depends on entry
+/// order, and the writer-of-driver edges form a cycle-free chain, so a
+/// topological order exists. Both failures name the parameters involved.
+fn validate_parameter_driver_graph(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut writers: HashMap<(String, ParameterChannel), usize> = HashMap::new();
+    for (i, constraint) in doc.constraints.iter().enumerate() {
+        if let ConstraintKind::ParameterDriver {
+            target,
+            target_channel,
+            ..
+        } = &constraint.kind
+        {
+            let key = (target.0.clone(), *target_channel);
+            if let Some(first) = writers.insert(key, i) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("constraints[{i}].kind.target_channel"),
+                    message: format!(
+                        "parameter_driver target {} is already driven by constraints[{first}]; each parameter may have exactly one driver",
+                        parameter_label(target, *target_channel)
+                    ),
+                });
+            }
+        }
+    }
+    // Walk each writer chain once. `settled` memoizes chain prefixes already
+    // proven acyclic, so the total work stays linear in the entry count.
+    let mut settled: HashSet<usize> = HashSet::new();
+    for start in 0..doc.constraints.len() {
+        if settled.contains(&start) {
+            continue;
+        }
+        let mut order: Vec<usize> = Vec::new();
+        let mut position: HashMap<usize, usize> = HashMap::new();
+        let mut cursor = Some(start);
+        while let Some(index) = cursor {
+            if settled.contains(&index) {
+                break;
+            }
+            if let Some(&first) = position.get(&index) {
+                let mut cycle: Vec<String> = order[first..]
+                    .iter()
+                    .map(|entry| driver_target_label(&doc.constraints[*entry].kind))
+                    .collect();
+                cycle.push(driver_target_label(&doc.constraints[index].kind));
+                return Err(ValidationError::InvalidValue {
+                    path: format!("constraints[{index}].kind.driver"),
+                    message: format!(
+                        "parameter_driver dependencies form a cycle: {}; break the loop by driving one link from a different parameter",
+                        cycle.join(" -> ")
+                    ),
+                });
+            }
+            position.insert(index, order.len());
+            order.push(index);
+            cursor = driver_source(doc, &writers, index);
+        }
+        settled.extend(order);
+    }
+    Ok(())
+}
+
+/// The entry that writes this entry's driver parameter, if any.
+fn driver_source(
+    doc: &AnimDocument,
+    writers: &HashMap<(String, ParameterChannel), usize>,
+    index: usize,
+) -> Option<usize> {
+    let ConstraintKind::ParameterDriver {
+        driver,
+        driver_channel,
+        ..
+    } = &doc.constraints[index].kind
+    else {
+        return None;
+    };
+    writers
+        .get(&(driver.0.clone(), *driver_channel))
+        .copied()
+}
+
+/// `driver -> target` label pair used in cycle messages.
+fn driver_target_label(kind: &ConstraintKind) -> String {
+    match kind {
+        ConstraintKind::ParameterDriver {
+            driver,
+            driver_channel,
+            target,
+            target_channel,
+            ..
+        } => format!(
+            "{} -> {}",
+            parameter_label(driver, *driver_channel),
+            parameter_label(target, *target_channel)
+        ),
+        _ => "<non-driver>".to_owned(),
+    }
 }
 
 fn validate_constraint<'a>(
@@ -1444,6 +1553,60 @@ fn validate_constraint<'a>(
             }
             check_finite(&format!("{path}.kind.start"), *start)?;
             validate_path_spec(spec, &format!("{path}.kind.path"))?;
+        }
+        ConstraintKind::ParameterDriver {
+            driver,
+            driver_channel,
+            driver_from,
+            driver_to,
+            target,
+            target_channel,
+            target_from,
+            target_to,
+        } => {
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V3,
+                &format!("{path}.kind"),
+                "parameter_driver constraint",
+            )?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.driver"),
+                driver.as_str(),
+                node_ids.contains(driver.as_str()),
+            )?;
+            check_reference(
+                "node",
+                &format!("{path}.kind.target"),
+                target.as_str(),
+                node_ids.contains(target.as_str()),
+            )?;
+            if driver == target && driver_channel == target_channel {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.target_channel"),
+                    message: format!(
+                        "parameter_driver cannot drive itself: driver and target are both {}",
+                        parameter_label(driver, *driver_channel)
+                    ),
+                });
+            }
+            for (field, value) in [
+                ("driver_from", driver_from),
+                ("driver_to", driver_to),
+                ("target_from", target_from),
+                ("target_to", target_to),
+            ] {
+                check_finite(&format!("{path}.kind.{field}"), *value)?;
+            }
+            if driver_from == driver_to {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.driver_to"),
+                    message: format!(
+                        "parameter_driver driver_to must differ from driver_from (both {driver_from}); the mapping range would be empty"
+                    ),
+                });
+            }
         }
     }
     Ok(())

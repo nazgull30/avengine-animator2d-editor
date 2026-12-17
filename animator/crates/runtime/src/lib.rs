@@ -50,6 +50,7 @@ mod mesh_diagnostics;
 mod mix;
 mod modifier;
 mod motion;
+mod parameter;
 mod path;
 mod playback;
 mod procedural;
@@ -706,6 +707,22 @@ fn apply_constraints(
     let mut retained_points = 0usize;
     let mut retained_tracks = 0usize;
 
+    // `parameter_driver` entries write their targets before the document-ordered
+    // stack and in dependency order rather than array order, so a multi-hop
+    // chain resolves in one pass and later constraints read the driven values.
+    // The plan is empty for every document that has no driver, which is the
+    // legacy path unchanged.
+    let parameter_plan = parameter::ParameterPlan::build(document)?;
+    if !parameter_plan.is_empty() {
+        let weights: Vec<f64> = document
+            .constraints
+            .iter()
+            .enumerate()
+            .map(|(index, constraint)| constraint_influence(index, constraint, influence))
+            .collect();
+        parameter_plan.apply(document, locals, &weights)?;
+    }
+
     for (constraint_index, constraint) in document.constraints.iter().enumerate() {
         let weight = constraint_influence(constraint_index, constraint, influence);
         if weight == 0.0 {
@@ -1006,6 +1023,11 @@ fn apply_constraints(
                     }
                 }
             }
+            // Parameter drivers were already applied to `locals` in dependency
+            // order before this loop, so nothing is left to do per entry. The
+            // loop still visits the entry because its index participates in the
+            // shared influence weighting and in the spring chain's ordering.
+            ConstraintKind::ParameterDriver { .. } => {}
         }
     }
     Ok(())
@@ -1442,7 +1464,7 @@ fn copy_ratio(target: f64, parent: f64) -> f64 {
     }
 }
 
-fn blend_transform(pre: Transform2d, solved: Transform2d, blend: f64) -> Transform2d {
+pub(crate) fn blend_transform(pre: Transform2d, solved: Transform2d, blend: f64) -> Transform2d {
     if blend >= 1.0 {
         return solved;
     }
