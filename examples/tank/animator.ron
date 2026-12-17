@@ -3229,8 +3229,8 @@
     ],
     skins: [
         (
-            id: "default",
-            name: "Default",
+            id: "tank",
+            name: "Tank",
             slots: [
                 (
                     slot: "slot.hull_shadow",
@@ -6785,7 +6785,7 @@
             ],
         ),
     ],
-    default_skin: "default",
+    default_skin: "tank",
     constraints: [],
     layers: [
         (

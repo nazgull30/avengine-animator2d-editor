@@ -1,11 +1,16 @@
 # Example rigs
 
-Five original example projects ship under `examples/`. Each is a folder holding
+Five example projects ship under `examples/`. Each is a folder holding
 `animator.ron` (and, when the rig is drawn from art, a `parts/` directory the
 document's own `textures` map names). The **Examples** menu offers every pack
-this build carries; no project file is required and nothing is downloaded. The
-sections below cover Orbit, Fabric and Ribbon; Tank and Vine open from the same
-menu and start on their first clip, **Drive** and **Grow**.
+this build carries; no project file is required and nothing is downloaded.
+
+Three of them — Orbit, Fabric and Ribbon — are original work made in this
+repository. Vine and Tank are licensed: their art belongs to a third party, each
+folder keeps the upstream terms in `license.txt` beside `animator.ron`, and that
+file travels with the pack. [Third-party
+notices](../THIRD_PARTY_NOTICES.md#4-example-art) records the attribution and the
+limits.
 
 ## Orbit
 
@@ -87,3 +92,67 @@ the **Examples** menu, checks that mint, coral, gold, ember, indigo and silver
 texture pixels reach the stage, scrubs to the five arc-length stops and requires
 the ribbon centroid to travel right while it rises and then falls, then reopens
 the example and compares the frame-0 metrics.
+
+## Vine
+
+A single curling vine drawn with one licensed image, grown by rotating a chain
+one bone at a time and then swaying in a light wind. It is the repository's
+smallest art-only growth example: one skin, one textured attachment, nine
+bones and two clips.
+
+Open it with **Examples → Vine**, or use **Project → Open Project folder** and
+choose the `vine` folder containing `animator.ron`.
+
+- Press **Play** to watch **Grow**. The clip does not loop: the stem sweeps
+  upward, its bends settle, and it holds the grown shape at the end. Pause, pick
+  **Sway** from the clip menu and play again for the looped idle sway.
+- Scrub the **Frame** ruler: each segment's rotation is keyed in sequence, so the
+  curl appears to unroll from the root outward instead of the whole stem moving
+  at once.
+- The **Setup** panel lists one image, `vine`. The document binds it through its
+  `textures` map (`vine` → `parts/vine.png`); **Replace image** swaps the bytes
+  without touching the rig.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/vine/license.txt`](vine/license.txt). Keep that file beside `animator.ron` in
+any copy of the folder, and keep it in any ZIP made from the folder.
+
+## Tank
+
+A tracked vehicle with twenty-three parts: a hull, gun tower, cannon and machine
+gun mounts, twelve tread links, wheels and smoke puffs. It is the repository's
+largest licensed example and its only tracked rig.
+
+Open it with **Examples → Tank**, or use **Project → Open Project folder** and
+choose the `tank` folder containing `animator.ron`.
+
+- Press **Play** to watch **Drive**. The tread links roll in sequence, the wheels
+  turn and the hull rocks slightly; the clip loops. Pause, pick **Shoot** and
+  play again for the recoil, the barrel projection and the muzzle smoke.
+- Scrub the **Frame** ruler to see the tread links move one after another: each
+  link is its own attachment on its own bone, so the track reads as a band
+  passing around the wheels.
+- The **Setup** panel lists the pack's images through the document's `textures`
+  map; **Replace image** swaps one PNG without touching any bone or key.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/tank/license.txt`](tank/license.txt). Keep that file beside `animator.ron` in
+any copy of the folder, and keep it in any ZIP made from the folder.
+
+## Licensed art
+
+Both licensed packs keep the upstream terms as `license.txt` next to
+`animator.ron`, byte for byte, with their original CRLF line endings.
+`.gitattributes` marks `examples/*/license.txt` so Git never rewrites them, the
+editor's portable writer copies the file unchanged into a saved folder or ZIP,
+and `node --test scripts/example-licenses.test.mjs` checks the repository copy,
+the packaging round trip and the wording of the notices. The **Examples** menu
+marks those entries **Noncommercial art** and points at the pack's licence file;
+it never shows an upstream product or vendor name, and no importer does either.
+
+Two consequences matter when copying a pack:
+
+- Keep `license.txt` beside `animator.ron`. The art may only be redistributed
+  together with that file.
+- Do not use the art commercially. The rig documents, clips and their behaviour
+  are public domain and may be reused and derived from.

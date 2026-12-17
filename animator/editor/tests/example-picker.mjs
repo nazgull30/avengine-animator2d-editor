@@ -61,14 +61,39 @@ try {
     console.log("PASS standalone without example packs");
   } else {
     // Five example packs ship with the studio; the menu is built from the pack
-    // table, so the list is exactly the directories the build found.
+    // table, so the list is exactly the directories the build found. Two of them
+    // carry third-party art, and only those entries are marked.
     const packs = ["Fabric", "Orbit", "Ribbon", "Tank", "Vine"];
     await trigger.press("ArrowDown");
     const menu = page.getByRole("menu", { name: "Examples" });
     await menu.waitFor();
-    assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), packs);
+    const licensed = new Set(["Tank", "Vine"]);
+    const items = menu.getByRole("menuitem");
+    assert.equal(await items.count(), packs.length);
+    for (const [index, label] of packs.entries()) {
+      const item = items.nth(index);
+      // The accessible name is the pack's own label: the licence marker is a
+      // visual note, and no upstream product or vendor name reaches the menu.
+      assert.equal((await item.innerText()).split("\n")[0], label);
+      assert.equal(
+        await item.locator(".characterPicker-license").count(),
+        licensed.has(label) ? 1 : 0,
+      );
+      const title = await item.getAttribute("title");
+      if (licensed.has(label)) {
+        assert.match(title ?? "", new RegExp(`examples/${label.toLowerCase()}/license.txt`));
+        // The notice reaches assistive technology too, not only the eye.
+        assert.equal(await item.getAttribute("aria-label"), null);
+        assert.match(
+          (await item.evaluate((node) => node.textContent ?? "")),
+          /Noncommercial art/,
+        );
+      } else assert.equal(title, null);
+    }
+    assert.doesNotMatch(await menu.innerText(), /esoteric|spine/i);
+    // Marked entries stay listed with their marker when the open request runs.
     await page.keyboard.press("End");
-    assert.equal(await page.locator(":focus").innerText(), "Vine");
+    assert.equal(await page.locator(":focus").innerText(), "Vine\nNoncommercial art");
     await shot("characters");
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
@@ -80,18 +105,23 @@ try {
     // Every shipped pack opens from the menu and starts on its documented
     // clip. `art` marks a pack that binds declared textures, so opening the
     // next example asks before clearing those bindings.
+    // `licensed` marks art that ships under a third-party noncommercial licence.
+    // The pack keeps that licence beside its document and the studio never
+    // renames or drops it.
     const shipped = [
       { id: "fabric", label: "Fabric", skin: "fabric", firstClip: "breeze", art: true },
       { id: "orbit", label: "Orbit", skin: "orbit", firstClip: "wave", art: false },
       { id: "ribbon", label: "Ribbon", skin: "ribbon", firstClip: "travel", art: true },
-      { id: "tank", label: "Tank", skin: "default", firstClip: "drive", art: true },
-      { id: "vine", label: "Vine", skin: "vine", firstClip: "grow", art: true },
+      { id: "tank", label: "Tank", skin: "tank", firstClip: "drive", art: true, licensed: true },
+      { id: "vine", label: "Vine", skin: "vine", firstClip: "grow", art: true, licensed: true },
     ];
     let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
       if (index > 0 && shipped[index - 1].art) expectedConfirmations++;
       await trigger.click();
-      await menu.getByRole("menuitem", { name: pack.label, exact: true }).click();
+      // A licensed entry's accessible name carries the notice, so the entry is
+      // addressed by position rather than by an exact label match.
+      await items.nth(index).click();
       await page.waitForFunction((skin) =>
         document.querySelector('select[aria-label="Skin"]')?.value === skin, pack.skin);
       assert.equal(await clip.inputValue(), pack.firstClip);

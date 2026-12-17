@@ -29,6 +29,14 @@
   color: var(--mint);
   background: #29423f;
 }
+/* Licence marker on an entry whose art is not free for commercial use. */
+.characterPicker [role="menuitem"] .characterPicker-license {
+  margin-inline-start: auto;
+  padding-inline-start: 10px;
+  color: var(--muted, #8d93a3);
+  font-size: 0.8em;
+  white-space: nowrap;
+}
 @media (max-width: 1400px) {
   header:has(.characterPicker) > .headerModes > nav {
     position: static;

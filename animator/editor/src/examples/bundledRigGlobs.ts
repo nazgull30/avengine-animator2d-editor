@@ -28,8 +28,20 @@ const rigParts = import.meta.glob<string>(
   { query: "?url", import: "default" },
 );
 
+// A licensed pack ships its terms as `license.txt` beside `animator.ron`. The
+// text is bundled verbatim and only read on demand, so the picker can name the
+// licence and the caller can forward the exact file without a network request.
+const rigLicenses = import.meta.glob<string>(
+  "../../../../examples/*/license.txt",
+  { query: "?raw", import: "default" },
+);
+
 /** Optional example packs: empty when the studio carries no `examples/` tree. */
-export const BUNDLED_RIG_TABLE: BundledRigTable = rigTableFrom(rigDocuments, rigParts);
+export const BUNDLED_RIG_TABLE: BundledRigTable = rigTableFrom(
+  rigDocuments,
+  rigParts,
+  rigLicenses,
+);
 
 /** Sorted example pack directory names the build found, possibly none. */
 export const BUNDLED_RIG_IDS: readonly string[] = Object.freeze(

@@ -50,6 +50,32 @@ export const BUNDLED_PACK: CharacterPack = createBundledPack(BUNDLED_RIG_TABLE, 
 /** Sorted character ids the build carries example documents for; possibly none. */
 export const BUNDLED_PACK_CHARACTERS: readonly string[] = BUNDLED_PACK.characters;
 
+/**
+ * Sorted character ids whose pack ships a `license.txt` beside its document,
+ * possibly none. The picker marks these entries and the shell never drops the
+ * file, so the art is only ever offered together with its terms.
+ */
+export const BUNDLED_PACK_LICENSED: readonly string[] = BUNDLED_PACK.licensed;
+
+/** True when this build carries a `license.txt` for `id`. */
+export function hasBundledLicense(id: unknown): boolean {
+  return typeof id === "string" && BUNDLED_PACK_LICENSED.includes(id);
+}
+
+/**
+ * Exact `license.txt` text of one example pack, or undefined when it ships none
+ * or this build does not carry that pack. The text is returned byte for byte
+ * after UTF-8 decoding: it is third-party terms, never edited or reflowed.
+ */
+export async function loadBundledLicenseText(id: unknown): Promise<string | undefined> {
+  if (typeof id !== "string" || !hasBundledLicense(id)) return undefined;
+  try {
+    return await BUNDLED_PACK.licenseText(id);
+  } catch (error) {
+    throw new Error(`examples/${id}: cannot read license.txt`, { cause: error });
+  }
+}
+
 /** True when this build carries the example pack directory for `id`. */
 export function hasBundledCharacter(id: unknown): boolean {
   return typeof id === "string" && BUNDLED_PACK_CHARACTERS.includes(id);

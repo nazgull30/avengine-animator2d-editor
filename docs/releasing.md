@@ -131,9 +131,11 @@ curl -fsS http://127.0.0.1:4317/ >/dev/null && echo "index ok"
 
 The default port is `4310`; pick another one when a local launcher is already
 running. Never stop or reconfigure a user's own launcher. Point the browser at
-`examples/orbit`, `examples/fabric` and `examples/ribbon` from the checkout to
-confirm the three example packs still open; they are not shipped inside the
-archive.
+`examples/orbit`, `examples/fabric`, `examples/ribbon`, `examples/vine` and
+`examples/tank` from the checkout to confirm the five example packs still open;
+they are not shipped inside the archive. Vine and Tank are licensed art, so
+confirm each pack still has its `license.txt` beside `animator.ron` and that the
+**Characters** entry still shows the noncommercial notice.
 
 ## 6. Tag and publish
 
