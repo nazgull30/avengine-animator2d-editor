@@ -303,7 +303,12 @@ or collapses to a single point, so validation never weakens for a closed cubic
 that bulges out and back.
 
 `commands` is one atomic batch committed as a single revision; `command` sends a
-single one. Recorded against the schema v1 fixture
+single one. A `two_bone_ik` kind advertises the same optional `stretch_limit`
+(`>= 0`) and `squash_limit` (`0..=1`) the document crate validates, so agents
+author bounded chain scaling directly and read the authored values back from
+the `animator_inspect` snapshot; omitting both keeps the chain rigid and stays
+absent on the wire, so legacy documents round-trip unchanged. Recorded against
+the schema v1 fixture
 [`../crates/schema/tests/fixtures/rig_v1.json`](../crates/schema/tests/fixtures/rig_v1.json):
 
 ```json
@@ -355,7 +360,8 @@ names, required and optional fields, defaults (`name: ""`, `blend: 1`,
 linear `interpolation`, unit `coefficients`) and the limits the document crate
 enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
 `value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, optional
-positive spring `mass` (default `1`), positive `tolerance`/`max_offset`)
+positive spring `mass` (default `1`), positive `tolerance`/`max_offset`,
+optional `stretch_limit >= 0` and `squash_limit 0..=1` for `two_bone_ik`)
 are visible there; the document crate remains the authority on validation. The
 nine legacy tools keep one compact `$defs` block with every variant closed and
 bounded, but the combined mesh weight, linked mesh, mesh vertex, sparse mesh
@@ -363,14 +369,14 @@ deformation, mesh diagonal, mesh triangle diagnostic, bone path constraint
 with its authored path, and pose corrective shape surface no longer fits the
 original 17 KiB standalone projection. Sharing every repeated shape,
 shortening the internal definition names and tightening the descriptions paid
-for most of that growth; the merged surface measures 22202 B, 698 B over the
+for most of that growth; the merged surface measures 22305 B, 801 B over the
 20 KiB ceiling the two branches had each approached separately, and that
 excess is exactly the linked mesh, corrective shape and authored path
 documentation neither branch could share. Deleting the schema documentation to
 win those bytes would make a command undiscoverable, so the ceiling moves to
-the next whole KiB, 22 KiB (22528 B), leaving 326 B of headroom. The additive
+the next whole KiB, 22 KiB (22528 B), leaving 223 B of headroom. The additive
 tools keep their 10 KiB budget (measured 8863 B) and the bridge projection
-moves to 41 KiB (41984 B) around the merged surface (measured 41859 B).
+moves to 41 KiB (41984 B) around the merged surface (measured 41962 B).
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:

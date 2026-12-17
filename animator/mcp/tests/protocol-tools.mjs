@@ -359,6 +359,17 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
   assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
   assert.equal(springBone.additionalProperties, false);
+
+  // Two-bone IK limits are optional bounds on the uniform chain scale: an
+  // omitted limit keeps the chain rigid, so legacy documents and reachable
+  // targets are unaffected.
+  const twoBoneIk = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'two_bone_ik');
+  assert.deepEqual(twoBoneIk.properties.stretch_limit, { minimum: 0, type: 'number' });
+  assert.deepEqual(twoBoneIk.properties.squash_limit, { maximum: 1, minimum: 0, type: 'number' });
+  assert.ok(!twoBoneIk.required.includes('stretch_limit'), 'stretch limit must stay optional');
+  assert.ok(!twoBoneIk.required.includes('squash_limit'), 'squash limit must stay optional');
+  assert.deepEqual(twoBoneIk.required, ['kind', 'root', 'mid', 'tip', 'target', 'pole']);
+  assert.equal(twoBoneIk.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -653,20 +664,22 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
   // triangle diagnostic, bone path constraint, authored path and pose
-  // corrective shape families together, which measures 22202 B. That is 698 B
-  // over the 20 KiB ceiling, the combined linked mesh, corrective shape and
-  // authored path documentation neither branch could share. Rather than drop a
-  // closed variant or its behaviour description, the ceiling moves to the
-  // smallest measured whole KiB, 22 KiB (22528 B), leaving 326 B of headroom.
-  // The additive projection measures 8863 B inside 10 KiB and the bridge
-  // projection 41859 B, so the bridge ceiling moves to 41 KiB (41984 B).
-  const standaloneKiB = 22;
+  // corrective shape families together with the optional two-bone IK stretch
+  // and squash limits. That measures 22305 B, 801 B over the 20 KiB ceiling
+  // the two branches had each approached separately. It stays under the
+  // 22 KiB (22528 B) ceiling the combined linked mesh, corrective shape and
+  // authored path documentation needed: rather than drop a closed variant, its
+  // behaviour description or the nested path validation, the ceiling moved to
+  // the smallest measured whole KiB. The additive projection stays inside
+  // 10 KiB and the bridge projection moves to 41 KiB (41984 B) for the same
+  // shapes in the bridge-only tools.
+  const standaloneKiB = 22; // 22528 B, 223 B of headroom
+  const bridgeKiB = 41; // 41984 B, 22 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
-  const bridgeKiB = 41;
   assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 

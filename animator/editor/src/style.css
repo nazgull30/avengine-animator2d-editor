@@ -658,7 +658,8 @@ h3 {
 }
 .setupBones {
   position: absolute;
-  inset: 42px 0 0;
+  inset: 0;
+  z-index: 1;
   overflow: hidden;
   pointer-events: none;
 }

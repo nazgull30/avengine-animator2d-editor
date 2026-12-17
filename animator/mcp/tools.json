@@ -1317,6 +1317,15 @@
                 "root": {
                   "type": "string"
                 },
+                "squash_limit": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "stretch_limit": {
+                  "minimum": 0,
+                  "type": "number"
+                },
                 "target": {
                   "type": "string"
                 },

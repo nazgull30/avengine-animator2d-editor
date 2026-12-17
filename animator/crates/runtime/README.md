@@ -657,26 +657,42 @@ All constraint math is deterministic and platform independent.
   incoming local value for that channel.
 - **Two-bone IK.** `two_bone_ik` solves `root -> mid -> tip` toward the
   `target` node's world origin and writes only the `root` and `mid` local
-  rotations, so `mid` must be the direct child of `root`, `tip` the direct child
-  of `mid`, and `target` outside the chain (several of which document validation
-  already rejects). The end effector is the tip bone end
+  transforms, so `mid` must be the direct child of `root`, `tip` the direct
+  child of `mid`, and `target` outside the chain (several of which document
+  validation already rejects). The end effector is the tip bone end
   `world(tip) * (length.unwrap_or(0), 0)`. In the root parent space the first
   link runs from the root origin to the mid origin and the second from the mid
   origin to the tip bone end, with lengths
   `root_scale * |mid.translation|` and
   `root_scale * mid_scale * |tip_translation + R(tip) * S(tip) * (length, 0)|`
   and directions `root rotation + atan2(...)` and `root rotation + mid rotation
-  + atan2(...)`. Inside the reachable annulus the solve is exact; outside it the
-  chain extends fully toward the target or folds as tightly as the fixed links
-  allow. Because only rotations change, every local translation and scale — and
-  therefore every link length — is preserved exactly; nothing is stretched. The
-  elbow branch follows the document-space `pole` side of the root-target line
-  when a pole off that line exists, otherwise the incoming elbow side with a
+  + atan2(...)`. Inside the reachable annulus the solve is exact. The elbow
+  branch follows the document-space `pole` side of the root-target line when a
+  pole off that line exists, otherwise the incoming elbow side with a
   deterministic positive-side tie. Solved rotations are placed on the nearest
   `2*pi`-equivalent branch to the incoming locals and both candidates are
-  blended from the pre-entry locals by the entry's influence. Singular parent
-  worlds, non-uniform root/mid scales and degenerate link lengths leave the
-  chain unchanged.
+  blended from the pre-entry locals by the entry's influence. A singular parent
+  world, a non-uniform local scale on the root or mid joint, and degenerate
+  link lengths leave the chain unchanged. An invertible non-uniform parent
+  world is supported: the solve runs in the root parent space, so the
+  parent-space reach stays exact and the world-space link lengths can depend on
+  direction.
+
+  `stretch_limit` and `squash_limit` optionally make the chain squash and
+  stretch instead of stopping at the rest links. Each is a fraction of the rest
+  reach: when the target is farther than `first_length + second_length` the
+  solve asks for a uniform chain scale `distance / rest_reach`, and when the
+  target is closer than `|first_length - second_length|` it asks for
+  `distance / rest_min_reach`; that request is clamped into
+  `1 - squash_limit ..= 1 + stretch_limit`. The scale multiplies both axes of
+  the root local scale, so the chain stretches or squashes uniformly (no volume
+  preservation), link directions stay analytic and every returned link length
+  is the rest length times that scale. Inside the rest annulus the scale stays
+  exactly `1`, so reachable targets never change the incoming scale. Without
+  limits, or with limits and a target beyond the bounded reach, the chain
+  extends or folds at the bounded lengths and no link exceeds the configured
+  scale. `stretch_limit` must be finite and non-negative; `squash_limit` must
+  be finite and within `0..1`.
 - **Foot lock.** `foot_lock` holds a node's world origin at the document-space
   `anchor` while the sampled clip-local time falls inside a half-open
   `start_s..end_s` window (inside from the start until, not including, the end).
@@ -749,7 +765,13 @@ All constraint math is deterministic and platform independent.
     rounding separates the two sides: `rem_euclid` of a time recomputed through
     a whole-period shift can move a replay instant by one ulp across the
     authored seam, and the lag is then legitimately measured against the target
-    on the other side of that seam. Continuity is never forced.
+    on the other side of that seam. Continuity is never forced. With a matching
+    start and end pose the same whole-period shifts are invariant instead: all
+    `121` frame times stay within `2.3e-15` under `+1`, `+2`, `+3` and `+5`
+    periods, so the replay carries no live state between loops. The
+    discontinuous fixture differs on `24` of those `121` frames under `+3.0`
+    (up to `4.4e-2`) and none of those differences survives a repeat at the same
+    `f64`; they are the authored jump, not drift at an equivalent frame.
   - **Authored history.** The seed is the latest `history.samples` entry at or
     before the window origin, taken as that sample's `offset` and `velocity`
     transformed into world space through the parent's linear part. An empty
@@ -1507,10 +1529,14 @@ forward/reverse/shuffled seeks and a looping period, a chained stack staying
 finite and inside each `max_offset` at extreme parameters, chained sampling
 cost staying proportional to the spring count rather than recursive, and a
 discontinuous looping seam whose same-frame seeks stay bit-identical while
-adjacent representable times keep their authored jump), two-bone
+adjacent representable times keep their authored jump and a continuous loop
+stays whole-period invariant without live replay state), two-bone
 IK reach from a
-rest and from a rotated/scaled parent, pole-side and preserved-incoming-bend
-selection, out-of-reach extension and too-close folding without length change,
+rest and from rotated uniform and non-uniform parents, the world-space
+reach staying exact while link lengths follow the parent distortion, a
+non-uniform local chain scale skipping the solve, pole-side and
+preserved-incoming-bend selection, out-of-reach extension and too-close
+folding without length change,
 partial blend, disabled/zero-influence no-ops and degenerate/singular
 two-bone chains, foot-lock window pinning, half-open start/end boundaries,
 outside-window and no-clip inertness, looping wraps, unreachable-anchor
