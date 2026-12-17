@@ -1,10 +1,11 @@
 # Reference projects
 
-Text-metric fixtures for downstream visual regression of the Avengine Animator 2D
-runtime. They are original hand-authored rigs: no external artwork, no captured
-frames and no binary assets. Every document uses the shared schema, the shared
-`DocumentStore` and the shared runtime sampler through the committed WASM
-package, so the same bytes load in the editor and in a Node test.
+Text-metric and pixel fixtures for downstream visual regression of the
+Avengine Animator 2D runtime. They are original hand-authored rigs: no external
+artwork, no captured frames and no binary assets. Every document uses the
+shared schema, the shared `DocumentStore` and the shared runtime sampler through
+the committed WASM package, so the same bytes load in the editor and in a Node
+test.
 
 Run the checks from the repository root:
 
@@ -29,11 +30,15 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Mechanical object | [`examples/orbit`](../examples/orbit/animator.ron) | 14 nodes, 6 chains, 1 skin | Existing example; IK arm with pole, `Reach` and `Wave` clips, layered text artwork | No named poses, so samples use clip times; no mesh deformation |
 | Simple chain | [`reference/chain`](chain/animator.ron) | 5 nodes, 1 chain, 1 skin | Three-link serial chain, cubic/stepped/linear keys, three named poses, one drawing event | No constraints or masks; root stays at the origin |
 | Complex rig | [`reference/marionette`](marionette/animator.ron) | 24 nodes, 9 chains, 1 skin | Two-bone IK on both arms and legs with poles, an edited mask, layers, two clips, three named poses, disabled transform constraint | Mesh deformation and modifier stacks are not exercised |
+| Shape-only fixture | [`reference/gate`](gate/animator.ron) | 5 nodes, 3 chains, 1 skin | Rect and circle attachments with no texture, a linear clip and a stepped clip driving the same joint | Straight-line artwork only; no mesh, mask or constraint |
+| Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the tinted fallback and the video exporter refuses it |
+| Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
 
-Together the three documents cover a chain without constraints, a rig where
-active constraints dominate the pose, and a mechanical rig driven by an IK arm.
-A fourth archetype (deforming mesh) is outside this fixture set.
-A fourth archetype (deforming mesh) is outside this fixture set.
+Together the five reference documents plus the `fabric` example cover a chain
+without constraints, a rig where active constraints dominate the pose, a
+mechanical rig driven by an IK arm, shape-only artwork without images, and
+skinned mesh deformation with and without texture bytes. Modifier stacks,
+springs, ghosts and video references remain outside this fixture set.
 
 ## External example audit
 
@@ -62,10 +67,15 @@ when a named pose replaces the clip. Poses use `time_s: 0`.
 | `crouch` | marionette | `marionette` | `pose: crouch`, `0 s` | Hips `(0, 60)`, feet `(-30, 15)`/`(30, 15)` |
 | `wave@0.75` | marionette | `marionette` | `clip: wave`, `0.75 s` | Masked upper body, chest beat event |
 | `stride@0.5` | marionette | `marionette` | `clip: stride`, `0.5 s` | Root moved to `(20, 0)`, opposite thighs |
+| `flat` | mesh | `mesh` | `pose: flat`, `0 s` | Banner quad starts at `(0, -12)` |
+| `arch` | mesh | `mesh` | `pose: arch`, `0 s` | Far edge bends to `(71.62, 10.19)` |
+| `wave@0.5` | mesh | `mesh` | `clip: wave`, `0.5 s` | Skinned vertices follow both arm bones |
+| `swing@0.5` | gate | `gate` | `clip: swing`, `0.5 s` | Latch `(93.241, 237.499)`, bar rotated |
+| `drop@1.0` | gate | `gate` | `clip: drop`, `1 s` | Bar falls to `(0, 60)`, stepped rotation holds |
 
 The exact values, plus every node world translation, every attachment pivot,
-draw order, visibility and the silhouette bounds, live in
-[`metrics.json`](metrics.json). Values are rounded to three decimals.
+draw order, visibility, the silhouette bounds and the skinned mesh vertices,
+live in [`metrics.json`](metrics.json). Values are rounded to three decimals.
 
 ## Metric format
 
@@ -85,6 +95,75 @@ samples: {
 A downstream visual test can render the same request and compare the silhouette
 against `bounds`, the attachment pivots and draw order, instead of diffing raw
 pixels across hosts, fonts and GPU drivers.
+
+## Pixel regression
+
+The stage, the PNG sequence and the WebM reel are compared to committed pixel
+metrics with the real editor in loopback Chromium. From `animator/editor`:
+
+```sh
+NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels
+```
+
+The run opens each project through **Project file**, turns the grid and
+skeleton overlays off, seeks the Frame slider to documented frames and saves
+the stage canvas. For `gate`, `chain` and `fabric` it also renders the clip
+through **Export Video** twice, once as an opaque PNG sequence and once as WebM,
+then decodes the same reel frames from each product. Every capture is reduced
+inside the browser to coverage, painted bounding box, mean painted colour, a
+16x16 painted-cell grid and a 16x16 mean-RGB grid; no image is stored in the
+report and no image is read by a person. `reference/pixels.json` holds those
+numbers.
+
+The RGB grid is what makes a textured mesh testable: a weighted cloth can fold
+inside an unchanged silhouette, so occupancy alone would not notice. `fabric`
+from `examples/` supplies that coverage: it is an original generated PNG bound
+through its own `textures` map, it exports as PNG and WebM, and both products
+show the fold moving between frames.
+
+Tolerances are per product and deliberately small:
+
+| Product | Coverage | Grid L1 | Bounding box | Mean colour | Cell colour (mean / peak) | Why |
+| --- | --- | --- | --- | --- | --- | --- |
+| stage | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Same SwiftShader rasteriser, same fitted zoom |
+| PNG sequence | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Lossless RGBA at a fixed preset |
+| WebM | 4% | 8% of coverage | 2 px | 12 levels | 10 / 40 levels | VP8 quantises 8x8 blocks and re-scales colour |
+
+Every comparison must also reject a neighbouring frame: the first sample of
+each product is compared against a second frame's metrics and has to fall
+outside the same bounds. A loose cross-product link additionally requires the
+PNG and WebM of one reel frame to show the same artwork within 18% of coverage
+and 40 colour levels; those bounds are looser than any per-product tolerance
+because the WebM presents its first frame one reel frame ahead, fits its own
+camera and passes through limited-range YUV. The stage capture is repeated
+after seeking away and back and must reproduce identically.
+
+Measured on the committed snapshot: a second run reproduces all 33 frames with
+zero drift on every metric, and the widest cross-product pair is `gate#1` at
+10.7% coverage and 30 colour levels, inside the documented bounds.
+
+Regenerate the snapshot after an intended pose or renderer change:
+
+```sh
+UPDATE_REFERENCE_PIXELS=1 NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels
+```
+
+Limitations of this pass:
+
+- `mesh` still has no texture bytes, so the video exporter refuses it and its
+  mesh pixels are covered on the stage only. Textured mesh export is covered by
+  `fabric` instead.
+- A second export from the same **Export Video** dialog session encodes a frozen
+  mesh reel, so the test closes the dialog between the PNG and WebM products.
+  The defect is recorded here rather than worked around inside the exporter.
+- Video frames are read after seeking slightly early and decoding forward, and
+  the presented media time is recorded in the capture report. A headless
+  Chromium that presents nothing for a probe falls back to the paused surface,
+  so the video metrics carry less frame-exactness than the stage or PNG ones.
+- The snapshot is tied to one viewport, the `compact` 360x360 preset, the
+  default alpha and background settings, and 24 fps. Changing any of them is a
+  deliberate regeneration.
+- Timing, audio and codec metadata are out of scope; this pass judges pixels.
 
 ## Motion-agent regression
 
@@ -135,9 +214,9 @@ clip, and author the constraint targets when the chain is IK driven.
 
 ## Limitations
 
-- The snapshots are sampler output, not pixels. They catch pose, hierarchy,
-  attachment and draw-order drift; they cannot catch colour, texture, filter or
-  anti-aliasing differences.
+- `metrics.json` is sampler output, not pixels. It catches pose, hierarchy,
+  attachment and draw-order drift; the pixel pass above covers colour and
+  anti-aliasing, and neither covers textures, filters or modifier stacks.
 - Tolerance is `1e-3` rig units, matching the rounding. Transforms come from
   committed WASM bytes; a sampler change that alters the pose must regenerate
   the snapshot deliberately.
@@ -147,8 +226,11 @@ clip, and author the constraint targets when the chain is IK driven.
   in a pose are solved rather than applied literally.
 - The disabled `head_follow` transform constraint is stored but not sampled;
   only enabled constraints participate in a reference pose.
-- All three documents are text-attachment rigs. Meshes, modifiers, springs,
-  ghosts and video references are not covered here.
+- `gate` and `mesh` carry no texture bytes, so image sampling, texture
+  transforms, tint and linked meshes stay uncovered. `mesh` exercises skinned
+  deformation only through its own vertices and weight sets.
+- Modifiers, springs, ghosts, video references, layer masks and
+  sub-pixel units are not covered here.
 - `orbit` has no named poses and its `Reach` clip id is generated; reference
   samples use the stable `wave` clip and its name-independent time offsets.
 - Samples are evaluated with the default document time base and skin; other
