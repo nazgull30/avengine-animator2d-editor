@@ -532,6 +532,27 @@ let report = diagnose_motion(&document, &request)?;
   compared against sampled local `rotation_rad` (raw authored local angles,
   not wrapped). Reports carry node id, limits, `max_deviation_rad` outside the
   interval, earliest worst time and angle, and `violated`.
+- **Effective rotation limits.** `effective_rotation_limits(document, node)`
+  and `effective_rotation_limits_at(document, node, clip, time_s)` read the
+  authored `rotation_limit` entries that target one node, in
+  `document.constraints` order. Each `EffectiveRotationLimit` carries
+  `constraint`, `document_index`, the authored `min_rad..=max_rad`, the
+  influence the sampler resolves (`enabled ? influence_track(t) ?? blend : 0`),
+  `span_inside_one_turn` and `enforced`. Values are authored-space radians with
+  +Y up, so a positive rotation turns counter-clockwise; nothing is wrapped or
+  mirrored. `enforced` is `true` only at influence exactly `1.0` inside one full
+  turn, because a partially blended entry blends back toward the incoming angle
+  and can still end outside its interval. `rotation_limit_accepts(min_rad,
+  max_rad, rotation_rad)` exposes the sampler's own acceptance predicate: any
+  `2*pi`-equivalent inside the inclusive interval is accepted unchanged.
+  Measured boundaries: an authored endpoint angle is bit-identical and never
+  flagged by the diagnostics; a clamp from just outside lands on the endpoint
+  within a few ulps and on the branch nearest the incoming raw angle (for
+  example `-0.5 - 1e-9` with `-0.5..=0.5` becomes `TAU - 0.5`); a span of
+  exactly one full turn passes schema validation while the solver skips it, so
+  it reports `span_inside_one_turn = false`; motion diagnostics deliberately
+  compare raw authored angles, so a rig that satisfies its limit only through a
+  `2*pi` equivalent is reported as a violation there.
 - **Issues.** `thresholds` is optional and every limit inside it is opt-in;
   an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
   the metric-only behaviour and old requests keep parsing. Each configured

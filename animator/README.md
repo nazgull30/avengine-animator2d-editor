@@ -644,6 +644,10 @@ v2 kinds, each requiring `schema_version: 2`:
   that rotation.
 - `rotation_limit { node, min_rad, max_rad }` — clamps the node's local
   rotation; `min_rad <= max_rad` and the span may not exceed one full turn.
+  Bounds are inclusive and any `2*pi`-equivalent inside the interval is accepted
+  unchanged. A span of exactly one full turn is valid but the sampler skips the
+  entry, so it limits nothing; `runtime::effective_rotation_limits` reports
+  which entries actually apply and their resolved influence.
 - `spring_bone { node, stiffness >= 0, damping in 0..=1, mass > 0,
   gravity: Vec2, max_offset > 0, history }` — secondary motion over a bounded
   history buffer. `mass` is the integrated point mass in kilograms: finite and

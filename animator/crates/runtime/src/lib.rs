@@ -56,6 +56,7 @@ mod path;
 mod playback;
 mod procedural;
 mod retarget;
+mod rotation_limit;
 
 pub use alpha_contours::{
     AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
@@ -111,6 +112,10 @@ pub use procedural::{
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
     TargetStack, required_schema_version, retarget_clip,
+};
+pub use rotation_limit::{
+    EffectiveRotationLimit, effective_rotation_limits, effective_rotation_limits_at,
+    rotation_limit_accepts,
 };
 
 /// Deterministic bisection tolerance on the Bezier parameter `s`.
