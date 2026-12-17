@@ -34,6 +34,8 @@ Because `animator_open` resets the revision and history, use it to load a docume
 
 A `stale_revision` error carries `expected` and `actual` and leaves the store untouched. Re-read the revision, re-check that your intended edit still applies to the changed document, and resend with the current value. Never retry the same `base_revision` in a loop, and never "fix" staleness with `replace_document` of a whole snapshot — that discards work the user or another client committed in between.
 
+In a standalone (non-bridged) session, `animator_checkpoint` is the supported recovery path. The store keeps only the last 64 undo states, so a long editing run can drop the document you started from. Save one named snapshot with `operation: "save"` right after `animator_open`, and restore it with `operation: "restore"` at the current `base_revision` to get back to that exact document as one ordinary, undoable revision. A save refuses to overwrite an existing name unless you pass `replace: true`, storage is bounded to 8 snapshots and 4 MiB, and a successful `animator_open` starts an empty namespace, so a snapshot never crosses into another document. The tool is not advertised in bridged sessions.
+
 ## Edit by target
 
 `animator_select` reads addressed targets — nodes, clips, slots, layers and clip-scoped events — by stable id with a bounded page and document totals, and `animator_patch` applies one atomic list of `create`, `update`, `delete` and `duplicate` operations. Both modes offer them, both compose the document tools, and neither echoes the document back.

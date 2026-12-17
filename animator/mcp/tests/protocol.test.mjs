@@ -32,6 +32,7 @@ import { isDirectInvocation } from '../server.mjs';
 import {
   BRIDGE_ONLY_TOOL_NAMES,
   LATEST_PROTOCOL_VERSION,
+  STANDALONE_ONLY_TOOL_NAMES,
   createSession,
   redactSecrets,
   SUPPORTED_PROTOCOL_VERSIONS,
@@ -233,7 +234,7 @@ test('tools/list advertises the mode list and tools/call validates its params', 
   const bridge = await run({ parts: [request(2, 'tools/list')], bridge: true });
   assert.deepEqual(
     bridge.messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.map((tool) => tool.name),
+    TOOLS.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
   );
 
   const cases = [
@@ -529,7 +530,7 @@ test('bridge mode advertises seventeen tools and returns image content items', (
     .map((line) => JSON.parse(line));
   assert.deepEqual(
     messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.map((tool) => tool.name),
+    TOOLS.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
   );
   assert.equal(messages[1].result.isError, false);
   assert.deepEqual(messages[1].result.content[1], {

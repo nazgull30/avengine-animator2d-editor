@@ -84,6 +84,17 @@ export const STANDALONE_TOOL_NAMES = Object.freeze([
  */
 export const TARGET_TOOL_NAMES = Object.freeze(['animator_select', 'animator_patch']);
 
+/**
+ * Tools that only exist in standalone stdio mode.
+ *
+ * `animator_checkpoint` keeps its snapshots in the MCP process, next to the
+ * document store it snapshots. Bridge mode has no such store: the connected
+ * editor owns the live document, so the tool is not advertised there and is
+ * rejected like any other unknown name. The mode split stays a name list, so a
+ * further standalone-only tool is an addition rather than a change to the rule.
+ */
+export const STANDALONE_ONLY_TOOL_NAMES = Object.freeze(['animator_checkpoint']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([
   ...STANDALONE_TOOL_NAMES,
@@ -126,19 +137,20 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all seventeen tools in three blocks: the nine legacy
- * standalone names, the two additive target tools, then the bridge-only entries
- * last. Standalone mode filters the bridge-only names by name and bridge mode
- * advertises the full list, so the two target tools are live in both modes and
- * `animator_view`, `animator_assets`, `animator_library` and
- * `animator_screenshot` stay bridge-only.
+ * `tools.json` lists all eighteen tools in four blocks: the nine legacy
+ * standalone names, the two additive target tools, the standalone-only
+ * checkpoint tool, then the bridge-only entries last. Standalone mode filters
+ * the bridge-only names by name and bridge mode filters the standalone-only
+ * names, so the two target tools are live in both modes, the checkpoint tool
+ * stays standalone and `animator_view`, `animator_assets`, `animator_library`
+ * and `animator_screenshot` stay bridge-only.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.
  * @returns {ReadonlyArray<{name: string}>} Tool definitions for the mode.
  */
 export function toolsForMode(tools, bridge) {
-  if (bridge) return tools;
+  if (bridge) return tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   return tools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name));
 }
 
