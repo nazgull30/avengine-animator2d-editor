@@ -876,6 +876,7 @@ fn motion_issue_thresholds_are_optional_exact_and_bounded() {
             "loop_velocity_units_per_s": 0.0,
             "speed_units_per_s": 0.0,
             "rotation_rad_per_s": 0.0,
+            "jerk_units_per_s3": 0.0,
             "ground_y_units": 0.0,
             "ground_nodes": ["forearm.R", "head"]
         }
@@ -935,6 +936,12 @@ fn motion_issue_thresholds_are_optional_exact_and_bounded() {
             r#"{"clip":"wave","skin":"orbit","sample_count":3,"thresholds":{"loop_gap_units":-1.0}}"#,
             "invalid_issue_threshold",
             Some("loop_gap_units"),
+            None,
+        ),
+        (
+            r#"{"clip":"wave","skin":"orbit","sample_count":3,"thresholds":{"jerk_units_per_s3":-1.0}}"#,
+            "invalid_issue_threshold",
+            Some("jerk_units_per_s3"),
             None,
         ),
         (

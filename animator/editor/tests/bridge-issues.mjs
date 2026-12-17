@@ -44,6 +44,7 @@ const SUMMARY_KEYS = [
   "issue_error_count",
   "issue_warning_count",
   "issues_truncated",
+  "jerk_peak",
   "joint_limit_count",
   "joint_limit_violated_count",
   "loop_gap_count",
@@ -52,6 +53,7 @@ const SUMMARY_KEYS = [
   "max_joint_deviation",
   "max_loop_gap",
   "node_count",
+  "path_turn_peak",
   "sample_count",
   "sample_dt_s",
   "samples_evaluated",
@@ -547,10 +549,17 @@ try {
 
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--enable-unsafe-swiftshader"],
+    args: [
+      "--enable-unsafe-swiftshader",
+      `--unsafely-treat-insecure-origin-as-secure=${origin}`,
+      `--ip-address-space-overrides=127.0.0.1:${servedPort}=public,127.0.0.1:${bridgePort}=public`,
+    ],
   });
   const pageErrors = [];
   bridgePage = await browser.newPage();
+  await bridgePage
+    .context()
+    .grantPermissions(["local-network-access"], { origin });
   bridgePage.on("pageerror", (error) => pageErrors.push(error.message));
   bridgePage.on("console", (message) => {
     if (message.type() === "error") pageErrors.push(message.text());
@@ -624,6 +633,27 @@ try {
   );
   pass(
     "summary carries issue_count/issue_error_count/issue_warning_count/issues_truncated and stays measurement-only without thresholds",
+  );
+  const jerkPeak = plainSummary.envelope.summary.jerk_peak;
+  check(
+    jerkPeak !== null &&
+      typeof jerkPeak.node === "string" &&
+      Number.isFinite(jerkPeak.units_per_s3) &&
+      Number.isFinite(jerkPeak.time_s),
+    `bridge summary carries the jerk peak: ${JSON.stringify(jerkPeak)}`,
+  );
+  const turnPeak = plainSummary.envelope.summary.path_turn_peak;
+  check(
+    turnPeak !== null &&
+      typeof turnPeak.node === "string" &&
+      Number.isFinite(turnPeak.max_turn_rad) &&
+      Number.isFinite(turnPeak.total_turn_rad) &&
+      Number.isFinite(turnPeak.corner_ratio) &&
+      Number.isFinite(turnPeak.time_s),
+    `bridge summary carries the path-turn peak: ${JSON.stringify(turnPeak)}`,
+  );
+  pass(
+    "bridge summary carries both the jerk peak and the path-turn peak measured from the same samples",
   );
   const plainFull = await bridgeMcp.callTool("animator_analyze", {
     ...baseArgs,

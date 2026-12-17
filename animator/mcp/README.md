@@ -216,13 +216,18 @@ Stable error codes match the document store: `stale_revision`,
   `invalid_contact_window`, `invalid_issue_threshold`, `unknown_ground_node`,
   `invalid_threshold`, `triangle_budget_exceeded`).
 
-  `target: "motion"` reports the clip header, node count, worst velocity and
-  acceleration peaks, worst path-turn peak, loop-gap count and worst gap,
-  contact and joint-limit counts and worst slide/deviation, plus `issue_count`,
-  `issue_error_count`, `issue_warning_count` and `issues_truncated`; the full
-  report adds per-node peaks/bounds/loop gaps and `path_turn`, contact sliding
-  and joint-angle diagnostics, and the bounded `issues` list with its
-  `truncated` flag.
+  `target: "motion"` reports the clip header, node count, worst velocity,
+  acceleration and jerk peaks, worst path-turn peak, loop-gap count and worst
+  gap, contact and joint-limit counts and worst slide/deviation, plus
+  `issue_count`, `issue_error_count`, `issue_warning_count` and
+  `issues_truncated`; the full report adds per-node peaks/bounds/jerk values
+  and `path_turn`, loop gaps, contact sliding and joint-angle diagnostics, and
+  the bounded `issues` list with its `truncated` flag.
+
+  `jerk_peak` carries `node`, `units_per_s3` in rig units per second cubed and
+  `time_s`; the reported time is a grid sample and is only accurate to one
+  sample interval, because a velocity kink produces a two-lobe jerk signature
+  on either side of the kink.
 
   Path turns come from the same uniform grid as velocity and acceleration, with
   no extra sampling: consecutive nonzero world-origin displacements define a
@@ -261,14 +266,19 @@ Stable error codes match the document store: `stale_revision`,
   The motion `thresholds` object is optional and each member is opt-in, using
   exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
   `loop_gap_units`, `loop_velocity_units_per_s`, `speed_units_per_s`,
-  `rotation_rad_per_s`, `ground_y_units` and `ground_nodes`. Omitting the object
+  `rotation_rad_per_s`, `jerk_units_per_s3`, `ground_y_units` and
+  `ground_nodes`. `jerk_units_per_s3` compares world-origin jerk in rig units
+  per second cubed and reports one `jerk_spike` warning per node at its peak
+  grid time, so a spike's timestamp is a sampled neighbourhood accurate to one
+  sample interval rather than an exact event time. Omitting the object
   keeps the measurement-only report, with `issues` present as `[]` and
   `truncated` as `false`. A finding is reported without any threshold only when
   an explicit contact tolerance is exceeded. Unknown threshold members,
   non-finite limits, negative limits other than the signed `ground_y_units`
   floor, a missing `ground_y_units` for listed `ground_nodes` and unknown
   `ground_nodes` ids are rejected. Thresholds never appear in the report; the
-  motion summary carries only the four counts listed above.
+  motion summary carries only the issue counts and the measured peaks listed
+  above.
 - `animator_export { format? }` — `format: "json"` (default) or `"ron"`.
   Returns `{ ok, revision, format, document }` where `document` is the document
   content text; nothing is written to disk. Pass that text to `animator_open`
@@ -543,22 +553,24 @@ command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. The merged
-standalone surface including order inspection measures 25928 B, past the old
-25 KiB ceiling, so that budget moves to the smallest whole KiB above it,
-26 KiB (26624 B, 696 B of headroom): the alternative was dropping the switch
-command names, the reparent variant, the mask fields, the annotation operations
-or the blend mode reference from discovery. The additive tools keep their
-10 KiB budget (measured 10189 B, 51 B of headroom). The shared
+`$defs.blendMode` reference to the slot create and update schemas.
+The merged
+standalone surface including order inspection and the jerk threshold measures
+25975 B, past the old 25 KiB ceiling, so that budget moves to the smallest
+whole KiB above it, 26 KiB (26624 B, 649 B of headroom): the alternative was
+dropping the switch command names, the reparent variant, the mask fields, the
+annotation operations or the blend mode reference from discovery. The additive
+tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
 `animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
-1307 B alone, 1308 B appended, 740 B of headroom) instead of being folded into
+1309 B alone, 1308 B appended, 739 B of headroom) instead of being folded into
 either mode's ceiling. The bridge projection, which repeats the document,
-switch, mask, annotation and preview schemas for the bridge-only tools,
-measures 46820 B for its seventeen original names inside 46 KiB (47104 B, 284 B
-of headroom); appending the same checkpoint definition makes the eighteen-tool
-list 48128 B, i.e. those 46 KiB plus the documented 2 KiB incremental listing
-cap rather than a raised blanket ceiling. Both original budgets from the merge
-are unchanged, and every closed variant stays discoverable.
+switch, mask, annotation, preview and analyze threshold schemas for the
+bridge-only tools, measures 46867 B for its seventeen original names inside
+46 KiB (47104 B, 237 B of headroom); appending the same checkpoint definition
+makes the eighteen-tool list 48175 B, i.e. those 46 KiB plus the documented
+2 KiB incremental listing cap rather than a raised blanket ceiling. Both
+original budgets from the merge are unchanged, every closed variant stays
+discoverable and the jerk threshold stays advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.

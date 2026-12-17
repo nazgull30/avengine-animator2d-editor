@@ -999,6 +999,7 @@ export async function createStandalone() {
 
     const velocityPeak = peak(nodes, "velocity_peak_units_per_s");
     const accelerationPeak = peak(nodes, "acceleration_peak_units_per_s2");
+    const jerkPeak = peak(nodes, "jerk_peak_units_per_s3");
     const turnField = (node, name) => {
       const turn = field(node, "path_turn");
       if (turn === undefined || turn.kind === "null") return 0;
@@ -1054,6 +1055,16 @@ export async function createStandalone() {
               ["node", field(accelerationPeak, "node") ?? str("")],
               ["units_per_s2", field(accelerationPeak, "acceleration_peak_units_per_s2") ?? num(0)],
               ["time_s", field(accelerationPeak, "acceleration_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      [
+        "jerk_peak",
+        jerkPeak === undefined
+          ? nul
+          : object([
+              ["node", field(jerkPeak, "node") ?? str("")],
+              ["units_per_s3", field(jerkPeak, "jerk_peak_units_per_s3") ?? num(0)],
+              ["time_s", field(jerkPeak, "jerk_peak_time_s") ?? num(0)],
             ]),
       ],
       [

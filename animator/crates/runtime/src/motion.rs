@@ -1,12 +1,12 @@
 //! Read-only motion diagnostics for validated animator clips.
 //!
 //! The API samples a clip through the shared [`sample`] function on a uniform
-//! time grid and reports compact, serializable per-node world velocity and
-//! acceleration peaks and component bounds, discrete path-turn metrics, loop
-//! pose gaps, explicit-contact sliding and optional local joint angle limit
-//! deviations. Diagnostics never mutate the input document. Contact windows and
-//! joint limits are supplied explicitly by the caller; no contact is inferred
-//! from node or slot names.
+//! time grid and reports compact, serializable per-node world velocity,
+//! acceleration and jerk peaks and component bounds, discrete path-turn
+//! metrics, loop pose gaps, explicit contact sliding and optional local joint
+//! angle limit deviations. Diagnostics never mutate the input document. Contact
+//! windows and joint limits are supplied explicitly by the caller; no contact is
+//! inferred from node or slot names.
 //!
 //! On top of the metric rows the same request may carry optional issue
 //! thresholds (`thresholds`). Configured limits turn the metrics into a
@@ -88,6 +88,9 @@ pub struct MotionIssueThresholds {
     /// Maximum world angular velocity magnitude, radians per second.
     #[serde(default)]
     pub rotation_rad_per_s: Option<f64>,
+    /// Maximum world-origin jerk magnitude, rig units per second cubed.
+    #[serde(default)]
+    pub jerk_units_per_s3: Option<f64>,
     /// Explicit world Y floor in rig units. Any finite signed value is valid:
     /// Y is up, so a floor below the origin is negative. Presenting adapters
     /// flip Y at presentation, so the runtime compares raw world Y against
@@ -118,6 +121,8 @@ pub enum MotionIssueKind {
     RotationSpike,
     /// A listed node reached or crossed the explicit floor at lower world Y.
     GroundPenetration,
+    /// World-origin jerk above the configured limit, rig units per second cubed.
+    JerkSpike,
 }
 
 /// Finding severity.
@@ -138,8 +143,8 @@ pub enum IssueSeverity {
 ///
 /// `value` and `threshold` are both finite and share the finding's unit: rig
 /// units for `foot_slide`, `joint_break`, `loop_gap` and `ground_penetration`,
-/// rig units per second for `speed_spike` and `loop_velocity`, and radians per
-/// second for `rotation_spike`. Every kind except `ground_penetration` reports
+/// rig units per second for `speed_spike` and `loop_velocity`, radians per
+/// second for `rotation_spike`, and rig units per second cubed for `jerk_spike`. Every kind except `ground_penetration` reports
 /// the value above its threshold; `ground_penetration` reports the lowest world
 /// Y reached, which is below the floor threshold. `time_s` is the earliest
 /// sample time attaining `value`, except the loop kinds, which report the seam
@@ -244,6 +249,14 @@ pub struct NodeMotionDiagnostic {
     /// Earliest interior sample time attaining the acceleration peak.
     pub acceleration_peak_time_s: f64,
     pub acceleration_bounds_units_per_s2: Vec2Bounds,
+    /// Largest world-origin jerk magnitude in rig units per second cubed. Zero
+    /// when fewer than five grid samples leave no interior jerk sample.
+    #[serde(default)]
+    pub jerk_peak_units_per_s3: f64,
+    /// Earliest interior sample time attaining the jerk peak, `0.0` when the
+    /// grid is too short to measure jerk.
+    #[serde(default)]
+    pub jerk_peak_time_s: f64,
     /// Present for looping clips only.
     pub loop_gap: Option<LoopPoseGap>,
     /// Discrete world-origin path turns from the same sampled series.
@@ -446,7 +459,9 @@ fn map_sample_error(error: SampleError) -> MotionDiagnosticsError {
 /// loop gap compares the actual authored end pose with time `0`. Velocity uses
 /// one-sided differences at the first and last grid samples and central
 /// differences in the interior; acceleration uses central second differences
-/// at interior samples. The input document is never mutated.
+/// at interior samples, and jerk reuses those acceleration samples with a
+/// central difference so the document is never sampled twice. The input
+/// document is never mutated.
 pub fn diagnose_motion(
     document: &AnimDocument,
     request: &MotionDiagnosticsRequest,
@@ -676,6 +691,10 @@ pub fn diagnose_motion(
         };
         let mut acceleration_peak = 0.0;
         let mut acceleration_peak_time = grid_times[1];
+        // Central second differences exist only for interior samples; the
+        // jerk pass below differences this same series instead of sampling
+        // the document again.
+        let mut accelerations: Vec<Option<Vec2>> = vec![None; sample_count];
         for time_index in 1..sample_count - 1 {
             let acceleration = Vec2::new(
                 (origins[time_index + 1].x - 2.0 * origins[time_index].x
@@ -685,11 +704,36 @@ pub fn diagnose_motion(
                     + origins[time_index - 1].y)
                     / (dt * dt),
             );
+            accelerations[time_index] = Some(acceleration);
             update_bounds(&mut acceleration_bounds, acceleration);
             let magnitude = acceleration.x.hypot(acceleration.y);
             if magnitude > acceleration_peak {
                 acceleration_peak = magnitude;
                 acceleration_peak_time = grid_times[time_index];
+            }
+        }
+
+        // Jerk is the third time derivative of the world origin: the central
+        // difference of the acceleration series. It therefore needs an
+        // acceleration sample on both sides, so a three-sample minimum can
+        // report acceleration but never jerk.
+        let mut jerk_peak = 0.0;
+        let mut jerk_peak_time = grid_times[0];
+        if sample_count >= 5 {
+            for time_index in 2..=sample_count - 3 {
+                let before = accelerations[time_index - 1]
+                    .expect("interior acceleration exists below the jerk sample");
+                let after = accelerations[time_index + 1]
+                    .expect("interior acceleration exists above the jerk sample");
+                let jerk = Vec2::new(
+                    (after.x - before.x) / (2.0 * dt),
+                    (after.y - before.y) / (2.0 * dt),
+                );
+                let magnitude = jerk.x.hypot(jerk.y);
+                if magnitude > jerk_peak {
+                    jerk_peak = magnitude;
+                    jerk_peak_time = grid_times[time_index];
+                }
             }
         }
 
@@ -712,6 +756,8 @@ pub fn diagnose_motion(
             acceleration_peak_units_per_s2: acceleration_peak,
             acceleration_peak_time_s: acceleration_peak_time,
             acceleration_bounds_units_per_s2: acceleration_bounds,
+            jerk_peak_units_per_s3: jerk_peak,
+            jerk_peak_time_s: jerk_peak_time,
             loop_gap,
             path_turn,
         });
@@ -902,8 +948,9 @@ pub fn diagnose_motion(
         }
     }
 
-    // Speed and angular velocity spikes reuse the sampled series; the loop
-    // seam is not folded into the interior angles, so it cannot fake a spike.
+    // Speed, angular velocity and jerk spikes reuse the sampled series; the
+    // loop seam is not folded into the interior angles, so it cannot fake a
+    // spike.
     for (node_index, node) in document.skeleton.nodes.iter().enumerate() {
         if let Some(limit) = request.thresholds.speed_units_per_s {
             push_issue(
@@ -912,6 +959,16 @@ pub fn diagnose_motion(
                 &node.id,
                 nodes[node_index].velocity_peak_time_s,
                 nodes[node_index].velocity_peak_units_per_s,
+                limit,
+            );
+        }
+        if let Some(limit) = request.thresholds.jerk_units_per_s3 {
+            push_issue(
+                &mut candidates,
+                MotionIssueKind::JerkSpike,
+                &node.id,
+                nodes[node_index].jerk_peak_time_s,
+                nodes[node_index].jerk_peak_units_per_s3,
                 limit,
             );
         }
@@ -1005,6 +1062,7 @@ fn validate_issue_thresholds(
         ),
         ("speed_units_per_s", thresholds.speed_units_per_s),
         ("rotation_rad_per_s", thresholds.rotation_rad_per_s),
+        ("jerk_units_per_s3", thresholds.jerk_units_per_s3),
     ] {
         if let Some(value) = value {
             if !value.is_finite() || value < 0.0 {
@@ -1078,7 +1136,8 @@ fn issue_severity(kind: MotionIssueKind) -> IssueSeverity {
         | MotionIssueKind::LoopGap
         | MotionIssueKind::LoopVelocity
         | MotionIssueKind::SpeedSpike
-        | MotionIssueKind::RotationSpike => IssueSeverity::Warning,
+        | MotionIssueKind::RotationSpike
+        | MotionIssueKind::JerkSpike => IssueSeverity::Warning,
     }
 }
 
