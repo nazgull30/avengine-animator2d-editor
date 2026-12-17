@@ -121,7 +121,10 @@ connected editor owns their behaviour, arguments, transfers and approvals; the
 MCP layer only forwards the call and validates the result shape. The asset tool
 includes the `convert` action, which turns one bound image attachment into a
 mesh in the editor session and returns the new `revision` with the stored
-`vertices` and `triangles` counts. See
+`vertices` and `triangles` counts. A `bind` reply keeps one asset id for the
+refreshed bytes; the editor refuses a replacement image that cannot hold an
+explicit mesh or linked-mesh pixel region, and that error arrives unchanged
+with the previous texture retained. See
 [the asset bridge](../editor/src/bridge/assets.md),
 [the library bridge](../editor/src/bridge/library.md) and
 [the stage screenshot](../editor/src/bridge/screenshot.md).

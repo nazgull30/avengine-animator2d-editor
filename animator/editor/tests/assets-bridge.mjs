@@ -157,6 +157,29 @@ try {
       await run('finish', await upload('bind', webp, 'image/webp', { asset: 'second' }));
       assert(await raw(images.file('test')) === png, 'existing texture lost');
       await run('finish', await upload('bind', bigPng, 'image/png', { asset: 'big' }));
+      // Bound mesh artwork keeps its declared pixel region: a replacement that
+      // cannot hold it is refused with the previous texture, the document and
+      // the history untouched.
+      const meshDocument = region => ({ textures: {}, skins: [{ id: 'skin', slots: [{ slot: 'body', attachments: [{
+        id: 'part', name: 'part', pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 },
+        kind: { kind: 'mesh', asset: 'test', region, vertices: [[0, 0], [1, 0], [1, 1]],
+          uvs: [[0, 0], [1, 0], [1, 1]], triangles: [[0, 1, 2]], bone_influences: [] },
+      }] }] }] });
+      const originalSession = session;
+      const guarded = fakeSession(meshDocument([0, 0, 512, 512]));
+      session = guarded;
+      const refused = await run('finish', await upload('bind', webp, 'image/webp', { asset: 'test' }), true);
+      assert(refused.error.includes('mesh region 512×512') && refused.error.includes('body / part'), `mesh refusal: ${refused.error}`);
+      assert(await raw(images.file('test')) === png && !guarded.applies.length, 'mesh refusal changed state');
+      // A region the image can hold and a whole-image mesh stay bindable.
+      session = fakeSession(meshDocument([0, 0, 2, 2]));
+      await run('finish', await upload('bind', webp, 'image/webp', { asset: 'test' }));
+      assert((await raw(images.file('test'))).slice(0, 4) === 'RIFF', 'fitting region bound');
+      session = fakeSession(meshDocument(null));
+      await run('finish', await upload('bind', png, 'image/png', { asset: 'test' }));
+      assert(await raw(images.file('test')) === png, 'whole-image mesh bound');
+      session = originalSession;
+      await state();
       const changed = await upload('reference', webp, 'image/webp');
       images.clear('second');
       await run('finish', changed, true);

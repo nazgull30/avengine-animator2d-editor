@@ -1,5 +1,7 @@
 import type { ImageAssets, ImageRegion } from "../imageAssets";
 import { readAlphaMask, MAX_CONVERT_COVERAGE } from "../imageAlpha";
+import type { MeshArtworkRegion } from "../meshArtwork";
+import { blockingMeshRegions, meshArtworkRegions } from "../meshArtwork";
 import { buildProjectZip, validateAssetId } from "../portable/io";
 import { prepareWrite } from "../projectUi/transfer";
 import type { AnimatorSession, Command } from "../session";
@@ -107,6 +109,20 @@ function meshCounts(document: unknown, slot: string, attachment: string) {
   return { vertices: kind.vertices.length, triangles: kind.triangles.length };
 }
 
+/** Refuse a replacement image that cannot hold bound mesh artwork. */
+function meshRegionRefusal(
+  asset: string,
+  width: number,
+  height: number,
+  blocked: readonly MeshArtworkRegion[],
+) {
+  const [first] = blocked;
+  const sizes = [...new Set(blocked.map(({ region }) =>
+    `${region[2]}×${region[3]} at ${region[0]},${region[1]}`))].join(", ");
+  const count = blocked.length === 1 ? "mesh region" : `${blocked.length} mesh regions`;
+  return `${asset}: the ${width}×${height} image cannot hold ${count} ${sizes} used by ${first.slot} / ${first.attachment}`;
+}
+
 /** One owner per authenticated bridge connection. Never reuse transfers on reconnect. */
 export function createAssets(host: AssetHost) {
   let stamp: Stamp | undefined;
@@ -201,14 +217,22 @@ export function createAssets(host: AssetHost) {
             throw error;
           }
         } else {
-          const file = imageFile(t.bytes, t.mime);
+          const image = imageFile(t.bytes, t.mime);
           if (t.kind === "reference") {
-            const bitmap = await createImageBitmap(file);
+            const bitmap = await createImageBitmap(image.file);
             bitmap.close();
             guard();
-            host.reference(file);
+            host.reference(image.file);
           } else {
-            const next = await withBinding(t.base.images, t.asset!, file, guard);
+            // A replacement must still hold every explicit mesh region that
+            // samples this asset. The editor asks before publishing such an
+            // image; the bridge has no approval channel, so it refuses and
+            // keeps the previous texture, the document and the history intact.
+            const regions = meshArtworkRegions(t.base.session.snapshot().document)[t.asset!];
+            const blocked = blockingMeshRegions(regions, image.width, image.height);
+            if (blocked.length)
+              throw Error(meshRegionRefusal(t.asset!, image.width, image.height, blocked));
+            const next = await withBinding(t.base.images, t.asset!, image.file, guard);
             try {
               guard();
               host.replaceImages(next);
