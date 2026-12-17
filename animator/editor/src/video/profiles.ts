@@ -28,11 +28,11 @@ import { MAX_CELL, MAX_PADDING, MAX_SHEET_CELLS, MIN_CELL } from "./sheet/plan";
 
 /**
  * Formats a profile can record, in dialog order. A build that adds a format
- * (WebP, for example) extends this list and the radio group together; a stored
+ * (AVIF, for example) extends this list and the radio group together; a stored
  * profile naming a format this build does not know keeps its other settings and
  * falls back to `DEFAULT_EXPORT_SETTINGS.format`.
  */
-export const EXPORT_FORMATS = ["mp4", "webm", "gif", "png", "sheet"] as const;
+export const EXPORT_FORMATS = ["mp4", "webm", "gif", "webp", "png", "sheet"] as const;
 
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 
