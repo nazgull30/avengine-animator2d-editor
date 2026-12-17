@@ -17,6 +17,7 @@ pub mod annotation;
 pub mod document;
 pub mod geometry;
 pub mod id;
+pub mod kinematic_chain;
 pub mod mass;
 pub mod path;
 pub mod point;
@@ -42,6 +43,7 @@ pub use id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, ContactPointId, CorrectiveShapeId,
     EventId, LayerId, MAX_ID_LEN, MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
+pub use kinematic_chain::{KinematicChain, KinematicChainError, enumerate_kinematic_chains};
 pub use mass::SegmentMass;
 pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use point::{ContactPoint, ContactPointKind};

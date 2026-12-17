@@ -326,3 +326,221 @@ export function summarizeDocumentDiff(diff, limits = {}) {
     truncated,
   };
 }
+
+/** Bounds applied to a two-variant sampled comparison. */
+export const VARIANT_LIMITS = Object.freeze({
+  max_times: 16,
+  max_nodes: 32,
+  max_slots: 16,
+  max_field_differences: 64,
+});
+
+/** Local channel fields compared on every sampled node, in a fixed order. */
+const NODE_FIELDS = Object.freeze([
+  "rotation_rad",
+  "scale.x",
+  "scale.y",
+  "translation.x",
+  "translation.y",
+]);
+
+/** Effective slot state fields compared on every sampled slot. */
+const SLOT_FIELDS = Object.freeze(["attachment_id", "blend_mode", "draw_order", "visible"]);
+
+/** World matrix fields, compared as one flag rather than as six numbers. */
+const WORLD_FIELDS = Object.freeze(["m11", "m12", "m21", "m22", "tx", "ty"]);
+
+/** Local channel values of one sampled node, keyed like `NODE_FIELDS`. */
+function nodeChannels(node) {
+  const local = isPlainObject(node?.local) ? node.local : {};
+  const translation = isPlainObject(local.translation) ? local.translation : {};
+  const scale = isPlainObject(local.scale) ? local.scale : {};
+  return {
+    rotation_rad: local.rotation_rad,
+    "scale.x": scale.x,
+    "scale.y": scale.y,
+    "translation.x": translation.x,
+    "translation.y": translation.y,
+  };
+}
+
+/**
+ * Effective state of one sampled slot, keyed like `SLOT_FIELDS`.
+ *
+ * `blend_mode` is omitted from a sample when it is `normal`, so the comparison
+ * reads the absence as that default instead of reporting a change to nothing.
+ */
+function slotChannels(slot) {
+  return {
+    attachment_id: slot?.attachment_id ?? null,
+    blend_mode: slot?.blend_mode ?? "normal",
+    draw_order: slot?.draw_order ?? null,
+    visible: slot?.visible ?? null,
+  };
+}
+
+/** Whether two channel values are the same scalar, `null` included. */
+const sameValue = (left, right) => Object.is(left ?? null, right ?? null);
+
+/** Whether the two proposals' world matrices differ. */
+function worldChanged(first, second) {
+  const world = (node) => WORLD_FIELDS.map((name) => node?.world?.[name] ?? null);
+  const left = world(first);
+  const right = world(second);
+  return WORLD_FIELDS.some((_, index) => !Object.is(left[index], right[index]));
+}
+
+/**
+ * Compare one sampled time across the original document and two proposals.
+ *
+ * Only the two proposals drive what is listed: a channel is reported when the
+ * sampled values differ between them, and each entry carries the original value
+ * as context, so a reader sees what both proposals started from. `nodes` and
+ * `slots` therefore stay empty when two proposals sample the same pose, however
+ * far that pose is from the original, and an unchanged rig costs nothing. Node
+ * entries without fields but with `world_changed` are children one proposal
+ * moved through an edited ancestor. An id one proposal dropped or added is
+ * reported with `null` on the missing side.
+ *
+ * @param {{nodes?: object[], slots?: object[]}} original Sample of the original document.
+ * @param {{nodes?: object[], slots?: object[]}} first Sample of the first proposal.
+ * @param {{nodes?: object[], slots?: object[]}} second Sample of the second proposal.
+ * @param {Partial<typeof VARIANT_LIMITS>} [limits] Bound overrides.
+ * @returns {{nodes: Array<{node: string, world_changed: boolean, fields: Array<{field: string, original: unknown, first: unknown, second: unknown}>}>, slots: Array<{slot: string, fields: Array<{field: string, original: unknown, first: unknown, second: unknown}>}>, difference_count: number, truncated: boolean}}
+ *   Differing entries of one sampled time, the number of fields where the two
+ *   proposals disagree and whether a bound cut the list or the traversal short.
+ */
+export function compareSample(original, first, second, limits = {}) {
+  const options = { ...VARIANT_LIMITS, ...limits };
+  const nodes = [];
+  const slots = [];
+  let differenceCount = 0;
+  let listed = 0;
+  let truncated = false;
+
+  const recordField = (field, values) => {
+    differenceCount += 1;
+    if (listed >= options.max_field_differences) {
+      truncated = true;
+      return null;
+    }
+    listed += 1;
+    return { field, original: values[0] ?? null, first: values[1] ?? null, second: values[2] ?? null };
+  };
+
+  const byId = (sample) => {
+    const map = new Map();
+    for (const item of sample?.nodes ?? []) {
+      const id = typeof item?.id === "string" ? item.id : null;
+      if (id !== null) map.set(id, item);
+    }
+    return map;
+  };
+  const originalNodes = byId(original);
+  const firstNodes = byId(first);
+  const secondNodes = byId(second);
+  const nodeIds = [];
+  const seenNodes = new Set();
+  for (const id of [...originalNodes.keys(), ...firstNodes.keys(), ...secondNodes.keys()]) {
+    if (seenNodes.has(id)) continue;
+    seenNodes.add(id);
+    nodeIds.push(id);
+  }
+  // A node filter narrows the comparison to what a caller asked about; ids the
+  // samples do not carry at all never match, so they cannot widen the bound.
+  const selected =
+    Array.isArray(options.nodes) && options.nodes.length > 0
+      ? nodeIds.filter((id) => options.nodes.includes(id))
+      : nodeIds;
+
+  for (const id of selected.slice(0, options.max_nodes)) {
+    const base = nodeChannels(originalNodes.get(id));
+    const left = nodeChannels(firstNodes.get(id));
+    const right = nodeChannels(secondNodes.get(id));
+    const fields = [];
+    for (const field of NODE_FIELDS) {
+      const values = [base[field], left[field], right[field]];
+      if (sameValue(values[1], values[2])) continue;
+      const entry = recordField(field, values);
+      if (entry !== null) fields.push(entry);
+    }
+    const moved = worldChanged(firstNodes.get(id), secondNodes.get(id));
+    if (fields.length > 0 || moved) nodes.push({ node: id, world_changed: moved, fields });
+  }
+  if (selected.length > options.max_nodes) truncated = true;
+
+  const slotsById = (sample) => {
+    const map = new Map();
+    for (const item of sample?.slots ?? []) {
+      const id = typeof item?.id === "string" ? item.id : null;
+      if (id !== null) map.set(id, item);
+    }
+    return map;
+  };
+  const originalSlots = slotsById(original);
+  const firstSlots = slotsById(first);
+  const secondSlots = slotsById(second);
+  const slotIds = [];
+  const seenSlots = new Set();
+  for (const id of [...originalSlots.keys(), ...firstSlots.keys(), ...secondSlots.keys()]) {
+    if (seenSlots.has(id)) continue;
+    seenSlots.add(id);
+    slotIds.push(id);
+  }
+
+  for (const id of slotIds.slice(0, options.max_slots)) {
+    const base = slotChannels(originalSlots.get(id));
+    const left = slotChannels(firstSlots.get(id));
+    const right = slotChannels(secondSlots.get(id));
+    const fields = [];
+    for (const field of SLOT_FIELDS) {
+      const values = [base[field], left[field], right[field]];
+      if (sameValue(values[1], values[2])) continue;
+      const entry = recordField(field, values);
+      if (entry !== null) fields.push(entry);
+    }
+    if (fields.length > 0) slots.push({ slot: id, fields });
+  }
+  if (slotIds.length > options.max_slots) truncated = true;
+
+  return { nodes, slots, difference_count: differenceCount, truncated };
+}
+
+/**
+ * Compare two proposals against one original animation at several sample times.
+ *
+ * Every time entry keeps the normalized time the sampler actually used, so a
+ * looping clip reports the pose behind the requested and echoed `times_s`, and
+ * each entry is bounded on its own. `difference_count` totals the fields where
+ * the proposals disagree, so a caller sees how far apart they are without
+ * reading every entry, and an all-zero result says they sample the same pose.
+ *
+ * @param {Array<{time_s: number}&object>} original Samples of the original document, one per time.
+ * @param {Array<{time_s: number}&object>} first Samples of the first proposal, in the same time order.
+ * @param {Array<{time_s: number}&object>} second Samples of the second proposal, in the same time order.
+ * @param {{requested?: number[]} & Partial<typeof VARIANT_LIMITS>} [limits] Requested times and bound overrides.
+ * @returns {{times: Array<{time_s: number, difference_count: number, truncated: boolean, nodes: object[], slots: object[]}>, difference_count: number, truncated: boolean}}
+ *   One bounded comparison per sample time and the totals.
+ */
+export function compareVariantSamples(original, first, second, limits = {}) {
+  const options = { ...VARIANT_LIMITS, ...limits };
+  const requested = options.requested ?? [];
+  const times = [];
+  let differenceCount = 0;
+  let truncated = false;
+  const count = Math.min(original.length, first.length, second.length, options.max_times);
+  if (original.length > count) truncated = true;
+  for (let index = 0; index < count; index += 1) {
+    const compared = compareSample(original[index], first[index], second[index], options);
+    if (compared.truncated) truncated = true;
+    differenceCount += compared.difference_count;
+    times.push({
+      time_s: typeof original[index]?.time_s === "number" ? original[index].time_s : (requested[index] ?? null),
+      difference_count: compared.difference_count,
+      truncated: compared.truncated,
+      nodes: compared.nodes,
+      slots: compared.slots,
+    });
+  }
+  return { times, difference_count: differenceCount, truncated };
+}

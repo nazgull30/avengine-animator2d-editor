@@ -160,17 +160,24 @@ ever sees these legacy calls:
   rotation_rad?, limits }` from `session.effectiveRotationLimits`; it resolves a
   keyed influence at a clip-local time, reports the sampler's own `accepts`
   verdict per entry, and never changes the revision.
-- `animator_apply { base_revision, command? | commands?, preview? }` — one
-  command or an atomic `commands` batch; stale bases and failed batches preserve
-  the revision and document. With `preview: true` the client calls
-  `session.preview` instead of `session.apply`: the proposal runs on a throwaway
-  WASM store loaded from the live snapshot, so it reuses the same validation,
-  revision check and batch rollback while the live document, revision, UI and
-  both history stacks stay untouched. It returns
+- `animator_apply { base_revision, command? | commands?, preview?, variants?,
+  sample? }` — one command or an atomic `commands` batch; stale bases and failed
+  batches preserve the revision and document. With `preview: true` the client
+  calls `session.preview` instead of `session.apply`: the proposal runs on a
+  throwaway WASM store loaded from the live snapshot, so it reuses the same
+  validation, revision check and batch rollback while the live document,
+  revision, UI and both history stacks stay untouched. It returns
   `{ ok, revision, next_revision, preview, change_count, truncated, changes }`
   with the same bounded diff and JSON Pointer paths as standalone mode; a
   refusal is the store's own error body at the live revision and fires no
-  `onChange`.
+  `onChange`. With `variants` (exactly two non-empty command batches), `sample`
+  (`skin`, `times_s` 1–16, optional `clip`, `pose` and `nodes` up to 32) and
+  `preview: true`, the client calls `session.previewVariants`: three throwaway
+  stores compare both proposals with the original animation and return
+  `{ ok, revision, preview, variants, sample }` with the same bounded diff sums
+  and sampled channel differences as standalone mode. A refused batch carries
+  its store error body plus `variant` (0 or 1), unparsable commands name their
+  `variants[i].commands[j]` place, and the live state and history stay put.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }`.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — optional `nodes`
   filters in document order and rejects unknown node ids with `unknown_id`.

@@ -23,11 +23,17 @@ import { test } from "node:test";
 
 import {
   PREVIEW_LIMITS,
+  VARIANT_LIMITS,
+  compareVariantSamples,
   diffDocuments,
   previewCommand,
+  previewVariants,
   sortedValue,
 } from "../src/session/preview.ts";
-import { diffDocuments as nodeDiffDocuments } from "../../mcp/preview.mjs";
+import {
+  compareVariantSamples as nodeCompareVariantSamples,
+  diffDocuments as nodeDiffDocuments,
+} from "../../mcp/preview.mjs";
 
 const editorRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pkgDir = resolve(editorRoot, "../crates/wasm/pkg");
@@ -213,6 +219,206 @@ test("a preview leaves a staged redo entry in place", async (t) => {
   assert.equal(redone.ok, true, JSON.stringify(redone));
   assert.equal(redone.revision, 3);
   assert.deepEqual(snapshot(live), committed);
+});
+
+test("variant preview compares two proposals without writing", async (t) => {
+  const { pkg, live } = await openLive();
+  t.after(() => live.free());
+  const before = snapshot(live);
+  const request = {
+    create: () => new pkg.Animator(),
+    live,
+    base_revision: 0,
+    variants: [[key(0.25, 0.4)], [key(0.25, 0.9)]],
+    sample: { clip: "wave", pose: null, skin: "default", times_s: [0, 0.25, 0.5], nodes: ["tip"] },
+  };
+  const result = previewVariants(request);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.preview, true);
+  assert.equal(result.revision, 0);
+  assert.deepEqual(
+    result.variants.map((variant) => [variant.index, variant.next_revision, variant.change_count]),
+    [[0, 1, 1], [1, 1, 1]],
+  );
+  for (const variant of result.variants) {
+    assert.equal(variant.truncated, false);
+    assert.deepEqual(variant.changed_node_ids, ["tip"]);
+    assert.deepEqual(variant.clips, [
+      { clip: "wave", first_time_s: 0.25, last_time_s: 0.25, change_count: 1, node_ids: ["tip"] },
+    ]);
+  }
+  assert.deepEqual(
+    result.sample.times.map((time) => [time.time_s, time.difference_count]),
+    [[0, 0], [0.25, 1], [0.5, 1]],
+  );
+  assert.deepEqual(result.sample.times[1], {
+    time_s: 0.25,
+    difference_count: 1,
+    truncated: false,
+    nodes: [
+      {
+        node: "tip",
+        world_changed: true,
+        fields: [
+          { field: "rotation_rad", original: 0, first: 0.4, second: 0.9 },
+        ],
+      },
+    ],
+    slots: [],
+  });
+  assert.equal(result.sample.clip, "wave");
+  assert.equal(result.sample.pose, null);
+  assert.equal(result.sample.skin, "default");
+  assert.deepEqual(result.sample.times_s, [0, 0.25, 0.5]);
+  assert.equal(result.sample.difference_count, 2);
+  assert.equal(result.sample.truncated, false);
+  // Identical proposals agree at every time.
+  const identical = previewVariants({
+    ...request,
+    variants: [[key(0.25, 0.4)], [key(0.25, 0.4)]],
+  });
+  assert.equal(identical.ok, true);
+  assert.equal(identical.sample.difference_count, 0);
+  assert.deepEqual(
+    identical.sample.times.map((time) => [time.time_s, time.difference_count, time.nodes]),
+    [[0, 0, []], [0.25, 0, []], [0.5, 0, []]],
+  );
+  assert.equal(live.revision(), 0);
+  assert.deepEqual(snapshot(live), before);
+});
+
+test("variant preview preserves history and reports its refusals", async (t) => {
+  const { pkg, live } = await openLive();
+  t.after(() => live.free());
+  const create = () => new pkg.Animator();
+  assert.equal(
+    envelope(
+      live.apply_command_json(JSON.stringify({ base_revision: 0, command: key(0.25, 0.1) })),
+    ).revision,
+    1,
+  );
+  const committed = snapshot(live);
+  assert.equal(envelope(live.undo(1)).revision, 2);
+  const before = snapshot(live);
+  const variants = [[key(0.5, 0.2)], [key(0.5, 0.3)]];
+  const sample = { clip: "wave", pose: null, skin: "default", times_s: [0.25], nodes: null };
+  const base = { live, create, base_revision: 2, variants, sample };
+
+  // Repeating a comparison leaves the staged redo and live state untouched.
+  for (let round = 0; round < 3; round += 1) {
+    const preview = previewVariants(base);
+    assert.equal(preview.ok, true, JSON.stringify(preview));
+    assert.equal(preview.revision, 2);
+    assert.ok(preview.sample.difference_count > 0);
+  }
+  assert.deepEqual(snapshot(live), before);
+
+  const stale = previewVariants({ ...base, base_revision: 7 });
+  assert.deepEqual(stale, {
+    ok: false,
+    revision: 2,
+    error: {
+      code: "stale_revision",
+      message: "base_revision 7 does not match current revision 2",
+      expected: 7,
+      actual: 2,
+    },
+  });
+
+  const refused = previewVariants({
+    ...base,
+    variants: [[key(0.25, 0.4)], [missing]],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.variant, 1);
+  assert.equal(refused.error.code, "unknown_id");
+  assert.equal(refused.error.message, "unknown rotation keyframe at time 9.99");
+
+  const unparsable = previewVariants({
+    ...base,
+    variants: [[key(0.25, 0.4)], [{ type: "not_a_command" }]],
+  });
+  assert.equal(unparsable.ok, false);
+  assert.equal(unparsable.error.code, "parse_error");
+  assert.match(unparsable.error.message, /variants\[1\]\.commands\[0\]/);
+  assert.match(unparsable.error.message, /not_a_command/);
+
+  const unknown = previewVariants({
+    ...base,
+    sample: { ...sample, nodes: ["nope"] },
+  });
+  assert.deepEqual(unknown, {
+    ok: false,
+    revision: 2,
+    error: { code: "unknown_id", message: "unknown node nope" },
+  });
+
+  assert.deepEqual(snapshot(live), before);
+  assert.equal(live.revision(), 2);
+  assert.equal(envelope(live.redo(2)).revision, 3);
+  assert.deepEqual(snapshot(live), committed);
+});
+
+test("the local variant sampler matches the Node comparison under every bound", () => {
+  const node = (id, rotation, tx = 0) => ({
+    id,
+    local: {
+      rotation_rad: rotation,
+      scale: { x: 1, y: 1 },
+      translation: { x: 0, y: 0 },
+    },
+    world: { m11: 1, m12: 0, m21: 0, m22: 1, tx, ty: 0 },
+  });
+  const slot = (id, attachment, blend_mode = "normal") => ({
+    id,
+    attachment_id: attachment,
+    ...(blend_mode === "normal" ? {} : { blend_mode }),
+    draw_order: 1,
+    visible: true,
+  });
+  const ids = Array.from({ length: VARIANT_LIMITS.max_nodes + 4 }, (_, index) => `node_${index}`);
+  const original = {
+    time_s: 0,
+    nodes: ids.map((id) => node(id, 0)),
+    slots: [slot("a", "first"), slot("b", "first")],
+  };
+  const first = {
+    time_s: 0,
+    nodes: ids.map((id, index) => node(id, 0.5, index)),
+    slots: [slot("a", "second", "multiply"), slot("b", "first")],
+  };
+  const second = {
+    time_s: 0,
+    nodes: ids.map((id, index) => node(id, index % 3 === 0 ? 0.5 : 1, 0)),
+    slots: [slot("a", "first"), slot("b", "third", "add")],
+  };
+  const limits = [
+    {},
+    { max_nodes: 5 },
+    { max_slots: 1 },
+    { max_field_differences: 5 },
+    { max_times: 2 },
+    { nodes: ["node_0", "node_2", "missing"] },
+  ];
+  for (const limit of limits) {
+    assert.deepEqual(
+      compareVariantSamples([original, original], [first, first], [second, second], limit),
+      nodeCompareVariantSamples([original, original], [first, first], [second, second], limit),
+    );
+  }
+  const small = { ...original, nodes: ids.slice(0, 4), slots: original.slots.slice(0, 1) };
+  const identical = compareVariantSamples([small], [small], [small]);
+  assert.deepEqual(identical, {
+    times: [{ time_s: 0, difference_count: 0, truncated: false, nodes: [], slots: [] }],
+    difference_count: 0,
+    truncated: false,
+  });
+  assert.deepEqual({ ...VARIANT_LIMITS }, {
+    max_times: 16,
+    max_nodes: 32,
+    max_slots: 16,
+    max_field_differences: 64,
+  });
 });
 
 test("the local diff matches the Node diff under every bound", () => {

@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts and ids, a snapshot, effective constraint order, a node's effective rotation limits with acceptance, or resolved contact and support points.",
+    "description": "Inspect: summary counts, snapshot, constraint order, rotation limits with acceptance, or resolved contact and support points.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -53,7 +53,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment and detach_linked_mesh_attachment edit links; mesh deformation key commands author per-clip offsets; a parameter_driver kind maps one sampled local channel onto another. set_slot_range_mask authors a schema v4 inclusive slot range clip over one bone-anchored polygon; remove_slot_range_mask deletes it by id. set_contact_point writes a local contact or support point; remove_contact_point deletes it by id. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on; both refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent preserves the moved node's world across the hierarchy change.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment and detach_linked_mesh_attachment edit links; mesh deformation keys author per-clip offsets; parameter_driver maps one sampled local channel onto another. set_slot_range_mask and remove_slot_range_mask author or delete a schema v4 bone-anchored polygon clip by id; set_contact_point and remove_contact_point author or delete a local contact or support point by id. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps influence off; switch_two_bone_fk_to_ik pins the target on the FK tip end and steps it on; both refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent preserves world across hierarchy changes. Optional variants and sample compare two batches at requested times.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -1909,6 +1909,11 @@
           "required": [
             "commands"
           ]
+        },
+        {
+          "required": [
+            "variants"
+          ]
         }
       ],
       "properties": {
@@ -1928,6 +1933,56 @@
         "preview": {
           "description": "Return a bounded diff and write nothing.",
           "type": "boolean"
+        },
+        "sample": {
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nodes": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "pose": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skin": {
+              "type": "string"
+            },
+            "times_s": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 16,
+              "type": "array"
+            }
+          },
+          "required": [
+            "skin",
+            "times_s"
+          ],
+          "type": "object"
+        },
+        "variants": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/command"
+            },
+            "type": "array"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
         }
       },
       "required": [
