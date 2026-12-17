@@ -172,6 +172,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'locks',
     'offset',
     'optional_locks',
+    'path',
+    'path_segment',
     'transform2d',
     'u16',
     'unit',
@@ -308,8 +310,55 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'foot_lock',
     'two_bone_ik',
     'copy_transform',
+    'bone_path',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
+
+  // The bone path constraint is closed and bounded: a contiguous chain, an
+  // authored open or closed path, positive spacing and a finite start. The
+  // nested path keeps the same closed shape Rust deserializes.
+  const bonePath = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'bone_path',
+  );
+  assert.ok(bonePath !== undefined, 'tools.json is missing the bone_path kind');
+  assert.equal(bonePath.additionalProperties, false);
+  assert.deepEqual(bonePath.required, ['kind', 'chain', 'path', 'spacing', 'start']);
+  assert.deepEqual(Object.keys(bonePath.properties).sort(), [
+    'chain',
+    'kind',
+    'path',
+    'spacing',
+    'start',
+  ]);
+  assert.equal(bonePath.properties.chain.minItems, 1);
+  assert.equal(bonePath.properties.chain.maxItems, 256);
+  assert.deepEqual(bonePath.properties.chain.items, { type: 'string' });
+  assert.equal(bonePath.properties.spacing.exclusiveMinimum, 0);
+  assert.deepEqual(bonePath.properties.path, { $ref: '#/$defs/path' });
+  const path = defs.path;
+  assert.equal(path.additionalProperties, false);
+  assert.deepEqual(path.required, ['start', 'segments']);
+  assert.deepEqual(Object.keys(path.properties).sort(), ['closed', 'segments', 'start']);
+  assert.deepEqual(path.properties.start, { $ref: '#/$defs/vec2' });
+  assert.equal(path.properties.segments.minItems, 1);
+  assert.equal(path.properties.segments.maxItems, 4096);
+  assert.deepEqual(path.properties.segments.items, { $ref: '#/$defs/path_segment' });
+  const segments = defs.path_segment.oneOf;
+  assert.deepEqual(
+    segments.map((variant) => variant.properties.kind.const),
+    ['line', 'cubic'],
+  );
+  for (const segment of segments) {
+    assert.equal(segment.type, 'object');
+    assert.equal(segment.additionalProperties, false);
+    assert.ok(segment.required.includes('to'));
+  }
+  // Spring mass is an optional positive number: authored values are bounded and
+  // documents that omit it keep the unit-mass default.
+  const springBone = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'spring_bone');
+  assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
+  assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
+  assert.equal(springBone.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -602,21 +651,23 @@ test('the advertised list stays inside its size budget', () => {
   const bridge = JSON.stringify(tools);
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
-  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal, mesh triangle
-  // diagnostic and pose corrective shape families together, which measures
-  // 20760 B. That is 280 B over the 20 KiB ceiling, and the excess is exactly
-  // the linked mesh and corrective documentation the two branches each needed,
-  // so the ceiling moves to the next whole KiB, 21 KiB (21504 B), rather than
-  // dropping behaviour descriptions from a closed variant. The additive
-  // projection measures 8863 B inside 10 KiB and the bridge projection 40417 B
-  // inside 40 KiB.
-  const standaloneKiB = 21;
+  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
+  // triangle diagnostic, bone path constraint, authored path and pose
+  // corrective shape families together, which measures 22202 B. That is 698 B
+  // over the 20 KiB ceiling, the combined linked mesh, corrective shape and
+  // authored path documentation neither branch could share. Rather than drop a
+  // closed variant or its behaviour description, the ceiling moves to the
+  // smallest measured whole KiB, 22 KiB (22528 B), leaving 326 B of headroom.
+  // The additive projection measures 8863 B inside 10 KiB and the bridge
+  // projection 41859 B, so the bridge ceiling moves to 41 KiB (41984 B).
+  const standaloneKiB = 22;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
-  assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+  const bridgeKiB = 41;
+  assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 
 test('animator_analyze advertises motion and mesh triangle targets', () => {

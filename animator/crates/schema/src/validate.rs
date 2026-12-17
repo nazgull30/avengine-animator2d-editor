@@ -5,12 +5,14 @@ use std::fmt;
 
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
-    FootLockWindow, Interpolation, Layer, MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
-    MeshGeometryBinding, MeshVertexOffset, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+    FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
+    MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
+    MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, Pose, ScalarKey,
+    Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
+use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2,
     SCHEMA_VERSION_V3, SUPPORTED_SCHEMA_VERSIONS,
@@ -1252,6 +1254,7 @@ fn validate_constraint<'a>(
             node,
             stiffness,
             damping,
+            mass,
             gravity,
             max_offset,
             history,
@@ -1275,6 +1278,16 @@ fn validate_constraint<'a>(
                 return Err(ValidationError::InvalidValue {
                     path: format!("{path}.kind.damping"),
                     message: "must be within 0..=1".to_owned(),
+                });
+            }
+            // Point mass in kilograms: finite and strictly positive. There is
+            // no upper bound; the solver's fixed-step bound and velocity clamp
+            // keep any positive mass finite.
+            check_finite(&format!("{path}.kind.mass"), *mass)?;
+            if !(*mass > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.mass"),
+                    message: "must be greater than zero".to_owned(),
                 });
             }
             check_vec2(&format!("{path}.kind.gravity"), *gravity)?;
@@ -1393,6 +1406,113 @@ fn validate_constraint<'a>(
             }
             validate_copy_coefficients(coefficients, &format!("{path}.kind.coefficients"))?;
         }
+        ConstraintKind::BonePath {
+            chain,
+            path: spec,
+            spacing,
+            start,
+        } => {
+            require_version(version, &format!("{path}.kind"), "bone_path constraint")?;
+            validate_bone_path_chain(chain, node_ids, parents, &format!("{path}.kind.chain"))?;
+            check_finite(&format!("{path}.kind.spacing"), *spacing)?;
+            if !(*spacing > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.spacing"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+            check_finite(&format!("{path}.kind.start"), *start)?;
+            validate_path_spec(spec, &format!("{path}.kind.path"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate a root-to-tip `bone_path` chain against the skeleton.
+///
+/// The chain must be non-empty, bounded, free of duplicates and contiguous:
+/// every node after the first must be the direct child of its predecessor. The
+/// first node may sit under any parent, including an unrelated transformed one.
+fn validate_bone_path_chain(
+    chain: &[NodeId],
+    node_ids: &HashSet<&str>,
+    parents: &HashMap<&str, Option<&str>>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    if chain.is_empty() {
+        return Err(ValidationError::EmptyCollection {
+            path: path.to_owned(),
+        });
+    }
+    if chain.len() > MAX_BONE_PATH_CHAIN {
+        return Err(ValidationError::InvalidValue {
+            path: path.to_owned(),
+            message: format!("holds {} nodes but at most {MAX_BONE_PATH_CHAIN} are supported", chain.len()),
+        });
+    }
+    let mut seen = HashSet::new();
+    for (i, node) in chain.iter().enumerate() {
+        let item_path = format!("{path}[{i}]");
+        check_reference(
+            "node",
+            &item_path,
+            node.as_str(),
+            node_ids.contains(node.as_str()),
+        )?;
+        if !seen.insert(node.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: item_path,
+                target: node.0.clone(),
+            });
+        }
+        if i > 0 {
+            let previous = &chain[i - 1];
+            let actual = parents.get(node.as_str()).copied().flatten();
+            if actual != Some(previous.as_str()) {
+                return Err(ValidationError::InvalidValue {
+                    path: item_path,
+                    message: format!(
+                        "bone_path chain must be contiguous parent-to-child root-to-tip; {:?} is not a child of {previous:?}",
+                        node.as_str()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate one authored path: finite points, bounded segments and no path
+/// that collapses to a single point.
+fn validate_path_spec(spec: &PathSpec, path: &str) -> Result<(), ValidationError> {
+    check_vec2(&format!("{path}.start"), spec.start)?;
+    if spec.segments.is_empty() {
+        return Err(ValidationError::EmptyCollection {
+            path: format!("{path}.segments"),
+        });
+    }
+    if spec.segments.len() > MAX_PATH_SEGMENTS {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.segments"),
+            message: format!(
+                "holds {} segments but at most {MAX_PATH_SEGMENTS} are supported",
+                spec.segments.len()
+            ),
+        });
+    }
+    for (i, segment) in spec.segments.iter().enumerate() {
+        if !segment.is_finite() {
+            return Err(ValidationError::InvalidNumber {
+                path: format!("{path}.segments[{i}]"),
+            });
+        }
+    }
+    if !spec.moves() {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.segments"),
+            message: "path collapses to a single point and has no direction".to_owned(),
+        });
     }
     Ok(())
 }

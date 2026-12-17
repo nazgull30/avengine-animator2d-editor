@@ -9,6 +9,7 @@ use crate::id::{
     AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MaskId,
     NodeId, PoseId, SkinId, SlotId,
 };
+use crate::path::PathSpec;
 
 /// Current schema version accepted by this crate for existing documents.
 ///
@@ -52,6 +53,12 @@ pub const MAX_MESH_VERTICES: usize = u16::MAX as usize + 1;
 /// Largest accepted absolute error when checking that one mesh vertex's bone
 /// influence weights sum to 1.
 pub const MESH_BONE_INFLUENCE_SUM_TOLERANCE: f64 = 1e-6;
+
+/// Largest accepted `bone_path` chain length.
+///
+/// A `bone_path` constraint pins every chain joint to the path, so the chain is
+/// bounded to keep one constraint's work and its path sampling finite.
+pub const MAX_BONE_PATH_CHAIN: usize = 256;
 
 /// Default `Constraint::blend` used when a document omits the field.
 pub const DEFAULT_BLEND: f64 = 1.0;
@@ -404,10 +411,22 @@ pub enum ConstraintKind {
     },
     /// Secondary spring motion for `node`. `history` is a bounded, ordered
     /// sample buffer used for random-access replay. Requires schema v2.
+    ///
+    /// `mass` is the integrated point mass in kilograms. It is finite and
+    /// strictly positive and defaults to `1.0`, which keeps legacy documents
+    /// (that omit the field) on the original unit-mass integration. A heavier
+    /// mass responds more slowly to the same `stiffness` and `damping` and
+    /// settles farther under the same `gravity` acceleration; `stiffness` and
+    /// `damping` remain the per-entry tuning knobs.
     SpringBone {
         node: NodeId,
         stiffness: f64,
         damping: f64,
+        #[serde(
+            default = "default_spring_mass",
+            skip_serializing_if = "spring_mass_is_default"
+        )]
+        mass: f64,
         gravity: Vec2,
         max_offset: f64,
         history: SpringHistory,
@@ -436,6 +455,16 @@ pub enum ConstraintKind {
         target: NodeId,
         #[serde(default)]
         coefficients: CopyCoefficients,
+    },
+    /// Place the contiguous bone chain `chain` along `path`, with joint `i` at
+    /// arc length `start + i * spacing` and its world rotation aligned to the
+    /// path tangent. An open path clamps and a closed path wraps. Requires
+    /// schema v2.
+    BonePath {
+        chain: Vec<NodeId>,
+        path: PathSpec,
+        spacing: f64,
+        start: f64,
     },
 }
 
@@ -511,6 +540,20 @@ impl Default for CopyCoefficients {
 
 const fn unit_coefficient() -> f64 {
     1.0
+}
+
+/// Default integrated point mass of a `spring_bone` constraint, in kilograms.
+///
+/// Documents authored before the field existed omit `mass` and keep integrating
+/// at one unit, so this default preserves their sampled motion exactly.
+const fn default_spring_mass() -> f64 {
+    1.0
+}
+
+/// Omit a unit mass on the wire so documents authored before the field existed
+/// round-trip byte-identically and still parse on older readers.
+fn spring_mass_is_default(mass: &f64) -> bool {
+    *mass == 1.0
 }
 
 /// Segment interpolation for the interval from a key to the next key.

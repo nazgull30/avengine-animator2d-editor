@@ -550,8 +550,13 @@ v2 kinds, each requiring `schema_version: 2`:
   that rotation.
 - `rotation_limit { node, min_rad, max_rad }` — clamps the node's local
   rotation; `min_rad <= max_rad` and the span may not exceed one full turn.
-- `spring_bone { node, stiffness >= 0, damping in 0..=1, gravity: Vec2,
-  max_offset > 0, history }` — secondary motion over a bounded history buffer.
+- `spring_bone { node, stiffness >= 0, damping in 0..=1, mass > 0,
+  gravity: Vec2, max_offset > 0, history }` — secondary motion over a bounded
+  history buffer. `mass` is the integrated point mass in kilograms: finite and
+  strictly positive, `1.0` by default and omitted from serialized documents at
+  that default, so older projects keep their exact replay. A heavier mass
+  responds more slowly for the same `stiffness` (`omega^2`) and `damping`
+  (ratio) and settles farther under the same `gravity` acceleration.
   `history { capacity, samples }` retains `1..=256` slots; `samples` holds at
   most `capacity` entries with strictly increasing non-negative `time_s`,
   each `{ time_s, offset: Vec2, velocity: Vec2 = 0 }`. History is a bounded
@@ -571,6 +576,17 @@ v2 kinds, each requiring `schema_version: 2`:
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
   scale_x = 1.0, scale_y = 1.0 }`; `1` copies fully, `0` leaves the channel
   untouched. `source` and `target` must differ.
+- `bone_path { chain, path, spacing, start }` — pins a contiguous root-to-tip
+  chain to an authored open or closed path. `chain` holds `1..=256` distinct,
+  known node ids with `chain[i].parent == chain[i - 1]`; `spacing` is a positive
+  finite length and `start` a finite arc length, so joint `i` sits at
+  `start + i * spacing` and takes the path tangent as its world rotation. The
+  path is `{ start: Vec2, segments, closed = false }` with `1..=4096`
+  `{ kind: "line", to }` or `{ kind: "cubic", control1, control2, to }`
+  segments; every point is finite and the whole path must not collapse to one
+  point. A closed path whose last point differs from `start` gets an implicit
+  closing line, an open path clamps distances into `0..=length` and a closed one
+  wraps with `rem_euclid`, so the same authored shape works for both.
 
 Per-clip influence (v2):
 
@@ -821,7 +837,8 @@ pose_id?, time_s)` and must not mutate the document.
    When the sampled clip carries an influence track for a constraint, its
    interpolated value replaces `blend` for that constraint at that time.
    A v2 modifier kind (`look_at`, `rotation_limit`, `spring_bone`, `foot_lock`,
-   `two_bone_ik`, `copy_transform`) that is enabled with non-zero influence but
+   `two_bone_ik`, `copy_transform`, `bone_path`) that is enabled with non-zero
+   influence but
    has no solver in the running implementation is a hard sampling error
    (`SampleError::UnsupportedConstraint`), never a silently skipped or
    half-applied modifier.

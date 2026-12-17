@@ -288,6 +288,20 @@ baking in
 | `remove_influence_key` | `clip`, `constraint`, `time_s` |
 | `bake_modifiers` | `clip`, `fps` (`1..=120`) |
 
+`bone_path` is one of the `kind` payloads these commands carry, so creation,
+update and removal need no dedicated tool: `add_constraint` with
+`kind: {kind: "bone_path", chain, path, spacing, start}` appends it,
+`update_constraint` with a complete `kind` replaces it, and `delete_constraint`
+removes it in one revision. `chain` is a contiguous root-to-tip node chain of at
+most 256 joints, `path` is `{start, segments, closed?}` with at least one
+`{kind: "line", to}` or `{kind: "cubic", control1, control2, to}` segment and
+at most 4096 segments, `spacing` is a positive finite length and `start` is a
+finite arc length. Joint `i` sits at `start + i * spacing`; an open path clamps
+and a closed path wraps with `rem_euclid`, and the world rotation follows the
+path tangent. The same open or closed path is rejected when it is finite-empty
+or collapses to a single point, so validation never weakens for a closed cubic
+that bulges out and back.
+
 `commands` is one atomic batch committed as a single revision; `command` sends a
 single one. Recorded against the schema v1 fixture
 [`../crates/schema/tests/fixtures/rig_v1.json`](../crates/schema/tests/fixtures/rig_v1.json):
@@ -330,32 +344,33 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-nine `type`-tagged variants, the nested `batch` `commands`,
-and the eight `kind` payloads in `#/$defs/kinds`; `vec2`, `transform2d`,
-`interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the closed
-`corrective_shape` payload and the five bounded mesh shapes (`vertices`,
-`locks`, `optional_locks`, `vertex_locks`, `bone_influences`) are shared
-definitions too, together with the `u16` index range reused across commands.
-Field names, required and optional fields, defaults (`name: ""`, `blend: 1`,
+lists all twenty-nine `type`-tagged variants, the nested `batch`
+`commands`, and the nine `kind` payloads in `#/$defs/kinds`; `vec2`,
+`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the nested
+`path`/`path_segment` shapes, the closed `corrective_shape` payload and the
+five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
+`vertex_locks`, `bone_influences`) are compact shared definitions too,
+together with the shared `u16` index range reused across commands. Field
+names, required and optional fields, defaults (`name: ""`, `blend: 1`,
 linear `interpolation`, unit `coefficients`) and the limits the document crate
 enforces (`iterations 1..=1024` for `ik`, `fps 1..=120`, influence
-`value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, positive
-`tolerance`/`max_offset`) are visible there; the document crate remains the
-authority on validation. The nine legacy tools keep the compressed shared
-`$defs` block and concise descriptions, but the combined mesh weight, linked
-mesh, mesh vertex, sparse mesh deformation, mesh diagonal, mesh triangle
-diagnostic and pose corrective shape surface no longer fits the original 17 KiB
-standalone projection. Sharing every repeated shape, shortening the internal
-definition names and tightening the descriptions paid for the earlier families;
-the merged surface measures 20760 bytes, 280 bytes over the 20 KiB ceiling the
-two branches had each reached separately, and that excess is exactly the linked
-mesh and corrective documentation neither branch could share. Deleting the
-schema documentation to win those bytes would make a command undiscoverable, so
-the ceiling moves to the next whole KiB, 21 KiB (21504 bytes), leaving 744 bytes
-of headroom. The additive tools keep their 10 KiB budget (measured 8863 bytes)
-and the bridge projection keeps its 40 KiB budget (measured 40417 bytes, 543
-bytes of headroom).
-
+`value 0..=1`, spring `capacity 1..=256`, `damping 0..=1`, optional
+positive spring `mass` (default `1`), positive `tolerance`/`max_offset`)
+are visible there; the document crate remains the authority on validation. The
+nine legacy tools keep one compact `$defs` block with every variant closed and
+bounded, but the combined mesh weight, linked mesh, mesh vertex, sparse mesh
+deformation, mesh diagonal, mesh triangle diagnostic, bone path constraint
+with its authored path, and pose corrective shape surface no longer fits the
+original 17 KiB standalone projection. Sharing every repeated shape,
+shortening the internal definition names and tightening the descriptions paid
+for most of that growth; the merged surface measures 22202 B, 698 B over the
+20 KiB ceiling the two branches had each approached separately, and that
+excess is exactly the linked mesh, corrective shape and authored path
+documentation neither branch could share. Deleting the schema documentation to
+win those bytes would make a command undiscoverable, so the ceiling moves to
+the next whole KiB, 22 KiB (22528 B), leaving 326 B of headroom. The additive
+tools keep their 10 KiB budget (measured 8863 B) and the bridge projection
+moves to 41 KiB (41984 B) around the merged surface (measured 41859 B).
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -1059,6 +1074,7 @@ node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
+node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -1098,9 +1114,11 @@ selections and influences, the `u16` vertex ceiling and the `u32` smoothing
 iteration range), checks the two linked mesh, the three mesh vertex,
 the three sparse mesh deformation and the mesh diagonal variants the same way,
 the diagonal keeping its exact `edge` pair closed and bounded, keeps the
-corrective shape variants and their closed `corrective_shape` payload bounded
-to the authored degree range and the `u16` offset ceiling, and keeps the three
-size budgets — 21 KiB standalone, 10 KiB additive, 40 KiB bridge. When
+bone path constraint closed over a contiguous chain, an authored open or
+closed path, positive spacing and a finite start, keeps the corrective shape
+variants and their closed `corrective_shape` payload bounded to the authored
+degree range and the `u16` offset ceiling, and keeps the three size budgets —
+22 KiB standalone, 10 KiB additive, 41 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

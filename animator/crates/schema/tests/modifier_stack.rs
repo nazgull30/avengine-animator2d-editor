@@ -2,7 +2,8 @@
 
 use avengine_animator_schema::{
     AnimDocument, Constraint, ConstraintId, ConstraintKind, ContractError, CopyCoefficients,
-    FootLockWindow, InfluenceTrack, Interpolation, SCHEMA_VERSION_V3, ScalarKey, SpringHistory,
+    FootLockWindow, InfluenceTrack, Interpolation, PathSegment, PathSpec, SCHEMA_VERSION_V3,
+    ScalarKey, SpringHistory,
     SpringSample, Vec2, ValidationError,
 };
 
@@ -51,6 +52,7 @@ fn v2_kind_samples() -> Vec<(&'static str, ConstraintKind)> {
                 node: "forearm".into(),
                 stiffness: 10.0,
                 damping: 0.5,
+                mass: 1.0,
                 gravity: Vec2::new(0.0, -9.8),
                 max_offset: 0.5,
                 history: SpringHistory {
@@ -86,6 +88,21 @@ fn v2_kind_samples() -> Vec<(&'static str, ConstraintKind)> {
                 source: "body".into(),
                 target: "ik_target".into(),
                 coefficients: CopyCoefficients::default(),
+            },
+        ),
+        (
+            "bone_path constraint",
+            ConstraintKind::BonePath {
+                chain: vec!["body".into(), "arm".into(), "forearm".into()],
+                path: PathSpec::new(
+                    Vec2::ZERO,
+                    vec![PathSegment::Line {
+                        to: Vec2::new(3.0, 0.0),
+                    }],
+                    false,
+                ),
+                spacing: 0.5,
+                start: 0.0,
             },
         ),
     ]
@@ -362,6 +379,7 @@ fn rejects_spring_history_over_capacity() {
         node: "forearm".into(),
         stiffness: 10.0,
         damping: 0.5,
+        mass: 1.0,
         gravity: Vec2::new(0.0, -9.8),
         max_offset: 0.5,
         history: SpringHistory {
@@ -413,6 +431,64 @@ fn rejects_unsorted_spring_samples() {
         doc.validate(),
         Err(ValidationError::InvalidKeys { path, .. }) if path.ends_with(".samples[1]")
     ));
+}
+
+#[test]
+fn rejects_non_positive_or_non_finite_spring_mass() {
+    for mass in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut doc = fixture_v2();
+        if let ConstraintKind::SpringBone { mass: value, .. } = &mut doc.constraints[4].kind {
+            *value = mass;
+        }
+        assert!(
+            matches!(
+                doc.validate(),
+                Err(ValidationError::InvalidValue { ref path, .. })
+                    | Err(ValidationError::InvalidNumber { ref path })
+                    if path.ends_with(".mass")
+            ),
+            "mass {mass} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn legacy_spring_documents_default_to_unit_mass_and_round_trip() {
+    // The committed v2 fixture predates the `mass` field, so every consumer
+    // that parses it already exercises the legacy shape.
+    let doc = fixture_v2();
+    let Some(ConstraintKind::SpringBone { mass, .. }) = doc
+        .constraints
+        .iter()
+        .map(|constraint| &constraint.kind)
+        .find(|kind| matches!(kind, ConstraintKind::SpringBone { .. }))
+    else {
+        panic!("v2 fixture keeps its spring_bone constraint");
+    };
+    assert_eq!(*mass, 1.0);
+
+    // A unit mass is omitted on the wire, so the canonical fixture emission is
+    // unchanged and a reparse still yields the same document.
+    let json = doc.to_json().expect("serialize");
+    assert!(!json.contains("\"mass\""));
+    assert_eq!(AnimDocument::from_json(&json).expect("reparse"), doc);
+    let ron = doc.to_ron().expect("serialize");
+    assert_eq!(AnimDocument::from_ron(&ron).expect("reparse"), doc);
+}
+
+#[test]
+fn non_unit_spring_mass_is_emitted_and_round_trips() {
+    let mut doc = fixture_v2();
+    if let ConstraintKind::SpringBone { mass, .. } = &mut doc.constraints[4].kind {
+        *mass = 2.5;
+    }
+    doc.validate().expect("positive mass validates");
+
+    let json = doc.to_json().expect("serialize");
+    assert!(json.contains("\"mass\""));
+    assert_eq!(AnimDocument::from_json(&json).expect("reparse"), doc);
+    let ron = doc.to_ron().expect("serialize");
+    assert_eq!(AnimDocument::from_ron(&ron).expect("reparse"), doc);
 }
 
 #[test]
