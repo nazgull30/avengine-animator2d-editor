@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, CircleHelp, Lightbulb, Search, X } from "lucide-react";
+import { resolveShortcut } from "../shortcuts";
 import "./help.css";
 
 type Section = {
@@ -205,7 +206,7 @@ export const Help = memo(function Help({
   }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.key !== "F1") return;
+      if (resolveShortcut(event) !== "help") return;
       event.preventDefault();
       if (!event.repeat && !document.querySelector("dialog[open]")) open();
     }

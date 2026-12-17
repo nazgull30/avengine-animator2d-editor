@@ -1,5 +1,16 @@
 import { describe } from "./content";
+import { formatBinding, shortcutBindings, type ShortcutId } from "../shortcuts";
 import "./tooltips.css";
+
+const liveShortcuts: Record<string, ShortcutId> = {
+  Help: "help",
+  Undo: "undo",
+  Redo: "redo",
+  Play: "playPause",
+  Pause: "playPause",
+  "Previous frame": "frameBack",
+  "Next frame": "frameForward",
+};
 
 function initialLanguage() {
   const current = document.documentElement.dataset.helpLanguage;
@@ -91,8 +102,11 @@ export function installTooltips(root: HTMLElement) {
     );
     if (!data) return hide();
     label.textContent = data.name;
-    shortcut.hidden = !data.hint[2];
-    shortcut.textContent = data.hint[2] ?? "";
+    const live = liveShortcuts[data.name];
+    shortcut.hidden = !(live || data.hint[2]);
+    shortcut.textContent = live
+      ? formatBinding(shortcutBindings()[live])
+      : (data.hint[2] ?? "");
     copy.lang = language;
     copy.textContent = data.hint[language === "ru" ? 1 : 0];
     if (!tip.isConnected) {

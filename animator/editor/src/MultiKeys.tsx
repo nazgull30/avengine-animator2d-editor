@@ -7,6 +7,7 @@ import {
   planPasteKeys, planRescaleKeys, rangeKeys, toggleKey, writtenKeyIds,
   type KeyBatchPlan, type KeyBatchTarget, type KeySelection, type TransformChannel,
 } from "./keyBatch";
+import { resolveShortcut } from "./shortcuts";
 import "./multiKeys.css";
 
 type Context = {
@@ -91,23 +92,19 @@ export function useMultiKeys({
   const copy = () => setClipboard(copyKeys(doc, source));
   const paste = () => commit(() => planPasteKeys(doc, { ...source, clipboard, playhead_s: time_s }));
   function shortcut(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.altKey || document.querySelector("dialog[open]") ||
+    if (e.defaultPrevented || document.querySelector("dialog[open]") ||
         (e.target instanceof Element && e.target.closest("[role=textbox], [contenteditable]"))) return false;
-    const key = e.key.toLowerCase();
-    const command = e.ctrlKey || e.metaKey;
-    let action: (() => void) | undefined;
-    if (command && !e.shiftKey) {
-      if (key === "c" && ids.length && !window.getSelection()?.toString()) action = copy;
-      if (key === "v" && clipboard.keys.length) action = paste;
-    } else if (!command && ids.length) {
-      if (key === "escape") action = clear;
-      if (key === "delete" || key === "backspace") action = remove;
-      if (e.shiftKey && (key === "arrowleft" || key === "arrowright"))
-        action = () => shift(key === "arrowleft" ? -1 : 1);
-    }
-    if (!action) return false;
+    const action = e.key === "Escape" && ids.length ? "clearKeys" : resolveShortcut(e);
+    let run: (() => void) | undefined;
+    if (action === "clearKeys") run = clear;
+    else if (action === "copyKeys" && ids.length && !window.getSelection()?.toString()) run = copy;
+    else if (action === "pasteKeys" && clipboard.keys.length) run = paste;
+    else if (action === "deleteKeys" && ids.length) run = remove;
+    else if (action === "nudgeKeysBack" && ids.length) run = () => shift(-1);
+    else if (action === "nudgeKeysForward" && ids.length) run = () => shift(1);
+    if (!run) return false;
     e.preventDefault();
-    action();
+    run();
     return true;
   }
   return { count: ids.length, copied: clipboard.keys.length, byNode, single, pick, has,

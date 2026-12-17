@@ -8,7 +8,8 @@
         "title": "Editing history",
         "paragraphs": [
           "Control with Z, or Command with Z on macOS, undoes the last accepted edit. Adding Shift redoes. Both are ignored while a text field has focus, so typing inside a numeric field is never hijacked.",
-          "Undo and redo are also available as toolbar buttons and they always operate on the shared history, including edits that arrived through a connected server."
+          "Undo and redo are also available as toolbar buttons and they always operate on the shared history, including edits that arrived through a connected server.",
+          "The keyboard button in the toolbar opens Keyboard shortcuts, where every command can be rebound, reset alone or reset all at once. A combination already in use is refused with the name of its command, the set persists in this browser, and Escape stays reserved for closing dialogs and cancelling a drag."
         ]
       },
       {
