@@ -868,19 +868,20 @@ test('the advertised list stays inside its size budget', () => {
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
-  // folded into either mode's ceiling. It measures 1309 B alone (1308 B
-  // appended) and therefore fits 2048 B with 739 B of headroom; a future
-  // change to its schema has to stay inside that separate cap.
+  // folded into either mode's ceiling. After the checkpoint comparison fields
+  // merged in, it measures 1857 B alone (1856 B appended) and therefore fits
+  // 2048 B with 191 B of headroom; a future change to its schema has to stay
+  // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, preview and analyze threshold schemas for the bridge-only
   // tools, measures 46867 B for the seventeen original names inside 46 KiB
   // (47104 B, 237 B of headroom). Adding the shared checkpoint entry appends
-  // the same 1308 B, so the bridge list is 48175 B: 46 KiB plus the documented
+  // the same 1856 B, so the bridge list is 48723 B: 46 KiB plus the documented
   // 2 KiB incremental listing cap, not a raised blanket ceiling. Both original
   // budgets from main are unchanged.
   const legacyKiB = 26; // 26624 B, 649 B of headroom over 25975 B
-  const checkpointKiB = 2; // 2048 B, 739 B of headroom over 1309 B
+  const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const bridgeKiB = 46; // 47104 B, 237 B of headroom over 46867 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);

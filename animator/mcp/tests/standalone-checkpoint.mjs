@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { createStandalone } from "../standalone.mjs";
+import { PREVIEW_LIMITS } from "../preview.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -206,7 +207,7 @@ describe("standalone checkpoint recovery", () => {
       [{ operation: "save" }, /missing field `name`/],
       [{ operation: "restore", name: "initial" }, /missing field `base_revision`/],
       [{ operation: "save", name: "ok", extra: true }, /unknown field `extra`/],
-      [{ operation: "rewind", name: "ok" }, /unknown variant `rewind`, expected `save`, `list`, `restore` or `drop`/],
+      [{ operation: "rewind", name: "ok" }, /unknown variant `rewind`, expected `save`, `list`, `restore`, `drop` or `compare`/],
       [{}, /missing field `operation`/],
     ];
     for (const [args, pattern] of cases) {
@@ -342,6 +343,130 @@ describe("standalone checkpoint recovery", () => {
     );
     assert.equal(restored.ok, true);
     assert.deepEqual(await documentOf(tools), original);
+  });
+
+  test("compares a checkpoint with the current document without writing", async () => {
+    await openOrbit(tools);
+    const original = await documentOf(tools);
+    const saved = envelope(await tools.call("animator_checkpoint", { operation: "save", name: "initial" }));
+    assert.equal(saved.ok, true);
+
+    const unchanged = envelope(
+      await tools.call("animator_checkpoint", { operation: "compare", name: "initial" }),
+    );
+    assert.equal(unchanged.ok, true);
+    assert.equal(unchanged.revision, 0);
+    assert.equal(unchanged.operation, "compare");
+    assert.deepEqual(unchanged.target, { kind: "document", revision: 0 });
+    assert.equal(unchanged.change_count, 0);
+    assert.equal(unchanged.truncated, false);
+    assert.deepEqual(unchanged.changes, []);
+    assert.deepEqual(unchanged.changed_node_ids, []);
+    assert.deepEqual(unchanged.clips, []);
+    assert.equal(Object.hasOwn(unchanged, "document"), false);
+    assert.deepEqual(await documentOf(tools), original);
+
+    const r1 = await edit(tools, 0, "forearm.L", 0.5, -0.75);
+    const r2 = await edit(tools, r1, "chest", 0.9, 0.3);
+    const removed = envelope(
+      await tools.call("animator_apply", {
+        base_revision: r2,
+        command: { type: "remove_keyframe", clip: "wave", node: "chest", channel: "rotation", time_s: 0.75 },
+      }),
+    );
+    assert.equal(removed.ok, true, JSON.stringify(removed));
+    const revision = removed.revision;
+    const edited = await documentOf(tools);
+
+    const compared = envelope(
+      await tools.call("animator_checkpoint", { operation: "compare", name: "initial" }),
+    );
+    assert.equal(compared.ok, true);
+    assert.equal(compared.revision, revision);
+    assert.deepEqual(compared.target, { kind: "document", revision });
+    assert.equal(compared.checkpoint.name, "initial");
+    assert.equal(compared.checkpoint.revision, 0);
+    assert.ok(compared.change_count >= 3);
+    assert.equal(compared.change_count, compared.changes.length);
+    assert.deepEqual([...compared.changed_node_ids].sort(), ["chest", "forearm.L"]);
+    assert.equal(compared.clips.length, 1);
+    assert.deepEqual(compared.clips[0], {
+      clip: "wave",
+      first_time_s: 0.5,
+      last_time_s: 0.9,
+      change_count: compared.change_count,
+      node_ids: compared.clips[0].node_ids,
+    });
+    assert.deepEqual([...compared.clips[0].node_ids].sort(), ["chest", "forearm.L"]);
+    const paths = compared.changes.map((change) => change.path);
+    assert.ok(paths.includes("/clips/wave/transform_tracks/chest/rotation/0.9"));
+    assert.ok(paths.includes("/clips/wave/transform_tracks/chest/rotation/0.75"));
+    assert.ok(paths.includes("/clips/wave/transform_tracks/forearm.L/rotation/0.5/value"));
+    assert.equal(Object.hasOwn(compared, "document"), false);
+
+    // The comparison is read-only: the document, revision and history stay put.
+    assert.deepEqual(await documentOf(tools), edited);
+    assert.equal(envelope(await tools.call("animator_inspect", {})).revision, revision);
+  });
+
+  test("compares named checkpoint pairs and refuses unknown names", async () => {
+    await openOrbit(tools);
+    await tools.call("animator_checkpoint", { operation: "save", name: "initial" });
+    const r1 = await edit(tools, 0, "upper_arm.L", 0.25, 0.5);
+    const saved = envelope(await tools.call("animator_checkpoint", { operation: "save", name: "edited" }));
+    assert.equal(saved.checkpoint.revision, r1);
+    const r2 = await edit(tools, r1, "forearm.L", 0.5, -0.5);
+
+    const pair = envelope(
+      await tools.call("animator_checkpoint", { operation: "compare", name: "initial", against: "edited" }),
+    );
+    assert.equal(pair.ok, true);
+    assert.equal(pair.revision, r2);
+    assert.deepEqual(pair.target, { kind: "checkpoint", revision: r1, name: "edited" });
+    assert.deepEqual(pair.changed_node_ids, ["upper_arm.L"]);
+    assert.deepEqual(pair.clips[0].node_ids, ["upper_arm.L"]);
+    const same = envelope(
+      await tools.call("animator_checkpoint", { operation: "compare", name: "edited", against: "edited" }),
+    );
+    assert.equal(same.change_count, 0);
+    assert.deepEqual(same.changes, []);
+
+    for (const args of [
+      { operation: "compare", name: "missing" },
+      { operation: "compare", name: "initial", against: "missing" },
+    ]) {
+      const unknown = envelope(await tools.call("animator_checkpoint", args));
+      assert.equal(unknown.ok, false);
+      assert.equal(unknown.revision, r2);
+      assert.equal(unknown.error.code, "invalid_argument");
+      assert.match(unknown.error.message, /unknown checkpoint missing/);
+    }
+    const misplaced = envelope(
+      await tools.call("animator_checkpoint", { operation: "list", against: "initial" }),
+    );
+    assert.equal(misplaced.ok, false);
+    assert.equal(misplaced.error.code, "parse_error");
+    assert.match(misplaced.error.message, /against is only valid for compare/);
+  });
+
+  test("bounds a comparison change list and summary", async () => {
+    await openOrbit(tools);
+    await tools.call("animator_checkpoint", { operation: "save", name: "initial" });
+    const commands = Array.from({ length: 40 }, (_, index) => keyframe("upper_arm.L", index * 0.01, index / 100));
+    const applied = envelope(await tools.call("animator_apply", { base_revision: 0, commands }));
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+
+    const compared = envelope(
+      await tools.call("animator_checkpoint", { operation: "compare", name: "initial" }),
+    );
+    assert.equal(compared.ok, true);
+    assert.equal(compared.changes.length, PREVIEW_LIMITS.max_changes);
+    assert.ok(compared.change_count > compared.changes.length);
+    assert.equal(compared.truncated, true);
+    assert.ok(compared.changed_node_ids.length <= 32);
+    assert.ok(compared.clips.length <= 16);
+    assert.ok(JSON.stringify(compared).length < 20000);
+    assert.equal(Object.hasOwn(compared, "document"), false);
   });
 
   test("keeps checkpoints isolated per document and per surface", async () => {

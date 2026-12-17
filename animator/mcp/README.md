@@ -177,6 +177,8 @@ Stable error codes match the document store: `stale_revision`,
   `expected` and `actual` and writes nothing, the revision increments, and the
   replaced document stays in the undo history, so one `animator_undo` returns
   to it. A missing name is `invalid_argument` with `unknown checkpoint <name>`.
+  `operation: "compare"` is the read-only inspection described under
+  [Comparing a checkpoint](#comparing-a-checkpoint) below.
   Snapshots belong to the loaded document: standalone starts an empty namespace
   after a successful `animator_open` (a failed open keeps it), and the bridged
   editor keeps one namespace per mounted document, cleared on every open or
@@ -186,7 +188,7 @@ Stable error codes match the document store: `stale_revision`,
   ride on `animator_undo` or `animator_redo`: both are legacy parity names
   whose schemas must stay byte-identical to the previous server. The separate
   tool is therefore the compatible shape, and its measured incremental cost is
-  1308 B (1307 B of definition plus its list separator) inside a dedicated
+  1856 B (1855 B of definition plus its list separator) inside a dedicated
   2 KiB budget instead of a raised legacy or bridge ceiling.
 - Bridge recovery therefore has both paths: the checkpoint tool above, whose
   snapshots live in the connected editor and never in the MCP process, and the
@@ -410,6 +412,30 @@ one rendered value is cut at 120 characters, and the traversal stops after
 `truncated` reports that a bound cut the list or the traversal short, so a client
 never reads a partial list as the whole change set.
 
+## Comparing a checkpoint
+
+`animator_checkpoint { operation: "compare", name }` compares one saved
+snapshot with the current document without writing the document, the revision
+or the history. Optional `against` names a second checkpoint, so two named
+snapshots can be compared without restoring either; unknown names are
+`invalid_argument` with `unknown checkpoint <name>`. The response keeps the
+snapshot list fields and adds `target` (`{kind: "document" | "checkpoint",
+revision, name?}`), `change_count`, `truncated`, `changed_node_ids`, `clips`
+and the same bounded `changes` list a preview returns. No document text is
+included.
+
+`changed_node_ids` collects node ids from skeleton entries, pose entries and
+transform tracks in first-seen order. Each `clips` entry is
+`{clip, first_time_s, last_time_s, change_count, node_ids}`: times come from
+the `time_s` keys of transform, attachment, draw-order, influence and
+deform tracks and from events, so a changed key reports the touched span
+rather than the whole clip. A clip that changed without a timestamped key,
+such as an added whole track, reports `null` times and still appears with its
+change count. The diff uses the preview bounds and the summary caps node ids
+at 32, clips at 16 and node ids per clip at 32; any cap sets `truncated`.
+Bridge mode forwards the same comparison to the editor's checkpoint namespace,
+so both owners answer the same schema.
+
 A refusal is the store's own failure envelope at the live revision and the same
 `isError` result a commit returns, so an invalid late command in a batch reports
 the store's code and message (for example, `unknown_id` and the missing node name) without a diff, and a stale
@@ -562,12 +588,12 @@ dropping the switch command names, the reparent variant, the mask fields, the
 annotation operations or the blend mode reference from discovery. The additive
 tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
 `animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
-1309 B alone, 1308 B appended, 739 B of headroom) instead of being folded into
+1857 B alone, 1856 B appended, 191 B of headroom) instead of being folded into
 either mode's ceiling. The bridge projection, which repeats the document,
 switch, mask, annotation, preview and analyze threshold schemas for the
 bridge-only tools, measures 46867 B for its seventeen original names inside
 46 KiB (47104 B, 237 B of headroom); appending the same checkpoint definition
-makes the eighteen-tool list 48175 B, i.e. those 46 KiB plus the documented
+makes the eighteen-tool list 48723 B, i.e. those 46 KiB plus the documented
 2 KiB incremental listing cap rather than a raised blanket ceiling. Both
 original budgets from the merge are unchanged, every closed variant stays
 discoverable and the jerk threshold stays advertised on both surfaces. The
@@ -1593,7 +1619,7 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
-node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, isolation over real WASM
+node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
@@ -1627,6 +1653,7 @@ authentication, verbatim `animator_generate` forwarding and result passthrough,
 a batch `animator_apply` forwarded as one request with its refusal echoed back,
 a `preview` request refused instead of forwarded as a write, correlated success
 and `isError` proxying, preview text-plus-image results,
+checkpoint comparison envelopes accepted and malformed ones refused,
 invalid and oversized results, the full `animator_export_video`
 begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
 result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token close
