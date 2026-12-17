@@ -295,6 +295,7 @@ From `animator/editor`:
 ```sh
 node --test tests/joint-map.mjs
 NODE_PATH=<playwright-modules> CHROMIUM_PATH=<chromium> node --test tests/motion-store.mjs
+NODE_PATH=<playwright-modules> CHROMIUM_PATH=<chromium> node --test tests/mcp-session-parity.mjs
 node --test tests/rehearsal-clock.mjs
 node --experimental-strip-types --test tests/reference-audio.mjs
 node --test tests/key-batch.mjs
@@ -406,6 +407,8 @@ After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright
 `node tests/locks-bridge.mjs` covers the four authoring lock families through the same real bridge. It locks a bone, one clip/node track, one exact key and one inclusive time range in the browser WASM session, checks that each refusal reports the matching unlock command and leaves the document and revision unchanged, that unrelated edits stay editable, and that one batch unlocks, edits and re-locks as a single undo step. It then reopens a masked session and checks a manual in-range value correction while an agent regeneration is refused: the protected key times and corrected value stay exact, a key lock and a track lock each refuse the same manual value, and a refused regeneration batch rolls back without joining the undo history. Finally it shows the timing-only range lock accepting an in-range value change while the key lock refuses it, an agent regeneration of the editable interval outside the protected range that rewrites authored keys while the manual key keeps its exact time, value and interpolation, and one undo that removes only the regeneration. Set `NODE_PATH` and `CHROMIUM_PATH` as above.
 
 `scope-bridge.mjs` covers strict scoped editing with the real launcher after `npm run build`: it sets `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` for the bridge child, opens a masked two-clip fixture through the editor's own Open dialog, fills the real Clip mixer with the same clip twice (one layer masked, one not), and checks that the live Clip selector is the authorization. Direct commands, replacement, mixed batches, undo, redo, checkpoint restore, patch, `animator_view` and `animator_open` are refused without changing the document, revision or history; clip notes stay readable and cursor-bounded, one in-mask selected edit commits one undo step reverted by the editor's Undo button, and switching the Clip selector moves the scope to the other clip. It talks to the launcher over its IPC socket, so no extra server is started; set `NODE_PATH` to a Playwright installation and `CHROMIUM_PATH` to a Chromium executable.
+
+`mcp-session-parity.mjs` runs one identical MCP sequence through a real launcher browser session and a standalone session: it opens an isolated two-bone fixture, inspects the document, samples and analyzes the clip, applies a single write and an atomically refused batch, undoes and redoes, exports JSON and RON, then exercises a bad skin, malformed and empty documents and a replacement open. Both surfaces must agree on every parsed envelope, revision and error after normalizing only JSON key order and the browser's `-0` serialization; the page's own replacement-confirmation dialog is accepted as browser session policy. Run it after `npm run build` with the same `NODE_PATH` and `CHROMIUM_PATH`.
 
 ## Bone influence
 

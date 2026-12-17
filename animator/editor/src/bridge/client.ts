@@ -882,7 +882,7 @@ async function toolOpen(
   const content = args.content;
   const trimmed = content.trimStart();
   if (trimmed.length === 0) {
-    return failure(revision, "parse_error", "document content is empty");
+    return failure(revision, "parse_error", "JSON parse error: document content is empty");
   }
   const format: "json" | "ron" = trimmed.startsWith("{") ? "json" : "ron";
 
