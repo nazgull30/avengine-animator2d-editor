@@ -69,6 +69,23 @@ RON:
   observes a half-written pair; an unknown node is `unknown_id`. The schema
   defaults both to `true` and omits them while true, so a legacy document that
   never set them keeps its exact world transform and byte-compatible form.
+- `set_node_parent { node, parent }` — move one node under another node (or
+  under `null` when it is the only remaining root) while keeping its sampled
+  world pose. The command solves the new `local` and `rest` plus every
+  transform-key time in each unmasked clip of the moved node, its whole
+  subtree, its old ancestor chain and the new parent's ancestor chain. It writes
+  all three channels at those reference frames so the whole local, not only a
+  keyed channel, is compensated, and a clip that had no track for the moved node
+  gains one instead of silently drifting under ancestor animation. It respects
+  the moved node's independent inheritance flags and the new parent's
+  transformed world. A self-parent, a cycle, a missing parent or a required
+  shear/singular frame is rejected atomically in one revision. Reference poses
+  are compared within the runtime's `AFFINE_TRS_TOLERANCE` (1e-9 scaled matrix
+  units); fixtures measure errors below 1e-12. Limitations: interpolation
+  between reference frames, constraints that run after the compensated locals,
+  named poses, and clips whose mask excludes the moved node are not re-solved,
+  so an animated new parent can still drift between reference frames. Undo and
+  redo cover the parent, `local`, `rest` and key writes as one step.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one

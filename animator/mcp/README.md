@@ -398,20 +398,25 @@ The merged surface carries both branches: the schema v3 parameter driver kind,
 which reuses one channel enum on both sides and keeps its behaviour description
 because that is what makes the mapping and the dependency order discoverable;
 the closed `set_node_inheritance` command with the two inheritance boolean
-fields it shares with `animator_patch`; and the two single-frame two-bone IK/FK
-switch variants with their bounds. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. Together the
-merged standalone surface measures 24388 B, inside the 24 KiB ceiling (24576 B,
-188 B of headroom), so no compaction was needed to keep the switch variants,
-the blend modes or the driver's dependency-order note in discovery. The
+fields it shares with `animator_patch`; the closed `set_node_parent` reparent
+command that preserves sampled worlds and creates compensated keys when only
+ancestors were animated; and the two single-frame two-bone IK/FK switch variants
+with their bounds. The slot blend mode adds one shared `$defs.blendMode`
+reference to the slot create and update schemas. The merged standalone
+projection measures 25133 B after the merge of both branches: each one met
+at 25074 B on its own, and the reparent variant pushed the surface past the old
+24 KiB ceiling, so that budget moves to 25 KiB (25600 B, 467 B of headroom)
+instead of dropping either the reparent variant or the driver dependency-order
+note from discovery. The
 additive tools keep their 10 KiB budget (measured 9116 B after the slot blend
-mode reference). The bridge projection, which repeats the switch schema for
-the bridge-only tools, measures 44298 B and stays inside 44 KiB (45056 B, 758 B
-of headroom): the alternative was dropping the switch command names or the
-driver's dependency-order note from discovery. The additive patch schema
-declares the nullable animator ID reference once as `$defs.idOrNull` and reuses
-it for the parent, mask and default-attachment fields instead of repeating that
-`anyOf` eight times.
+mode reference). The bridge projection, which repeats the document and switch
+schemas for the bridge-only tools, measures 45043 B and still stays inside
+44 KiB (45056 B, 13 B of headroom), so the 45 KiB escalation was not needed;
+that margin is nearly spent, and the next schema addition should reclaim bytes
+before raising the ceiling. The
+additive patch schema declares the nullable animator ID reference once as
+`$defs.idOrNull` and reuses it for the parent, mask and default-attachment
+fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -1369,7 +1374,7 @@ complete, keeps the bone path constraint closed over a contiguous chain, an
 authored open or closed path, positive spacing and a finite start, keeps the
 corrective shape variants and their closed `corrective_shape` payload bounded
 to the authored degree range and the `u16` offset ceiling, and keeps the three
-size budgets — 24 KiB standalone, 10 KiB additive, 44 KiB bridge. When
+size budgets — 25 KiB standalone, 10 KiB additive, 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

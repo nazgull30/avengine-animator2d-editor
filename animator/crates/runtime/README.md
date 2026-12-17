@@ -606,6 +606,34 @@ unaffected. World-space directions handed to the solvers (`pole`, spring
 gravity, `look_at` targets) stay in document space; only the parent frame they
 are converted into is filtered.
 
+`reparent_local(world, new_parent_world, node)` builds the local transform that
+keeps a node's world when it moves under a new parent. It filters the new parent
+through `inherited_parent_frame`, inverts it, and decomposes the result with
+`affine_to_transform`, which returns `None` for a singular frame or a matrix
+that would need shear. The accepted round-trip error is
+`AFFINE_TRS_TOLERANCE = 1e-9` scaled matrix units, so the `document` crate rejects
+an unrepresentable reparent instead of writing an approximation. The document
+command uses `sample_skeleton` (base pose and clip tracks before constraints) and
+`rest_skeleton` (the bind hierarchy) to read the world poses it must preserve;
+both stop before slot/skin resolution and never require an active skin.
+
+### Reparenting reference frames
+
+The `document` crate's `set_node_parent` command preserves the moved node's
+world at its base pose, its bind pose and every transform-key time in each
+unmasked clip of the moved node, its whole subtree, its old ancestor chain and
+the new parent's ancestor chain. At those times it writes translation, rotation
+and scale keys (creating a track when the clip only animated an ancestor), so
+sampling at a reference time is exact. Interpolation between reference frames
+is not re-solved, constraints run afterwards and are not inverted, and named
+poses are not reference frames, so those cases can move the node away from its
+old world while the new parent animates. A clip whose mask excludes the moved
+node cannot animate it and is skipped. The regression coverage lives in
+`document/tests/reparent.rs`, which measures matrix-entry errors below 1e-12 for
+transformed, uniformly scaled parents and independent inheritance flags,
+covers ancestor-only and descendant-only clips and JSON/RON persistence, and
+checks atomic cycle, singular/shear rejection and one-step undo/redo.
+
 ## Constraint conventions
 
 All constraint math is deterministic and platform independent.

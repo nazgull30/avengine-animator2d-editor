@@ -388,6 +388,66 @@ pub fn sample(document: &AnimDocument, request: &SampleRequest) -> Result<Sample
     <Sample as Sampler>::evaluate(document, request)
 }
 
+/// Sample the skeleton's animated locals and worlds at one clip time.
+///
+/// This is the same base-pose and clip-track overlay as [`sample`], followed by
+/// forward kinematics, but it stops before the constraint pass and before slot
+/// or skin resolution. It therefore never needs an active skin and never
+/// reports [`SampleError::InvalidConstraint`]. Clips keep their looping rules:
+/// the returned locals correspond to [`normalize_time`]'s wrapped or clamped
+/// `time_s`, exactly like a full sample.
+///
+/// Callers that must compare poses across a hierarchy edit use this to read the
+/// authored animation instead of a modified result.
+pub fn sample_skeleton(
+    document: &AnimDocument,
+    clip: Option<&ClipId>,
+    time_s: f64,
+) -> Result<Vec<NodeSample>, SampleError> {
+    if !time_s.is_finite() {
+        return Err(SampleError::NonFiniteTime);
+    }
+    let clip = match clip {
+        Some(id) => Some(
+            document
+                .clips
+                .iter()
+                .find(|clip| &clip.id == id)
+                .ok_or_else(|| SampleError::UnknownClip { clip: id.clone() })?,
+        ),
+        None => None,
+    };
+    let time_s = normalize_time(clip, time_s);
+    let mut locals: Vec<Transform2d> = document
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.local)
+        .collect();
+    let clip_mask = clip.and_then(|clip| {
+        clip.mask
+            .as_ref()
+            .and_then(|id| document.masks.iter().find(|mask| &mask.id == id))
+    });
+    if let Some(clip) = clip {
+        apply_transform_tracks(clip, clip_mask, document, time_s, &mut locals);
+    }
+    Ok(forward_kinematics(document, &locals))
+}
+
+/// Resolve every node's bind/rest pose through the shared inheritance-aware
+/// composition used by sampling and mesh binding.
+#[must_use]
+pub fn rest_skeleton(document: &AnimDocument) -> Vec<NodeSample> {
+    let locals: Vec<Transform2d> = document
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.rest)
+        .collect();
+    forward_kinematics(document, &locals)
+}
+
 /// Extension trait offering the same evaluation as [`sample`] as a method.
 pub trait Sampler {
     fn evaluate(document: &AnimDocument, request: &SampleRequest) -> Result<Self, SampleError>
@@ -1656,6 +1716,84 @@ pub fn compose_world(parent_world: Option<Affine2>, node: &Node, local: Transfor
     } else {
         parent.mul(local_matrix)
     }
+}
+
+/// Tolerance, in matrix units scaled by the largest compared entry, accepted
+/// when an affine matrix is decomposed back into a `T * R * S` local.
+///
+/// A matrix that needs shear cannot be written as [`Transform2d`]; a reparent
+/// that would produce one is rejected rather than approximated.
+pub const AFFINE_TRS_TOLERANCE: f64 = 1e-9;
+
+/// Decompose a finite affine matrix into the `T * R * S` transform that
+/// reproduces it exactly within [`AFFINE_TRS_TOLERANCE`].
+///
+/// Returns `None` for a non-finite matrix, a matrix containing shear, or one
+/// whose columns cannot be represented by [`Affine2::from_transform`]. The
+/// zero-`x`-scale case is read from the second column, so degenerate but
+/// representable matrices still round-trip.
+#[must_use]
+pub fn affine_to_transform(matrix: Affine2) -> Option<Transform2d> {
+    if !matrix.is_finite() {
+        return None;
+    }
+    let scale_x = matrix.m11.hypot(matrix.m21);
+    let transform = if scale_x > 0.0 {
+        let determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21;
+        Transform2d {
+            translation: Vec2::new(matrix.tx, matrix.ty),
+            rotation_rad: matrix.m21.atan2(matrix.m11),
+            scale: Vec2::new(scale_x, determinant / scale_x),
+        }
+    } else {
+        let scale_y = matrix.m12.hypot(matrix.m22);
+        Transform2d {
+            translation: Vec2::new(matrix.tx, matrix.ty),
+            rotation_rad: if scale_y > 0.0 {
+                (-matrix.m12).atan2(matrix.m22)
+            } else {
+                0.0
+            },
+            scale: Vec2::new(0.0, scale_y),
+        }
+    };
+    if !transform.translation.is_finite()
+        || !transform.rotation_rad.is_finite()
+        || !transform.scale.is_finite()
+    {
+        return None;
+    }
+    let rebuilt = Affine2::from_transform(transform);
+    let close = |actual: f64, expected: f64| {
+        (actual - expected).abs() <= AFFINE_TRS_TOLERANCE * (1.0 + actual.abs().max(expected.abs()))
+    };
+    let exact = close(rebuilt.m11, matrix.m11)
+        && close(rebuilt.m12, matrix.m12)
+        && close(rebuilt.m21, matrix.m21)
+        && close(rebuilt.m22, matrix.m22)
+        && close(rebuilt.tx, matrix.tx)
+        && close(rebuilt.ty, matrix.ty);
+    exact.then_some(transform)
+}
+
+/// Local transform that keeps `world` unchanged when `node` is composed under
+/// `new_parent_world` with its current inheritance flags.
+///
+/// `None` means the requested parent frame is singular or the required local
+/// would contain shear, so no [`Transform2d`] can represent the world exactly.
+/// Callers should reject the edit instead of writing an approximation.
+#[must_use]
+pub fn reparent_local(
+    world: Affine2,
+    new_parent_world: Option<Affine2>,
+    node: &Node,
+) -> Option<Transform2d> {
+    let Some(parent) = new_parent_world else {
+        return affine_to_transform(world);
+    };
+    let frame = inherited_parent_frame(parent, node);
+    let inverse = frame.try_inverse()?;
+    affine_to_transform(inverse.mul(world))
 }
 
 fn copy_ratio(target: f64, parent: f64) -> f64 {

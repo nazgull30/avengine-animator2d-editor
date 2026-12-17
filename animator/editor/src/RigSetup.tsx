@@ -154,6 +154,8 @@ export function RigSetup({
   node,
   nextNumber,
   setInheritance,
+  reparent,
+  report,
   commit,
 }: {
   doc: AnimDocument;
@@ -161,6 +163,8 @@ export function RigSetup({
   pose: readonly Pick<NodeSample, "id" | "world">[];
   nextNumber: () => number;
   setInheritance: (rotation: boolean, scale: boolean) => void;
+  reparent: (parent: string) => void;
+  report: (message: string) => void;
   commit: (nodes: Node[], selected: string) => void;
 }) {
   const { nodes } = doc.skeleton;
@@ -232,8 +236,17 @@ export function RigSetup({
           const text = (key: string) => String(data.get(key));
           const number = (key: string) => Number(text(key));
           const nextParent = parent === null ? null : text("parent");
-          if (nextParent !== null && !validParent(byId.get(nextParent)!))
-            return;
+          if (nextParent !== null && nextParent !== parent) {
+            const candidate = byId.get(nextParent);
+            if (!candidate || !validParent(candidate))
+              return report("Choose a parent outside this branch that keeps IK chains intact.");
+            if (data.has("preserveWorld")) {
+              const fields = event.currentTarget.querySelectorAll<HTMLInputElement>("input:not([type=checkbox])");
+              if (data.has("rest") || Array.from(fields).some(field => field.value !== field.defaultValue))
+                return report("Apply other joint edits with the original parent first, then change Parent.");
+              return reparent(nextParent);
+            }
+          }
           const next = {
             translation: { x: number("x"), y: number("y") },
             rotation_rad:
@@ -310,7 +323,18 @@ export function RigSetup({
           <input type="checkbox" name="rest" />
           Copy local to rest
         </label>
-        <small>Keys stay unchanged. Rest is preserved unless checked.</small>
+        {parent !== null && <>
+          <label>
+            <input type="checkbox" name="preserveWorld" defaultChecked />
+            Keep world on reparent
+          </label>
+          <small>
+            Change Parent separately. Cycle and IK conflicts are disabled.
+            Keep world adjusts base, rest and keys at branch and ancestor key times.
+            Interpolation, constraints, named poses and masked-out clips may differ.
+            Uncheck to keep local values and keys.
+          </small>
+        </>}
         <button type="submit">Apply joint</button>
       </form>
       <button
