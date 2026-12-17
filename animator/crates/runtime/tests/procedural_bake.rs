@@ -118,6 +118,7 @@ fn drive_clip() -> Clip {
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     }
 }
 

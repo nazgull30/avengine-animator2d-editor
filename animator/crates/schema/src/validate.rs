@@ -11,13 +11,15 @@ use crate::document::{
     MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset,
     ParameterChannel, Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
 };
+use crate::color::{SlotColor, SlotColorKey};
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
 use crate::path::{MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathSpec, WeightedPathSpec};
 use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
+    SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -570,13 +572,14 @@ fn validate_slot_range_masks(
 
 fn validate_slots<'a>(
     doc: &'a AnimDocument,
+    version: u32,
     node_ids: &HashSet<&str>,
     layer_ids: &HashSet<&str>,
 ) -> Result<(HashSet<&'a str>, HashSet<String>), ValidationError> {
     let mut seen = HashSet::new();
     let mut slot_ids = HashSet::new();
     for (i, slot) in doc.slots.iter().enumerate() {
-        validate_slot_shape(slot, i, node_ids, layer_ids, &mut seen)?;
+        validate_slot_shape(slot, i, version, node_ids, layer_ids, &mut seen)?;
         slot_ids.insert(slot.id.as_str());
     }
     Ok((slot_ids, seen))
@@ -585,6 +588,7 @@ fn validate_slots<'a>(
 fn validate_slot_shape<'a>(
     slot: &'a Slot,
     i: usize,
+    version: u32,
     node_ids: &HashSet<&str>,
     layer_ids: &HashSet<&str>,
     seen: &mut HashSet<String>,
@@ -604,6 +608,28 @@ fn validate_slot_shape<'a>(
         slot.layer.as_str(),
         layer_ids.contains(slot.layer.as_str()),
     )?;
+    if !slot.tint.is_white() {
+        require_version_at(version, SCHEMA_VERSION_V7, &format!("{path}.tint"), "slot tint")?;
+    }
+    validate_slot_color(&format!("{path}.tint"), slot.tint)
+}
+
+/// Check one RGBA tint: every channel is finite and within `0..=1`.
+fn validate_slot_color(path: &str, color: SlotColor) -> Result<(), ValidationError> {
+    for (name, channel) in [
+        ("r", color.r),
+        ("g", color.g),
+        ("b", color.b),
+        ("a", color.a),
+    ] {
+        check_finite(&format!("{path}.{name}"), channel)?;
+        if !(0.0..=1.0).contains(&channel) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.{name}"),
+                message: "tint channels must be within 0..=1".to_owned(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -2112,6 +2138,33 @@ fn validate_scalar_keys(
     Ok(())
 }
 
+/// Validate one continuous slot tint track's keys: strictly increasing times
+/// inside `0..=duration_s`, a unit-range color and a valid interpolation.
+fn validate_slot_color_keys(
+    keys: &[SlotColorKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    let mut previous: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(prev) = previous {
+            if key.time_s <= prev {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous = Some(key.time_s);
+        validate_slot_color(&format!("{key_path}.color"), key.color)?;
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+    }
+    Ok(())
+}
+
+
 fn validate_influence_keys(
     keys: &[ScalarKey],
     path: &str,
@@ -2482,6 +2535,36 @@ source 0..={}",
                 clip.duration_s,
                 vertex_count,
             )?;
+        }
+
+        let mut color_slots = HashSet::new();
+        for (j, track) in clip.color_tracks.iter().enumerate() {
+            let track_path = format!("{path}.color_tracks[{j}]");
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V7,
+                &track_path,
+                "clip color_tracks",
+            )?;
+            check_reference(
+                "slot",
+                &format!("{track_path}.slot"),
+                track.slot.as_str(),
+                slot_ids.contains(track.slot.as_str()),
+            )?;
+            if !color_slots.insert(track.slot.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "slot",
+                    path: track_path,
+                    target: track.slot.0.clone(),
+                });
+            }
+            if track.keys.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.keys"),
+                });
+            }
+            validate_slot_color_keys(&track.keys, &format!("{track_path}.keys"), clip.duration_s)?;
         }
 
         for (j, event) in clip.events.iter().enumerate() {
@@ -3020,7 +3103,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V6,
+            supported: SCHEMA_VERSION_V7,
         });
     }
     let version = doc.schema_version;
@@ -3030,7 +3113,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     let node_ids: HashSet<&str> = node_index.keys().copied().collect();
 
     let (layer_ids, mask_ids) = validate_layers_masks(doc, &node_ids)?;
-    let (slot_ids, _slot_seen) = validate_slots(doc, &node_ids, &layer_ids)?;
+    let (slot_ids, _slot_seen) = validate_slots(doc, version, &node_ids, &layer_ids)?;
 
     // Mask slot references are checked after slot ids are known.
     for (i, mask) in doc.masks.iter().enumerate() {

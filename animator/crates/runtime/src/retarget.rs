@@ -1168,6 +1168,7 @@ pub fn retarget_clip(
         // topology into a different document.
         mesh_deform_tracks: Vec::new(),
         events,
+        color_tracks: Default::default(),
     };
 
     let mut staged = target.clone();

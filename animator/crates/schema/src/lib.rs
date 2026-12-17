@@ -14,6 +14,7 @@
 //! carries a newer construct fails validation.
 
 pub mod annotation;
+pub mod color;
 pub mod document;
 pub mod geometry;
 pub mod id;
@@ -28,6 +29,7 @@ pub use annotation::{
     MAX_ANNOTATION_LABEL_LEN, MIN_ANNOTATION_LABEL_LEN, ObjectAnnotation, ObjectKind, ObjectRef,
     is_valid_annotation_label,
 };
+pub use color::{SlotColor, SlotColorKey, SlotColorTrack};
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     ClipNote, ClipTimeMap, ClipTimePoint, Constraint, ConstraintKind, CopyCoefficients,
@@ -39,8 +41,8 @@ pub use document::{
     Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
     MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
     ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SUPPORTED_SCHEMA_VERSIONS, ScalarKey,
-    Skeleton, Skin,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
+    SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin,
     Slot, SlotRange,
     SlotRangeMask, SlotSkin, SpringHistory, SpringSample, TransformChannel, Vec2Key,
 };

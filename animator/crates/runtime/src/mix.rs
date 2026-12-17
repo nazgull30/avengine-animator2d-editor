@@ -41,8 +41,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId, SlotId,
-    Transform2d, Vec2,
+    AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId,
+    SlotColor, SlotId, Transform2d, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +50,8 @@ use super::mesh::{MeshDeformOverride, canonical_mesh_geometry};
 use super::{
     ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, SlotSample,
     apply_constraints, apply_transform_tracks_masked, forward_kinematics, last_key_at_or_before,
-    mask_allows_slot, resolve_slots, sample_scalar_channel, source_time, spring_drive_enabled,
+    mask_allows_slot, resolve_slots, sample_scalar_channel, sample_slot_color_channel,
+    source_time, spring_drive_enabled,
 };
 use super::mesh::clip_mesh_deform_offsets_at_source_time;
 
@@ -585,7 +586,7 @@ fn mixed_mesh_deform(
 fn mixed_discrete_tracks(
     request: &MixRequest,
     layers: &[ValidatedLayer<'_>],
-    _document: &AnimDocument,
+    document: &AnimDocument,
 ) -> DiscreteTracks {
     let mut tracks = DiscreteTracks::default();
     let topmost = request.discrete_policy == DiscreteTrackPolicy::TopmostActiveLayer;
@@ -624,6 +625,31 @@ fn mixed_discrete_tracks(
                     .draw_orders
                     .insert(track.slot.clone(), key.draw_order);
             }
+        for track in &layer.clip.color_tracks {
+            if track.keys.is_empty()
+                || !mask_allows_slot(layer.clip_mask, &track.slot)
+                || !mask_allows_slot(layer.layer_mask, &track.slot)
+            {
+                continue;
+            }
+            // A keyed color is relative to the slot's static tint, so an
+            // additive layer contributes only its difference from that base
+            // and an override layer fades toward the sampled color.
+            let base = document
+                .slots
+                .iter()
+                .find(|slot| slot.id == track.slot)
+                .map_or(SlotColor::WHITE, |slot| slot.tint);
+            let sampled = sample_slot_color_channel(&track.keys, layer.time_s);
+            let current = tracks.colors.get(&track.slot).copied().unwrap_or(base);
+            let next = match layer.request.mode {
+                MixLayerMode::Override => current.lerp(sampled, layer.request.weight),
+                MixLayerMode::Additive => {
+                    current.add_delta_from(sampled, base, layer.request.weight)
+                }
+            };
+            tracks.colors.insert(track.slot.clone(), next);
+        }
         }
     }
     tracks
