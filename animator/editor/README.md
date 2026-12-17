@@ -117,6 +117,14 @@ Open **Layers and masks** next to Redo in the viewport toolbar. Layers draw back
 
 Save a name or mask draft before switching items or making another edit: each successful action is one undo step and a new revision resets drafts. Escape closes the manager. After a production build, run `node tests/layerui.mjs <capture-dir>` with the same external Chromium setup as the stage test.
 
+## Editing locks
+
+In Animate, **Editing locks** lists the active document's protected bones, per-clip tracks, individual transform keys and clip time ranges, and locks or unlocks them through the existing `set_locked_bones`, `set_locked_tracks`, `set_locked_keys` and `set_locked_time_ranges` commands. Each list is independent: unlocking a bone leaves its track, key and range locks in place, a track lock protects one node in one clip without locking the bone record, and a key lock pins one value and its interpolation without protecting its neighbours.
+
+A bone lock protects the node record, every clip track and every pose entry. A track lock protects that node's transform track in one clip, including creating the track later. A key lock names one clip, node, channel and exact time, so a value or interpolation edit is refused until that key is unlocked. A time range is inclusive and protects keyframe timing only: inserting, removing or moving a key inside the range, or moving one across either boundary, is refused, while a value edit at an already keyed in-range time stays allowed. Range bounds must satisfy `0 <= start_s <= end_s <= clip duration`.
+
+After a production build, run `node tests/editing-locks.mjs <capture-dir>` with the same Chromium setup. It locks and unlocks each kind, checks history, the backend refusals, that unlocking one kind preserves the others, the timing-only range rule and save/reopen round-tripping.
+
 ## Motion analysis
 
 In Animate or Graph, **Analyze** pauses playback and shows the active clip’s [runtime diagnostics](../crates/runtime/README.md#motion-diagnostics). Select a peak speed or acceleration to select that joint and seek the exact sample, including between frames. Loop gaps compare authored start and end transforms (translation in rig units, rotation in degrees, scale). Select a gap to seek the end; the stage still wraps looping clips. The playback Loop switch does not change authored looping.
