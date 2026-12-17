@@ -242,6 +242,7 @@ export function scene(app: Application) {
     sampled.body,
     sampled.overlay,
     motion.trail,
+    motion.path,
     influence,
   );
   const parts = rig.map((_, i) => art(i)),
@@ -307,6 +308,7 @@ export function scene(app: Application) {
         p.images,
       );
       if (overlays?.error) diagnostics.push(overlays.error);
+      if (overlays?.path?.error) diagnostics.push(overlays.path.error);
       if (p.camera.fit && width && height) {
         p.setCamera(
           fitCamera(
