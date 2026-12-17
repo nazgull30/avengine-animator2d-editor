@@ -273,6 +273,7 @@ pub fn generate_weight_shift_clip(
         duration_s: request.duration_s,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![NodeTransformTrack {
             node: request.body.clone(),
             translation,

@@ -1086,6 +1086,7 @@ fn grid_document_with_tracks(tracks: Vec<MeshDeformTrack>) -> AnimDocument {
         duration_s: 1.0,
         looping: true,
         mask: None,
+        time_map: None,
         transform_tracks: Vec::new(),
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),

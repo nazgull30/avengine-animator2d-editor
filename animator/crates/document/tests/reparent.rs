@@ -71,6 +71,7 @@ fn clip(id: &str, duration_s: f64, tracks: Vec<NodeTransformTrack>) -> Clip {
         duration_s,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: tracks,
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),

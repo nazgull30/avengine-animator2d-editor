@@ -37,7 +37,7 @@ use std::fmt;
 use avengine_animator_schema::{AnimDocument, ClipId, NodeId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Sample, SampleError, SampleRequest, normalize_time};
+use crate::{Sample, SampleError, SampleRequest, source_time};
 
 /// The only supported preset contract version.
 pub const ANGLE_MODIFIER_VERSION: u32 = 1;
@@ -431,7 +431,7 @@ pub fn resolve_angle_offsets_at_time(
             .map(|clip| {
                 angle_fade_factor(
                     preset.effective_fade_fraction(),
-                    normalize_time(Some(clip), time_s),
+                    source_time(Some(clip), time_s),
                     clip.duration_s,
                 )
             })

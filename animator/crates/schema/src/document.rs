@@ -45,12 +45,20 @@ pub const SCHEMA_VERSION_V3: u32 = 3;
 /// may carry a [`SlotRangeMask`].
 pub const SCHEMA_VERSION_V4: u32 = 4;
 
+/// Opt-in clip time map schema version.
+///
+/// v5 is strictly additive over v1 to v4: every earlier document keeps
+/// parsing, validating and serializing byte-compatibly, and only a v5
+/// document may carry a [`ClipTimeMap`].
+pub const SCHEMA_VERSION_V5: u32 = 5;
+
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 4] = [
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 5] = [
     SCHEMA_VERSION,
     SCHEMA_VERSION_V2,
     SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4,
+    SCHEMA_VERSION_V5,
 ];
 
 /// Smallest accepted `SpringHistory::capacity`.
@@ -1042,6 +1050,81 @@ pub struct ClipNote {
     pub text: String,
 }
 
+/// Largest accepted number of points in one [`ClipTimeMap`].
+///
+/// A map is a bounded lookup table rather than an unbounded curve, so a
+/// pathological list is rejected instead of stored.
+pub const MAX_CLIP_TIME_MAP_POINTS: usize = 4096;
+
+/// One ordered playback-to-source tie point in a [`ClipTimeMap`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipTimePoint {
+    /// Playback clock time in seconds, including the clip endpoints.
+    pub playback_s: f64,
+    /// Source key time in seconds sampled at `playback_s`.
+    pub source_s: f64,
+}
+
+/// Optional per-clip playback-to-source time remapping (schema v5 only).
+///
+/// The map is a strictly increasing piecewise-linear bijection over
+/// `0..=duration_s`: the first point ties playback `0.0` to source `0.0`, the
+/// last ties `duration_s` to `duration_s`, and interior points move a playback
+/// time to a different source key time. Linear interpolation between points
+/// makes a nonuniform map deterministic. Keys are never rewritten; only the
+/// time used to sample them changes, so a document with an absent map keeps
+/// the legacy wrap/clamp behavior exactly. Both encodings omit the map when
+/// it is absent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipTimeMap {
+    #[serde(default)]
+    pub points: Vec<ClipTimePoint>,
+}
+
+impl ClipTimeMap {
+    /// Whether the points form the finite, strictly increasing full-range map
+    /// this schema accepts for `duration_s`.
+    ///
+    /// The predicate is shared by validation and by runtime remapping so an
+    /// unvalidated document can never make sampling panic.
+    #[must_use]
+    pub fn is_well_formed(&self, duration_s: f64) -> bool {
+        let points = &self.points;
+        if points.len() < 2 || points.len() > MAX_CLIP_TIME_MAP_POINTS {
+            return false;
+        }
+        if !duration_s.is_finite() || duration_s <= 0.0 {
+            return false;
+        }
+        let first = &points[0];
+        let last = &points[points.len() - 1];
+        if first.playback_s != 0.0 || last.playback_s != duration_s {
+            return false;
+        }
+        if first.source_s != 0.0 || last.source_s != duration_s {
+            return false;
+        }
+        let mut previous_playback = f64::NEG_INFINITY;
+        let mut previous_source = f64::NEG_INFINITY;
+        for point in points {
+            if !point.playback_s.is_finite() || !point.source_s.is_finite() {
+                return false;
+            }
+            if point.playback_s <= previous_playback || point.source_s <= previous_source {
+                return false;
+            }
+            if point.source_s < 0.0 || point.source_s > duration_s {
+                return false;
+            }
+            previous_playback = point.playback_s;
+            previous_source = point.source_s;
+        }
+        true
+    }
+}
+
 /// Animation clip over continuous time in seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1075,6 +1158,14 @@ pub struct Clip {
     pub mesh_deform_tracks: Vec<MeshDeformTrack>,
     #[serde(default)]
     pub events: Vec<EventKey>,
+    /// Optional nonuniform playback-to-source time map (schema v5 only).
+    ///
+    /// Omitted when absent so a clip without one serializes exactly as
+    /// before. Sampling normalizes the playback time first and then maps it
+    /// once to the source key time, so keys, influence curves, deformation
+    /// tracks and events keep their authored times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_map: Option<ClipTimeMap>,
 }
 
 /// Keyed influence curve overriding one constraint's constant `blend`.

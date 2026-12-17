@@ -203,6 +203,7 @@ fn clip_with_keyed_offset(doc: &AnimDocument) -> Clip {
         duration_s: 2.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![],
         attachment_tracks: vec![],
         draw_order_tracks: vec![],

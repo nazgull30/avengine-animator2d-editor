@@ -51,6 +51,7 @@ fn source_clip() -> Clip {
         duration_s: 0.8,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![
             NodeTransformTrack {
                 node: "upper".into(),

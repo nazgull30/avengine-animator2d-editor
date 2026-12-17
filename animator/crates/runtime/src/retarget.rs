@@ -1096,6 +1096,7 @@ pub fn retarget_clip(
         duration_s: options.scale_time(source_clip.duration_s),
         looping: source_clip.looping,
         mask,
+        time_map: None,
         transform_tracks,
         attachment_tracks,
         draw_order_tracks,
