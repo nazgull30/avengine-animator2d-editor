@@ -258,12 +258,22 @@ fn filter_vec2_keys(keys: &mut [Vec2Key], options: &MotionFilterOptions) {
                 let current = previous[index].value;
                 let delta_x = fit_x - current.x;
                 let delta_y = fit_y - current.y;
-                if delta_x.abs().max(delta_y.abs()) <= options.tolerance {
+                let update_x = delta_x.abs() > options.tolerance;
+                let update_y = delta_y.abs() > options.tolerance;
+                if !update_x && !update_y {
                     continue;
                 }
                 let candidate = Vec2::new(
-                    current.x + options.strength * delta_x,
-                    current.y + options.strength * delta_y,
+                    if update_x {
+                        current.x + options.strength * delta_x
+                    } else {
+                        current.x
+                    },
+                    if update_y {
+                        current.y + options.strength * delta_y
+                    } else {
+                        current.y
+                    },
                 );
                 if candidate.x.is_finite() && candidate.y.is_finite() {
                     working[index].value = candidate;

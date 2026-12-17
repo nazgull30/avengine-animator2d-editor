@@ -61,6 +61,7 @@ mod motion_filter;
 mod motion_simplify;
 mod parameter;
 mod path;
+mod path_smoothing;
 mod playback;
 mod procedural;
 mod retarget;
@@ -138,6 +139,11 @@ pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
     PATH_MAX_SUBDIVISION_DEPTH, PATH_MIN_TANGENT_SPEED, PATH_PARAMETER_BISECTION_STEPS,
     PATH_ZERO_LENGTH_EPSILON, PathError, PathGeometry, PathSample, PathSegment, PathSpec,
+};
+pub use path_smoothing::{
+    DEFAULT_PATH_SMOOTHING_PASSES, DEFAULT_PATH_SMOOTHING_STRENGTH,
+    DEFAULT_PATH_SMOOTHING_TOLERANCE, PathSmoothingError, PathSmoothingOptions, SmoothedPath,
+    smooth_path,
 };
 pub use playback::{
     EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,
