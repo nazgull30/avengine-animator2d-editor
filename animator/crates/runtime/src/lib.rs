@@ -1276,6 +1276,30 @@ fn try_solve_two_link_ik(
     true
 }
 
+/// Sine-based on-line tolerance shared by both two-link solvers: a reference
+/// point whose perpendicular distance from the base-target line is at most this
+/// fraction of `|delta| * |relative|` counts as sitting on that line. Exact
+/// zero comparisons would let rounding noise at that scale pick a branch, and a
+/// branch flip moves the elbow by the full `2 * gamma` sweep of the solve.
+pub(crate) const BEND_SIDE_EPSILON: f64 = 1e-9;
+
+/// Side of the base-target line that a reference `relative` point sits on, in
+/// the space of `delta`: `Some(+1)` for the mathematically positive side,
+/// `Some(-1)` for the negative side, and `None` when the point lies on the line
+/// within [`BEND_SIDE_EPSILON`] of it, or when either vector is non-finite or
+/// degenerate.
+pub(crate) fn off_line_side(delta: Vec2, relative: Vec2) -> Option<f64> {
+    let cross = delta.x * relative.y - delta.y * relative.x;
+    let magnitude = delta.x.hypot(delta.y) * relative.x.hypot(relative.y);
+    if !cross.is_finite() || !magnitude.is_finite() || magnitude <= 0.0 {
+        return None;
+    }
+    if cross.abs() <= BEND_SIDE_EPSILON * magnitude {
+        return None;
+    }
+    Some(if cross > 0.0 { 1.0 } else { -1.0 })
+}
+
 fn choose_two_link_bend_side(
     delta: Vec2,
     origin: Vec2,
@@ -1288,9 +1312,8 @@ fn choose_two_link_bend_side(
         let pole_local = inverse_parent.transform_point(pole_point);
         if pole_local.x.is_finite() && pole_local.y.is_finite() {
             let pole_relative = Vec2::new(pole_local.x - origin.x, pole_local.y - origin.y);
-            let pole_cross = delta.x * pole_relative.y - delta.y * pole_relative.x;
-            if pole_cross.is_finite() && pole_cross != 0.0 {
-                return if pole_cross > 0.0 { 1.0 } else { -1.0 };
+            if let Some(side) = off_line_side(delta, pole_relative) {
+                return side;
             }
         }
     }
@@ -1298,12 +1321,7 @@ fn choose_two_link_bend_side(
     // side when it is defined; otherwise take the deterministic positive side.
     let current_elbow = Affine2::from_transform(base).transform_point(offset);
     let elbow_relative = Vec2::new(current_elbow.x - origin.x, current_elbow.y - origin.y);
-    let current_cross = delta.x * elbow_relative.y - delta.y * elbow_relative.x;
-    if current_cross.is_finite() && current_cross != 0.0 {
-        if current_cross > 0.0 { 1.0 } else { -1.0 }
-    } else {
-        1.0
-    }
+    off_line_side(delta, elbow_relative).unwrap_or(1.0)
 }
 
 fn forward_worlds(document: &AnimDocument, locals: &[Transform2d]) -> Vec<Affine2> {

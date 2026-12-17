@@ -2533,14 +2533,7 @@
               "type": "boolean"
             },
             "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             }
           }
         },
@@ -2560,14 +2553,7 @@
               "type": "boolean"
             },
             "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             }
           }
         },
@@ -2605,6 +2591,16 @@
             }
           }
         },
+        "idOrNull": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/animatorId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "layerCreate": {
           "type": "object",
           "additionalProperties": false,
@@ -2627,14 +2623,7 @@
               "type": "boolean"
             },
             "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             }
           }
         },
@@ -2654,14 +2643,7 @@
               "type": "boolean"
             },
             "mask": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             }
           }
         },
@@ -2679,14 +2661,7 @@
               "type": "string"
             },
             "parent": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             },
             "rest": {
               "$ref": "#/$defs/transform"
@@ -2715,14 +2690,7 @@
               "type": "string"
             },
             "parent": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             },
             "rest": {
               "$ref": "#/$defs/transform"
@@ -2773,14 +2741,7 @@
               "$ref": "#/$defs/animatorId"
             },
             "default_attachment": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             },
             "draw_order": {
               "type": "integer"
@@ -2802,14 +2763,7 @@
               "$ref": "#/$defs/animatorId"
             },
             "default_attachment": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/animatorId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/idOrNull"
             },
             "draw_order": {
               "type": "integer"

@@ -20,6 +20,8 @@
   fill: #101927;
 }
 .poseHandle.target { color: #ffbc68; }
+.poseHandle.aim { color: #70ceff; }
+.poseHandle.lock { color: #ff92ac; }
 .poseHandle.pole { color: #c6a0ff; }
 .poseHandle[aria-disabled=true] { opacity: .68; cursor: not-allowed; }
 .poseHandle:hover, .poseHandle.dragging { color: white; }
