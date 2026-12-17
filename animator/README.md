@@ -266,15 +266,16 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are seven deliberate exceptions: `textures`
+  versions they do not know. There are nine deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
   `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)),
-  `contact_points` (see [Contact and support points](#contact-and-support-points))
-  and `locked_bones` / `locked_keys` / `locked_time_ranges` (see [Bone locks](#bone-locks),
-  [Key locks](#key-locks) and [Time range locks](#time-range-locks)).
-  All eight are optional fields accepted at every supported version and skipped
+  `contact_points` (see [Contact and support points](#contact-and-support-points)),
+  `locked_bones` (see [Bone locks](#bone-locks)), `locked_tracks` (see
+  [Track locks](#track-locks)), `locked_keys` (see [Key locks](#key-locks)) and
+  `locked_time_ranges` (see [Time range locks](#time-range-locks)).
+  All nine are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -285,9 +286,9 @@ suites live in `animator/mcp/tests` and are listed in the
   `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_keys`,
-  `locked_time_ranges` and a normal `Slot::blend_mode`, which are skipped when
-  empty or at their default, so older output is unchanged.
+  `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_tracks`,
+  `locked_keys`, `locked_time_ranges` and a normal `Slot::blend_mode`, which are
+  skipped when empty or at their default, so older output is unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -316,7 +317,8 @@ suites live in `animator/mcp/tests` and are listed in the
 `skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses`, the
 optional v4 `slot_range_masks` list, the optional `textures` map described
 next, the optional `annotations` list, the optional `symmetric_pairs` list,
-the optional `contact_points` list and the optional `locked_bones` list.
+the optional `contact_points` list, the optional `locked_bones` list and the
+optional `locked_tracks` list.
 
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
@@ -791,7 +793,45 @@ references, never skeleton array indices, and its order is the authored order:
 - Limitations: a lock is an authoring gate only. It does not change sampling,
   does not stop a constraint from posing the bone, and does not protect slot,
   attachment or annotation metadata that merely references the bone. Individual
-  key and track protection are separate authoring locks.
+  key protection is a separate authoring lock; [Track locks](#track-locks)
+  protect one clip track without protecting the whole bone.
+
+### Track locks
+
+`locked_tracks` is an optional top-level list of clip track references that are
+protected from document commands. Each entry is a `LockedTrack { clip, node }`
+pair of stable ids, never array indices, and the pair is the track identity:
+reordering clips or nodes never moves a lock. `set_locked_tracks` replaces the
+whole list and an empty list unlocks every track.
+
+```json
+{ "locked_tracks": [{ "clip": "wave", "node": "chest" }] }
+```
+
+- A protected track is the `NodeTransformTrack` for that node in that clip:
+  its translation, rotation and scale keys, including creating or removing the
+  track. A pair that currently has no track may be locked; creating it later is
+  then still refused. Any command that changes the protected track is rejected
+  atomically as `invalid_argument` naming the node and clip, and the document,
+  revision and both history stacks stay untouched.
+- The guard compares state before and after each command on the staged clone, so
+  `set_keyframe`, `remove_keyframe`, `move_keyframe`, a clip-wide bake or
+  correction, a batch and a whole `replace_document` cannot bypass it. Editing
+  another node's track in the same clip, or the same node's track in another
+  clip, is unaffected, and a bone lock keeps protecting every track of its bone
+  independently.
+- Unlocking is always possible because `set_locked_tracks` is never refused by
+  an existing lock. A batch guards each command against the staged clone, so
+  `set_locked_tracks []`, an edit and a re-lock commit as one revision, while an
+  edit followed by an unlock in the same batch is rejected. An accepted lock,
+  unlock or protected-track edit records its typed `EditAuthor` like any other
+  revision; a refused edit records nothing and leaves attribution unchanged.
+- Validation rejects a lock naming a missing clip or node
+  (`UnknownReference { kind: "clip" | "node", .. }`) and a repeated pair
+  (`DuplicateReference { kind: "locked track", .. }`).
+- The list is version-neutral: every supported `schema_version` may carry it, it
+  is omitted while empty, and a document without track locks round-trips
+  exactly. A track lock is an authoring gate only and does not change sampling.
 
 ### Key locks
 
