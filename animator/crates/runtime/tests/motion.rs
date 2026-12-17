@@ -62,6 +62,55 @@ fn doc_with_body_keys(looping: bool, keys: Vec<(f64, f64)>) -> AnimDocument {
     doc
 }
 
+fn body_xy_track(keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: "body".into(),
+        translation: keys
+            .into_iter()
+            .map(|(time_s, value)| Vec2Key {
+                time_s,
+                value,
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        rotation: vec![],
+        scale: vec![],
+    }
+}
+
+fn doc_with_body_xy_keys(looping: bool, keys: Vec<(f64, Vec2)>) -> AnimDocument {
+    let mut doc = base_document();
+    doc.clips[0].looping = looping;
+    doc.clips[0].duration_s = 1.0;
+    doc.clips[0].transform_tracks = vec![body_xy_track(keys)];
+    doc.validate().expect("modified document validates");
+    doc
+}
+
+fn scaled(scale: f64, x: f64, y: f64) -> Vec2 {
+    Vec2::new(x * scale, y * scale)
+}
+
+/// L-shaped reference polyline: a single 90 degree corner exactly at 0.5 s.
+fn corner_keys(scale: f64) -> Vec<(f64, Vec2)> {
+    vec![
+        (0.0, scaled(scale, 0.0, 0.0)),
+        (0.5, scaled(scale, 1.0, 0.0)),
+        (1.0, scaled(scale, 1.0, 1.0)),
+    ]
+}
+
+/// Quarter-circle reference arc sampled at 65 uniform angles.
+fn arc_keys(scale: f64) -> Vec<(f64, Vec2)> {
+    (0..=64)
+        .map(|index| {
+            let fraction = index as f64 / 64.0;
+            let angle = -std::f64::consts::FRAC_PI_2 + fraction * std::f64::consts::FRAC_PI_2;
+            (fraction, scaled(scale, angle.cos(), angle.sin()))
+        })
+        .collect()
+}
+
 fn node<'a>(
     report: &'a avengine_animator_runtime::MotionDiagnosticsReport,
     id: &str,
@@ -139,6 +188,152 @@ fn non_looping_clip_reports_no_loop_gaps_and_known_peaks_bounds() {
     approx(root.acceleration_peak_units_per_s2, 0.0, 1e-12);
     approx(root.velocity_bounds_units_per_s.min_x, 0.0, 1e-12);
     approx(root.acceleration_bounds_units_per_s2.max_y, 0.0, 1e-12);
+}
+
+#[test]
+fn path_turn_distinguishes_a_sharp_corner_from_a_smooth_arc_across_rates() {
+    // Odd grids always sample the authored corner at exactly 0.5 s. The arc is
+    // authored with 65 keys, so every tested grid also lands on arc keys.
+    let sample_counts = [5_u32, 9, 17, 33, 65];
+    for sample_count in sample_counts {
+        let mut request = base_request(false);
+        request.sample_count = sample_count;
+
+        let corner = doc_with_body_xy_keys(false, corner_keys(1.0));
+        let corner_report = diagnose_motion(&corner, &request).expect("corner diagnoses");
+        let corner_turn = node(&corner_report, "body").path_turn;
+        approx(corner_turn.max_turn_rad, std::f64::consts::FRAC_PI_2, 1e-9);
+        approx(corner_turn.max_turn_time_s, 0.5, 1e-12);
+        approx(
+            corner_turn.total_turn_rad,
+            std::f64::consts::FRAC_PI_2,
+            1e-9,
+        );
+        approx(corner_turn.corner_ratio, 1.0, 1e-9);
+
+        let arc = doc_with_body_xy_keys(false, arc_keys(1.0));
+        let arc_report = diagnose_motion(&arc, &request).expect("arc diagnoses");
+        let arc_turn = node(&arc_report, "body").path_turn;
+        let steps = f64::from(sample_count - 1);
+        let turns = f64::from(sample_count - 2);
+        approx(
+            arc_turn.max_turn_rad,
+            std::f64::consts::FRAC_PI_2 / steps,
+            1e-9,
+        );
+        // A turn needs an incoming and an outgoing displacement, so a smooth
+        // traversal reports `sample_count - 2` turns, not `sample_count - 1`.
+        approx(
+            arc_turn.total_turn_rad,
+            std::f64::consts::FRAC_PI_2 * turns / steps,
+            1e-9,
+        );
+        approx(arc_turn.corner_ratio, 1.0 / turns, 1e-9);
+
+        // The corner is one isolated sample-wide turn; the arc spreads the
+        // same total turn over every step.
+        assert!(arc_turn.max_turn_rad < corner_turn.max_turn_rad * 0.5);
+        assert!(arc_turn.corner_ratio < 0.5);
+    }
+}
+
+#[test]
+fn path_turn_handles_straight_stationary_and_repeated_positions() {
+    let straight = doc_with_body_xy_keys(
+        false,
+        vec![(0.0, scaled(1.0, 0.0, 0.0)), (1.0, scaled(1.0, 2.0, 1.0))],
+    );
+    let straight_report = diagnose_motion(&straight, &base_request(false)).expect("straight");
+    let straight_turn = node(&straight_report, "body").path_turn;
+    assert_eq!(straight_turn.max_turn_rad, 0.0);
+    assert_eq!(straight_turn.total_turn_rad, 0.0);
+    assert_eq!(straight_turn.corner_ratio, 0.0);
+    assert_eq!(straight_turn.max_turn_time_s, 0.0);
+
+    let stationary = doc_with_body_xy_keys(
+        false,
+        vec![
+            (0.0, scaled(1.0, 0.5, -0.5)),
+            (0.5, scaled(1.0, 0.5, -0.5)),
+            (1.0, scaled(1.0, 0.5, -0.5)),
+        ],
+    );
+    let stationary_report = diagnose_motion(&stationary, &base_request(false)).expect("stationary");
+    let stationary_turn = node(&stationary_report, "body").path_turn;
+    assert_eq!(stationary_turn.max_turn_rad, 0.0);
+    assert_eq!(stationary_turn.total_turn_rad, 0.0);
+    assert_eq!(stationary_turn.corner_ratio, 0.0);
+    assert!(stationary_turn.max_turn_time_s.is_finite());
+
+    // The corner position repeats at 0.4-0.6 s. Zero-length steps are skipped,
+    // so the 90 degree turn is still measured once and stays finite.
+    let repeated = doc_with_body_xy_keys(
+        false,
+        vec![
+            (0.0, scaled(1.0, 0.0, 0.0)),
+            (0.4, scaled(1.0, 1.0, 0.0)),
+            (0.6, scaled(1.0, 1.0, 0.0)),
+            (1.0, scaled(1.0, 1.0, 1.0)),
+        ],
+    );
+    let repeated_report = diagnose_motion(&repeated, &base_request(false)).expect("repeated");
+    let repeated_turn = node(&repeated_report, "body").path_turn;
+    approx(
+        repeated_turn.max_turn_rad,
+        std::f64::consts::FRAC_PI_2,
+        1e-9,
+    );
+    approx(
+        repeated_turn.total_turn_rad,
+        std::f64::consts::FRAC_PI_2,
+        1e-9,
+    );
+    approx(repeated_turn.corner_ratio, 1.0, 1e-9);
+    approx(repeated_turn.max_turn_time_s, 0.4, 1e-12);
+}
+
+#[test]
+fn path_turn_is_invariant_under_uniform_scale_and_legacy_reports_parse() {
+    let request = base_request(false);
+    let unit_corner = doc_with_body_xy_keys(false, corner_keys(1.0));
+    let scaled_corner = doc_with_body_xy_keys(false, corner_keys(7.0));
+    let unit_turn = node(
+        &diagnose_motion(&unit_corner, &request).expect("unit corner"),
+        "body",
+    )
+    .path_turn;
+    let scaled_turn = node(
+        &diagnose_motion(&scaled_corner, &request).expect("scaled corner"),
+        "body",
+    )
+    .path_turn;
+    approx(scaled_turn.max_turn_rad, unit_turn.max_turn_rad, 1e-12);
+    approx(scaled_turn.total_turn_rad, unit_turn.total_turn_rad, 1e-12);
+    approx(scaled_turn.corner_ratio, unit_turn.corner_ratio, 1e-12);
+    approx(
+        scaled_turn.max_turn_time_s,
+        unit_turn.max_turn_time_s,
+        1e-12,
+    );
+
+    // A report written before path turns existed still parses; the optional
+    // field defaults to a zero turn instead of failing `deny_unknown_fields`.
+    let arc = doc_with_body_xy_keys(false, arc_keys(1.0));
+    let report = diagnose_motion(&arc, &request).expect("arc report");
+    let mut json = serde_json::to_value(&report).expect("report serializes");
+    for node in json["nodes"].as_array_mut().expect("nodes array") {
+        node.as_object_mut()
+            .expect("node object")
+            .remove("path_turn");
+    }
+    let restored: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_value(json).expect("legacy report parses");
+    assert!(
+        restored
+            .nodes
+            .iter()
+            .all(|node| node.path_turn == avengine_animator_runtime::PathTurnDiagnostic::default())
+    );
 }
 
 #[test]
