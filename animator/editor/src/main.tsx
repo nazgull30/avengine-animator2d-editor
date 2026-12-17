@@ -22,6 +22,9 @@ import {
   Grid2X2,
   Ghost,
   Spline,
+  Pin,
+  Eye,
+  EyeOff,
   Hand,
   Layers,
   Minus,
@@ -46,6 +49,12 @@ import { Stage, zoomBy, type Camera } from "./Stage";
 import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler, speedPathSampler } from "./overlays";
+import {
+  pinPose,
+  pinnedPoseLabel,
+  pinnedStageSample,
+  type PinnedPose,
+} from "./pinnedPose";
 import { formatSpeed, speedGradientCss } from "./motionPath";
 import {
   balanceRelationLabel,
@@ -293,6 +302,8 @@ function AnimatorEditor({
     [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
     [trail, setTrail] = useState(false),
+    [pinned, setPinned] = useState<PinnedPose>(),
+    [pinnedShown, showPinned] = useState(true),
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
@@ -313,6 +324,8 @@ function AnimatorEditor({
     setFrame(0);
     setExact(null);
   }, [clip?.id, clip?.duration_s]);
+  // A pinned pose belongs to one opened rig, so another project starts clean.
+  React.useLayoutEffect(() => setPinned(undefined), [project.filename]);
   React.useLayoutEffect(() => setLoop(clip?.looping ?? false), [clip?.id, clip?.looping]);
   const time_s = clip ? Math.min(exact ?? frame / fps, clip.duration_s) : 0;
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
@@ -968,6 +981,31 @@ function AnimatorEditor({
                       active={balanceOn}
                       onClick={() => setBalanceOn(!balanceOn)}
                     />
+                    <Tool
+                      label="Pin reference pose"
+                      icon={Pin}
+                      active={!!pinned}
+                      onClick={() => {
+                        if (!sample || sampleError) return;
+                        setPinned(pinPose(sample, clip.id, skin, time_s));
+                        showPinned(true);
+                      }}
+                    />
+                    {pinned && (
+                      <>
+                        <Tool
+                          label="Show pinned pose"
+                          icon={pinnedShown ? Eye : EyeOff}
+                          active={pinnedShown}
+                          onClick={() => showPinned(!pinnedShown)}
+                        />
+                        <Tool
+                          label="Clear pinned pose"
+                          icon={X}
+                          onClick={() => setPinned(undefined)}
+                        />
+                      </>
+                    )}
                   </>
                 )}
               </>
@@ -1066,6 +1104,7 @@ function AnimatorEditor({
               {...{
                 sample: meshPreview ?? sample,
                 overlays,
+                pinned: pinnedStageSample(pinned, pinnedShown),
                 selected,
                 select,
                 images,
@@ -1082,6 +1121,11 @@ function AnimatorEditor({
             />
           ) : (
             <p role="alert">{sampleError}</p>
+          )}
+          {!preview && pinned && pinnedShown && (
+            <div className="pinnedLegend" role="group" aria-label="Pinned pose">
+              {pinnedPoseLabel(pinned)}
+            </div>
           )}
           {!preview && j && speedPath && (
             <div

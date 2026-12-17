@@ -609,6 +609,18 @@ h2 small {
 .speedLegend [role="alert"] {
   color: #ffad86;
 }
+.pinnedLegend {
+  pointer-events: none;
+  position: absolute;
+  left: 14px;
+  bottom: 13px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+  color: #cfefff;
+}
 .balanceLegend {
   pointer-events: none;
   position: absolute;

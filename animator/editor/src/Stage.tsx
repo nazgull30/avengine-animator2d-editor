@@ -194,6 +194,8 @@ type Props = (
       setupBones?: (nodes: StageSample["nodes"]) => React.ReactNode;
       images?: ImageAssets;
       overlays?: Overlays;
+      /** One captured pose drawn stationary behind the current sample. */
+      pinned?: StageSample;
       influenceMesh?: InfluenceTarget;
       brush?: Brush & { identity: string };
       selected: string;
@@ -257,6 +259,11 @@ export function scene(app: Application) {
     .fill({ color: 0x06080c, alpha: 0.4 });
   const sampled = sampleLayers(art);
   const motion = overlayLayers(art);
+  const ghostPose = sampleLayers(art);
+  ghostPose.body.tint = 0x9fe8ff;
+  ghostPose.body.alpha = 0.3;
+  ghostPose.overlay.alpha = 0.55;
+  ghostPose.body.eventMode = ghostPose.overlay.eventMode = "none";
   const influence = new Graphics();
   influence.eventMode = "none";
   app.stage.addChild(
@@ -264,6 +271,8 @@ export function scene(app: Application) {
     body,
     overlay,
     motion.ghosts,
+    ghostPose.body,
+    ghostPose.overlay,
     sampled.body,
     sampled.overlay,
     motion.trail,
@@ -299,6 +308,10 @@ export function scene(app: Application) {
     body.visible = !p.sample;
     overlay.visible = !p.sample && p.bones && !p.preview;
     sampled.body.visible = !!p.sample;
+    const pinned = p.sample && !p.preview ? p.pinned : undefined;
+    if (p.sample && pinned)
+      ghostPose.update(pinned, () => {}, () => {}, p.images);
+    ghostPose.body.visible = ghostPose.overlay.visible = !!pinned;
     sampled.overlay.visible = !!p.sample && (p.preview ? !!p.previewBones : p.bones);
     const overlays = p.sample && !p.preview ? p.overlays : undefined;
     if (!p.sample) motion.update(undefined, "", undefined, scale, undefined);
