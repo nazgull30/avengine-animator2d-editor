@@ -54,6 +54,10 @@ const LICENSED = {
     sha256: "b2a1458d83fb450ec3562235ef2c7c0bf11fafc91513856e79d08da508b4f692",
     eol: "lf",
   },
+  owl: {
+    sha256: "08e594cf3bb4adf4e34d1b7bb0f4b27c9f4622d42dc665483376b70c7926472e",
+    eol: "crlf",
+  },
   raptor: {
     sha256: "08074c5f8c5f072626a0830250304fe3063d9d49f8f9b039e063bb238f2b993b",
     eol: "crlf",
@@ -102,8 +106,8 @@ function digest(bytes) {
 describe("licensed example packs", () => {
   test("every pack keeps its document and licence at the pack root", async () => {
     const packs = await packDirectories();
-    // The studio ships nine packs today; a licensed one is never a subdirectory.
-    assert.ok(packs.length >= 9, `expected at least 9 packs, found ${packs.length}`);
+    // The studio ships ten packs today; a licensed one is never a subdirectory.
+    assert.ok(packs.length >= 10, `expected at least 10 packs, found ${packs.length}`);
     for (const { id, root } of packs) {
       assert.ok(existsSync(join(root, DOCUMENT)), `${id} has no ${DOCUMENT}`);
       const licence = join(root, LICENSE);

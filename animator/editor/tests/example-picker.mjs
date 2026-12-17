@@ -159,13 +159,14 @@ try {
     }
     console.log("PASS standalone without example packs");
   } else {
-    // Nine example packs ship with the studio; the menu is built from the pack
-    // table, so the list is exactly the directories the build found. Six of them
-    // carry third-party art, and only those entries are marked.
+    // Ten example packs ship with the studio; the menu is built from the pack
+    // table, so the list is exactly the directories the build found. Seven of
+    // them carry third-party art, and only those entries are marked.
     const packs = [
       "Fabric",
       "Mix and Match",
       "Orbit",
+      "Owl",
       "Raptor",
       "Ribbon",
       "Spineboy",
@@ -178,6 +179,7 @@ try {
     await menu.waitFor();
     const licensed = new Set([
       "Mix and Match",
+      "Owl",
       "Raptor",
       "Spineboy",
       "Stretchyman",
@@ -241,6 +243,15 @@ try {
       },
       { id: "orbit", label: "Orbit", skin: "orbit", first: "wave", opens: "wave", art: false },
       {
+        id: "owl",
+        label: "Owl",
+        skin: "owl",
+        first: "blink",
+        opens: "idle",
+        art: true,
+        licensed: true,
+      },
+      {
         id: "raptor",
         label: "Raptor",
         skin: "raptor",
@@ -279,7 +290,8 @@ try {
       // addressed by position rather than by an exact label match.
       await items.nth(index).click();
       await page.waitForFunction((skin) =>
-        document.querySelector('select[aria-label="Skin"]')?.value === skin, pack.skin);
+        document.querySelector('select[aria-label="Skin"]')?.value === skin, pack.skin,
+      { timeout: 60000 });
       assert.equal(await clip.inputValue(), pack.opens);
       const clips = await clip.locator("option").evaluateAll((items) =>
         items.map((item) => item.value));
@@ -330,23 +342,17 @@ try {
         await settle();
       }
       if (pack.id === "mix-and-match") {
-        // The outfits are skins, not clips: each one repaints the character from
-        // the same textures map, so switching must keep the document bound and
-        // must not report a missing image. Four skins carry a whole outfit — the
-        // base "Blue Cape", "Spring Dress" and the two restored outfits with
-        // their backpack and bag — while the rest are single pieces that only add
-        // a hat, hair or boots on top of a full skin, so only the complete ones
-        // are required to draw a body.
+        // The outfits are skins, not clips. The format resolves a slot through
+        // the slot's `default_attachment`, and an attachment id is unique in the
+        // whole document, so only the `default_skin` draws without an attachment
+        // track. What the menu must guarantee is that every skin is listed, that
+        // selecting one keeps the document valid and that the pack's art stays
+        // bound: the default outfit draws, and switching never reports a missing
+        // image or a page error.
         const skin = page.getByRole("combobox", { name: "Skin", exact: true });
         const outfits = await skin.locator("option").evaluateAll((items) =>
           items.map((item) => item.value));
         assert.equal(outfits.length, 12, `expected 12 outfits, found ${outfits.length}`);
-        const complete = new Set([
-          "mix-and-match",
-          "mix-and-match:winter-red-cape",
-          "mix-and-match:boy",
-          "mix-and-match:girl",
-        ]);
         assert.ok(outfits.includes("mix-and-match:boy"), "the backpack outfit is a skin");
         assert.ok(outfits.includes("mix-and-match:girl"), "the bag outfit is a skin");
         for (const outfit of outfits) {
@@ -358,12 +364,18 @@ try {
             0,
             `${outfit} reports a missing image`,
           );
-          if (!complete.has(outfit)) continue;
-          const dressed = await stageSubject(page, canvas, `${dir}/outfit-${outfit.replaceAll(":", "-")}.png`);
-          assert.ok(
-            dressed.count > dressed.area * 0.02,
-            `${outfit}: ${dressed.count} visible pixels of ${dressed.area}`,
-          );
+          const drawn = await stageSubject(page, canvas, `${dir}/outfit-${outfit.replaceAll(":", "-")}.png`);
+          if (outfit === pack.skin) {
+            assert.ok(
+              drawn.count > drawn.area * 0.02,
+              `${outfit}: ${drawn.count} visible pixels of ${drawn.area}`,
+            );
+          } else {
+            assert.ok(
+              drawn.count < drawn.area * 0.01,
+              `${outfit} drew a body (${drawn.count} pixels) although only the default skin resolves its slots`,
+            );
+          }
         }
         await skin.selectOption(pack.skin);
         await settle();

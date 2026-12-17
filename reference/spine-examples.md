@@ -5,9 +5,9 @@ map for choosing which behaviours our own reference fixtures should grow. It is
 documentation only: this file copies no Spine project file, exported skeleton or
 animation data, and links below are references, not dependencies.
 
-Five audited examples are bundled separately as native example packs under
-[`examples/`](../examples/README.md) — Tank, Stretchyman, Spineboy, Raptor and
-Mix and Match — re-authored in this repository's own format from the upstream
+Six audited examples are bundled separately as native example packs under
+[`examples/`](../examples/README.md) — Tank, Stretchyman, Spineboy, Raptor, Owl
+and Mix and Match — re-authored in this repository's own format from the upstream
 project data, with their original artwork and terms. Their attribution and the
 noncommercial limit on that artwork live in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#4-example-art); nothing in
@@ -62,7 +62,7 @@ three cases:
 | --- | --- | --- | --- |
 | [Tank][tank] | Path and transform constraints, meshes, weights, clipping, tint black | Bundled as `examples/tank`: closest mechanical analogue; its clipping maps only partly to `SlotRangeMask` and tint black is missing | [`orbit`](../examples/orbit/animator.ron) IK arm; [`chain`](chain/animator.ron) for path-like linkage |
 | [Stretchyman][stretchyman] | Path and transform constraints, IK, meshes, weights | Bundled as `examples/stretchyman`: `bone_path` is implemented and tested, but no reference document samples it | [`marionette`](marionette/animator.ron) IK and transform coverage |
-| [Owl][owl] | Meshes, transform constraints, additive blending | Include: additive slot blending works and is tested, but neither a fixture nor a metric compares it | [`marionette`](marionette/animator.ron) disabled transform constraint |
+| [Owl][owl] | Meshes, transform constraints, additive blending | Bundled as `examples/owl`: additive slot blending works and is tested, but neither a fixture nor a metric compares it | [`marionette`](marionette/animator.ron) disabled transform constraint |
 | [Windmill][windmill] | Skew | Include only as a gap record: skew is not in the schema at all, so the blades have no equivalent | None |
 | [Celestial Circus][circus] | Physics constraints, transform constraints, meshes, weights | Include as an aspiration record: `spring_bone` gives secondary motion, not a physics chain | None |
 | [Spineboy][spineboy] | Audio, clipping, deformation, meshes, weights, transform and IK constraints | Bundled as `examples/spineboy`: the humanoid plus effects archetype, with audio and clipping still unmapped | [`examples/orbit`](../examples/orbit/animator.ron) |

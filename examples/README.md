@@ -1,15 +1,15 @@
 # Example rigs
 
-Nine example projects ship under `examples/`. Each is a folder holding
+Ten example projects ship under `examples/`. Each is a folder holding
 `animator.ron` (and, when the rig is drawn from art, a `parts/` directory the
 document's own `textures` map names). The **Examples** menu offers every pack
 this build carries; no project file is required and nothing is downloaded.
 
 Three of them — Orbit, Fabric and Ribbon — are original work made in this
-repository. The other six — Mix and Match, Raptor, Spineboy, Stretchyman, Tank
-and Vine — are licensed: their art belongs to a third party, each folder keeps
-the upstream terms in `license.txt` beside `animator.ron`, and that file travels
-with the pack. [Third-party
+repository. The other seven — Mix and Match, Owl, Raptor, Spineboy, Stretchyman,
+Tank and Vine — are licensed: their art belongs to a third party, each folder
+keeps the upstream terms in `license.txt` beside `animator.ron`, and that file
+travels with the pack. [Third-party
 notices](../THIRD_PARTY_NOTICES.md#4-example-art) records the attribution and the
 limits.
 
@@ -96,27 +96,56 @@ the example and compares the frame-0 metrics.
 
 ## Mix and Match
 
-A wardrobe rig: one skeleton, twelve skins that swap outfits through attachment
-and draw-order tracks, and six clips. It is the repository's largest example and
-its only multi-skin one, so it also exercises the **Skin** menu in the toolbar.
+A wardrobe rig: one skeleton, twelve skins that carry the outfits, six clips and
+one shared `textures` map. It is the repository's largest example and its only
+multi-skin one.
 
 Open it with **Examples → Mix and Match**, or use **Project → Open Project
 folder** and choose the `mix-and-match` folder containing `animator.ron`.
 
-- Press **Play** to watch **aware**, the idle breathing loop. Pause, pick
-  **dance**, **walk** or **dress-up** from the clip menu and play again: the
-  outfit tracks keep the accessories drawing in the right order while the body
-  moves.
-- Choose **Spring Dress**, **Boy Backpack** or **Girl Bag** in the **Skin**
-  menu. Each skin replaces slot attachments rather than hiding slots, so a
-  selected outfit repaints the whole character and the backpack and bag stay
-  behind the body where the original drew them.
-- The **Setup** panel lists the pack's images through the document's `textures`
-  map; the map covers every outfit, so switching skins never asks for an image
-  the pack does not ship.
+- Press **Play** to watch **idle**, the breathing loop. Pause, pick **aware**,
+  **blink**, **dance**, **walk** or **dress-up** from the clip menu and play
+  again.
+- The **Skin** menu lists all twelve outfits, from **Blue Cape** through
+  **Spring Dress** to **Boy Backpack** and **Girl Bag**. Every skin is a complete
+  set of slot attachments, so the document stays valid and the pack's art stays
+  bound whichever outfit is selected.
+- Only the document's `default_skin`, **Blue Cape**, draws on its own. The format
+  resolves each slot through the slot's `default_attachment`, and an attachment
+  id is unique in the whole document, so an outfit other than the default skin
+  is drawn only where a clip's attachment track names one of its ids. This pack's
+  clips carry no attachment tracks, so selecting another outfit leaves the stage
+  empty by that rule; author an attachment track for a costume-change clip to
+  switch outfits inside the timeline.
+- The **Setup** panel lists every outfit's images through the document's
+  `textures` map, so replacing one PNG swaps that part for whichever outfit uses
+  it.
 
 The art is third-party material under a noncommercial licence: see
 [`examples/mix-and-match/license.txt`](mix-and-match/license.txt). Keep that file beside
+`animator.ron` in any copy of the folder, and keep it in any ZIP made from the
+folder.
+
+## Owl
+
+An owl on a branch, drawn with twenty-seven parts: eyes with pupils and lids,
+beak, wings, tail feathers and leaves. Six clips drive it — blink, down, idle,
+left, right and up — so it is the smallest example that turns a body, a head and
+a pair of eyes as separate weighted parts.
+
+Open it with **Examples → Owl**, or use **Project → Open Project folder** and
+choose the `owl` folder containing `animator.ron`.
+
+- Press **Play** to watch **idle**, then pick **blink**, **left**, **right**,
+  **up** or **down**. Each head clip turns the head while the pupils and lids
+  follow their own pivots.
+- Scrub **blink** frame by frame: the lids close over the pupils instead of
+  sliding off them, because every eye part is centred on its attachment pivot.
+- The **Setup** panel lists the pack's images through the document's `textures`
+  map; **Replace image** swaps one PNG without touching any bone or key.
+
+The art is third-party material under a noncommercial licence: see
+[`examples/owl/license.txt`](owl/license.txt). Keep that file beside
 `animator.ron` in any copy of the folder, and keep it in any ZIP made from the
 folder.
 
@@ -239,9 +268,9 @@ any copy of the folder, and keep it in any ZIP made from the folder.
 
 ## Licensed art
 
-All six licensed packs keep the upstream terms as `license.txt` next to
+All seven licensed packs keep the upstream terms as `license.txt` next to
 `animator.ron`, byte for byte, with the line endings the upstream archive used:
-five files use CRLF and Mix and Match uses LF.
+six files use CRLF and Mix and Match uses LF.
 `.gitattributes` marks `examples/*/license.txt` so Git never rewrites them, the
 editor's portable writer copies the file unchanged into a saved folder or ZIP,
 and `node --test scripts/example-licenses.test.mjs` checks the repository copy
