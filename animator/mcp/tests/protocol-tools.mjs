@@ -239,6 +239,10 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'motion_variants_request',
     'proposed_key_edit',
     'proposed_edit_selection',
+    'weighted_influence',
+    'weighted_point',
+    'weighted_path_segment',
+    'weighted_path',
   ]);
   assert.deepEqual(apply.inputSchema.$defs.noise_channel.required, [
     'node',
@@ -540,6 +544,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'copy_transform',
     'bone_path',
     'parameter_driver',
+    'weighted_path',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
 
@@ -1367,11 +1372,11 @@ test('the advertised list stays inside its size budget', () => {
   // the full list at 62476 B, i.e. 52 KiB plus the documented 2 KiB checkpoint,
   // 2 KiB reach and 2 KiB variant caps. The lock family stays inside the merged
   // legacy ceiling rather than the bridge one.
-  const legacyKiB = 36; // 36864 B, 540 B of headroom over 36324 B
+  const legacyKiB = 38; // 38912 B; the weighted path constraint adds its shared defs and kind arm
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
-  const bridgeKiB = 57; // 58368 B, 508 B of headroom over 57860 B
+  const bridgeKiB = 59; // 60416 B; the weighted path constraint widens the shared apply schema
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&

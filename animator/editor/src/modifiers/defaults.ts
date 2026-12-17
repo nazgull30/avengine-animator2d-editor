@@ -4,7 +4,7 @@ import type { Chain, ModifierKind, ModifierType, RigNode } from "./types";
 export const modifierLabels: Record<ModifierType, string> = {
   look_at: "Look at", rotation_limit: "Rotation limit", spring_bone: "Spring bone",
   foot_lock: "Foot lock", two_bone_ik: "Two-bone IK", copy_transform: "Copy transform",
-  parameter_driver: "Parameter driver",
+  parameter_driver: "Parameter driver", weighted_path: "Weighted path",
 };
 
 export function chains(nodes: readonly RigNode[]): Chain[] {
@@ -62,6 +62,14 @@ export function defaultModifier(type: ModifierType, nodes: readonly RigNode[], d
       const target = nodes.find(n => n.id !== node)?.id;
       return target ? { kind: type, source: node, target,
         coefficients: { translation_x: 1, translation_y: 1, rotation: 1, scale_x: 1, scale_y: 1 } } : null;
+    }
+    case "weighted_path": {
+      const options = chains(nodes);
+      const chain = options.find(c => c.root === node) ?? options[0];
+      const chainIds = chain ? [chain.root, chain.mid, chain.tip] : [node];
+      return { kind: type, chain: chainIds, spacing: 0.5, start: 0,
+        path: { start: { point: { x: 0, y: 0 }, influences: [{ node, weight: 1 }] }, closed: false,
+          segments: [{ kind: "line", to: { point: { x: 3, y: 0 } } }] } };
     }
   }
 }

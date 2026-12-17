@@ -115,6 +115,13 @@ export function deletionBlock(doc: AnimDocument, { id, parent }: Node) {
         case "ik": return k.chain.includes(id) || k.target === id;
         case "two_bone_ik": return [k.root, k.mid, k.tip, k.target].includes(id);
         case "parameter_driver": return k.driver === id || k.target === id;
+        case "weighted_path":
+          return k.chain.includes(id) ||
+            k.path.start.influences?.some(i => i.node === id) === true ||
+            k.path.segments.some(s =>
+              (s.kind === "cubic" &&
+                [s.control1, s.control2, s.to].some(p => p.influences?.some(i => i.node === id))) ||
+              s.to.influences?.some(i => i.node === id));
         case "copy_transform": return k.source === id || k.target === id;
         case "transform": return k.node === id || k.target === id;
         default: return k.node === id;

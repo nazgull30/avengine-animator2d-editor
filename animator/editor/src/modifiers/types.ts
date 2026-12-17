@@ -19,8 +19,22 @@ export type ModifierKind =
       max_offset: number; history: { capacity: number; samples: { time_s: number; offset: Point; velocity: Point }[] } }
   | { kind: "foot_lock"; node: string; anchor: Point; windows: LockWindow[] }
   | ({ kind: "two_bone_ik"; target: string; pole: Point | null; stretch_limit?: number; squash_limit?: number } & Chain)
+  | WeightedPath
   | { kind: "copy_transform"; source: string; target: string; coefficients: Coefficients };
 
+
+export type PathInfluence = { node: string; weight: number };
+export type WeightedPoint = { point: Point; influences?: PathInfluence[] };
+export type WeightedSegment =
+  | { kind: "line"; to: WeightedPoint }
+  | { kind: "cubic"; control1: WeightedPoint; control2: WeightedPoint; to: WeightedPoint };
+export type WeightedPath = {
+  kind: "weighted_path";
+  chain: string[];
+  spacing: number;
+  start: number;
+  path: { start: WeightedPoint; closed?: boolean; segments: WeightedSegment[] };
+};
 export type ModifierType = ModifierKind["kind"];
 export interface ParametersProps {
   value: ModifierKind;
