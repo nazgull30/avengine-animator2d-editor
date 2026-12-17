@@ -648,6 +648,30 @@ export class AnimatorSession {
     );
   }
 
+  /**
+   * Preview deterministic seeded motion variants of one clip. Read-only: the
+   * revision, document and history stay unchanged.
+   */
+  previewMotionVariants(input: {
+    request: Record<string, unknown>;
+    times_s?: number[];
+    nodes?: string[];
+  }): {
+    ok: boolean;
+    revision: number;
+    variants?: unknown;
+    error?: unknown;
+  } {
+    return JSON.parse(
+      this.alive().preview_motion_variants_json(JSON.stringify(input)),
+    ) as {
+      ok: boolean;
+      revision: number;
+      variants?: unknown;
+      error?: unknown;
+    };
+  }
+
   private generate(envelope: string): GeneratedClipResult {
     const response = parseEnvelope<ProceduralEnvelope>(
       envelope,

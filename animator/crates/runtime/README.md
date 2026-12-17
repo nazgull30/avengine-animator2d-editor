@@ -1710,8 +1710,29 @@ the same channel requests. It wraps that reused error as `procedural` next to
 `non_finite_correction` and `sampling`. Invalid requests build nothing and
 leave the document unchanged.
 
-Limitations: variants are evaluated overlays, not serialized clips, so they
-cannot be inserted into a document as-is. Offsets are applied to the bound
+`bake_motion_variant_interval(&AnimDocument, &MotionVariantsRequest,
+variant, start_s, end_s, fps) -> Result<BakedMotionVariant,
+MotionVariantError>` regenerates one variant from the same closed request and
+re-authors the selected `start_s..=end_s` interval as ordinary `linear` local
+transform keys on integer `1 / fps` frames, at `fps` in `1..=MAX_VARIANT_BAKE_FPS`.
+It writes translation, rotation and scale for every node the overlay offsets
+and, when the rigid support correction is non-zero, for every root node,
+because a root translation carries that world-space shift. Keys strictly
+outside the interval keep their authored time, value and interpolation; keys
+at the boundaries and inside it are replaced. The function is pure: it clones
+the base clip, validates the interval, `fps`, variant index, active
+constraints and the `MAX_VARIANT_BAKE_KEYS` budget before returning the baked
+clip. A preview and a bake of the same request therefore describe one
+deterministic overlay; `MotionVariant::baked_locals_at` returns exactly the
+locals the bake writes.
+
+Limitations: variants are evaluated overlays, not serialized clips. A bake
+removes that limitation for a selected interval, but it refuses a clip whose
+enabled constraint still changes it, because sampled locals already contain
+constraint effects and re-applying them would change the pose. The bake writes
+keys only for offset nodes and the roots; keys for the overlap between a
+previous authored key and the interval start are necessarily re-interpolated
+from the new boundary key. Offsets are applied to the bound
 nodes and their descendants, whose world matrices are recomposed from their
 locals; the overlay does not re-solve constraints inside an offset subtree.
 Only translation and rotation are offset, and no scale, event, discrete or

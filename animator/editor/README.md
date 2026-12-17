@@ -337,6 +337,8 @@ After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright
 
 `node tests/contact-drift-bridge.mjs` verifies persistent contact-drift correction through the same real bridge. It loads a named support point with a local offset, reads its world position at both interval ends, applies `correct_contact_drift` and checks the reported before and after drift plus the persisted translation keys, confirms motion outside the interval is unchanged, and undoes the correction to restore the browser session document. Set `NODE_PATH` and `CHROMIUM_PATH` as above.
 
+`node tests/motion-variants-bridge.mjs` verifies deterministic motion-variant preview and the interval bake through the same real bridge. It loads a small rig, previews two variants with `animator_variants` and checks the revision and document are untouched, applies `bake_motion_variant` as one revision for `0.5..=1.5` s at 20 fps, compares the baked browser samples with the preview locals at every frame, checks that authored keys outside the interval survive, and undoes once to restore the pre-bake document. Set `NODE_PATH` and `CHROMIUM_PATH` as above.
+
 `node tests/locks-bridge.mjs` covers the four authoring lock families through the same real bridge. It locks a bone, one clip/node track, one exact key and one inclusive time range in the browser WASM session, checks that each refusal reports the matching unlock command and leaves the document and revision unchanged, that unrelated edits stay editable, and that one batch unlocks, edits and re-locks as a single undo step. Set `NODE_PATH` and `CHROMIUM_PATH` as above.
 
 ## Bone influence

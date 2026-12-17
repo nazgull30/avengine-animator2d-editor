@@ -164,6 +164,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `retarget_json(request)` | `{ ok: true, revision, clip }` |
 | `generate_breathing_json(request)` | `{ ok: true, revision, clip }` |
 | `generate_walk_cycle_json(request)` | `{ ok: true, revision, clip }` |
+| `preview_motion_variants_json(input)` | `{ ok: true, revision, variants }` |
 | `export_json()` | `{ ok: true, revision, format: "json", document: "<pretty JSON text>" }` |
 | `export_ron()` | `{ ok: true, revision, format: "ron", document: "<RON text>" }` |
 
@@ -444,6 +445,17 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   base_revision? }`. It generates an editable looping walk-cycle clip for the
   explicitly bound limbs and optional torso bob. Success and read-only preview
   semantics are the same as `generate_breathing_json`.
+- `preview_motion_variants_json` takes `{ request, times_s?, nodes? }` where
+  `request` is the closed `MotionVariantsRequest` and both optional lists are
+  bounded (16 times, 32 nodes). It returns `{ ok, revision, variants }` where
+  every variant carries its index, seed, duration, offset key times, channels,
+  offsets, `support_drift` and `samples`; each sample has `time_s` and the
+  local transforms a `bake_motion_variant` command writes at that time, with
+  the rigid support correction folded into the root translation. `nodes`
+  defaults to the offset channels and the support node. Read-only: the
+  document, revision and history are unchanged. Runtime failures return
+  `{ ok:false, revision, error:{ code:"motion_variant_error", kind:"...",
+  message, ... } }`.
 - Both procedural methods check the optional `base_revision` against the store
   and return canonical `stale_revision` (`expected`/`actual`) on mismatch, or
   `invalid_argument` when it is not a non-negative safe integer. Malformed

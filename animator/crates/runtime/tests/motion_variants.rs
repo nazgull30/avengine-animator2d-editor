@@ -5,8 +5,8 @@
 
 use avengine_animator_runtime::{
     MAX_MOTION_VARIANTS, MAX_VARIANT_SAMPLES, MIN_VARIANT_SAMPLES, MotionVariantError,
-    MotionVariantsRequest, NoiseChannel, SampleRequest, SupportPoint, generate_motion_variants,
-    sample,
+    MotionVariantsRequest, NoiseChannel, SampleRequest, SupportPoint, bake_motion_variant_interval,
+    generate_motion_variants, sample,
 };
 use avengine_animator_schema::{
     AnimDocument, Clip, ClipId, Interpolation, Node, NodeId, NodeTransformTrack, ScalarKey,
@@ -433,4 +433,137 @@ fn generation_leaves_the_document_unchanged() {
     let variants = generate_motion_variants(&doc, &request()).expect("variants generate");
     let _ = variants[0].sample_at(&doc, 0.5).expect("overlay samples");
     assert_eq!(doc, snapshot);
+}
+
+fn baked_doc(doc: &AnimDocument, baked: &avengine_animator_runtime::BakedMotionVariant) -> AnimDocument {
+    let mut next = doc.clone();
+    next.clips[0] = baked.clip.clone();
+    next
+}
+
+#[test]
+fn variant_bake_reproduces_preview_samples_and_keeps_outside_keys() {
+    let doc = make_doc();
+    let request = request();
+    let variant = generate_motion_variants(&doc, &request)
+        .expect("variants generate")
+        .remove(0);
+    let source = doc.clips[0].clone();
+    let baked = bake_motion_variant_interval(&doc, &request, 0, 0.25, 1.75, 20)
+        .expect("variant interval bakes");
+    assert_eq!(baked.variant, 0);
+    assert_eq!(baked.frames, 31);
+    assert_eq!(baked.clip.duration_s, source.duration_s);
+    assert_eq!(baked.keys_before, clip_key_count(&source));
+    assert!(baked.keys_after > baked.keys_before);
+
+    for track in &source.transform_tracks {
+        let next = baked
+            .clip
+            .transform_tracks
+            .iter()
+            .find(|entry| entry.node == track.node)
+            .expect("existing track survives");
+        for key in &track.translation {
+            if key.time_s < 0.25 || key.time_s > 1.75 {
+                assert!(
+                    next.translation.iter().any(|kept| kept.time_s == key.time_s
+                        && kept.value == key.value
+                        && kept.interpolation == key.interpolation),
+                    "outside translation key at {} is preserved",
+                    key.time_s
+                );
+            }
+        }
+        for key in &track.rotation {
+            if key.time_s < 0.25 || key.time_s > 1.75 {
+                assert!(
+                    next.rotation.iter().any(|kept| kept.time_s == key.time_s
+                        && kept.value == key.value
+                        && kept.interpolation == key.interpolation),
+                    "outside rotation key at {} is preserved",
+                    key.time_s
+                );
+            }
+        }
+    }
+    for track in &baked.clip.transform_tracks {
+        for key in &track.translation {
+            if key.time_s >= 0.25 && key.time_s <= 1.75 {
+                assert_eq!(key.interpolation, Interpolation::Linear);
+            }
+        }
+    }
+
+    let next = baked_doc(&doc, &baked);
+    for step in 0..=30 {
+        let time_s = 0.25 + step as f64 / 20.0;
+        let expected = variant
+            .baked_locals_at(&doc, time_s)
+            .expect("preview locals")
+            .0;
+        let got = sample(
+            &next,
+            &SampleRequest {
+                clip: Some(ClipId::from("walk")),
+                pose: None,
+                skin: "default".into(),
+                time_s,
+            },
+        )
+        .expect("baked sample");
+        for (id, local) in expected {
+            let node = got
+                .nodes
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap_or_else(|| panic!("baked sample has node {id:?}"));
+            approx(node.local.translation.x, local.translation.x, 1e-9);
+            approx(node.local.translation.y, local.translation.y, 1e-9);
+            approx(node.local.rotation_rad, local.rotation_rad, 1e-9);
+            approx(node.local.scale.x, local.scale.x, 1e-9);
+            approx(node.local.scale.y, local.scale.y, 1e-9);
+        }
+    }
+}
+
+fn clip_key_count(clip: &Clip) -> usize {
+    clip.transform_tracks
+        .iter()
+        .map(|track| track.translation.len() + track.rotation.len() + track.scale.len())
+        .sum()
+}
+
+#[test]
+fn variant_bake_is_deterministic_and_leaves_the_document_unchanged() {
+    let doc = make_doc();
+    let snapshot = doc.clone();
+    let request = request();
+    let first = bake_motion_variant_interval(&doc, &request, 1, 0.0, 2.0, 24).expect("first bake");
+    let second =
+        bake_motion_variant_interval(&doc, &request, 1, 0.0, 2.0, 24).expect("second bake");
+    assert_eq!(first, second);
+    assert_eq!(doc, snapshot);
+}
+
+#[test]
+fn variant_bake_rejects_bad_interval_fps_and_variant() {
+    let doc = make_doc();
+    let request = request();
+    assert!(matches!(
+        bake_motion_variant_interval(&doc, &request, 0, 1.5, 0.5, 20),
+        Err(MotionVariantError::InvalidBakeInterval { .. })
+    ));
+    assert!(matches!(
+        bake_motion_variant_interval(&doc, &request, 0, 0.0, 0.5, 0),
+        Err(MotionVariantError::InvalidBakeFps { .. })
+    ));
+    assert!(matches!(
+        bake_motion_variant_interval(&doc, &request, 0, 0.0, 0.5, 121),
+        Err(MotionVariantError::InvalidBakeFps { .. })
+    ));
+    assert!(matches!(
+        bake_motion_variant_interval(&doc, &request, 9, 0.0, 0.5, 20),
+        Err(MotionVariantError::UnknownVariant { index: 9, count: 3 })
+    ));
 }
