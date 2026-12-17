@@ -4,7 +4,7 @@ import { RangeMasks } from "./RangeMasks";
 import type { RangeMaskCommand } from "./session/commands";
 import { SkinPreview } from "./SkinPreview";
 import { SkinSetup, type Commit } from "./SkinSetup";
-import { ImageBindings } from "./assets/ImageBindings";
+import { ImageBindings, meshArtworkRegions } from "./assets/ImageBindings";
 import type { ImageAssets } from "./imageAssets";
 import type { AnimDocument, Attachment, Slot } from "./session/types";
 
@@ -276,6 +276,7 @@ export function SlotSetup({
         key={asset}
         images={images}
         requiredIds={asset ? [asset, ...imageIds] : imageIds}
+        meshArtwork={meshArtworkRegions(doc)}
       />
     </>
   );

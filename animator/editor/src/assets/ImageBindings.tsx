@@ -1,14 +1,30 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { ChevronDown, ImagePlus, Images, RefreshCw } from "lucide-react";
-import type { AssetId, ImageAssets } from "../imageAssets";
+import type { AssetId, ImageAssets, ImageRegion } from "../imageAssets";
+import { imageHeaderDimensions } from "../imageHeader";
 import { importImageFile } from "../svgImport";
 import "./bindings.css";
 
 // Only the paths used by image bindings, not a document validator.
 type Skin = {
   slots: readonly {
-    attachments: readonly { kind: { kind: string; asset?: AssetId } }[];
+    slot?: string;
+    attachments: readonly {
+      id?: string;
+      kind: {
+        kind: string;
+        asset?: AssetId;
+        region?: ImageRegion | null;
+      };
+    }[];
   }[];
+};
+
+/** One mesh attachment that samples a pixel region of a bound image. */
+export type MeshArtworkRegion = {
+  slot: string;
+  attachment: string;
+  region: ImageRegion;
 };
 
 export function requiredImageIds(document: {
@@ -22,12 +38,60 @@ export function requiredImageIds(document: {
   return [...ids];
 }
 
+/**
+ * Mesh and linked-mesh attachments grouped by the image asset they sample.
+ * Only attachments with an explicit pixel region can become incompatible when
+ * the image changes dimensions; a whole-image mesh keeps valid normalized UVs.
+ */
+export function meshArtworkRegions(document: {
+  skins: readonly Skin[];
+}): Record<AssetId, MeshArtworkRegion[]> {
+  const grouped: Record<AssetId, MeshArtworkRegion[]> = {};
+  for (const skin of document.skins)
+    for (const slot of skin.slots)
+      for (const attachment of slot.attachments) {
+        const { kind } = attachment;
+        if (
+          (kind.kind !== "mesh" && kind.kind !== "linked_mesh") ||
+          !kind.asset ||
+          !kind.region
+        )
+          continue;
+        const next: MeshArtworkRegion = {
+          slot: slot.slot ?? "?",
+          attachment: attachment.id ?? "?",
+          region: kind.region,
+        };
+        const list = (grouped[kind.asset] ??= []);
+        if (
+          !list.some(
+            (item) =>
+              item.slot === next.slot &&
+              item.attachment === next.attachment &&
+              item.region === next.region,
+          )
+        )
+          list.push(next);
+      }
+  return grouped;
+}
+
+function regionFits(region: ImageRegion, width: number, height: number) {
+  return region[0] + region[2] <= width && region[1] + region[3] <= height;
+}
+
 export type ImageBindingsProps = {
   images: ImageAssets;
   requiredIds: readonly AssetId[];
+  /** Mesh regions per asset, so a replacement can warn before it is applied. */
+  meshArtwork?: Record<AssetId, readonly MeshArtworkRegion[]>;
 };
 
-export function ImageBindings({ images, requiredIds }: ImageBindingsProps) {
+export function ImageBindings({
+  images,
+  requiredIds,
+  meshArtwork = {},
+}: ImageBindingsProps) {
   const ids = [...new Set(requiredIds)];
   const [selection, select] = useState<AssetId>();
   const [batch, setBatch] = useState<string>();
@@ -75,6 +139,7 @@ export function ImageBindings({ images, requiredIds }: ImageBindingsProps) {
             images={images}
             id={id}
             ids={ids}
+            mesh={meshArtwork}
             report={setBatch}
           />
           {batch && (
@@ -92,11 +157,13 @@ function Binding({
   images,
   id,
   ids,
+  mesh,
   report,
 }: {
   images: ImageAssets;
   id: AssetId;
   ids: readonly AssetId[];
+  mesh: Record<AssetId, readonly MeshArtworkRegion[]>;
   report: (message: string | undefined) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -112,10 +179,51 @@ function Binding({
         : null;
 
   /**
+   * A new image that cannot hold a mesh's declared pixel region would leave
+   * that attachment without artwork, so ask before publishing bytes. Cancel
+   * keeps the previous image and changes no document field: UVs, weights,
+   * topology and IDs are never rewritten here.
+   */
+  async function confirmArtwork(target: AssetId, source: File) {
+    const regions = mesh[target];
+    if (!regions?.length) return true;
+    let dimensions: { width: number; height: number };
+    try {
+      dimensions = imageHeaderDimensions(
+        new Uint8Array(await source.slice(0, 30).arrayBuffer()),
+      );
+    } catch {
+      // Invalid bytes stay rejected by ImageAssets.load with its own message.
+      return true;
+    }
+    const blocked = regions.filter(
+      ({ region }) =>
+        !regionFits(region, dimensions.width, dimensions.height),
+    );
+    if (!blocked.length) return true;
+    const list = blocked
+      .map(({ slot, attachment }) => `${slot} / ${attachment}`)
+      .join(", ");
+    const sizes = [
+      ...new Set(
+        blocked.map(
+          ({ region }) =>
+            `${region[2]}×${region[3]} at ${region[0]},${region[1]}`
+        ),
+      ),
+    ].join(", ");
+    const detail = `${blocked.length === 1 ? "mesh region" : "mesh regions"} ${sizes}`;
+    return window.confirm(
+      `${target}: the new ${dimensions.width}×${dimensions.height} image cannot hold the ${detail} used by ${list}. Mesh UVs, weights, topology and IDs stay unchanged; choose Cancel to keep the previous image.`
+    );
+  }
+
+  /**
    * One file replaces this binding. Several bind this asset and the following
    * ones in selection order, so a batch never reshuffles the remaining list.
    * Each file is tried independently: one bad entry keeps the other bindings
-   * and leaves its own slot unchanged.
+   * and leaves its own slot unchanged. A cancelled mesh warning skips that
+   * entry without touching the previous image or the document.
    */
   async function bind(files: FileList) {
     const list = Array.from(files);
@@ -130,6 +238,7 @@ function Binding({
       const target = targets[index];
       try {
         const source = await importImageFile(list[index]);
+        if (!(await confirmArtwork(target, source))) continue;
         if (!(await images.load(target, source)))
           failures.push(`${target}: a newer image replaced this one.`);
       } catch (reason) {
