@@ -60,6 +60,9 @@ pub struct MotionDiagnosticsRequest {
     /// Optional local joint rotation limits, at most one per node.
     #[serde(default)]
     pub joint_limits: Vec<JointAngleLimit>,
+    /// Optional per-segment stretch tolerances, at most one per child node.
+    #[serde(default)]
+    pub stretch_tolerances: Vec<SegmentStretchTolerance>,
     /// Optional issue thresholds. Every limit is opt-in, so a request that
     /// omits this field keeps the metric-only behaviour and reports no issue.
     #[serde(default)]
@@ -116,6 +119,8 @@ pub enum MotionIssueKind {
     FootSlide,
     /// A child node segment length departed from its rest length, rig units.
     JointBreak,
+    /// A child node segment stretched past its configured fractional tolerance.
+    SegmentStretch,
     /// World pose gap between the authored end and time `0`, rig units.
     LoopGap,
     /// World velocity mismatch at the loop seam, rig units per second.
@@ -148,8 +153,9 @@ pub enum IssueSeverity {
 ///
 /// `value` and `threshold` are both finite and share the finding's unit: rig
 /// units for `foot_slide`, `joint_break`, `loop_gap` and `ground_penetration`,
-/// rig units per second for `speed_spike` and `loop_velocity`, radians per
-/// second for `rotation_spike`, and rig units per second cubed for `jerk_spike`. Every kind except `ground_penetration` reports
+/// dimensionless fractional extension for `segment_stretch`, rig units per
+/// second for `speed_spike` and `loop_velocity`, radians per second for
+/// `rotation_spike`, and rig units per second cubed for `jerk_spike`. Every kind except `ground_penetration` reports
 /// the value above its threshold; `ground_penetration` reports the lowest world
 /// Y reached, which is below the floor threshold. `time_s` is the earliest
 /// sample time attaining `value`, except the loop kinds, which report the seam
@@ -201,6 +207,21 @@ pub struct JointAngleLimit {
     pub min_rad: f64,
     /// Inclusive upper bound on sampled local `rotation_rad`, radians.
     pub max_rad: f64,
+}
+
+/// Optional maximum fractional stretch for one child node's parent segment.
+///
+/// The segment is the world-origin distance between `node` and its parent.
+/// Its rest length is the same distance in the bind/rest pose. The tolerance is
+/// dimensionless: `0.25` accepts a segment up to `1.25` times its rest length.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SegmentStretchTolerance {
+    /// Child node owning the segment to its parent. Root nodes have no segment.
+    pub node: NodeId,
+    /// Maximum allowed fractional extension above the rest length, finite and
+    /// non-negative. The boundary is inclusive.
+    pub tolerance: f64,
 }
 
 /// Component bounds for a 2D vector quantity.
@@ -360,6 +381,30 @@ pub struct JointLimitDiagnostic {
     pub violations: Vec<JointLimitViolation>,
 }
 
+/// Maximum fractional stretch of one explicitly configured parent-child segment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SegmentStretchDiagnostic {
+    /// Child node owning the diagnosed segment.
+    pub node: NodeId,
+    /// Parent-child world-origin distance in the bind/rest pose, rig units.
+    pub rest_length_units: f64,
+    /// Maximum sampled parent-child world-origin distance, rig units.
+    pub max_length_units: f64,
+    /// Earliest sample time attaining `max_length_units`.
+    pub max_length_time_s: f64,
+    /// Peak fractional extension `length / rest_length - 1`, dimensionless.
+    /// `None` when the rest reference length is degenerate (zero), because the
+    /// ratio is undefined; such a segment never reports `exceeds_tolerance`.
+    pub max_stretch: Option<f64>,
+    /// Earliest sample time attaining `max_stretch`.
+    pub max_stretch_time_s: f64,
+    /// Configured inclusive fractional extension tolerance.
+    pub tolerance: f64,
+    /// `true` only when `max_stretch` is present and strictly above tolerance.
+    pub exceeds_tolerance: bool,
+}
+
 /// Complete serializable motion diagnostics report.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -373,6 +418,10 @@ pub struct MotionDiagnosticsReport {
     pub nodes: Vec<NodeMotionDiagnostic>,
     pub contacts: Vec<ContactSlidingDiagnostic>,
     pub joint_limits: Vec<JointLimitDiagnostic>,
+    /// One row per explicitly configured segment stretch tolerance, in request
+    /// order. Defaults to empty for legacy reports.
+    #[serde(default)]
+    pub segment_stretches: Vec<SegmentStretchDiagnostic>,
     /// Bounded, deterministically ordered actionable findings.
     #[serde(default)]
     pub issues: Vec<DiagnosticIssue>,
@@ -429,6 +478,18 @@ pub enum MotionDiagnosticsError {
         reason: String,
     },
     DuplicateJointLimit {
+        node: NodeId,
+    },
+    UnknownStretchNode {
+        tolerance_index: u32,
+        node: NodeId,
+    },
+    InvalidStretchTolerance {
+        tolerance_index: u32,
+        node: NodeId,
+        reason: String,
+    },
+    DuplicateStretchTolerance {
         node: NodeId,
     },
     /// An issue threshold field was negative or non-finite, or a floor level
@@ -499,6 +560,24 @@ impl fmt::Display for MotionDiagnosticsError {
             ),
             Self::DuplicateJointLimit { node } => {
                 write!(f, "duplicate joint limit for node {node:?}")
+            }
+            Self::UnknownStretchNode {
+                tolerance_index,
+                node,
+            } => write!(
+                f,
+                "stretch tolerance {tolerance_index} references unknown node {node:?}"
+            ),
+            Self::InvalidStretchTolerance {
+                tolerance_index,
+                node,
+                reason,
+            } => write!(
+                f,
+                "stretch tolerance {tolerance_index} for node {node:?} is invalid: {reason}"
+            ),
+            Self::DuplicateStretchTolerance { node } => {
+                write!(f, "duplicate stretch tolerance for node {node:?}")
             }
             Self::InvalidIssueThreshold { field, reason } => {
                 write!(f, "issue threshold {field} is invalid: {reason}")
@@ -642,6 +721,41 @@ pub fn diagnose_motion(
         if !limited_nodes.insert(limit.node.clone()) {
             return Err(MotionDiagnosticsError::DuplicateJointLimit {
                 node: limit.node.clone(),
+            });
+        }
+    }
+
+    let mut stretched_nodes = HashSet::new();
+    for (index, tolerance) in request.stretch_tolerances.iter().enumerate() {
+        let tolerance_index = index as u32;
+        let Some(node) = document
+            .skeleton
+            .nodes
+            .iter()
+            .find(|item| item.id == tolerance.node)
+        else {
+            return Err(MotionDiagnosticsError::UnknownStretchNode {
+                tolerance_index,
+                node: tolerance.node.clone(),
+            });
+        };
+        if node.parent.is_none() {
+            return Err(MotionDiagnosticsError::InvalidStretchTolerance {
+                tolerance_index,
+                node: tolerance.node.clone(),
+                reason: "node has no parent segment".to_owned(),
+            });
+        }
+        if !tolerance.tolerance.is_finite() || tolerance.tolerance < 0.0 {
+            return Err(MotionDiagnosticsError::InvalidStretchTolerance {
+                tolerance_index,
+                node: tolerance.node.clone(),
+                reason: "tolerance must be finite and non-negative".to_owned(),
+            });
+        }
+        if !stretched_nodes.insert(tolerance.node.clone()) {
+            return Err(MotionDiagnosticsError::DuplicateStretchTolerance {
+                node: tolerance.node.clone(),
             });
         }
     }
@@ -1173,6 +1287,73 @@ pub fn diagnose_motion(
     }
 
     let mut candidates: Vec<DiagnosticIssue> = Vec::new();
+    let mut segment_stretches = Vec::with_capacity(request.stretch_tolerances.len());
+    if !request.stretch_tolerances.is_empty() {
+        let rest_origins = rest_world_origins(document);
+        for tolerance in &request.stretch_tolerances {
+            let node_index = document
+                .skeleton
+                .nodes
+                .iter()
+                .position(|item| item.id == tolerance.node)
+                .expect("validated stretch node exists");
+            let parent = document.skeleton.nodes[node_index]
+                .parent
+                .as_ref()
+                .expect("validated stretch node has a parent");
+            let parent_index = document
+                .skeleton
+                .nodes
+                .iter()
+                .position(|item| &item.id == parent)
+                .expect("validated parent exists");
+            let rest_length = origin_distance(rest_origins[node_index], rest_origins[parent_index]);
+            let mut max_length = f64::NEG_INFINITY;
+            let mut max_length_time = grid_times[0];
+            let mut max_stretch: Option<f64> = None;
+            let mut max_stretch_time = grid_times[0];
+            for (time_index, &time_s) in grid_times.iter().enumerate() {
+                let length = origin_distance(
+                    origins_by_node[node_index][time_index],
+                    origins_by_node[parent_index][time_index],
+                );
+                if length > max_length {
+                    max_length = length;
+                    max_length_time = time_s;
+                }
+                if rest_length > 0.0 && rest_length.is_finite() {
+                    let stretch = length / rest_length - 1.0;
+                    if max_stretch.map_or(true, |current| stretch > current) {
+                        max_stretch = Some(stretch);
+                        max_stretch_time = time_s;
+                    }
+                }
+            }
+            let exceeds_tolerance = max_stretch
+                .is_some_and(|stretch| stretch > tolerance.tolerance);
+            if exceeds_tolerance {
+                push_issue(
+                    &mut candidates,
+                    MotionIssueKind::SegmentStretch,
+                    &tolerance.node,
+                    max_stretch_time,
+                    max_stretch.expect("exceeds_tolerance requires a stretch"),
+                    tolerance.tolerance,
+                );
+            }
+            segment_stretches.push(SegmentStretchDiagnostic {
+                node: tolerance.node.clone(),
+                rest_length_units: rest_length,
+                max_length_units: max_length,
+                max_length_time_s: max_length_time,
+                max_stretch,
+                max_stretch_time_s: max_stretch_time,
+                tolerance: tolerance.tolerance,
+                exceeds_tolerance,
+            });
+        }
+    }
+
     let node_position = |node: &NodeId| -> usize {
         document
             .skeleton
@@ -1356,6 +1537,7 @@ pub fn diagnose_motion(
         nodes,
         contacts,
         joint_limits,
+        segment_stretches,
         issues: candidates,
         truncated,
     })
@@ -1446,6 +1628,7 @@ fn issue_severity(kind: MotionIssueKind) -> IssueSeverity {
     match kind {
         MotionIssueKind::FootSlide | MotionIssueKind::GroundPenetration => IssueSeverity::Error,
         MotionIssueKind::JointBreak
+        | MotionIssueKind::SegmentStretch
         | MotionIssueKind::LoopGap
         | MotionIssueKind::LoopVelocity
         | MotionIssueKind::SpeedSpike

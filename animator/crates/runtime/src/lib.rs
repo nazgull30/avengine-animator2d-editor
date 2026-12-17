@@ -101,7 +101,8 @@ pub use motion::{
     JointLimitDiagnostic, JointLimitViolation, LoopPoseGap, MAX_MOTION_ISSUES,
     MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
-    MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, Vec2Bounds, diagnose_motion,
+    MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, SegmentStretchDiagnostic,
+    SegmentStretchTolerance, Vec2Bounds, diagnose_motion,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
