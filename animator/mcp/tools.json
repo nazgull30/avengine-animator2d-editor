@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts and ids, a snapshot, or the effective constraint evaluation order with the driver pre-pass first.",
+    "description": "Inspect: summary counts and ids, a snapshot, the effective constraint evaluation order with the driver pre-pass first, or a node's effective rotation limits with optional acceptance.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -26,9 +26,25 @@
           "enum": [
             "summary",
             "snapshot",
-            "order"
+            "order",
+            "limits"
           ],
           "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "clip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_s": {
+          "type": "number"
+        },
+        "rotation_rad": {
+          "type": "number"
         }
       },
       "type": "object"

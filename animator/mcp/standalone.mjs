@@ -673,10 +673,30 @@ export async function createStandalone() {
   function toolInspect(args) {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
     let mode = "summary";
+    let node;
+    let clip = null;
+    let clipProvided = false;
+    let timeS;
+    let rotationRad;
     try {
-      rejectUnknownFields(requireObject(args, "InspectArgs"), ["mode"]);
+      rejectUnknownFields(requireObject(args, "InspectArgs"), [
+        "mode",
+        "node",
+        "clip",
+        "time_s",
+        "rotation_rad",
+      ]);
       if (Object.hasOwn(args, "mode")) {
-        mode = expectVariant(args.mode, ["summary", "snapshot", "order"]);
+        mode = expectVariant(args.mode, ["summary", "snapshot", "order", "limits"]);
+      }
+      if (mode === "limits") {
+        node = expectString(requireField(args, "node"));
+        if (Object.hasOwn(args, "clip")) {
+          clip = expectOptionalId(args.clip);
+          clipProvided = clip !== null;
+        }
+        if (Object.hasOwn(args, "time_s")) timeS = expectF64(args.time_s);
+        if (Object.hasOwn(args, "rotation_rad")) rotationRad = expectF64(args.rotation_rad);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -690,6 +710,22 @@ export async function createStandalone() {
       // The adapter resolves the sampler's own dependency plan, so the reported
       // pre-pass order cannot drift from the order a sample applies.
       const envelope = parseTree(animator.evaluation_order_json());
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "limits") {
+      if (clipProvided !== (timeS !== undefined)) {
+        return toolText(
+          commandFailure(current, simpleError("invalid_argument", "clip and time_s must be provided together")),
+          true,
+        );
+      }
+      // The adapter reads the sampler's own intervals and acceptance predicate,
+      // so the reported limits and `accepts` verdicts cannot drift from a sample.
+      const request = { node };
+      if (clipProvided) request.clip = clip;
+      if (timeS !== undefined) request.time_s = timeS;
+      if (rotationRad !== undefined) request.rotation_rad = rotationRad;
+      const envelope = parseTree(animator.rotation_limits_json(JSON.stringify(request)));
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "snapshot") {

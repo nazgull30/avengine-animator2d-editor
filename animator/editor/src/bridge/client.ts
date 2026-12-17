@@ -859,17 +859,68 @@ function toolInspect(
   }
   const revision = currentRevision(session);
   for (const key of Object.keys(args)) {
-    if (key !== "mode") return parseArgsFailure(revision, `unknown field ${key}`);
+    if (
+      key !== "mode" &&
+      key !== "node" &&
+      key !== "clip" &&
+      key !== "time_s" &&
+      key !== "rotation_rad"
+    ) {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
   }
   const mode = args.mode === undefined ? "summary" : args.mode;
-  if (mode !== "summary" && mode !== "snapshot" && mode !== "order") {
-    return parseArgsFailure(revision, "mode must be summary, snapshot or order");
+  if (mode !== "summary" && mode !== "snapshot" && mode !== "order" && mode !== "limits") {
+    return parseArgsFailure(revision, "mode must be summary, snapshot, order or limits");
   }
   if (mode === "order") {
     return {
       ok: true,
       revision,
       order: session.evaluationOrder(),
+    };
+  }
+  if (mode === "limits") {
+    if (typeof args.node !== "string") {
+      return parseArgsFailure(revision, "node must be a string");
+    }
+    const clip = args.clip === null ? undefined : args.clip;
+    if (clip !== undefined && typeof clip !== "string") {
+      return parseArgsFailure(revision, "clip must be a string or null");
+    }
+    if (
+      args.time_s !== undefined &&
+      (typeof args.time_s !== "number" || !Number.isFinite(args.time_s))
+    ) {
+      return parseArgsFailure(revision, "time_s must be a finite number");
+    }
+    if (
+      args.rotation_rad !== undefined &&
+      (typeof args.rotation_rad !== "number" || !Number.isFinite(args.rotation_rad))
+    ) {
+      return parseArgsFailure(revision, "rotation_rad must be a finite number");
+    }
+    if ((clip === undefined) !== (args.time_s === undefined)) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "clip and time_s must be provided together",
+      );
+    }
+    const limits = session.effectiveRotationLimits({
+      node: args.node,
+      ...(clip === undefined ? {} : { clip }),
+      ...(args.time_s === undefined ? {} : { time_s: args.time_s }),
+      ...(args.rotation_rad === undefined ? {} : { rotation_rad: args.rotation_rad }),
+    });
+    return {
+      ok: true,
+      revision,
+      node: limits.node,
+      ...(limits.clip === undefined ? {} : { clip: limits.clip }),
+      ...(limits.time_s === undefined ? {} : { time_s: limits.time_s }),
+      ...(limits.rotation_rad === undefined ? {} : { rotation_rad: limits.rotation_rad }),
+      limits: limits.limits,
     };
   }
   const snapshot = session.snapshot();
