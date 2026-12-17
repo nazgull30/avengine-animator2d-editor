@@ -1574,6 +1574,32 @@ test("asset text results pass through with bounded 1 MiB chunks", async (t) => {
   assert.equal(convertResult.isError, false);
   assert.equal(JSON.parse(convertResult.content[0].text).triangles, 2);
 
+  // Import and texture-refresh commits forward unchanged, including the
+  // refusal the editor returns for a replacement that cannot hold bound mesh
+  // artwork: the previous texture and the document stay untouched there.
+  const finishArgs = { action: "finish", transfer };
+  const finish = await callAndReply(
+    bridge,
+    peer,
+    "animator_assets",
+    finishArgs,
+    textResult({ applied: true }),
+  );
+  assert.deepEqual(finish.request.arguments, finishArgs);
+  assert.equal((await finish.pending).isError, false);
+  const refusal = "body: the 64×64 image cannot hold mesh region 512×512 at 0,0 used by body / part";
+  const refusedFinish = await callAndReply(
+    bridge,
+    peer,
+    "animator_assets",
+    finishArgs,
+    textResult({ error: refusal }, true),
+  );
+  const refusedResult = await refusedFinish.pending;
+  assert.equal(refusedResult.isError, true);
+  assert.equal(JSON.parse(refusedResult.content[0].text).error, refusal);
+
+
   // A chunk above the 1 MiB base64 bound is refused.
   const over = await callAndReply(
     bridge,

@@ -1,6 +1,7 @@
 use avengine_animator_runtime::{Affine2, Sample, SampleError, SampleRequest, sample};
 use avengine_animator_schema::{
-    AnimDocument, Constraint, ConstraintKind, NodeId, Transform2d, Vec2,
+    AnimDocument, Constraint, ConstraintKind, InfluenceTrack, Interpolation, NodeId,
+    SCHEMA_VERSION_V2, ScalarKey, Transform2d, Vec2,
 };
 
 const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -763,4 +764,98 @@ fn two_link_ik_target_sweep_keeps_the_incoming_bend_without_a_pole() {
             }
         }
     }
+}
+
+const FRAME_S: f64 = 1.0 / 60.0;
+
+fn clip_req(time_s: f64) -> SampleRequest {
+    SampleRequest {
+        clip: Some("idle".into()),
+        pose: None,
+        skin: "default".into(),
+        time_s,
+    }
+}
+
+/// Sequential playback, direct seeks and repeated evaluation at one `f64`
+/// agree for an animated looping clip whose enabled IK solves to a static
+/// target with a keyed, time-varying influence and whose discrete attachment
+/// track swaps at `0.5 s`. Equality covers the full sample, so slots and
+/// drawables cannot drift independently of node transforms.
+#[test]
+fn sequential_playback_and_direct_seeks_agree_with_an_animated_ik() {
+    let mut doc = fixture();
+    doc.schema_version = SCHEMA_VERSION_V2;
+    // The IK influence is keyed, so the constraint blend and the discrete
+    // attachment both change with the sample time.
+    doc.clips[0].influence_tracks = vec![InfluenceTrack {
+        constraint: "upper_ik".into(),
+        keys: vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: 1.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 0.5,
+                value: 0.2,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 1.0,
+                value: 1.0,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+    }];
+    doc.validate().expect("keyed IK influence validates");
+    let before = doc.clone();
+
+    let playback: Vec<Sample> = (0..=120)
+        .map(|frame| sample(&doc, &clip_req(frame as f64 * FRAME_S)).unwrap())
+        .collect();
+
+    // The enabled IK really solves and the pose and attachment both move, so
+    // this is not a degenerate all-equal comparison.
+    let solved_tip = node(&playback[0], "arm")
+        .world
+        .transform_point(Vec2::new(1.2, 0.0));
+    let target = node(&playback[0], "ik_target").world;
+    approx_vec(
+        Vec2::new(solved_tip.x, solved_tip.y),
+        Vec2::new(target.tx, target.ty),
+        0.01,
+    );
+    assert_ne!(playback[0].nodes, playback[45].nodes);
+    let attachment = |sample: &Sample| {
+        sample
+            .slots
+            .iter()
+            .find(|slot| slot.id.as_str() == "arm_slot")
+            .and_then(|slot| slot.attachment_id.as_ref())
+            .map(|id| id.as_str().to_owned())
+    };
+    assert_eq!(attachment(&playback[0]), Some("arm_rect".to_owned()));
+    assert_eq!(attachment(&playback[30]), Some("hand_circle".to_owned()));
+
+    // Direct seeks at the same frame times, in a repeated nonmonotone order.
+    let script = [
+        0usize, 17, 17, 60, 1, 119, 59, 120, 2, 45, 45, 90, 0, 30, 15, 90,
+    ];
+    for &frame in &script {
+        let direct = sample(&doc, &clip_req(frame as f64 * FRAME_S)).unwrap();
+        assert_eq!(
+            direct, playback[frame],
+            "direct seek differs from sequential playback at frame {frame}"
+        );
+    }
+    for frame in (0..=120).rev() {
+        let direct = sample(&doc, &clip_req(frame as f64 * FRAME_S)).unwrap();
+        assert_eq!(direct, playback[frame], "reverse frame {frame}");
+    }
+
+    // The exact loop duration wraps to the start frame, and sampling mutates
+    // nothing.
+    assert_eq!(sample(&doc, &clip_req(1.0)).unwrap(), playback[0]);
+    assert_eq!(doc, before);
 }

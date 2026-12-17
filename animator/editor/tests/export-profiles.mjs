@@ -7,7 +7,8 @@
 //   * the production Orbit project drives the real Export Video dialog: a sheet
 //     profile is saved with its own grid, the payload keeps no clip id, a page
 //     reload re-applies the profile and the second export writes the same PNG
-//     dimensions, and a foreign or damaged entry still opens on the defaults.
+//     dimensions, a WebP profile saves, reloads and exports WebP, and a foreign
+//     or damaged entry still opens on the defaults.
 //
 //   CHROMIUM_PATH=... NODE_PATH=... node tests/export-profiles.mjs <capture-dir>
 import assert from "node:assert/strict";
@@ -173,6 +174,37 @@ try {
   assert.deepEqual(pngSize(await readFile(secondPath)), [720, 552]);
   await closeDialog(dialog);
 
+  // WebP is a shipped format: a WebP profile must save, survive a reload and
+  // drive a real WebP export instead of falling back to MP4.
+  dialog = await openDialog();
+  await dialog.getByLabel("WebP", { exact: true }).check();
+  await profileName.fill("Reel WebP");
+  await dialog.getByRole("button", { name: "Save profile", exact: true }).click();
+  const webpPayload = await stored();
+  const webpEntry = webpPayload.profiles.find((entry) => entry.name === "Reel WebP");
+  assert.equal(webpEntry.format, "webp", "a WebP profile records its format");
+  await closeDialog(dialog);
+
+  await page.reload();
+  await openOrbit();
+  dialog = await openDialog();
+  await dialog.locator(".videoProfiles select").selectOption("Reel WebP");
+  assert(
+    await dialog.getByLabel("WebP", { exact: true }).isChecked(),
+    "the WebP format survives a reload",
+  );
+  await button("Export WebP").click();
+  const webpLink = dialog.getByRole("link", { name: "Download WebP" });
+  await webpLink.or(dialog.getByRole("alert")).first().waitFor({ timeout: 120_000 });
+  assert(await webpLink.isVisible(), await dialog.innerText());
+  assert.match(
+    await dialog.getByRole("status").innerText(),
+    /Actual WebP: 360×360 · 48 frames · 2\.00 s/,
+    "the restored profile exports WebP",
+  );
+  await closeDialog(dialog);
+  console.log("PASS webp profile: saved, reloaded and exported as WebP");
+
   // A payload from another build keeps what this build understands and clears
   // a selection it cannot find; damaged JSON falls back to the defaults.
   await page.evaluate(
@@ -181,7 +213,7 @@ try {
         key,
         JSON.stringify({
           version: 7,
-          profiles: [{ name: "Broken", format: "webp", sheet: { cellWidth: "x" } }],
+          profiles: [{ name: "Broken", format: "avif", sheet: { cellWidth: "x" } }],
           selected: "Gone",
         }),
       ),

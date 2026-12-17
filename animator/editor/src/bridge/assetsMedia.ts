@@ -1,4 +1,4 @@
-import { imageHeaderPixels } from "../imageHeader";
+import { imageHeaderDimensions, imageHeaderPixels } from "../imageHeader";
 import { ImageAssets } from "../imageAssets";
 import { openProjectZip } from "../portable/io";
 import { readImages } from "../projectUi/transfer";
@@ -10,8 +10,12 @@ export const textureLimit = 512;
 
 // Check dimensions before giving untrusted compressed bytes to the bitmap decoder.
 export function imageFile(bytes: Uint8Array<ArrayBuffer>, mime: string) {
-  imageHeaderPixels(bytes, mime);
-  return new File([bytes], mime === "image/png" ? "asset.png" : "asset.webp", { type: mime });
+  const { width, height } = imageHeaderDimensions(bytes, mime);
+  return {
+    file: new File([bytes], mime === "image/png" ? "asset.png" : "asset.webp", { type: mime }),
+    width,
+    height,
+  };
 }
 
 // ImageAssets.load publishes on decode, before its promise resolves. Never run

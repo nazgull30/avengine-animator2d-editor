@@ -121,7 +121,10 @@ connected editor owns their behaviour, arguments, transfers and approvals; the
 MCP layer only forwards the call and validates the result shape. The asset tool
 includes the `convert` action, which turns one bound image attachment into a
 mesh in the editor session and returns the new `revision` with the stored
-`vertices` and `triangles` counts. See
+`vertices` and `triangles` counts. A `bind` reply keeps one asset id for the
+refreshed bytes; the editor refuses a replacement image that cannot hold an
+explicit mesh or linked-mesh pixel region, and that error arrives unchanged
+with the previous texture retained. See
 [the asset bridge](../editor/src/bridge/assets.md),
 [the library bridge](../editor/src/bridge/library.md) and
 [the stage screenshot](../editor/src/bridge/screenshot.md).
@@ -2605,6 +2608,7 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
+node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
 node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
@@ -2640,7 +2644,11 @@ the proposal-versus-commit comparison (the reported diff equals the difference
 the commit actually makes), a stale revision and an invalid late command
 returning the commit's own refusal, a staged redo surviving any number of
 previews, the `preview.mjs` bounds and key alignment, and the unchanged commit
-path when the switch is omitted. `standalone-variants.mjs` covers the two
+path when the switch is omitted. `standalone-validation.mjs` drives the real
+framing loop against isolated stores: malformed JSON-RPC lines never reach the
+document, malformed tool arguments and stale apply, undo or redo revisions
+leave the document text, revision and history unchanged, and only the refusal
+envelope changes. `standalone-variants.mjs` covers the two
 proposal comparison over the same real stores: both batches applied to
 independent copies of one original animation, the three-way sampled values and
 world propagation to a child that kept its own locals, a node filter, identical
