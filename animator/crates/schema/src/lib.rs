@@ -21,6 +21,7 @@ pub mod kinematic_chain;
 pub mod mass;
 pub mod path;
 pub mod point;
+pub mod symmetry;
 pub mod validate;
 
 pub use annotation::{
@@ -47,6 +48,10 @@ pub use kinematic_chain::{KinematicChain, KinematicChainError, enumerate_kinemat
 pub use mass::SegmentMass;
 pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use point::{ContactPoint, ContactPointKind};
+pub use symmetry::{
+    CounterpartResolution, PairSource, SymmetricPair, SymmetryEditError, SymmetryIndex,
+    infer_name_suffix_candidates,
+};
 pub use validate::ValidationError;
 
 use std::fmt;

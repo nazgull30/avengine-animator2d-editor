@@ -243,7 +243,9 @@ describe("standalone contact and support points", () => {
     const unknownField = bodyOf(
       await tools.call("animator_inspect", { mode: "contact_points", node: "root" }),
     );
-    assert.equal(unknownField.ok, true, "unused inspect fields stay accepted");
+    assert.equal(unknownField.ok, false, "cross-mode inspect fields stay closed");
+    assert.equal(unknownField.error.code, "parse_error");
+    assert.match(unknownField.error.message, /unknown field `node`/);
 
     const unknownNode = await apply(0, {
       type: "set_contact_point",

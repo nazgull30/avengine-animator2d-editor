@@ -46,10 +46,12 @@ use serde::{Deserialize, Serialize};
 mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
+mod balance;
 mod contact;
 mod mass;
 mod mesh;
 mod mesh_diagnostics;
+mod mesh_self_intersections;
 mod mix;
 mod modifier;
 mod motion;
@@ -76,6 +78,10 @@ pub use angle::{
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
 };
+pub use balance::{
+    BALANCE_BOUNDARY_EPSILON, BalanceError, BalanceRelation, BalanceReport, evaluate_balance,
+    evaluate_balance_at,
+};
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
 };
@@ -91,6 +97,10 @@ pub use mesh_diagnostics::{
     MeshSlotTriangleDiagnostic, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest, MeshTriangleGeometry, MeshTriangleIssue, MeshTriangleIssueKind,
     MeshTriangleThresholds, diagnose_mesh_triangles, evaluate_mesh_triangles, triangle_signed_area,
+};
+pub use mesh_self_intersections::{
+    MESH_INTERSECTION_EPSILON, MeshIntersectingTriangle, MeshSelfIntersection,
+    MeshSelfIntersectionOptions, mesh_self_intersections,
 };
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
