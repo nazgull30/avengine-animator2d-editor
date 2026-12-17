@@ -15,6 +15,7 @@ pub mod annotations;
 pub mod auto_weights;
 mod contact_drift_edit;
 pub mod image_mesh;
+mod key_lock;
 pub mod lock;
 pub mod mass;
 pub mod mesh_corrective_edit;
@@ -35,6 +36,9 @@ pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
+};
+pub use key_lock::{
+    LockedKeyState, ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_keys,
 };
 pub use lock::{
     LockedBoneState, ensure_locked_bones_unchanged, is_locked_bone, snapshot_locked_bones,
@@ -74,9 +78,10 @@ use avengine_animator_runtime::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
-    DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, ObjectRef, Pivot,
-    PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId,
-    SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, NodeId, NodeTransformTrack, ObjectRef,
+    Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4,
+    ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d, ValidationError,
+    Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -118,15 +123,6 @@ pub enum ErrorCode {
     NotLoaded,
 }
 
-/// Transform channel addressed by keyframe commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransformChannel {
-    Translation,
-    Rotation,
-    Scale,
-}
-
 /// Keyframe value: scalar for rotation, vector for translation and scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -134,6 +130,8 @@ pub enum KeyValue {
     Scalar(f64),
     Vec2(Vec2),
 }
+
+pub use avengine_animator_schema::TransformChannel;
 
 /// Wire command payload. JSON and RON use the internally tagged `type` field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,6 +212,25 @@ pub enum Command {
     /// one batch does not survive a rejected step. The list is version-neutral
     /// and omitted from the document while empty.
     SetLockedBones { nodes: Vec<NodeId> },
+    /// Replace the whole list of authoring-locked transform keys.
+    ///
+    /// Every entry must name an existing clip, an existing skeleton node and an
+    /// existing key at that clip, node, channel and exact `time_s`; the same key
+    /// may appear at most once. The list answers one question: which individual
+    /// keys are protected from authored edits. An empty list unlocks every key,
+    /// so locking never traps a document; this command is the only path that may
+    /// change the list and is never refused by an existing lock, which keeps
+    /// explicit unlocking possible.
+    ///
+    /// While a key is listed, any command that changes its value or
+    /// interpolation is rejected atomically as `invalid_argument`: overwriting
+    /// it, moving it or removing it, alone, in a batch, through a whole
+    /// `replace_document` or through a clip-wide bake. Other keys of the same
+    /// channel or other channels of the same track stay editable. A batch is
+    /// checked command by command on the same staged clone, so unlocking,
+    /// editing and re-locking in one batch does not survive a rejected step. The
+    /// list is version-neutral and omitted from the document while empty.
+    SetLockedKeys { keys: Vec<LockedKey> },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -1253,19 +1270,25 @@ fn apply_command(
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
 ) -> Result<(), CommandError> {
-    // The lock list itself and a batch are exempt: a batch guards each of its
-    // commands on the same staged clone, after any earlier command in it has
+    // The lock lists themselves and a batch are exempt: a batch guards each of
+    // its commands on the same staged clone, after any earlier command in it has
     // already applied. Every other command is compared against the protected
-    // state captured before it runs, so no command can change a locked bone by
-    // a side effect or through a whole-document replacement.
+    // state captured before it runs, so no command can change a locked bone or
+    // key by a side effect or through a whole-document replacement.
     let guard = !matches!(
         command,
-        Command::SetLockedBones { .. } | Command::Batch { .. }
+        Command::SetLockedBones { .. } | Command::SetLockedKeys { .. } | Command::Batch { .. }
     );
-    let before = guard.then(|| snapshot_locked_bones(document));
+    let before = guard.then(|| {
+        (
+            snapshot_locked_bones(document),
+            snapshot_locked_keys(document),
+        )
+    });
     apply_command_unlocked(document, command, metrics)?;
-    if let Some(before) = before {
-        ensure_locked_bones_unchanged(document, &before)?;
+    if let Some((bones, keys)) = before {
+        ensure_locked_bones_unchanged(document, &bones)?;
+        ensure_locked_keys_unchanged(document, &keys)?;
     }
     Ok(())
 }
@@ -1813,6 +1836,7 @@ fn apply_command_unlocked(
             Ok(())
         }
         Command::SetLockedBones { nodes } => crate::lock::set_locked_bones(document, nodes),
+        Command::SetLockedKeys { keys } => crate::key_lock::set_locked_keys(document, keys),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;

@@ -55,6 +55,7 @@ fn fixture() -> AnimDocument {
             SegmentMass::new(NodeId::from("counter"), 2.0),
         ],
         locked_bones: Vec::new(),
+        locked_keys: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![
