@@ -182,7 +182,11 @@ try {
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") pageErrors.push(message.text());
+    // A missing favicon is browser noise, not an encoder failure: the dev
+    // server has no icon and Chromium requests one anyway.
+    if (message.type() === "error" && !message.text().includes("404 (Not Found)")) {
+      pageErrors.push(message.text());
+    }
   });
   await page.goto(server.resolvedUrls.local[0]);
 
@@ -221,6 +225,17 @@ try {
       video.preload = "auto";
       const mediaErrors = [];
       const presented = [];
+      // Composited alpha through the browser's own demuxer and decoder: the
+      // frame the element presents is drawn over two known backgrounds and
+      // every patch is read back numerically. Sampling happens inside the
+      // frame callback because seeking an alpha WebM can make Chromium report
+      // a pipeline decode error, while playback itself presents every frame.
+      const composite = [];
+      const compositeErrors = [];
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d", { alpha: false });
       let settled = false;
       const playback = await new Promise((resolve) => {
         const settle = (reason) => {
@@ -243,9 +258,36 @@ try {
           settle("error");
         });
         const onFrame = (_now, meta) => {
-          presented.push(Number(meta.mediaTime.toFixed(3)));
+          const time = Number(meta.mediaTime.toFixed(3));
+          presented.push(time);
+          // Three presented frames are enough: the alpha patches are static,
+          // so only the frame times differ between samples.
+          if (composite.length < levels.length * 2 * 3) {
+            try {
+              for (const background of [0, 255]) {
+                ctx.fillStyle = `rgb(${background}, ${background}, ${background})`;
+                ctx.fillRect(0, 0, size, size);
+                ctx.drawImage(video, 0, 0, size, size);
+                for (let slot = 0; slot < levels.length; slot += 1) {
+                  const x = Math.round((slot % cols) * tile + tile / 2);
+                  const y = Math.round(Math.floor(slot / cols) * tile + tile / 2);
+                  const pixel = ctx.getImageData(x, y, 1, 1).data;
+                  composite.push({
+                    alpha: levels[slot],
+                    background,
+                    time,
+                    rgb: [pixel[0], pixel[1], pixel[2]],
+                  });
+                }
+              }
+            } catch (error) {
+              compositeErrors.push({ time, message: String(error) });
+            }
+          }
           video.requestVideoFrameCallback(onFrame);
         };
+        // Registering before the source exists is safe: the callback fires
+        // once playback presents frames.
         video.requestVideoFrameCallback(onFrame);
         video.addEventListener("loadeddata", () => {
           const timer = setTimeout(() => settle("play-timeout"), 20000);
@@ -264,44 +306,6 @@ try {
       });
       video.pause();
 
-      // Composited alpha during real playback: draw the presented video frame
-      // over a known background and solve the alpha of every patch numerically.
-      const composite = [];
-      if (playback.reason === "ended") {
-        const canvas = document.createElement("canvas");
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext("2d", { alpha: false });
-        const seekTo = (time) =>
-          new Promise((resolve) => {
-            const done = () => {
-              video.removeEventListener("seeked", done);
-              resolve();
-            };
-            video.addEventListener("seeked", done);
-            video.currentTime = time;
-          });
-        for (const time of [0.1, 0.25, 0.4]) {
-          if (time >= video.duration) continue;
-          await seekTo(time);
-          for (const background of [0, 255]) {
-            ctx.fillStyle = `rgb(${background}, ${background}, ${background})`;
-            ctx.fillRect(0, 0, size, size);
-            ctx.drawImage(video, 0, 0, size, size);
-            for (let slot = 0; slot < levels.length; slot += 1) {
-              const x = Math.round((slot % cols) * tile + tile / 2);
-              const y = Math.round(Math.floor(slot / cols) * tile + tile / 2);
-              const pixel = ctx.getImageData(x, y, 1, 1).data;
-              composite.push({
-                alpha: levels[slot],
-                background,
-                time: Number(time.toFixed(3)),
-                rgb: [pixel[0], pixel[1], pixel[2]],
-              });
-            }
-          }
-        }
-      }
       URL.revokeObjectURL(url);
 
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -315,6 +319,7 @@ try {
         size: bytes.length,
         playback,
         composite,
+        compositeErrors,
       };
     },
     {
@@ -514,8 +519,11 @@ try {
   }
   record(
     "composited-playback-alpha",
-    compositeRows.length === LEVELS.length && compositeWorst <= 6,
+    compositeRows.length === LEVELS.length &&
+      compositeWorst <= 6 &&
+      encoded.compositeErrors.length === 0,
     `worst |presented-level| = ${compositeWorst.toFixed(1)} (tolerance 6); ` +
+      `${encoded.composite.length} samples, ${encoded.compositeErrors.length} decode errors; ` +
       compositeRows.map((row) => `${row.level}->${row.presented[0]}`).join(" "),
     { rows: compositeRows, worst: compositeWorst, samples: encoded.composite },
   );
@@ -561,15 +569,18 @@ try {
         canvas.width = size;
         canvas.height = size;
         const ctx = canvas.getContext("2d", { alpha: false });
-        const seek = (time) =>
-          new Promise((done) => {
-            const handler = () => {
-              video.removeEventListener("seeked", handler);
-              done();
-            };
-            video.addEventListener("seeked", handler);
-            video.currentTime = time;
+        const seek = async (time) => {
+          video.currentTime = time;
+          for (let poll = 0; poll < 100; poll += 1) {
+            if (Math.abs(video.currentTime - time) < 0.02) break;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          await new Promise((resolve) => {
+            const done = () => resolve();
+            video.requestVideoFrameCallback(done);
+            setTimeout(done, 1000);
           });
+        };
         video.addEventListener("loadeddata", async () => {
           const frame = new VideoFrame(video);
           elementColorSpace = frame.colorSpace ?? null;
@@ -825,6 +836,7 @@ try {
         bytes: buffer.length,
         sha256,
         playback,
+        compositeErrors: encoded.compositeErrors,
         alphaFormat: decoded.alphaFormat,
         alphaColorSpace: decoded.alphaColorSpace,
         colourColorSpace: decoded.colourColorSpace,

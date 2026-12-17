@@ -509,6 +509,67 @@ fn output_paths_refuse_overwrite_without_force_and_apply_writes_after_success() 
 }
 
 #[test]
+fn a_forced_write_cut_off_before_the_rename_keeps_the_previous_output() {
+    let temp = TempDir::new("interrupted-write");
+    let input = temp.path("orbit.json");
+    let original = fs::read(orbit_path()).expect("read orbit fixture");
+    fs::write(&input, &original).expect("copy orbit fixture");
+
+    // A directory where the output file belongs makes the final rename fail
+    // after the temporary file was already written and synced, which is what an
+    // interrupted replacement looks like from the outside. Nothing may be lost
+    // or left behind.
+    let blocked = temp.path("blocked.ron");
+    fs::create_dir_all(&blocked).expect("create blocking directory");
+    let (code, failed) = run_json(&[
+        "convert".into(),
+        arg(&input),
+        "--to".into(),
+        "ron".into(),
+        "--force".into(),
+        "--output".into(),
+        arg(&blocked),
+    ]);
+    assert_eq!(code, 1, "{failed}");
+    assert_eq!(failed["error"]["code"], json!("io_error"));
+    assert!(
+        blocked.is_dir(),
+        "a failed save replaced the existing path"
+    );
+    assert_eq!(fs::read(&input).unwrap(), original);
+    let leftovers: Vec<String> = fs::read_dir(&temp.0)
+        .expect("list temp dir")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a failed save left temporary files behind: {leftovers:?}"
+    );
+
+    // A half-written temporary file from an earlier crash never blocks a later
+    // save, and is never mistaken for the output.
+    let stale = temp.path(".fresh.ron.tmp-1-1");
+    fs::write(&stale, b"half written").expect("write stale temp");
+    let fresh = temp.path("fresh.ron");
+    fs::write(&fresh, b"old output").expect("write previous output");
+    run_ok(&[
+        "convert".into(),
+        arg(&input),
+        "--to".into(),
+        "ron".into(),
+        "--force".into(),
+        "--output".into(),
+        arg(&fresh),
+    ]);
+    assert!(fs::read_to_string(&fresh)
+        .unwrap()
+        .contains("schema_version"));
+    assert_eq!(fs::read(&stale).unwrap(), b"half written");
+    assert_eq!(fs::read(&input).unwrap(), original);
+}
+
+#[test]
 fn invalid_documents_fail_every_command_with_machine_readable_diagnostics() {
     let temp = TempDir::new("invalid");
     let orbit: Value = serde_json::from_str(&fs::read_to_string(orbit_path()).unwrap()).unwrap();

@@ -75,13 +75,16 @@ function segmentOf(key) {
 /**
  * A `FileSystemDirectoryHandle` mock. It holds a flat `path -> node` table,
  * exposes only the structural subset the IO layer uses, records every read and
- * write, and can be told to fail a specific write.
+ * write, and can be told to fail a specific write or to cut one off partway
+ * through, leaving the truncated bytes a real dropped process would leave.
  */
 export function mockDirectory(rootName = "project") {
   const nodes = new Map();
   const reads = [];
   const writes = [];
   let failing = new Set();
+  // segment -> bytes committed before a simulated interruption
+  let interrupted = new Map();
   let permission = "granted";
 
   function makeDirectory(key) {
@@ -151,12 +154,19 @@ export function mockDirectory(rootName = "project") {
       },
       async createWritable() {
         const staged = [];
+        const name = segmentOf(key);
+        const committed = interrupted.get(name);
         return {
           async write(data) {
             staged.push(new Uint8Array(data));
+            if (committed === undefined) return;
+            // A real stream truncates the file when it opens and keeps whatever
+            // it already wrote, so a dropped process leaves that prefix on disk.
+            handle.bytes = concat(staged).subarray(0, committed);
+            throw new Error(`write interrupted after ${committed} bytes of ${key}`);
           },
           async close() {
-            if (failing.has(segmentOf(key))) throw new Error(`refusing to write ${key}`);
+            if (failing.has(name)) throw new Error(`refusing to write ${key}`);
             const bytes = concat(staged);
             handle.bytes = bytes;
             writes.push({ path: key, bytes });
@@ -187,6 +197,9 @@ export function mockDirectory(rootName = "project") {
   };
   root.failWritesFor = (segments) => {
     failing = new Set(segments);
+  };
+  root.interruptWritesFor = (segments, bytesCommitted) => {
+    interrupted = new Map(segments.map((segment) => [segment, bytesCommitted]));
   };
   root.reads = reads;
   root.writes = writes;

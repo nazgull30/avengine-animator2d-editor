@@ -317,7 +317,45 @@ try {
     ),
     "every frame carries an alpha-capable bitstream",
   );
-  console.log(`PASS transparent: ${clear.length} B alpha=${alpha.alpha} frames=${alpha.frames.length}`);
+  // Chromium must decode the download with the drawn alpha intact, not just
+  // carry an alpha flag: the canvas edge is clear and the rig is not.
+  const decodedAlpha = await page.evaluate(async (base64) => {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/webp" }));
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let clear = 0;
+    let opaque = 0;
+    for (let offset = 3; offset < data.length; offset += 4) {
+      if (data[offset] === 0) clear += 1;
+      else if (data[offset] === 255) opaque += 1;
+    }
+    bitmap.close();
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      clear,
+      opaque,
+      cornerAlpha: data[3],
+      pixels: data.length / 4,
+    };
+  }, clear.toString("base64"));
+  assert.deepEqual([decodedAlpha.width, decodedAlpha.height], [SIZE, SIZE]);
+  assert.equal(decodedAlpha.cornerAlpha, 0, "the decoded corner stays clear");
+  assert(decodedAlpha.clear > 0, "some decoded pixels are fully clear");
+  assert(decodedAlpha.opaque > 0, "the rig keeps fully opaque pixels");
+  console.log(
+    `PASS transparent: ${clear.length} B alpha=${alpha.alpha} frames=${alpha.frames.length}` +
+      ` decoded clear=${decodedAlpha.clear} opaque=${decodedAlpha.opaque}`
+  );
 
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -338,7 +376,12 @@ try {
           poses: new Set(file.frames.map((frame) => frame.sha256)).size,
           delaysMs: [...new Set(file.frames.map((frame) => frame.durationMs))].sort(),
         },
-        transparent: { bytes: clear.length, alpha: alpha.alpha, frames: alpha.frames.length },
+        transparent: {
+          bytes: clear.length,
+          alpha: alpha.alpha,
+          frames: alpha.frames.length,
+          decodedAlpha,
+        },
       },
       null,
       2,

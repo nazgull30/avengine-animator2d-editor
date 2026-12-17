@@ -255,6 +255,10 @@ the CLI keeps those bytes out of its own stdout, which is what an agent reads:
 node animator/launcher/call.mjs animator_export_video \
   '{"clip":"orbit","skin":null,"format":"mp4","preset":"compact","background":"#101418","repeats":1}' \
   --out clip.mp4
+# batch: one derived file per clip, every other setting reused
+node animator/launcher/call.mjs animator_export_video \
+  '{"clips":["orbit","wave"],"skin":null,"format":"webm","preset":"compact","background":"#101418","repeats":1}' \
+  --out reel.webm
 # one PNG capture of the connected Pixi stage
 node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 # one PNG contact sheet of several times
@@ -279,6 +283,28 @@ or rename (`--force`) into place, so a failed run cannot truncate an older
 output and never deletes a file it did not create. Without `--out` a capture
 invocation is unchanged: only the text envelope is printed and the image item
 is dropped on purpose.
+With `clips` instead of `clip` the same tool call runs once per clip id,
+sequentially, on one shared settings object: `--out` is a base name and the
+clip id goes before the extension (`--out reel.webm` writes `reel.orbit.webm`
+and `reel.wave.webm`), so every output is a distinct file in that directory.
+Clip ids that sanitize to the same file-name fragment keep their batch order
+with a numeric suffix, an id can never introduce a path separator, and the
+batch is bounded at 16 clips with no repeated id. All derived paths are checked
+before the first transfer starts, so an existing file (`output_exists` without
+`--force`) or a missing directory fails with exit `2` and nothing is written.
+Each clip then runs the single-clip path unchanged, so the per-file size,
+sha256, mime and `maxBytes` checks still apply and the bridge never sees more
+than one transfer at a time. The same batch also exists as one MCP
+`animator_export_video` call: `{"action":"begin","options":{"clips":[...],...}}`
+starts one transfer per clip and answers in one text item with the started
+clips (each with its own id) and a `failures` list, bounded by the bridge's 8
+unfinished transfers instead of the 16 derived files here. Stdout carries one object
+`{ok, clips:[{clip, path, bytes, sha256, mime, format, preset}], failures?}`,
+where each failure is `{clip, code, message}` with a bounded message; the
+remaining clips still run and the command exits `1` when any clip failed.
+`--force` replaces every derived file. A batch never renders all clips as one
+reel (that is `"clip": null`), never changes the shared settings per clip and
+never retries a failed clip.
 
 The asset and library tools send their bytes inside tool arguments instead, so
 they need no `--out`; they need stdin for a payload that large and their

@@ -185,6 +185,29 @@ try {
   await connect();
   assert.match((await call("finish", interrupted, true)).error, /Unknown/);
   assert.equal((await list()).textures[0].bound, false);
+  // A bound mesh keeps its pixel region: MCP refuses a replacement image that
+  // cannot hold it, and the editor keeps the previous binding and document.
+  const small = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 8;
+    canvas.height = 8;
+    canvas.getContext("2d").fillRect(0, 0, 8, 8);
+    return canvas.toDataURL().split(",")[1];
+  }), "base64");
+  const beforeMesh = await snapshot();
+  const meshDoc = structuredClone(beforeMesh.document);
+  meshDoc.schema_version = Math.max(meshDoc.schema_version ?? 1, 2);
+  const target = meshDoc.skins[0].slots[0].attachments[0];
+  target.kind = { kind: "mesh", asset, region: [0, 0, 300, 150],
+    vertices: [[0, 0], [10, 0], [10, 10]], uvs: [[0, 0], [1, 0], [1, 1]],
+    triangles: [[0, 1, 2]], bone_influences: [] };
+  await tool("apply", { base_revision: beforeMesh.revision,
+    command: { type: "replace_document", document: meshDoc } });
+  const meshBase = await snapshot();
+  await call("finish", await upload("bind"));
+  assert.match((await call("finish", await upload("bind", small), true)).error, /mesh region 300×150/);
+  assert.equal((await list()).textures[0].size, png.length);
+  assert.deepEqual(await snapshot(), meshBase);
   await page.close();
   const pages = await editor("pages");
   assert.equal(await pages.getByRole("button", { name: /MCP ·/ }).count(), 0);

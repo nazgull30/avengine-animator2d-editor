@@ -60,7 +60,7 @@ In a connected editor, `animator_view` reads the live workspace with `{}` and up
 
 These connected-editor tools act on the user's browser session rather than a document command. Read [assets](../../../animator/editor/src/bridge/assets.md), [library](../../../animator/editor/src/bridge/library.md) and [screenshot](../../../animator/editor/src/bridge/screenshot.md) before the first call.
 
-- `animator_assets` lists texture bindings, downloads the project as a ZIP and accepts a project ZIP upload, plus PNG/WebP uploads for texture bindings and reference images. Every byte travels inside base64 chunks and there is no separate image download. Every start or immediate change carries the `revision` and `state` from the list; there is one transfer per connection with a fixed lifetime, so list again after any stale result, and never retry a commit blindly. Nothing is fetched from a path or URL.
+- `animator_assets` lists texture bindings, downloads the project as a ZIP and accepts a project ZIP upload, plus PNG/WebP uploads for texture bindings and reference images. A bind keeps the asset id and every attachment that names it, so use it to refresh artwork without editing the document; a replacement image must still hold every explicit mesh or linked-mesh pixel region, and `finish` refuses one that does not while keeping the previous texture. Every byte travels inside base64 chunks and there is no separate image download. Every start or immediate change carries the `revision` and `state` from the list; there is one transfer per connection with a fixed lifetime, so list again after any stale result, and never retry a commit blindly. Nothing is fetched from a path or URL.
 - `animator_library` searches saved and bundled motions, saves the selected clip into this browser's library, and transfers one clip into the open project. A save is not a document edit and document undo does not remove it; a transfer is one edit with one undo.
 - `animator_screenshot` returns a PNG of the Pixi stage alone: transparent background, no panels, dialogs or DOM gizmos. Every call asks the user for a fresh confirmation in the browser, so a denied or timed-out capture is a normal result to report, not a retry candidate.
 
@@ -80,7 +80,7 @@ Diagnostics are read-only: they never change the revision or history, so measure
 ## Export is not saving
 
 - `animator_export` returns the document text in the tool result and writes nothing to disk. Reimporting that text with `animator_open` is the round trip; user-visible saving stays in the editor's project and package commands.
-- `animator_export_video` renders in the browser tab and streams bounded chunks. Even with a CLI, the bytes only reach disk when you pass `--out`.
+- `animator_export_video` renders in the browser tab and streams bounded chunks. Even with a CLI, the bytes only reach disk when you pass `--out`. Its `begin` takes `clip`, or `clips` (one to eight ids) for one separate result per clip in a single tool call with a `failures` list; the CLI writes those as `reel.<clip>.<ext>`.
 - Loose RON and JSON files store image references only, so a document you export and reopen can lose its art bindings. Say so instead of implying a portable project.
 
 ## CLI
@@ -94,6 +94,7 @@ echo '{"mode":"snapshot"}' | node animator/launcher/call.mjs animator_inspect -
 node animator/launcher/call.mjs animator_analyze '{"clip":"idle","skin":"default","sample_count":32}'
 jq -Rs '{content: .}' rig.ron | node animator/launcher/call.mjs animator_open -
 node animator/launcher/call.mjs animator_export_video '{"clip":"wave","skin":"default","format":"webm","preset":"compact","background":"#20242c","repeats":1}' --out clip.webm
+node animator/launcher/call.mjs animator_export_video '{"clips":["idle","wave"],"skin":"default","format":"webm","preset":"compact","background":"#20242c","repeats":1}' --out reel.webm
 node animator/launcher/call.mjs animator_preview '{"clip":"idle","times_s":[0,0.5,1]}' --out sheet.png
 node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 ```
@@ -103,6 +104,7 @@ Pipe a document into `animator_open -` as above. Do not pass a whole document as
 - Arguments are one JSON object; `-` reads them from stdin. A bare document path is rejected.
 - Exit codes: `0` success, `1` tool-level failure (`isError` or `"ok": false`), `2` usage or transport error.
 - Options: `--socket <path>`, `--timeout <ms>`, and `--out <path>` for video, preview and screenshot plus `--force` to replace a file. Video requires `--out`; a capture takes it optionally.
+- For several clips use `clips` instead of `clip`: one call per clip, every other option reused, and one derived file each next to `--out` (`reel.webm` becomes `reel.<clip>.webm`). The batch is bounded at 16 unique clips and prints `{ok, clips:[...], failures?:[{clip, code, message}]}`; a failed clip is reported while the remaining clips still run, and the command exits `1` when any clip failed. Read the receipt instead of re-exporting.
 - A capture with `--out` prints a receipt (`path`, `bytes`, `sha256`, `mime`) instead of image data, must name a `.png` file in an existing directory, and refuses an existing file with `output_exists` unless `--force` is given. Check the saved file rather than re-requesting a capture.
 - The CLI never starts or stops a launcher and never writes files except where `--out` names one. It also needs a launcher with a connected browser peer; when it reports no session, start the launcher as documented with `npm run animator` if the task covers running it, otherwise ask the user to start or connect it.
 - It resolves the install above its own directory before the working directory, so the same command works from an extracted portable folder that has no Git checkout. On Windows the endpoint is a named pipe and the shell passes quotes literally: `node "C:\path\animator\launcher\call.mjs" animator_inspect "{}"`.

@@ -3,7 +3,8 @@
 // src/bridge/client.ts). The editor encoder is replaced by a mock that produces
 // one deterministic byte pattern, so this test asserts the transfer protocol
 // only: argument validation, ids, states, progress, chunk offsets and lengths,
-// sha256, staleness, cancellation, timeout and the tool result envelope.
+// sha256, staleness, cancellation, timeout, the eight-job bound and the tool
+// result envelope.
 //
 //   NODE_PATH=... CHROMIUM_PATH=... node tests/video-bridge.mjs [evidence-dir]
 import { createServer } from "vite";
@@ -353,6 +354,78 @@ try {
         return "not_loaded x2, invalid_argument";
       });
 
+      await run("holds eight jobs, refuses the ninth and frees slots on end", async () => {
+        const { table, session } = makeJobTable(() => new Promise(() => {}));
+        const env = envFor(table, session);
+        const ids = [];
+        for (let index = 0; index < video.VIDEO_MAX_JOBS; index += 1) {
+          const begin = await video.executeVideoTool(env, {
+            action: "begin",
+            options: defaultOptions,
+          });
+          expectSuccess(begin, ["id", "state", "progress"], `begin ${index}`);
+          ids.push(begin.id);
+        }
+        check("eight distinct ids", new Set(ids).size === ids.length, ids.length);
+        // One encoder at a time: only the first job owns the encoder slot.
+        check("first job runs", table.activeId === ids[0], table.activeId);
+        const ninth = await video.executeVideoTool(env, {
+          action: "begin",
+          options: defaultOptions,
+        });
+        expectFailure(ninth, "invalid_argument", "ninth job");
+        check(
+          "cap message",
+          ninth.error.message.includes("8 unfinished video exports"),
+          ninth.error.message,
+        );
+        const ended = await video.executeVideoTool(env, { action: "end", id: ids[0] });
+        expectSuccess(ended, ["id", "state"], "queued head ended");
+        check("next job runs", table.activeId === ids[1], table.activeId);
+        const reused = await video.executeVideoTool(env, {
+          action: "begin",
+          options: defaultOptions,
+        });
+        expectSuccess(reused, ["id", "state", "progress"], "reuse after end");
+        for (const id of [...ids.slice(1), reused.id]) {
+          await video.executeVideoTool(env, { action: "end", id });
+        }
+        check("all slots free", table.activeId === null, table.activeId);
+        table.dispose();
+        return `${ids.length} jobs, ninth refused, slots released`;
+      });
+
+      await run("rejects a clip or skin the document does not have", async () => {
+        const { table, session } = makeJobTable(okRunner());
+        session.snapshot = () => ({
+          revision: session.revision,
+          document: {
+            clips: [{ id: "walk" }, { id: "run" }],
+            skins: [{ id: "default" }],
+            default_skin: "default",
+          },
+        });
+        const env = envFor(table, session);
+        const unknownClip = await video.executeVideoTool(env, {
+          action: "begin",
+          options: optionsWith({ clip: "missing" }),
+        });
+        expectFailure(unknownClip, "unknown_clip", "unknown clip");
+        const unknownSkin = await video.executeVideoTool(env, {
+          action: "begin",
+          options: optionsWith({ clip: "walk", skin: "nope" }),
+        });
+        expectFailure(unknownSkin, "unknown_skin", "unknown skin");
+        check("no job for a refusal", table.activeId === null, table.activeId);
+        const known = await video.executeVideoTool(env, {
+          action: "begin",
+          options: optionsWith({ clip: "walk", skin: "default" }),
+        });
+        expectSuccess(known, ["id", "state", "progress"], "known selection");
+        table.dispose();
+        return "unknown_clip, unknown_skin";
+      });
+
       // ----------------------------------------------------------------
       // One job lifecycle: begin -> status -> chunk -> end
       // ----------------------------------------------------------------
@@ -375,7 +448,13 @@ try {
           action: "begin",
           options: defaultOptions,
         });
-        expectFailure(second, "invalid_argument", "one job");
+        expectSuccess(second, ["id", "progress", "state"], "second begin");
+        check("distinct id", second.id !== begin.id, second.id);
+        const secondEnded = await video.executeVideoTool(env, {
+          action: "end",
+          id: second.id,
+        });
+        expectSuccess(secondEnded, ["id", "state"], "second ended");
 
         const running = await video.executeVideoTool(env, {
           action: "status",

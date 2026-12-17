@@ -10,6 +10,7 @@ use avengine_animator_schema::{
 use serde_json::Value;
 
 const ORBIT_JSON: &str = include_str!("../../../editor/demo/orbit.json");
+const LEGACY_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
 
 fn orbit_document() -> AnimDocument {
     AnimDocument::from_json(ORBIT_JSON).expect("orbit fixture is valid")
@@ -754,4 +755,50 @@ fn repeated_undo_redo_cycles_restore_exact_reference_snapshots() {
         }
     }
     assert_eq!(store.revision(), 20);
+}
+
+#[test]
+fn edited_legacy_fixture_reopens_at_revision_zero_without_history() {
+    let legacy = AnimDocument::from_ron(LEGACY_RON).expect("legacy fixture is valid");
+    let mut store = DocumentStore::new(legacy.clone()).expect("legacy store");
+
+    let rev = store
+        .apply(
+            0,
+            Command::SetKeyframe {
+                clip: ClipId::from("idle"),
+                node: NodeId::from("arm"),
+                channel: TransformChannel::Rotation,
+                time_s: 0.2,
+                value: KeyValue::Scalar(0.1),
+                interpolation: Interpolation::Linear,
+            },
+        )
+        .expect("legacy edit applies");
+    assert_eq!(rev, 1);
+    assert_ne!(store.document(), &legacy);
+
+    let edited = store.document().clone();
+    let saved = [
+        AnimDocument::from_json(&edited.to_json().expect("JSON serialization"))
+            .expect("saved JSON reopens"),
+        AnimDocument::from_ron(&edited.to_ron().expect("RON serialization"))
+            .expect("saved RON reopens"),
+    ];
+    for reopened_document in saved {
+        assert_eq!(reopened_document, edited);
+        let mut reopened =
+            DocumentStore::new(reopened_document).expect("saved document opens a store");
+        assert_eq!(reopened.revision(), 0, "a reopened store starts at revision zero");
+        assert_eq!(
+            reopened.undo(0).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "reopening does not restore undo history"
+        );
+        assert_eq!(
+            reopened.redo(0).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "reopening does not restore redo history"
+        );
+    }
 }
