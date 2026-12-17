@@ -266,15 +266,16 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are seven deliberate exceptions: `textures`
+  versions they do not know. There are nine deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
   `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)),
-  `contact_points` (see [Contact and support points](#contact-and-support-points))
-  and `locked_bones` / `locked_keys` / `locked_time_ranges` (see [Bone locks](#bone-locks),
-  [Key locks](#key-locks) and [Time range locks](#time-range-locks)).
-  All eight are optional fields accepted at every supported version and skipped
+  `contact_points` (see [Contact and support points](#contact-and-support-points)),
+  `locked_bones` / `locked_keys` / `locked_time_ranges` (see [Bone locks](#bone-locks),
+  [Key locks](#key-locks) and [Time range locks](#time-range-locks)) and
+  `clip_notes` (see [Clip notes](#clip-notes)).
+  All nine are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -286,8 +287,8 @@ suites live in `animator/mcp/tests` and are listed in the
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
   `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_keys`,
-  `locked_time_ranges` and a normal `Slot::blend_mode`, which are skipped when
-  empty or at their default, so older output is unchanged.
+  `locked_time_ranges`, `clip_notes` and a normal `Slot::blend_mode`, which are
+  skipped when empty or at their default, so older output is unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -1174,6 +1175,24 @@ The document crate exposes `set_mesh_corrective_shape` and
   unique, in-range vertex indices and finite offsets). Validation reports
   `UnknownReference` for a missing driver, `InvalidValue` for a bad arc or an
   out-of-range vertex and `InvalidKeys` for unordered or repeated indices.
+
+### Clip notes
+
+`AnimDocument::clip_notes: Vec<ClipNote>` is an optional, version-neutral list
+of free-form authoring commentary. Each `ClipNote { clip: ClipId, time_s, text
+}` names one clip by its stable id, carries a time inside that clip and stores
+1..=2000 bytes of text with no leading, trailing or control whitespace. Notes
+are commentary only: sampling, playback and the editor's pose evaluation never
+read them, and they change no key, event or rig field. Because the anchor is
+the clip id, renaming a clip keeps its notes and notes for different clips
+stay isolated.
+
+The list is omitted while empty and preserved in authored order, so a document
+without notes serializes exactly as before and legacy projects parse
+unchanged. Validation rejects a clip id that does not resolve, a time outside
+that clip's `0..=duration_s`, empty or overlong text and control characters.
+The editor reads and writes notes through `replace_document` and keeps every
+other clip's entries untouched; no typed document command is required.
 
 ## Validation guarantees
 

@@ -42,6 +42,7 @@ fn make_doc() -> AnimDocument {
         locked_bones: Vec::new(),
         locked_keys: Vec::new(),
         locked_time_ranges: Vec::new(),
+        clip_notes: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![

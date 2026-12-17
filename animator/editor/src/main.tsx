@@ -91,6 +91,7 @@ import {
   RecentEvents,
   usePlayback,
 } from "./Events";
+import { NoteEditor, NoteLabel, NoteMarkers } from "./Notes";
 import type { SetMeshVertexWeights, TransformChannel } from "./session/commands";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
@@ -268,7 +269,9 @@ function AnimatorEditor({
   const { playing, play } = playback;
   const pauseForHelp = React.useCallback(() => play(false), [play]);
   const [eventIndex, editEvent] = useState<number | null>(null);
+  const [noteIndex, editNote] = useState<number | null>(null);
   React.useLayoutEffect(() => editEvent(null), [revision, clipIndex]);
+  React.useLayoutEffect(() => editNote(null), [revision, clipIndex]);
   const [camera, setCamera] = useState(origin),
     [grid, setGrid] = useState(true),
     [bones, setBones] = useState(!project.images),
@@ -539,6 +542,7 @@ function AnimatorEditor({
     const key = (e: KeyboardEvent) => {
       if (
         eventIndex !== null ||
+        noteIndex !== null ||
         document.querySelector(".helpGuide[open], .videoDialog[open]") ||
         (e.target instanceof Element && e.target.closest(".helpLaunch, .videoLaunch, .ghostControls")) ||
         (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch")) ||
@@ -613,6 +617,19 @@ function AnimatorEditor({
     editEvent(index);
     if (index >= 0) {
       const time = clip.events[index].time_s;
+      setFrame(Math.round(keyFrame(time)));
+      setExact(time);
+    }
+  }
+  const clipNotes = React.useMemo(
+    () => (doc.clip_notes ?? []).filter((note) => note.clip === clip?.id),
+    [doc.clip_notes, clip?.id],
+  );
+  function selectNote(index: number) {
+    playback.reset();
+    editNote(index);
+    if (index >= 0) {
+      const time = clipNotes[index].time_s;
       setFrame(Math.round(keyFrame(time)));
       setExact(time);
     }
@@ -1452,6 +1469,9 @@ function AnimatorEditor({
                   {!preview && (
                     <EventLabel events={clip.events} select={selectEvent} />
                   )}
+                  {!preview && (
+                    <NoteLabel notes={clipNotes} select={selectNote} />
+                  )}
                   {!preview &&
                     tracks.map((i) => (
                       <React.Fragment key={i}>
@@ -1511,6 +1531,13 @@ function AnimatorEditor({
                       select={selectEvent}
                     />
                   )}
+                  {!preview && (
+                    <NoteMarkers
+                      notes={clipNotes}
+                      position={(t) => at(keyFrame(t))}
+                      select={selectNote}
+                    />
+                  )}
                   {!preview &&
                     tracks.map((i) => (
                       <React.Fragment key={i}>
@@ -1555,6 +1582,39 @@ function AnimatorEditor({
           </section>
         </>
       )}
+      {noteIndex !== null && clip && (
+        <NoteEditor
+          key={`note:${noteIndex}`}
+          clip={clip}
+          notes={clipNotes}
+          index={noteIndex}
+          time={time_s}
+          select={selectNote}
+          close={() => editNote(null)}
+          save={(note) => {
+            const all = (doc.clip_notes ?? []).slice();
+            const positions = all.flatMap((entry, i) =>
+              entry.clip === clip.id ? [i] : [],
+            );
+            const target = noteIndex >= 0 ? positions[noteIndex] : -1;
+            if (!note) all.splice(target, 1);
+            else if (target < 0) all.push(note);
+            else all[target] = note;
+            session.apply(revision, {
+              type: "replace_document",
+              document: { ...doc, clip_notes: all.length ? all : undefined },
+            });
+            if (note) {
+              setFrame(Math.round(keyFrame(note.time_s)));
+              setExact(note.time_s);
+            }
+            editNote(null);
+            report("");
+            refresh(session.snapshot());
+          }}
+        />
+      )}
+
       {eventIndex !== null && clip && (
         <EventEditor
           key={eventIndex}

@@ -141,6 +141,7 @@ export type AnimDocument = {
   contact_points?: ContactPoint[];
   slot_range_masks?: SlotRangeMask[];
   clips: Clip[];
+  clip_notes?: ClipNote[];
   poses: Pose[];
   /**
    * Optional image asset id to canonical forward-slash, document-relative
@@ -376,6 +377,13 @@ export type EventKey = {
   time_s: number;
   id: EventId;
   payload: Record<string, string>;
+};
+
+/** Free-form authoring commentary anchored to one clip and time. */
+export type ClipNote = {
+  clip: ClipId;
+  time_s: number;
+  text: string;
 };
 
 export type InfluenceTrack = { constraint: ConstraintId; keys: ScalarKey[] };
