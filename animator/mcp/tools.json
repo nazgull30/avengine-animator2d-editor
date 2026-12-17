@@ -3611,7 +3611,7 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact addressed targets by kinds, ids, clip, limit, cursor or role/tag filters; stale cursors refuse. Mesh fields return one byte-capped page; optional base_revision guards the read.",
+    "description": "Read addressed targets; revision guard.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3706,7 +3706,7 @@
   },
   {
     "name": "animator_patch",
-    "description": "Apply node, clip, slot, layer, event, annotation or build_skeleton operations atomically at base_revision; deleting an annotated object drops its annotation; refusals write nothing.",
+    "description": "Apply targets or build_skeleton atomically.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4499,6 +4499,9 @@
             },
             "blend_mode": {
               "$ref": "#/$defs/blendMode"
+            },
+            "tint": {
+              "$ref": "#/$defs/tint"
             }
           }
         },
@@ -4524,8 +4527,45 @@
             },
             "blend_mode": {
               "$ref": "#/$defs/blendMode"
+            },
+            "tint": {
+              "$ref": "#/$defs/tint"
             }
           }
+        },
+        "tint": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 4,
+              "properties": {
+                "r": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "g": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "b": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "a": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "transform": {
           "type": "object",
