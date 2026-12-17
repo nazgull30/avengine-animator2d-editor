@@ -361,8 +361,9 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `invalid_sample_count`, `invalid_threshold`, `triangle_budget_exceeded`,
   `binding`, `sampling`) with its structured fields and the unchanged revision.
 - `mix_json` takes `{ pose?, skin, layers, discrete_policy, base_revision? }`
-  where each layer is `{ clip, time_s, weight, mode, mask? }`, `mode` is
-  `override` or `additive`, and `discrete_policy` is `topmost_active_layer` or
+  where each layer is `{ clip, time_s, weight, mode, enabled?, mask? }`, `mode`
+  is `override` or `additive`, `enabled` defaults to `true` and a disabled layer
+  contributes nothing, and `discrete_policy` is `topmost_active_layer` or
   `bottommost_active_layer`. `crossfade_json` takes `{ from_clip, from_time_s,
   to_clip, to_time_s, blend, mask?, pose?, skin, discrete_policy,
   base_revision? }`. Success returns the shared runtime `Sample` (with
