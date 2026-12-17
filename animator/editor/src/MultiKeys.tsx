@@ -4,7 +4,7 @@ import type { AnimDocument } from "./session/types";
 import {
   EMPTY_KEY_CLIPBOARD, EMPTY_KEY_SELECTION, applyKeyBatch, clipKeyIds, copyKeys,
   keyId, keySelection, laneKeyIds, parseKeyId, planDeleteKeys, planMoveKeys,
-  planPasteKeys, planRescaleKeys, rangeKeys, toggleKey, writtenKeyIds,
+  planPasteKeys, planRescaleKeys, planSnapKeys, rangeKeys, toggleKey, writtenKeyIds,
   type KeyBatchPlan, type KeyBatchTarget, type KeySelection, type TransformChannel,
 } from "./keyBatch";
 import { resolveShortcut } from "./shortcuts";
@@ -88,6 +88,11 @@ export function useMultiKeys({
       : ids.reduce((min, id) => Math.min(min, parseKeyId(id)!.time_s), Infinity);
     return planRescaleKeys(doc, { ...source, factor, anchor_s });
   });
+  // One batch, so aligning a selection with an audio marker is one undo step.
+  const snap = (to_s: number) => {
+    if (!ids.length) return;
+    commit(() => planSnapKeys(doc, { ...source, to_s }));
+  };
   const remove = () => commit(() => planDeleteKeys(doc, source));
   const copy = () => setClipboard(copyKeys(doc, source));
   const paste = () => commit(() => planPasteKeys(doc, { ...source, clipboard, playhead_s: time_s }));
@@ -108,7 +113,7 @@ export function useMultiKeys({
     return true;
   }
   return { count: ids.length, copied: clipboard.keys.length, byNode, single, pick, has,
-    shift, scale, remove, copy, paste, clear, shortcut };
+    shift, scale, snap, remove, copy, paste, clear, shortcut };
 }
 
 export type MultiKeys = ReturnType<typeof useMultiKeys>;

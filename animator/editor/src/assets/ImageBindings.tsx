@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { ChevronDown, ImagePlus, Images, RefreshCw } from "lucide-react";
 import type { AssetId, ImageAssets } from "../imageAssets";
+import { importImageFile } from "../svgImport";
 import "./bindings.css";
 
 // Only the paths used by image bindings, not a document validator.
@@ -128,7 +129,8 @@ function Binding({
     for (let index = 0; index < targets.length; index += 1) {
       const target = targets[index];
       try {
-        if (!(await images.load(target, list[index])))
+        const source = await importImageFile(list[index]);
+        if (!(await images.load(target, source)))
           failures.push(`${target}: a newer image replaced this one.`);
       } catch (reason) {
         const message =
@@ -160,7 +162,7 @@ function Binding({
         hidden
         ref={input}
         type="file"
-        accept="image/png,image/webp,.png,.webp"
+        accept="image/png,image/webp,image/svg+xml,.png,.webp,.svg"
         multiple
         onChange={({ currentTarget }) => {
           if (currentTarget.files?.length) void bind(currentTarget.files);
@@ -189,7 +191,7 @@ function Binding({
           {file ? <RefreshCw size={15} /> : <ImagePlus size={16} />}
           {file ? "Replace image" : "Choose image"}
         </span>
-        <small>or drop PNG or WebP files</small>
+        <small>or drop PNG, WebP or SVG files</small>
       </button>
       <div role="status" className="ib-status" data-bound={!!file}>
         <span>{file ? "Bound" : "Missing"}</span>

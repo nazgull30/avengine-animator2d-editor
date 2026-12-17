@@ -149,6 +149,35 @@ try {
   assert.match(String(invalid.error), /cape: invalid PNG\/WebP/);
   assert.match(String(invalid.notice), /cape: invalid PNG\/WebP/);
 
+  // A batch may mix formats: an SVG is sanitized and rasterized per file, so
+  // the slot it lands in keeps ordered PNG/WebP binding and gets PNG bytes.
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5">',
+    '<script>fetch("https://example.com/batch")</script>',
+    '<rect width="4" height="5" fill="#ff0000"/>',
+    "</svg>",
+  ].join("");
+  await input.setInputFiles([
+    payloads[0],
+    { name: "vector.svg", mimeType: "image/svg+xml", buffer: Buffer.from(svg) },
+    payloads[2],
+  ]);
+  await page.waitForFunction((ids) =>
+    ids.every((id) => window.fixture.images.file(id)), ids);
+  const mixed = await page.evaluate(async (ids) => ({
+    files: ids.map((id) => window.fixture.images.file(id)?.name),
+    dimensions: ids.map((id) => {
+      const texture = window.fixture.images.resolve(id);
+      return [texture.width, texture.height];
+    }),
+    alpha: await Promise.all([
+      window.fixture.alphaAt(window.fixture.images.file("cape"), [[0, 0], [7, 0]]),
+    ]),
+  }), ids);
+  assert.deepEqual(mixed.files, ["hero.png", "vector.png", "clear.png"]);
+  assert.deepEqual(mixed.dimensions[1], [8, 5]);
+  assert.deepEqual(mixed.alpha[0], [255, 0]);
+
   await page.evaluate((ids) => window.fixture.render(ids), ids);
   await input.setInputFiles(payloads);
   await page.waitForFunction(
@@ -227,7 +256,7 @@ try {
   await page.evaluate(() => window.fixture.close());
   assert.deepEqual(errors, []);
   console.log(
-    "PASS ordered PNG batch binding, names, dimensions, alpha, extra files, invalid entry and save/reopen",
+    "PASS ordered PNG batch binding, names, dimensions, alpha, extra files, invalid entry, mixed SVG slot and save/reopen",
   );
 } finally {
   await browser?.close();

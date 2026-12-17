@@ -1217,6 +1217,56 @@ function readInterpolation(
 }
 
 /**
+ * Move the whole selection so its earliest key sits exactly on `to_s`, keeping
+ * every other selected key at its own distance from that first key. Values and
+ * interpolation stay as they were, and the plan is one batch, so a snap that
+ * aligns a key with an audio marker is one undo step. A destination another key
+ * claims, a locked key and a time outside the clip all reject the plan instead
+ * of clamping it.
+ */
+export function planSnapKeys(
+  document: AnimDocument,
+  input: {
+    clip: ClipId;
+    revision: number;
+    ids: readonly KeyId[];
+    to_s: number;
+    policy?: Partial<KeyEditPolicy>;
+  },
+): KeyBatchPlan {
+  const refs = assertIdsAreLive(document, input.clip, input.ids);
+  const to_s = assertFiniteTime(input.to_s, "to_s");
+  const anchor = refs.reduce((earliest, ref) => Math.min(earliest, ref.time_s), Infinity);
+  if (anchor === to_s) {
+    return buildPlan(document, {
+      kind: "move",
+      clip: input.clip,
+      revision: input.revision,
+      policy: input.policy,
+      edits: [],
+    });
+  }
+  return buildPlan(document, {
+    kind: "move",
+    clip: input.clip,
+    revision: input.revision,
+    policy: input.policy,
+    edits: refs.map((ref) => ({
+      source: ref,
+      destination: {
+        clip: ref.clip,
+        node: ref.node,
+        channel: ref.channel,
+        // The anchor lands on the exact target; the rest keep their spacing.
+        time_s: ref.time_s === anchor ? to_s : to_s + (ref.time_s - anchor),
+      },
+      value: readValue(document, ref),
+      interpolation: readInterpolation(document, ref),
+    })),
+  });
+}
+
+/**
  * Scale the selected keys' timing about the earliest selected time (or an
  * explicit anchor). The default anchor is the minimum `time_s` over the
  * selection, independent of joint and channel order. `factor` multiplies every
