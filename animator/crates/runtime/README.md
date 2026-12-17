@@ -142,7 +142,9 @@ per-slot offsets for both. A detached attachment has its own identity and stops
 following the source's tracks.
 Vertices that no key moves keep their previous result; clips without tracks,
 non-mesh drawables and untracked meshes are unchanged, and `Sample` itself
-carries no deformation field.
+carries no deformation field. A clip mask that excludes a slot also removes
+that clip's deformation for the slot, so single-clip sampling and a full-weight
+layer resolve identical vertices.
 
 **Snapshot cost per track.** Sampling allocates one dense `Vec<Vec2>` of
 `vertices.len()` entries for each resolved track plus a scan of the sparse
