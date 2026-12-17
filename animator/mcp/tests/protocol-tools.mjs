@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
 import { previewTimesIfValid, validPreviewSuccessText } from '../bridge-validators.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
@@ -34,6 +34,7 @@ const legacyTools = tools.filter(
     !TARGET_TOOL_NAMES.includes(tool.name) &&
     !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
     !REACH_TOOL_NAMES.includes(tool.name) &&
+    !VARIANT_TOOL_NAMES.includes(tool.name) &&
     !ADDITIVE_BRIDGE_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
@@ -95,15 +96,16 @@ function initializeRequest(id) {
   };
 }
 
-test('declares nineteen tools: nine legacy, two additive, one checkpoint, one reach, six bridge-only last', () => {
+test('declares twenty tools: nine legacy, two additive, one checkpoint, one reach, one variant, six bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 19);
+  assert.equal(tools.length, 20);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
     ...TARGET_TOOL_NAMES,
     ...CHECKPOINT_TOOL_NAMES,
     ...REACH_TOOL_NAMES,
+    ...VARIANT_TOOL_NAMES,
     ...BRIDGE_ONLY_TOOL_NAMES,
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
@@ -194,7 +196,51 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'vec2',
     'vertex_locks',
     'vertices',
+    'noise_channel',
+    'support_point',
+    'motion_variants_request',
   ]);
+  assert.deepEqual(apply.inputSchema.$defs.noise_channel.required, [
+    'node',
+    'translation_units',
+    'rotation_rad',
+  ]);
+  assert.deepEqual(apply.inputSchema.$defs.motion_variants_request.required, [
+    'clip',
+    'skin',
+    'seed',
+    'count',
+    'key_interval_s',
+    'channels',
+    'support',
+    'sample_count',
+  ]);
+  const proceduralBake = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'bake_procedural_motion',
+  );
+  assert.deepEqual(proceduralBake.required, ['type', 'clip', 'start_s', 'end_s']);
+  const variantBake = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'bake_motion_variant',
+  );
+  assert.deepEqual(variantBake.required, [
+    'type',
+    'request',
+    'variant',
+    'start_s',
+    'end_s',
+    'fps',
+  ]);
+  assert.deepEqual(variantBake.properties.fps, {
+    maximum: 120,
+    minimum: 1,
+    type: 'integer',
+  });
+  const variantsTool = tools.find((tool) => tool.name === 'animator_variants');
+  assert.ok(variantsTool !== undefined, 'tools.json is missing animator_variants');
+  assert.deepEqual(variantsTool.inputSchema.required, ['request']);
+  assert.deepEqual(variantsTool.inputSchema.properties.request, {
+    $ref: '#/$defs/motion_variants_request',
+  });
   assert.deepEqual(apply.inputSchema.properties.command, { $ref: '#/$defs/command' });
   assert.deepEqual(apply.inputSchema.properties.commands.items, { $ref: '#/$defs/command' });
   // The preview switch is the only argument that changes nothing when present:
@@ -248,6 +294,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_influence_key',
     'remove_influence_key',
     'bake_modifiers',
+    'bake_procedural_motion',
+    'bake_motion_variant',
     'convert_image_attachment_to_mesh',
     'set_mesh_vertex_weights',
     'assign_automatic_mesh_weights',
@@ -1157,6 +1205,7 @@ test('the advertised list stays inside its size budget', () => {
   const additiveCount = TARGET_TOOL_NAMES.length;
   const checkpointCount = CHECKPOINT_TOOL_NAMES.length;
   const reachCount = REACH_TOOL_NAMES.length;
+  const variantCount = VARIANT_TOOL_NAMES.length;
   const standalone = JSON.stringify(tools.slice(0, legacyCount));
   const additive = JSON.stringify(tools.slice(legacyCount, legacyCount + additiveCount));
   const checkpoint = JSON.stringify(
@@ -1168,61 +1217,42 @@ test('the advertised list stays inside its size budget', () => {
       legacyCount + additiveCount + checkpointCount + reachCount,
     ),
   );
-  // The nine legacy tools keep one compact shared `$defs` block with every
-  // command variant closed and bounded. It carries the mesh weight, linked
-  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
-  // triangle diagnostic, bone path constraint, authored path, pose corrective
-  // shape families, the schema v3 parameter driver family, the independent
-  // rotation/scale inheritance flags, the slot blend mode reference, the two
-  // closed slot range mask command variants that add the schema v4 authoring
-  // surface, the optional two-bone IK stretch and squash limits, the two
-  // single-frame two-bone IK/FK switch variants, the closed
-  // `set_node_inheritance` and `set_node_parent` commands with the patch node
-  // flags, the two object annotation patch operations, the jerk issue
-  // threshold, and the `animator_apply` preview switch that proposes a batch
-  // without writing it. Each branch met the ceiling on its own; the merged list
-  // carries the slot range mask variants, the reparent command, the switch
-  // names, the annotation read kind and patch operations, the jerk threshold,
-  // the preview switch and the read-only `animator_inspect` `limits` mode, with
-  // each closed definition kept intact, now including the two closed symmetric
-  // pair commands, the shared typed `objectRef` definition, the read-only
-  // `symmetry` inspection mode, the two closed contact point commands, the
-  // optional two-variant comparison arguments, and the closed `build_skeleton`
-  // anchor and link shapes. Compact shared descriptions keep the merged list at
-  // 31086 B inside 31 KiB (31744 B, 658 B of headroom), rather than dropping any
-  // definition from discovery; the next addition must reclaim bytes. The rig
-  // summary mode adds only its enum member and reuses the existing `limit`
-  // property while the inspect description was tightened to keep that headroom. The
-  // additive projection measures 10137 B inside 10 KiB (103 B of headroom
-  // against 10240 B), so the next addition there must also reclaim bytes.
-  //
-  // The checkpoint tool is advertised in both modes and its definition is
-  // shared, so it is budgeted on its own 2 KiB increment instead of being
-  // folded into either mode's ceiling. After the checkpoint comparison fields
-  // merged in, it measures 1857 B alone (1856 B appended) and therefore fits
-  // 2048 B with 191 B of headroom; a future change to its schema has to stay
-  // inside that separate cap.
-  //
-  // The bridge projection, which repeats the document, switch, mask,
-  // annotation, build_skeleton, preview, analyze threshold, limit-reading,
-  // symmetry and contact-point schemas for the bridge-only tools, measures
-  // 52622 B for the seventeen original names inside 52 KiB (53248 B, 626 B of
-  // headroom). The shared checkpoint (1857 B) and IK reach (1095 B) tools are
-  // each budgeted on their own incremental listing cap instead of raising that
-  // blanket ceiling: appending checkpoint gives 54478 B and appending reach
-  // gives the full nineteen-tool list at 55572 B, i.e. 52 KiB plus the
-  // documented 2 KiB checkpoint and 2 KiB reach caps.
-  const legacyKiB = 31; // 31744 B, 658 B of headroom over 31086 B
+  const variant = JSON.stringify(
+    tools.slice(
+      legacyCount + additiveCount + checkpointCount + reachCount,
+      legacyCount + additiveCount + checkpointCount + reachCount + variantCount,
+    ),
+  );
+  // The legacy block carries one closed `$defs` command list. The motion-variant
+  // request, its channel and support shapes plus the interval-bake command add
+  // 1690 B, moving the shared list to 32776 B; the ceiling grows from 31 KiB to
+  // 33 KiB (33792 B, 1016 B of headroom). The additive projection stays at
+  // 10137 B inside 10 KiB. The checkpoint (1857 B), reach (1095 B) and variant
+  // (1667 B) tools are each budgeted on their own 2 KiB increment. The bridge
+  // projection measures 54312 B for the shared list, 56168 B with checkpoint,
+  // 57262 B with reach and 58928 B for the full twenty-tool list, so the
+  // blanket bridge ceiling grows from 52 KiB to 55 KiB (56320 B) plus the three
+  // documented 2 KiB increments.
+  const legacyKiB = 33; // 33792 B, 1016 B of headroom over 32776 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
-  const bridgeKiB = 52; // 53248 B, 626 B of headroom over 52622 B
+  const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
+  const bridgeKiB = 55; // 56320 B, 2008 B of headroom over 54312 B
   const bridgeTools = tools.filter(
     (tool) =>
-      !CHECKPOINT_TOOL_NAMES.includes(tool.name) && !REACH_TOOL_NAMES.includes(tool.name),
+      !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
+      !REACH_TOOL_NAMES.includes(tool.name) &&
+      !VARIANT_TOOL_NAMES.includes(tool.name),
   );
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(
-    tools.filter((tool) => !REACH_TOOL_NAMES.includes(tool.name)),
+    tools.filter(
+      (tool) =>
+        !REACH_TOOL_NAMES.includes(tool.name) && !VARIANT_TOOL_NAMES.includes(tool.name),
+    ),
+  );
+  const bridgeWithReach = JSON.stringify(
+    tools.filter((tool) => !VARIANT_TOOL_NAMES.includes(tool.name)),
   );
   const bridgeWithAll = JSON.stringify(tools);
   assert.ok(
@@ -1238,6 +1268,10 @@ test('the advertised list stays inside its size budget', () => {
     reach.length < reachKiB * 1024,
     `the shared reach tool grew to ${reach.length} B`,
   );
+  assert.ok(
+    variant.length < variantKiB * 1024,
+    `the shared variant tool grew to ${variant.length} B`,
+  );
   assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
   // The slice wraps one definition in array brackets; appending it to another
   // array replaces those brackets with one separator.
@@ -1246,10 +1280,15 @@ test('the advertised list stays inside its size budget', () => {
     bridgeWithCheckpoint.length - bridge.length < checkpointKiB * 1024,
     `the checkpoint increment grew to ${bridgeWithCheckpoint.length - bridge.length} B`,
   );
-  assert.equal(bridgeWithAll.length - bridgeWithCheckpoint.length, reach.length - 1);
+  assert.equal(bridgeWithReach.length - bridgeWithCheckpoint.length, reach.length - 1);
   assert.ok(
-    bridgeWithAll.length - bridgeWithCheckpoint.length < reachKiB * 1024,
-    `the reach increment grew to ${bridgeWithAll.length - bridgeWithCheckpoint.length} B`,
+    bridgeWithReach.length - bridgeWithCheckpoint.length < reachKiB * 1024,
+    `the reach increment grew to ${bridgeWithReach.length - bridgeWithCheckpoint.length} B`,
+  );
+  assert.equal(bridgeWithAll.length - bridgeWithReach.length, variant.length - 1);
+  assert.ok(
+    bridgeWithAll.length - bridgeWithReach.length < variantKiB * 1024,
+    `the variant increment grew to ${bridgeWithAll.length - bridgeWithReach.length} B`,
   );
 });
 test('animator_analyze advertises motion and mesh triangle targets', () => {
@@ -1274,9 +1313,9 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES]);
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES]);
   const bridge = createSession({ tools, call, bridge: true });
-  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
 
   for (const name of BRIDGE_ONLY_TOOL_NAMES) {
     const response = await standalone.handleLine(

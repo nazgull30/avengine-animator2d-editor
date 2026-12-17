@@ -210,6 +210,18 @@ export class Animator {
      */
     constructor();
     /**
+     * Preview deterministic motion variants of the loaded document.
+     *
+     * Input is `{ request, times_s?, nodes? }`; `request` is the closed
+     * `MotionVariantsRequest`. Read-only: the store, revision and history stay
+     * unchanged. Each variant reports its derived seed, offsets and support
+     * drift, plus the local transforms a bake would write at every requested
+     * `time_s` (bounded and filtered by `nodes`, which defaults to the offset
+     * channels). Failures return a `motion_variant_error` body with the
+     * runtime error `kind` and fields.
+     */
+    preview_motion_variants_json(request_json: string): string;
+    /**
      * Redo the last undone mutation if `base_revision` matches.
      */
     redo(base_revision: number): string;
@@ -342,6 +354,7 @@ export interface InitOutput {
     readonly animator_mesh_mix_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_mix_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_new: () => number;
+    readonly animator_preview_motion_variants_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_redo: (a: number, b: number) => [number, number];
     readonly animator_retarget_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_revision: (a: number) => number;

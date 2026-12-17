@@ -504,6 +504,28 @@ count, an exceeded key budget or a segment that cannot reach tolerance is
 it leaves `schema_version` and every clipped-modifier field untouched, and it
 never edits another clip.
 
+### Baking a motion variant interval
+
+- `bake_motion_variant { request, variant, start_s, end_s, fps }`
+  — regenerate one deterministic motion variant from the same closed
+  `MotionVariantsRequest` a preview uses and re-author `start_s..=end_s` as
+  ordinary editable `linear` local transform keys on integer `1 / fps`
+  frames, as one atomic revision. `request.clip` selects the base clip;
+  `variant` is a zero-based index in the generated list and `fps` must be in
+  `1..=120`.
+
+The bake writes translation, rotation and scale for every offset node and,
+when the rigid support correction is non-zero, for every root node, because a
+root translation carries that world shift. Keys strictly outside the
+interval keep their authored time, value and interpolation; keys at the
+boundaries and inside it are replaced. The apply reports `variant`, `frames`
+and `keys_before`/`keys_after`.
+
+An unknown clip is `unknown_id`. An inverted or out-of-clip interval, an
+invalid `fps`, an unknown variant index, an exceeded key budget or a clip
+whose enabled constraint still changes it is `invalid_argument`, and nothing
+is committed. The command is version-neutral and never edits another clip.
+
 ### Switching a two-bone chain between IK and FK
 
 `switch_two_bone_ik_to_fk { clip, constraint, time_s }` and

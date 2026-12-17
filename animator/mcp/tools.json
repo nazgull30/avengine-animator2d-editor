@@ -857,6 +857,73 @@
             {
               "additionalProperties": false,
               "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "end_s": {
+                  "type": "number"
+                },
+                "samples_per_span": {
+                  "maximum": 256,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "start_s": {
+                  "type": "number"
+                },
+                "tolerance": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "bake_procedural_motion"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "start_s",
+                "end_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "end_s": {
+                  "type": "number"
+                },
+                "fps": {
+                  "maximum": 120,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "request": {
+                  "$ref": "#/$defs/motion_variants_request"
+                },
+                "start_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "bake_motion_variant"
+                },
+                "variant": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "request",
+                "variant",
+                "start_s",
+                "end_s",
+                "fps"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "alpha": {
                   "$ref": "#/$defs/alpha"
                 },
@@ -2467,6 +2534,102 @@
           "maxItems": 65536,
           "minItems": 1,
           "type": "array"
+        },
+        "noise_channel": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "translation_units": {
+              "$ref": "#/$defs/vec2"
+            },
+            "rotation_rad": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "node",
+            "translation_units",
+            "rotation_rad"
+          ],
+          "type": "object"
+        },
+        "support_point": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "local": {
+              "$ref": "#/$defs/vec2"
+            },
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "node"
+          ],
+          "type": "object"
+        },
+        "motion_variants_request": {
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "pose": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skin": {
+              "type": "string"
+            },
+            "seed": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "count": {
+              "maximum": 16,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "key_interval_s": {
+              "type": "number"
+            },
+            "channels": {
+              "items": {
+                "$ref": "#/$defs/noise_channel"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "support": {
+              "$ref": "#/$defs/support_point"
+            },
+            "sample_count": {
+              "maximum": 4096,
+              "minimum": 2,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "clip",
+            "skin",
+            "seed",
+            "count",
+            "key_interval_s",
+            "channels",
+            "support",
+            "sample_count"
+          ],
+          "type": "object"
         }
       },
       "additionalProperties": false,
@@ -4067,13 +4230,165 @@
     }
   },
   {
+    "name": "animator_variants",
+    "description": "Preview deterministic seeded motion variants of one clip without mutating the document. The same request with bake_motion_variant writes a selected interval into editable keys in one undo.",
+    "inputSchema": {
+      "$defs": {
+        "vec2": {
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        "noise_channel": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "translation_units": {
+              "$ref": "#/$defs/vec2"
+            },
+            "rotation_rad": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "node",
+            "translation_units",
+            "rotation_rad"
+          ],
+          "type": "object"
+        },
+        "support_point": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "local": {
+              "$ref": "#/$defs/vec2"
+            },
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "node"
+          ],
+          "type": "object"
+        },
+        "motion_variants_request": {
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "pose": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skin": {
+              "type": "string"
+            },
+            "seed": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "count": {
+              "maximum": 16,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "key_interval_s": {
+              "type": "number"
+            },
+            "channels": {
+              "items": {
+                "$ref": "#/$defs/noise_channel"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "support": {
+              "$ref": "#/$defs/support_point"
+            },
+            "sample_count": {
+              "maximum": 4096,
+              "minimum": 2,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "clip",
+            "skin",
+            "seed",
+            "count",
+            "key_interval_s",
+            "channels",
+            "support",
+            "sample_count"
+          ],
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/motion_variants_request"
+        },
+        "times_s": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "animator_preview",
     "description": "Bridge-only: render the current document at requested times or frames in the browser, optionally with diagnostic overlays. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {
       "additionalProperties": false,
       "anyOf": [
-        { "required": ["times_s"] },
-        { "required": ["frames"] }
+        {
+          "required": [
+            "times_s"
+          ]
+        },
+        {
+          "required": [
+            "frames"
+          ]
+        }
       ],
       "properties": {
         "bones": {

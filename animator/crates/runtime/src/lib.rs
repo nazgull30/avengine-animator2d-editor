@@ -148,9 +148,10 @@ pub use motion_simplify::{
     SimplifiedMotion, simplify_clip_motion,
 };
 pub use motion_variants::{
-    MAX_MOTION_VARIANTS, MAX_VARIANT_SAMPLES, MIN_VARIANT_SAMPLES, MotionVariant,
-    MotionVariantError, MotionVariantsRequest, SupportDrift, SupportPoint, VariantChannelOffsets,
-    generate_motion_variants,
+    BakedMotionVariant, MAX_MOTION_VARIANTS, MAX_VARIANT_BAKE_FPS, MAX_VARIANT_BAKE_KEYS,
+    MAX_VARIANT_SAMPLES, MIN_VARIANT_SAMPLES, MotionVariant, MotionVariantError,
+    MotionVariantsRequest, SupportDrift, SupportPoint, VariantChannelOffsets,
+    bake_motion_variant_interval, generate_motion_variants,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,

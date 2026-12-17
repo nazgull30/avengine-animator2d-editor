@@ -47,6 +47,7 @@ export const STANDALONE_TOOL_NAMES = [
   "animator_analyze",
   "animator_export",
   "animator_generate",
+  "animator_variants",
 ];
 
 // ---------------------------------------------------------------------------
@@ -2036,6 +2037,33 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  // --- animator_variants ---------------------------------------------------
+
+  function toolVariants(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let parsed;
+    try {
+      rejectUnknownFields(requireObject(args, "VariantsArgs"), ["request", "times_s", "nodes"]);
+      parsed = {
+        request: requireField(args, "request"),
+        ...(Object.hasOwn(args, "times_s") ? { times_s: args.times_s } : {}),
+        ...(Object.hasOwn(args, "nodes") ? { nodes: args.nodes } : {}),
+      };
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+    // The adapter's preview input rejects unknown members, so the tool fields
+    // are passed through unchanged and Rust validates the closed request.
+    const envelope = parseTree(
+      animator.preview_motion_variants_json(JSON.stringify(parsed)),
+    );
+    return toolText(emitTree(sortedTree(envelope)), booleanValue(field(envelope, "ok")) !== true);
+  }
+
   // --- animator_checkpoint -------------------------------------------------
 
   // In-session snapshots for recovery. Each checkpoint holds the validated
@@ -2295,6 +2323,7 @@ export async function createStandalone() {
     animator_analyze: toolAnalyze,
     animator_export: toolExport,
     animator_generate: toolGenerate,
+    animator_variants: toolVariants,
     animator_checkpoint: toolCheckpoint,
   };
 

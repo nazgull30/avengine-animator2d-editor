@@ -502,6 +502,33 @@ export class Animator {
         return this;
     }
     /**
+     * Preview deterministic motion variants of the loaded document.
+     *
+     * Input is `{ request, times_s?, nodes? }`; `request` is the closed
+     * `MotionVariantsRequest`. Read-only: the store, revision and history stay
+     * unchanged. Each variant reports its derived seed, offsets and support
+     * drift, plus the local transforms a bake would write at every requested
+     * `time_s` (bounded and filtered by `nodes`, which defaults to the offset
+     * channels). Failures return a `motion_variant_error` body with the
+     * runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    preview_motion_variants_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_preview_motion_variants_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Redo the last undone mutation if `base_revision` matches.
      * @param {number} base_revision
      * @returns {string}

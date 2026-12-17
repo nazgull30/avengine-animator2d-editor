@@ -17,21 +17,23 @@ use avengine_animator_runtime::{
     MeshDeformOverride, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
     MixLayer, MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
-    MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
-    ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
-    SegmentStretchTolerance,
-    TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events,
+    MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, MotionVariantError,
+    MotionVariantsRequest, NoiseChannel, PlaybackError, ProceduralError, RetargetError,
+    RetargetRequest, Sample, SampleAngleError, SampleRequest, SegmentStretchTolerance, SupportDrift,
+    SupportPoint, TargetStack, VariantChannelOffsets, WalkCycleBindings, WalkCyclePhases,
+    WalkCycleRequest, advance_events,
     contact_points_at, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
     diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
     evaluation_order,
-    generate_breathing_clip, generate_walk_cycle_clip, mesh_drawables_with_deform, mix,
+    generate_breathing_clip, generate_motion_variants, generate_walk_cycle_clip,
+    mesh_drawables_with_deform, mix,
     mix_with_mesh_deform, required_schema_version, retarget_clip, rotation_limit_accepts, sample,
     sample_angle_modifier, start_events,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, CounterpartResolution,
     KinematicChain, LayerId, MaskId, NodeId, ObjectRef, PoseId, SkinId, SlotId, SymmetricPair,
-    SymmetryIndex, ValidationError, Vec2, infer_name_suffix_candidates,
+    SymmetryIndex, Transform2d, ValidationError, Vec2, infer_name_suffix_candidates,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -45,6 +47,10 @@ const MAX_SYMMETRY_LIMIT: u32 = 256;
 /// Maximum inferred candidate references and suffix pairs accepted per request.
 const MAX_SYMMETRY_CANDIDATES: usize = 256;
 const MAX_SYMMETRY_SUFFIX_PAIRS: usize = 32;
+
+/// Bounds of one read-only motion-variant preview.
+const MAX_VARIANT_PREVIEW_TIMES: usize = 16;
+const MAX_VARIANT_PREVIEW_NODES: usize = 32;
 
 #[derive(Serialize)]
 struct LoadSuccess {
@@ -539,6 +545,53 @@ struct ProceduralSuccess<'a> {
     ok: bool,
     revision: u64,
     clip: &'a Clip,
+}
+
+/// Closed input of one read-only motion-variant preview.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewMotionVariantsInput {
+    request: MotionVariantsRequest,
+    #[serde(default)]
+    times_s: Vec<f64>,
+    #[serde(default)]
+    nodes: Vec<NodeId>,
+}
+
+#[derive(Serialize)]
+struct MotionVariantsSuccess {
+    ok: bool,
+    revision: u64,
+    variants: Vec<MotionVariantPreview>,
+}
+
+#[derive(Serialize)]
+struct MotionVariantPreview {
+    index: usize,
+    seed: u64,
+    clip: ClipId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pose: Option<PoseId>,
+    skin: SkinId,
+    support: SupportPoint,
+    duration_s: f64,
+    key_times: Vec<f64>,
+    channels: Vec<NoiseChannel>,
+    offsets: Vec<VariantChannelOffsets>,
+    support_drift: SupportDrift,
+    samples: Vec<MotionVariantTimeSample>,
+}
+
+#[derive(Serialize)]
+struct MotionVariantTimeSample {
+    time_s: f64,
+    nodes: Vec<MotionVariantNodeSample>,
+}
+
+#[derive(Serialize)]
+struct MotionVariantNodeSample {
+    id: NodeId,
+    local: Transform2d,
 }
 
 fn runtime_mix_request(request: MixJsonRequest) -> RuntimeMixRequest {
@@ -1831,6 +1884,146 @@ impl AnimatorWasm {
         }
     }
 
+    /// Preview deterministic motion variants of the loaded document.
+    ///
+    /// Input is `{ request, times_s?, nodes? }`; `request` is the closed
+    /// `MotionVariantsRequest`. Read-only: the store, revision and history stay
+    /// unchanged. Each variant reports its derived seed, offsets and support
+    /// drift, plus the local transforms a bake would write at every requested
+    /// `time_s` (bounded and filtered by `nodes`, which defaults to the offset
+    /// channels). Failures return a `motion_variant_error` body with the
+    /// runtime error `kind` and fields.
+    pub fn preview_motion_variants_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let input: PreviewMotionVariantsInput = match serde_json::from_str(request_json) {
+            Ok(input) => input,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if input.times_s.len() > MAX_VARIANT_PREVIEW_TIMES {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!(
+                    "preview accepts at most {MAX_VARIANT_PREVIEW_TIMES} times_s, got {}",
+                    input.times_s.len()
+                ),
+                None,
+            );
+        }
+        if input.nodes.len() > MAX_VARIANT_PREVIEW_NODES {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!(
+                    "preview accepts at most {MAX_VARIANT_PREVIEW_NODES} nodes, got {}",
+                    input.nodes.len()
+                ),
+                None,
+            );
+        }
+        let document = store.document();
+        if let Some(time_s) = input.times_s.iter().find(|time_s| !time_s.is_finite()) {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("preview time_s must be finite, got {time_s}"),
+                None,
+            );
+        }
+        let selected: Vec<NodeId> = if input.nodes.is_empty() {
+            let mut defaults: Vec<NodeId> = input
+                .request
+                .channels
+                .iter()
+                .map(|channel| channel.node.clone())
+                .collect();
+            if !defaults.contains(&input.request.support.node) {
+                defaults.push(input.request.support.node.clone());
+            }
+            defaults
+        } else {
+            input.nodes.clone()
+        };
+        if let Some(node) = selected.iter().find(|node| {
+            !document
+                .skeleton
+                .nodes
+                .iter()
+                .any(|entry| &entry.id == *node)
+        }) {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("unknown preview node {node:?}"),
+                None,
+            );
+        }
+        match generate_motion_variants(document, &input.request) {
+            Ok(variants) => {
+                let mut previews = Vec::with_capacity(variants.len());
+                for variant in &variants {
+                    let drift = match variant.support_drift(document) {
+                        Ok(drift) => drift,
+                        Err(error) => return motion_variant_failure_json(revision, &error),
+                    };
+                    let mut samples = Vec::with_capacity(input.times_s.len());
+                    for time_s in &input.times_s {
+                        let (locals, _) = match variant.baked_locals_at(document, *time_s) {
+                            Ok(locals) => locals,
+                            Err(error) => return motion_variant_failure_json(revision, &error),
+                        };
+                        let nodes = selected
+                            .iter()
+                            .filter_map(|id| {
+                                locals.iter().find(|(node, _)| node == id).map(|(id, local)| {
+                                    MotionVariantNodeSample {
+                                        id: id.clone(),
+                                        local: *local,
+                                    }
+                                })
+                            })
+                            .collect();
+                        samples.push(MotionVariantTimeSample {
+                            time_s: *time_s,
+                            nodes,
+                        });
+                    }
+                    previews.push(MotionVariantPreview {
+                        index: variant.index,
+                        seed: variant.seed,
+                        clip: variant.clip.clone(),
+                        pose: variant.pose.clone(),
+                        skin: variant.skin.clone(),
+                        support: variant.support.clone(),
+                        duration_s: variant.duration_s,
+                        key_times: variant.key_times.clone(),
+                        channels: variant.channels.clone(),
+                        offsets: variant.offsets.clone(),
+                        support_drift: drift,
+                        samples,
+                    });
+                }
+                serde_json::to_string(&MotionVariantsSuccess {
+                    ok: true,
+                    revision,
+                    variants: previews,
+                })
+                .expect("motion variants preview envelope serializes")
+            }
+            Err(error) => motion_variant_failure_json(revision, &error),
+        }
+    }
+
     /// Export the current document as pretty-printed JSON in an envelope:
     /// `{ ok, revision, format: "json", document: "<json text>" }`.
     pub fn export_json(&self) -> String {
@@ -2015,6 +2208,20 @@ fn procedural_failure_json(revision: u64, error: &ProceduralError) -> String {
         error: body,
     })
     .expect("procedural failure envelope serializes")
+}
+
+fn motion_variant_failure_json(revision: u64, error: &MotionVariantError) -> String {
+    let mut body = serde_json::to_value(error).expect("motion variant error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "motion_variant_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("motion variant failure envelope serializes")
 }
 
 fn motion_failure_json(revision: u64, error: &MotionDiagnosticsError) -> String {

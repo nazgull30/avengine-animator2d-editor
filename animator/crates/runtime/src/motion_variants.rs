@@ -18,7 +18,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, ClipId, NodeId, PoseId, SkinId, Vec2, validate::validate_document,
+    AnimDocument, Clip, ClipId, Interpolation, NodeId, NodeTransformTrack, PoseId, ScalarKey,
+    SkinId, Transform2d, Vec2, Vec2Key, validate::validate_document,
 };
 use serde::{Deserialize, Serialize};
 
@@ -203,6 +204,31 @@ pub enum MotionVariantError {
     Sampling {
         error: SampleError,
     },
+    /// A bake named a variant index outside the generated list.
+    UnknownVariant {
+        index: usize,
+        count: usize,
+    },
+    /// A bake requested an `fps` outside `1..=MAX_VARIANT_BAKE_FPS`.
+    InvalidBakeFps {
+        fps: u32,
+    },
+    /// The bake interval is not finite, inverted or outside the clip.
+    InvalidBakeInterval {
+        start_s: f64,
+        end_s: f64,
+        duration_s: f64,
+    },
+    /// An enabled constraint still changes this clip, so sampled locals
+    /// cannot be re-authored as plain keys without double-applying it.
+    ActiveConstraints {
+        clip: ClipId,
+    },
+    /// The bake would exceed the transform-key budget.
+    KeyBudgetExceeded {
+        keys: usize,
+        max: usize,
+    },
 }
 
 impl fmt::Display for MotionVariantError {
@@ -244,6 +270,29 @@ impl fmt::Display for MotionVariantError {
                 )
             }
             Self::Sampling { error } => write!(f, "sampling failed: {error}"),
+            Self::UnknownVariant { index, count } => {
+                write!(f, "variant index {index} is outside 0..{count}")
+            }
+            Self::InvalidBakeFps { fps } => write!(
+                f,
+                "variant bake fps must be within 1..={MAX_VARIANT_BAKE_FPS}, got {fps}"
+            ),
+            Self::InvalidBakeInterval {
+                start_s,
+                end_s,
+                duration_s,
+            } => write!(
+                f,
+                "variant bake interval {start_s}..{end_s} must be finite, non-negative, increasing and inside 0..={duration_s}"
+            ),
+            Self::ActiveConstraints { clip } => write!(
+                f,
+                "variant bake of clip {clip:?} requires no active constraint; disable it or bake a constraint-free clip"
+            ),
+            Self::KeyBudgetExceeded { keys, max } => write!(
+                f,
+                "variant bake would produce more than {max} transform keys, got {keys}"
+            ),
         }
     }
 }
@@ -555,7 +604,7 @@ impl MotionVariant {
         document: &AnimDocument,
         time_s: f64,
     ) -> Result<Sample, MotionVariantError> {
-        let (_, adjusted) = self.base_and_adjusted(document, time_s)?;
+        let (_, adjusted, _) = self.base_and_adjusted(document, time_s)?;
         Ok(adjusted)
     }
 
@@ -565,7 +614,7 @@ impl MotionVariant {
         document: &AnimDocument,
         time_s: f64,
     ) -> Result<(Vec2, Vec2), MotionVariantError> {
-        let (base, adjusted) = self.base_and_adjusted(document, time_s)?;
+        let (base, adjusted, _) = self.base_and_adjusted(document, time_s)?;
         Ok((
             support_frame_point(&self.support, document, &base)?,
             support_frame_point(&self.support, document, &adjusted)?,
@@ -596,6 +645,37 @@ impl MotionVariant {
         })
     }
 
+    /// Local transform of every node at `time_s` with this variant's offsets
+    /// and support correction folded into the root translation, exactly as a
+    /// bake writes them. The document is never mutated.
+    pub fn baked_locals_at(
+        &self,
+        document: &AnimDocument,
+        time_s: f64,
+    ) -> Result<(Vec<(NodeId, Transform2d)>, Vec2), MotionVariantError> {
+        let (_, adjusted, delta) = self.base_and_adjusted(document, time_s)?;
+        let roots: HashSet<NodeId> = document
+            .skeleton
+            .nodes
+            .iter()
+            .filter(|node| node.parent.is_none())
+            .map(|node| node.id.clone())
+            .collect();
+        let locals = adjusted
+            .nodes
+            .iter()
+            .map(|node| {
+                let mut local = node.local;
+                if roots.contains(&node.id) {
+                    local.translation.x += delta.x;
+                    local.translation.y += delta.y;
+                }
+                (node.id.clone(), local)
+            })
+            .collect();
+        Ok((locals, delta))
+    }
+
     fn base_sample(
         &self,
         document: &AnimDocument,
@@ -621,7 +701,7 @@ impl MotionVariant {
         &self,
         document: &AnimDocument,
         time_s: f64,
-    ) -> Result<(Sample, Sample), MotionVariantError> {
+    ) -> Result<(Sample, Sample, Vec2), MotionVariantError> {
         let base = self.base_sample(document, time_s)?;
         let mut adjusted = base.clone();
 
@@ -708,6 +788,225 @@ impl MotionVariant {
             }
         }
 
-        Ok((base, adjusted))
+        Ok((base, adjusted, delta))
     }
+}
+
+/// Largest accepted `fps` when baking a motion-variant interval.
+pub const MAX_VARIANT_BAKE_FPS: u32 = 120;
+
+/// Upper bound on transform keys produced by one motion-variant bake.
+pub const MAX_VARIANT_BAKE_KEYS: usize = 12_000;
+
+/// Result of baking one motion variant interval into ordinary clip keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BakedMotionVariant {
+    /// Clip whose selected interval now carries the variant's local keys.
+    pub clip: Clip,
+    /// Zero-based variant index that was baked.
+    pub variant: usize,
+    /// Transform keys present before baking.
+    pub keys_before: usize,
+    /// Transform keys present after baking.
+    pub keys_after: usize,
+    /// Number of frame times written inside the interval.
+    pub frames: usize,
+}
+
+/// Bake `variant_index` of `request` into `start_s..=end_s` of its base clip.
+///
+/// The variant is regenerated from the same document and request, so a preview
+/// and a bake of the same request always describe one deterministic overlay.
+/// The selected interval is re-authored as `linear` local transform keys on
+/// integer `1 / fps` frames for every node the overlay offsets and, when the
+/// rigid support correction is non-zero, for every root node. Keys strictly
+/// outside the interval keep their authored time, value and interpolation, and
+/// the base document and every other clip stay untouched.
+pub fn bake_motion_variant_interval(
+    document: &AnimDocument,
+    request: &MotionVariantsRequest,
+    variant_index: usize,
+    start_s: f64,
+    end_s: f64,
+    fps: u32,
+) -> Result<BakedMotionVariant, MotionVariantError> {
+    if fps == 0 || fps > MAX_VARIANT_BAKE_FPS {
+        return Err(MotionVariantError::InvalidBakeFps { fps });
+    }
+    let variants = generate_motion_variants(document, request)?;
+    let variant = variants
+        .get(variant_index)
+        .ok_or_else(|| MotionVariantError::UnknownVariant {
+            index: variant_index,
+            count: variants.len(),
+        })?;
+    let clip_index = document
+        .clips
+        .iter()
+        .position(|clip| clip.id == request.clip)
+        .ok_or_else(|| MotionVariantError::UnknownClip {
+            clip: request.clip.clone(),
+        })?;
+    let clip = &document.clips[clip_index];
+    if !start_s.is_finite()
+        || !end_s.is_finite()
+        || start_s < 0.0
+        || start_s >= end_s
+        || end_s > clip.duration_s
+    {
+        return Err(MotionVariantError::InvalidBakeInterval {
+            start_s,
+            end_s,
+            duration_s: clip.duration_s,
+        });
+    }
+    let active_constraint = document.constraints.iter().any(|constraint| {
+        constraint.enabled
+            && (constraint.blend != 0.0
+                || clip
+                    .influence_tracks
+                    .iter()
+                    .any(|track| track.constraint == constraint.id))
+    });
+    if active_constraint {
+        return Err(MotionVariantError::ActiveConstraints {
+            clip: request.clip.clone(),
+        });
+    }
+
+    let roots: HashSet<NodeId> = document
+        .skeleton
+        .nodes
+        .iter()
+        .filter(|node| node.parent.is_none())
+        .map(|node| node.id.clone())
+        .collect();
+    let frames = variant_bake_times(start_s, end_s, fps);
+    let mut solved: Vec<(f64, Vec<(NodeId, Transform2d)>, bool)> =
+        Vec::with_capacity(frames.len());
+    for time_s in frames {
+        let (locals, delta) = variant.baked_locals_at(document, time_s)?;
+        solved.push((time_s, locals, delta.x != 0.0 || delta.y != 0.0));
+    }
+
+    let mut affected: HashSet<NodeId> = variant
+        .channels
+        .iter()
+        .map(|channel| channel.node.clone())
+        .collect();
+    if solved.iter().any(|(_, _, shifted)| *shifted) {
+        affected.extend(roots.iter().cloned());
+    }
+
+    let keys_before = clip_key_count(clip);
+    let mut baked = clip.clone();
+    for node in &affected {
+        let mut values: Vec<(f64, Transform2d)> = Vec::with_capacity(solved.len());
+        for (time_s, locals, _) in &solved {
+            let local = locals
+                .iter()
+                .find(|(id, _)| id == node)
+                .map(|(_, local)| *local)
+                .ok_or_else(|| MotionVariantError::UnknownSupportNode { node: node.clone() })?;
+            values.push((*time_s, local));
+        }
+        write_variant_track(&mut baked, node, start_s, end_s, &values);
+    }
+    let keys_after = clip_key_count(&baked);
+    if keys_after > MAX_VARIANT_BAKE_KEYS {
+        return Err(MotionVariantError::KeyBudgetExceeded {
+            keys: keys_after,
+            max: MAX_VARIANT_BAKE_KEYS,
+        });
+    }
+
+    Ok(BakedMotionVariant {
+        clip: baked,
+        variant: variant_index,
+        keys_before,
+        keys_after,
+        frames: solved.len(),
+    })
+}
+
+/// Clip-local bake frame times, ending exactly at `end_s`.
+fn variant_bake_times(start_s: f64, end_s: f64, fps: u32) -> Vec<f64> {
+    let span = (end_s - start_s) * f64::from(fps);
+    let intervals = span.ceil().max(1.0) as usize;
+    let mut times: Vec<f64> = Vec::with_capacity(intervals + 1);
+    for index in 0..=intervals {
+        let time_s = (start_s + index as f64 / f64::from(fps)).min(end_s);
+        if times.last().is_none_or(|last| time_s > *last) {
+            times.push(time_s);
+        }
+    }
+    if let Some(last) = times.last_mut()
+        && *last < end_s
+    {
+        *last = end_s;
+    }
+    times
+}
+
+fn clip_key_count(clip: &Clip) -> usize {
+    clip.transform_tracks
+        .iter()
+        .map(|track| track.translation.len() + track.rotation.len() + track.scale.len())
+        .sum()
+}
+
+fn write_variant_track(
+    clip: &mut Clip,
+    node: &NodeId,
+    start_s: f64,
+    end_s: f64,
+    values: &[(f64, Transform2d)],
+) {
+    let index = match clip
+        .transform_tracks
+        .iter()
+        .position(|track| &track.node == node)
+    {
+        Some(index) => index,
+        None => {
+            clip.transform_tracks.push(NodeTransformTrack {
+                node: node.clone(),
+                translation: Vec::new(),
+                rotation: Vec::new(),
+                scale: Vec::new(),
+            });
+            clip.transform_tracks.len() - 1
+        }
+    };
+    let track = &mut clip.transform_tracks[index];
+    track
+        .translation
+        .retain(|key| key.time_s < start_s || key.time_s > end_s);
+    track
+        .rotation
+        .retain(|key| key.time_s < start_s || key.time_s > end_s);
+    track
+        .scale
+        .retain(|key| key.time_s < start_s || key.time_s > end_s);
+    for (time_s, local) in values {
+        track.translation.push(Vec2Key {
+            time_s: *time_s,
+            value: local.translation,
+            interpolation: Interpolation::Linear,
+        });
+        track.rotation.push(ScalarKey {
+            time_s: *time_s,
+            value: local.rotation_rad,
+            interpolation: Interpolation::Linear,
+        });
+        track.scale.push(Vec2Key {
+            time_s: *time_s,
+            value: local.scale,
+            interpolation: Interpolation::Linear,
+        });
+    }
+    track.translation.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    track.rotation.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    track.scale.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
 }

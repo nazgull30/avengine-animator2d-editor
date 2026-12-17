@@ -237,6 +237,22 @@ ever sees these legacy calls:
   `duration_s`). Every rejection leaves the browser document, revision and
   undo/redo history untouched, so one undo removes one generated clip.
 
+### Motion-variant preview
+
+`animator_variants { request, times_s?, nodes? }` runs the shared Rust
+`generate_motion_variants` through the browser WASM export
+`preview_motion_variants_json`, then forwards the resulting envelope unchanged.
+`request` is the closed `MotionVariantsRequest`; `times_s` is bounded to 16
+finite times and `nodes` to 32 existing node ids, with the offset channels and
+support node as the default. The response is `{ ok, revision, variants }` with
+each variant's seed, key times, channels, offsets, `support_drift` and the
+local transforms a `bake_motion_variant` `animator_apply` command writes at
+each requested time. The preview never calls `session.apply`, so the
+document, revision and undo history stay untouched; malformed arguments are
+`parse_error` and runtime failures keep `error.code = "motion_variant_error"`.
+Baking reuses ordinary `animator_apply`, so one command is one revision and
+one undo.
+
 ### Checkpoint snapshots
 
 `animator_checkpoint { operation, name?, base_revision?, replace? }` is the
