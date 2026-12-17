@@ -5,6 +5,7 @@ import type {
   AttachmentId,
   Clip,
   ClipId,
+  ClipMaskId,
   Constraint,
   ConstraintId,
   ContactWindow,
@@ -23,6 +24,8 @@ import type {
   Sample,
   SkinId,
   SlotId,
+  SlotRange,
+  SlotRangeMask,
   Vec2,
 } from "./types";
 
@@ -119,7 +122,12 @@ export type MeshCorrectiveCommand =
   | { type: "set_mesh_corrective_shape"; attachment: AttachmentId; shape: MeshCorrectiveShape }
   | { type: "remove_mesh_corrective_shape"; attachment: AttachmentId; shape: CorrectiveShapeId };
 
+export type RangeMaskCommand =
+  | ({ type: "set_slot_range_mask" } & Omit<SlotRangeMask, "range"> & SlotRange)
+  | { type: "remove_slot_range_mask"; id: ClipMaskId };
+
 export type Command =
+  | RangeMaskCommand
   | MeshCorrectiveCommand
   | MeshKeyCommand
   | MeshVertexCommand

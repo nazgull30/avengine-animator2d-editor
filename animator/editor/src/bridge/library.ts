@@ -1,5 +1,6 @@
 import { needsSourceBake } from "../TransferStack";
 import { suggestJointMap } from "../jointMap";
+import { supportedSchemaVersion } from "./schemaVersions";
 import { bundledMotions, categoryOf } from "../motionLibrary/catalog";
 import {
   createMotionLibraryStore, MOTION_CATEGORIES, MotionStoreError,
@@ -147,8 +148,8 @@ export async function executeLibrary(
         attachment_map: common(attachments(source), attachments(doc)),
         mask_map: bake ? {} : common(source.masks.map(m => m.id), doc.masks.map(m => m.id)),
       });
-      const schema_version = Math.max(doc.schema_version, result.schema_version);
-      if (schema_version !== 1 && schema_version !== 2 && schema_version !== 3) return fail("retarget_error", "Unsupported schema version");
+      const schema_version = Math.max(doc.schema_version, result.schema_version) as AnimDocument["schema_version"];
+      if (!supportedSchemaVersion(schema_version)) return fail("retarget_error", "Unsupported schema version");
       const revision = session.apply(args.base_revision, {
         type: "replace_document", document: { ...doc, schema_version, clips: [...doc.clips, result.clip] },
       });

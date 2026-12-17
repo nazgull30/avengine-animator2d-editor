@@ -101,6 +101,12 @@ In **Setup → Slots**, choose **Blend mode** and click **Apply slot** (or **Cre
 
 ## Layers and masks
 
+Schema v4 projects can also contain `slot_range_masks`. These clip pixels, not joint motion or slot visibility. The polygon follows its bone; the first and last slots are included. An inverted mask hides the polygon interior. The stage, PNG previews and video exports use the sampled outline and slot tags, so other slots retain their draw order and remain unclipped. Export cameras fit the full artwork before clipping, which can leave margins. Use simple polygons; self-intersecting outlines have no guaranteed fill. Skeleton markers and editing overlays are not clipped.
+
+In **Setup → Slots → Range masks**, choose **Add range mask** or edit an existing entry. Choose the bone and enter at least three bone-local points, one `x, y` pair per line. Start and end are inclusive in document slot order across all joints, not animated draw order. A single slot is valid; ranges cannot overlap. Check **Invert** to hide the interior instead. **Apply range mask** updates the stage and upgrades older projects to [schema v4](../README.md). **Cancel** discards the draft. Reopen an entry to **Remove range mask**. Apply and removal each support Undo and Redo; save JSON or RON to keep changes. **New mask** below edits membership instead.
+
+From `animator/editor` with Playwright and Chromium installed, run `node --test tests/slot-clips.mjs`. It exercises Setup edits, reload, Orbit and a moving transformed mask. It checks stage and PNG pixels for a mesh/image fixture and compares each static pose with a decoded 360×360 WebM frame. After a RON reload it also compares all three frames of a moving mask at 24 fps with the matching stage samples, checking multiply and screen inside the range and the backing and additive stripe outside it. Chromium decodes the exported WebM blocks with WebCodecs. Each frame allows mean absolute RGB error ≤4 and at most 3% of pixels with any channel error above 32 to accommodate lossy edges. Other codecs are not covered by this mask test.
+
 Open **Layers and masks** next to Redo in the viewport toolbar. Layers draw back to front; select one to rename it, change its order, hide it, lock it or assign a mask. Move its slots in Setup before deleting it. Unlock a layer before changing its slots’ mask membership. Use **New mask** to select explicit joints and slots; **Invert membership** selects their complements. Layer masks filter rendered slots, while the active clip mask filters joint transforms outside Setup. Choose **No mask** on every referencing layer and clip before deleting a mask.
 
 Save a name or mask draft before switching items or making another edit: each successful action is one undo step and a new revision resets drafts. Escape closes the manager. After a production build, run `node tests/layerui.mjs <capture-dir>` with the same external Chromium setup as the stage test.
@@ -235,10 +241,11 @@ node --test tests/rehearsal-clock.mjs
 node --test tests/key-batch.mjs
 node --test tests/mesh-stage.mjs
 node --test tests/linked-mesh.mjs
+node --test tests/schema-versions.mjs
 node tests/retarget.mjs <capture-dir>
 ```
 
-`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
+`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v4 and still refusing unknown versions. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
 
 ## Preview clip mixer
 

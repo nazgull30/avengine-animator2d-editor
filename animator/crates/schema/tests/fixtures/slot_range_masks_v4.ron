@@ -1,0 +1,158 @@
+//! Original synthetic fixture for schema v4 slot range clipping masks.
+//!
+//! Four slots sit in one layer in document order `back_slot`, `torso_slot`,
+//! `arm_slot`, `front_slot`. One range mask clips the inclusive `torso_slot`
+//! through `arm_slot` run with a square outline carried by `clip_bone`, so the
+//! two outer slots must draw unclipped.
+(
+    schema_version: 4,
+    name: "slot_range_mask_rig_v4",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: None,
+            ),
+            (
+                id: "torso",
+                name: "Torso",
+                parent: Some("root"),
+                rest: (translation: (x: 0.0, y: 1.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 0.0, y: 1.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: Some(1.0),
+            ),
+            (
+                id: "arm",
+                name: "Arm",
+                parent: Some("torso"),
+                rest: (translation: (x: 1.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 1.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: Some(0.5),
+            ),
+            (
+                id: "clip_bone",
+                name: "Clip Bone",
+                parent: Some("root"),
+                rest: (translation: (x: 2.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 2.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "back_slot",
+            name: "Back",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("back_rect"),
+            draw_order: 0,
+        ),
+        (
+            id: "torso_slot",
+            name: "Torso",
+            bone: "torso",
+            layer: "base",
+            default_attachment: Some("torso_rect"),
+            draw_order: 1,
+        ),
+        (
+            id: "arm_slot",
+            name: "Arm",
+            bone: "arm",
+            layer: "base",
+            default_attachment: Some("arm_rect"),
+            draw_order: 2,
+        ),
+        (
+            id: "front_slot",
+            name: "Front",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("front_rect"),
+            draw_order: 3,
+        ),
+    ],
+    skins: [
+        (
+            id: "default",
+            name: "Default",
+            slots: [
+                (
+                    slot: "back_slot",
+                    attachments: [
+                        (
+                            id: "back_rect",
+                            name: "Back",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (kind: "rect", size: (x: 1.0, y: 1.0)),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "torso_slot",
+                    attachments: [
+                        (
+                            id: "torso_rect",
+                            name: "Torso",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (kind: "rect", size: (x: 1.0, y: 1.0)),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "arm_slot",
+                    attachments: [
+                        (
+                            id: "arm_rect",
+                            name: "Arm",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (kind: "rect", size: (x: 1.0, y: 1.0)),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "front_slot",
+                    attachments: [
+                        (
+                            id: "front_rect",
+                            name: "Front",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (kind: "rect", size: (x: 1.0, y: 1.0)),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    default_skin: "default",
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    slot_range_masks: [
+        (
+            id: "clip_body",
+            name: "Body Clip",
+            bone: "clip_bone",
+            polygon: [
+                (x: 0.0, y: 0.0),
+                (x: 2.0, y: 0.0),
+                (x: 2.0, y: 2.0),
+                (x: 0.0, y: 2.0),
+            ],
+            range: (first: "torso_slot", last: "arm_slot"),
+            invert: false,
+        ),
+    ],
+)

@@ -202,6 +202,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'update_constraint',
     'move_constraint',
     'delete_constraint',
+    'set_slot_range_mask',
+    'remove_slot_range_mask',
     'set_influence_key',
     'remove_influence_key',
     'bake_modifiers',
@@ -778,6 +780,48 @@ test('the asset, library and screenshot tools carry the editor schemas verbatim'
   }
 });
 
+test('the slot range mask command variants stay closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const set = variants.get('set_slot_range_mask');
+  const remove = variants.get('remove_slot_range_mask');
+  assert.ok(set !== undefined, 'tools.json is missing the set_slot_range_mask command variant');
+  assert.ok(remove !== undefined, 'tools.json is missing the remove_slot_range_mask command variant');
+  // The upsert names its id, bone and inclusive slot range; `name` and `invert`
+  // default in Rust, so the advertised schema leaves them optional.
+  assert.deepEqual(set.required, ['type', 'bone', 'first', 'id', 'last']);
+  assert.equal(set.additionalProperties, false);
+  assert.deepEqual(Object.keys(set.properties).sort(), [
+    'bone',
+    'first',
+    'id',
+    'invert',
+    'last',
+    'name',
+    'polygon',
+    'type',
+  ]);
+  assert.deepEqual(set.properties.name, { default: '', type: 'string' });
+  assert.deepEqual(set.properties.invert, { default: false, type: 'boolean' });
+  // A polygon needs three points and reuses the shared vec2 shape under the
+  // same 65536-entry bound as every other mesh-sized list.
+  assert.deepEqual(set.properties.polygon, {
+    items: { $ref: '#/$defs/vec2' },
+    maxItems: 65536,
+    minItems: 3,
+    type: 'array',
+  });
+  assert.ok(Object.hasOwn(defs, 'vec2'), 'the polygon reference needs $defs.vec2');
+  assert.deepEqual(remove.required, ['type', 'id']);
+  assert.equal(remove.additionalProperties, false);
+  assert.deepEqual(Object.keys(remove.properties).sort(), ['id', 'type']);
+  // Discovery names both commands so an agent can author, inspect and remove a
+  // mask from the ordinary apply surface without a seventeenth-plus tool.
+  assert.match(apply.description, /set_slot_range_mask/);
+  assert.match(apply.description, /remove_slot_range_mask/);
+});
+
 test('the advertised list stays inside its size budget', () => {
   const standalone = JSON.stringify(tools.slice(0, STANDALONE_TOOL_NAMES.length));
   const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
@@ -786,22 +830,24 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
   // triangle diagnostic, bone path constraint, authored path, pose corrective
-  // shape families, the optional two-bone IK stretch and squash limits, the
-  // two single-frame two-bone IK/FK switch variants, the schema v3 parameter
-  // driver family, the independent rotation/scale inheritance flags, the slot
-  // blend mode reference, and the closed `set_node_inheritance` and
-  // `set_node_parent` commands with the patch node flags. Two branches grew
-  // the surface: each met at 25074 B on its own, and the merged list measures
-  // 25133 B (467 B of headroom), so the standalone ceiling moves from 24 KiB to
-  // 25 KiB rather than dropping the reparent variant's discoverability note.
-  // The additive projection measures 9116 B inside 10 KiB. The bridge
-  // projection, which repeats the document and switch schemas for the
-  // bridge-only tools, measures 45043 B and still fits 44 KiB (45056 B, 13 B
-  // of headroom), so the 45 KiB escalation was not needed; that margin is
-  // nearly spent, so the next addition should reclaim bytes before the ceiling
-  // moves.
-  const standaloneKiB = 25; // 25600 B, 467 B of headroom
-  const bridgeKiB = 44; // 45056 B, 13 B of headroom
+  // shape families, the schema v3 parameter driver family, the independent
+  // rotation/scale inheritance flags, the slot blend mode reference, the two
+  // closed slot range mask command variants that add the schema v4 authoring
+  // surface, the optional two-bone IK stretch and squash limits, the two
+  // single-frame two-bone IK/FK switch variants, and the closed
+  // `set_node_inheritance` and `set_node_parent` commands with the patch node
+  // flags. Each branch met at 25179 B and 25133 B on its own; the merged list
+  // carries both and measures 25842 B, so the standalone ceiling moves from
+  // 24 KiB to 26 KiB (26624 B, 782 B of headroom) rather than dropping the
+  // range mask variants, the reparent command or the switch names from
+  // discovery. The additive projection measures 9116 B inside 10 KiB. The
+  // bridge projection, which repeats the document, switch and mask schemas for
+  // the bridge-only tools, measures 45661 B, past the 44 KiB ceiling by 605 B;
+  // reclaiming that from the closed variants was not possible without dropping
+  // one, so the bridge ceiling moves to the smallest whole KiB, 45 KiB
+  // (46080 B, 419 B of headroom).
+  const standaloneKiB = 26;
+  const bridgeKiB = 45;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

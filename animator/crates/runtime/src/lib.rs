@@ -36,9 +36,10 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, Constraint, ConstraintId,
+    AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
+    ConstraintId,
     ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
-    SlotId, Transform2d, Vec2, Vec2Key,
+    SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -347,6 +348,10 @@ pub struct SlotSample {
     /// Whether layer visibility, layer mask and attachment resolution all allow
     /// this slot to be drawn.
     pub visible: bool,
+    /// Slot range clipping mask applied to this slot, when its slot order falls
+    /// inside a schema v4 [`avengine_animator_schema::SlotRangeMask`] range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_mask: Option<ClipMaskId>,
 }
 
 /// Visible drawable in final draw order.
@@ -363,6 +368,29 @@ pub struct Drawable {
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
+    /// Slot range clipping mask the renderer must apply to this drawable, when
+    /// the slot falls inside a schema v4 range. Clipping does not hide the
+    /// drawable; it only restricts the covered area to the mask polygon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_mask: Option<ClipMaskId>,
+}
+
+/// One resolved slot range clipping mask.
+///
+/// `polygon` is the mask outline already transformed into document space by the
+/// mask bone's sampled world matrix, so previews and exports can build the same
+/// clip path without repeating the transform. Draw order is unaffected: only
+/// drawables whose `SlotSample::clip_mask` / `Drawable::clip_mask` names this id
+/// are clipped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotClip {
+    pub id: ClipMaskId,
+    pub bone: NodeId,
+    pub range: SlotRange,
+    pub invert: bool,
+    /// Non-empty mask outline in document space.
+    pub polygon: Vec<Vec2>,
 }
 
 /// Complete immutable sample result.
@@ -381,6 +409,10 @@ pub struct Sample {
     pub slots: Vec<SlotSample>,
     /// Visible drawables sorted by `(layer index, draw_order, slot index)`.
     pub drawables: Vec<Drawable>,
+    /// Resolved slot range clipping masks in document order. Empty unless the
+    /// document declares a schema v4 slot range mask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_clips: Vec<SlotClip>,
 }
 
 /// Evaluate a validated document and request into a deterministic sample.
@@ -557,7 +589,7 @@ impl Sample {
 
         let nodes = forward_kinematics(document, &locals);
         let discrete = clip_discrete_tracks(clip, clip_mask, time_s);
-        let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
+        let (slots, drawables, slot_clips) = resolve_slots(document, skin, &nodes, &discrete);
         Ok(Sample {
             time_s,
             clip: request.clip.clone(),
@@ -566,6 +598,7 @@ impl Sample {
             nodes,
             slots,
             drawables,
+            slot_clips,
         })
     }
 }
@@ -2029,7 +2062,7 @@ fn resolve_slots(
     skin: &avengine_animator_schema::Skin,
     nodes: &[NodeSample],
     discrete: &DiscreteTracks,
-) -> (Vec<SlotSample>, Vec<Drawable>) {
+) -> (Vec<SlotSample>, Vec<Drawable>, Vec<SlotClip>) {
     let node_index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
@@ -2052,10 +2085,45 @@ fn resolve_slots(
         .map(|slot_skin| (slot_skin.slot.as_str(), slot_skin))
         .collect();
 
+    // Resolve slot range clipping masks first: their transformed outlines are
+    // returned alongside the per-slot association below.
+    let mut slot_clips = Vec::with_capacity(document.slot_range_masks.len());
+    let mut clip_by_position: HashMap<usize, ClipMaskId> = HashMap::new();
+    for mask in &document.slot_range_masks {
+        let bone_world = nodes[*node_index
+            .get(mask.bone.as_str())
+            .expect("validated slot range mask bone must exist")]
+        .world;
+        let first = document
+            .slots
+            .iter()
+            .position(|slot| slot.id == mask.range.first)
+            .expect("validated range first slot exists");
+        let last = document
+            .slots
+            .iter()
+            .position(|slot| slot.id == mask.range.last)
+            .expect("validated range last slot exists");
+        for position in first..=last {
+            clip_by_position.insert(position, mask.id.clone());
+        }
+        slot_clips.push(SlotClip {
+            id: mask.id.clone(),
+            bone: mask.bone.clone(),
+            range: mask.range.clone(),
+            invert: mask.invert,
+            polygon: mask
+                .polygon
+                .iter()
+                .map(|point| bone_world.transform_point(*point))
+                .collect(),
+        });
+    }
     let mut slots = Vec::with_capacity(document.slots.len());
     let mut drawables = Vec::new();
 
-    for slot in &document.slots {
+    for (slot_position, slot) in document.slots.iter().enumerate() {
+        let clip_mask = clip_by_position.get(&slot_position).cloned();
         let layer_position = *layer_index
             .get(slot.layer.as_str())
             .expect("validated slot layer must exist");
@@ -2122,6 +2190,7 @@ fn resolve_slots(
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
+                    clip_mask: clip_mask.clone(),
                 },
             ));
         }
@@ -2137,6 +2206,7 @@ fn resolve_slots(
             kind,
             attachment_world,
             visible,
+            clip_mask,
         });
     }
 
@@ -2149,7 +2219,7 @@ fn resolve_slots(
         (*layer_position, drawable.draw_order, slot_position)
     });
     let drawables = drawables.into_iter().map(|(_, item)| item).collect();
-    (slots, drawables)
+    (slots, drawables, slot_clips)
 }
 
 fn last_key_at_or_before<'a, K>(
