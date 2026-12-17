@@ -35,7 +35,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, and the mesh deformation key commands author per-clip offsets.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, and the mesh deformation key commands author per-clip offsets. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -903,6 +903,94 @@
             {
               "additionalProperties": false,
               "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "shape": {
+                  "$ref": "#/$defs/corrective_shape"
+                },
+                "type": {
+                  "const": "set_mesh_corrective_shape"
+                }
+              },
+              "required": [
+                "type",
+                "attachment",
+                "shape"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "attachment": {
+                  "type": "string"
+                },
+                "shape": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "remove_mesh_corrective_shape"
+                }
+              },
+              "required": [
+                "type",
+                "attachment",
+                "shape"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "switch_two_bone_ik_to_fk"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "switch_two_bone_fk_to_ik"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "commands": {
                   "items": {
                     "$ref": "#/$defs/command"
@@ -920,6 +1008,46 @@
               "type": "object"
             }
           ]
+        },
+        "corrective_shape": {
+          "additionalProperties": false,
+          "description": "Pose-driven corrective shape; a present id replaces that shape in place.",
+          "properties": {
+            "driver": {
+              "type": "string"
+            },
+            "from_deg": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "default": "",
+              "type": "string"
+            },
+            "offsets": {
+              "items": {
+                "$ref": "#/$defs/offset"
+              },
+              "maxItems": 65536,
+              "type": "array"
+            },
+            "to_deg": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "driver",
+            "from_deg",
+            "to_deg"
+          ],
+          "type": "object"
         },
         "interp": {
           "oneOf": [
@@ -1236,6 +1364,15 @@
                 },
                 "root": {
                   "type": "string"
+                },
+                "squash_limit": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "stretch_limit": {
+                  "minimum": 0,
+                  "type": "number"
                 },
                 "target": {
                   "type": "string"

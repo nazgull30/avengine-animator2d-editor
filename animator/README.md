@@ -567,10 +567,21 @@ v2 kinds, each requiring `schema_version: 2`:
   end after the longest `clip.duration_s` in the document. Window times are
   evaluated against the sampled clip's own time, so one constraint is shared by
   every clip that uses it.
-- `two_bone_ik { root, mid, tip, target, pole? }` — two-bone IK over a
-  contiguous chain: `mid.parent == root` and `tip.parent == mid`; `root`, `mid`
-  and `tip` are distinct, `target` is a node outside the solved chain, and
-  `pole` is an optional document-space `Vec2`.
+- `two_bone_ik { root, mid, tip, target, pole?, stretch_limit?, squash_limit? }`
+  — two-bone IK over a contiguous chain: `mid.parent == root` and
+  `tip.parent == mid`; `root`, `mid` and `tip` are distinct, `target` is a node
+  outside the solved chain, and `pole` is an optional document-space `Vec2`.
+  Both limits default to absent, which keeps the chain rigid. `stretch_limit`
+  is a non-negative fraction of the chain's rest reach that lets an
+  out-of-reach target scale the chain uniformly up to `1 + stretch_limit`;
+  `squash_limit` is a fraction within `0..1` that lets a too-close target scale
+  it down to `1 - squash_limit`. The scale is applied to both axes of `root`'s
+  local scale, so links stretch or squash uniformly: the chain gains or loses
+  volume instead of preserving area. A singular parent world or non-uniform
+  local scale on `root` or `mid` leaves the chain unchanged. An invertible
+  non-uniform parent is supported: the solver measures reach in parent space,
+  so the resulting world-space lengths can depend on direction. Reachable
+  targets and documents that omit the fields sample exactly as before.
 - `copy_transform { source, target, coefficients }` — copies transform channels
   from `source` onto `target`, each scaled by a coefficient in `0..=1`.
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
@@ -724,6 +735,52 @@ MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
   interpolation, skinning or rendering is specified here: the schema stores the
   data only.
 
+#### Pose corrective shapes (v2)
+
+`AttachmentKind::Mesh::corrective_shapes: Vec<MeshCorrectiveShape>` is additive
+v2 content on an attachment that is already v2-only, so v1 documents stay
+untouched and a mesh without correctives serializes exactly as before. The
+entry is `MeshCorrectiveShape { id: CorrectiveShapeId, name, driver: NodeId,
+from_deg, to_deg, offsets: Vec<MeshVertexOffset> }` and reuses the sparse
+`MeshVertexOffset` of keyed deformation.
+
+- Correctives live on the mesh, not on a clip, because they are driven by the
+  **pose**, not by clip time. `driver` names an existing skeleton node and the
+  blend reads that node's sampled `local.rotation_rad`, so correctives compose
+  with clip overlay, named poses and retargeted poses without a time channel.
+- **Angle arc.** `from_deg`/`to_deg` are authored degrees (+Y up, positive turns
+  counter-clockwise) and define a directed arc with
+  `span = rem_euclid(to_deg - from_deg, 360)` and
+  `progress = rem_euclid(driver_deg - from_deg, 360) / span`. The weight is
+  exactly `0` outside the arc and Hermite `smoothstep(progress) = p*p*(3-2p)`
+  inside it: zero at `from_deg`, one at `to_deg`, zero slope at both ends, and
+  exactly neutral at the arc start. A `to_deg` smaller than `from_deg` wraps
+  through ±180°, so `from_deg: 170, to_deg: -170` is a 20° arc and `180` sits at
+  its midpoint. Influence does not hold past the end of the arc: outside it,
+  including the short way back around, the shape is off.
+- **Offsets.** Sparse additive attachment-local rig units in the same frame as
+  `vertices` and keyed deformation. A weighted shape is added to the rest
+  vertex **once**, on top of any keyed `mesh_deform_tracks` offset, before the
+  pivot, bone and skin transforms, so keyed and pose deformation compose
+  instead of replacing each other and no path applies them twice. Overlapping
+  correctives and overlapping vertex entries add, which makes the result
+  independent of list order.
+- **Linked meshes.** The set belongs to the canonical concrete mesh, like a
+  deformation track: a `linked_mesh` applies its source set once per drawn
+  drawable and stores none of its own, so a link can never double a correction,
+  and detaching copies the set into the new independent mesh.
+The document crate exposes `set_mesh_corrective_shape` and
+`remove_mesh_corrective_shape` typed commands for these entries; see the
+[document guide](crates/document/README.md#pose-corrective-shapes).
+
+- `id` must follow the identifier grammar and be unique within the mesh;
+  `driver` must exist; both degree bounds must be finite, inside
+  `-180..=180` and different, so the arc always has a non-zero span;
+  `offsets` follows the keyed-deformation rules exactly (strictly increasing,
+  unique, in-range vertex indices and finite offsets). Validation reports
+  `UnknownReference` for a missing driver, `InvalidValue` for a bad arc or an
+  out-of-range vertex and `InvalidKeys` for unordered or repeated indices.
+
 ## Validation guarantees
 
 `validate_document` is total and checks:
@@ -745,7 +802,9 @@ MeshGeometryBinding, keys: Vec<MeshDeformKey> }` pairs
 - the sparse mesh deformation rules above: a v2 mesh attachment, one track per
   attachment, a geometry binding exactly matching the attachment's ordered
   vertices and triangles, non-empty strictly increasing keys inside the clip
-  range, strictly increasing unique in-range vertex indices and finite offsets.
+  range, strictly increasing unique in-range vertex indices and finite offsets;
+- the pose corrective rules above: existing driver nodes, finite in-turn degree
+  bounds that differ, unique valid shape ids and the same sparse offset rules.
 
 Errors are `ValidationError` enum variants, not string parsing.
 

@@ -21,6 +21,10 @@ const BODY_TO_ARM: f64 = 0.790_569_415_042_094_8;
 const ARM_TO_FOREARM: f64 = 1.2;
 /// `forearm` bone length from the fixture node.
 const FOREARM_LENGTH: f64 = 0.9;
+/// Fixture rest reach from the root origin to the tip bone end: both links.
+const REST_REACH: f64 = BODY_TO_ARM + ARM_TO_FOREARM + FOREARM_LENGTH;
+/// Fixture closest folded reach from the root origin to the tip bone end.
+const REST_MIN_REACH: f64 = (ARM_TO_FOREARM + FOREARM_LENGTH) - BODY_TO_ARM;
 /// `body` world origin in the fixture rest pose.
 const BODY_ORIGIN: Vec2 = Vec2 { x: 0.0, y: 1.5 };
 
@@ -64,6 +68,20 @@ fn node_length(doc: &AnimDocument, id: &str) -> f64 {
 fn world_origin(sample: &Sample, id: &str) -> Vec2 {
     let world = node(sample, id).world;
     Vec2::new(world.tx, world.ty)
+}
+
+fn set_target_local(doc: &mut AnimDocument, translation: Vec2) {
+    let target = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "ik_target")
+        .expect("target node present");
+    target.local.translation = translation;
+}
+
+fn body_scale(sample: &Sample) -> Vec2 {
+    node(sample, "body").local.scale
 }
 
 fn tip_end(sample: &Sample, doc: &AnimDocument, id: &str) -> Vec2 {
@@ -135,6 +153,17 @@ fn assert_lengths(sample: &Sample, doc: &AnimDocument, scale: f64) {
 }
 
 fn two_bone_ik(id: &str, pole: Option<Vec2>, blend: f64, enabled: bool) -> Constraint {
+    two_bone_ik_limited(id, pole, blend, enabled, None, None)
+}
+
+fn two_bone_ik_limited(
+    id: &str,
+    pole: Option<Vec2>,
+    blend: f64,
+    enabled: bool,
+    stretch_limit: Option<f64>,
+    squash_limit: Option<f64>,
+) -> Constraint {
     Constraint {
         id: id.into(),
         name: String::new(),
@@ -146,6 +175,8 @@ fn two_bone_ik(id: &str, pole: Option<Vec2>, blend: f64, enabled: bool) -> Const
             tip: "forearm".into(),
             target: "ik_target".into(),
             pole,
+            stretch_limit,
+            squash_limit,
         },
     }
 }
@@ -250,6 +281,68 @@ fn two_bone_ik_reaches_from_a_rotated_scaled_parent() {
 }
 
 #[test]
+fn two_bone_ik_reaches_through_a_rotated_nonuniform_parent() {
+    // An invertible non-uniform parent world is supported: the solve happens in
+    // parent space, so the parent-space reach stays exact even though the
+    // world-space link lengths depend on direction.
+    let mut doc = v2_base();
+    let root = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "root")
+        .expect("root node present");
+    root.local.translation = Vec2::new(3.0, -1.0);
+    root.local.rotation_rad = 0.6;
+    root.local.scale = Vec2::new(2.0, 1.0);
+    doc.constraints
+        .push(two_bone_ik("reach", Some(Vec2::new(0.5, 2.0)), 1.0, true));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    approx_point(
+        tip_end(&sampled, &doc, "forearm"),
+        world_origin(&sampled, "ik_target"),
+        1e-9,
+    );
+    // The non-uniform parent distorts link lengths by direction, so the world
+    // first link is not the uniformly scaled rest length.
+    assert!(
+        (distance(world_origin(&sampled, "body"), world_origin(&sampled, "arm"))
+            - BODY_TO_ARM * 2.0)
+            .abs()
+            > 1e-3
+    );
+}
+
+#[test]
+fn two_bone_ik_skips_a_nonuniform_local_chain_scale() {
+    // Only the parent world's linear part may be non-uniform; a non-uniform
+    // local scale on the chain root or mid leaves the chain unchanged.
+    let mut doc = v2_base();
+    let body = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "body")
+        .expect("body node present");
+    body.local.scale = Vec2::new(2.0, 1.0);
+    doc.constraints.push(two_bone_ik("reach", None, 1.0, true));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    let mut inert = doc.clone();
+    inert.constraints[0].enabled = false;
+    inert.validate().unwrap();
+    assert_eq!(
+        sampled.nodes,
+        sample(&inert, &request(None, 0.0)).unwrap().nodes
+    );
+}
+
+#[test]
 fn two_bone_ik_elbow_follows_the_document_space_pole_side() {
     let mut below_doc = v2_base();
     below_doc
@@ -346,6 +439,182 @@ fn two_bone_ik_folds_without_stretching_when_the_target_is_too_close() {
         (BODY_TO_ARM - ARM_TO_FOREARM).abs(),
         1e-9,
     );
+}
+
+#[test]
+fn two_bone_ik_stretches_within_the_limit_to_a_distant_target() {
+    let mut doc = v2_base();
+    let distance = REST_REACH + 0.6;
+    set_target_local(&mut doc, Vec2::new(distance, BODY_ORIGIN.y));
+    doc.constraints.push(two_bone_ik_limited(
+        "reach",
+        None,
+        1.0,
+        true,
+        Some(0.5),
+        None,
+    ));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    let scale = distance / REST_REACH;
+    assert_lengths(&sampled, &doc, scale);
+    approx_point(
+        tip_end(&sampled, &doc, "forearm"),
+        world_origin(&sampled, "ik_target"),
+        1e-9,
+    );
+    approx(body_scale(&sampled).x, scale, 1e-12);
+    approx(body_scale(&sampled).y, scale, 1e-12);
+}
+
+#[test]
+fn two_bone_ik_stretch_stops_at_the_configured_limit() {
+    let mut doc = v2_base();
+    set_target_local(&mut doc, Vec2::new(10.0, BODY_ORIGIN.y));
+    doc.constraints.push(two_bone_ik_limited(
+        "reach",
+        None,
+        1.0,
+        true,
+        Some(0.25),
+        None,
+    ));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    assert_lengths(&sampled, &doc, 1.25);
+    approx(body_scale(&sampled).x, 1.25, 1e-12);
+    // The tip end sits on the body-target ray at the bounded reach, short of
+    // the unreachable target.
+    let tip = tip_end(&sampled, &doc, "forearm");
+    approx(distance(BODY_ORIGIN, tip), REST_REACH * 1.25, 1e-9);
+    approx(tip.y, BODY_ORIGIN.y, 1e-9);
+    assert!(tip.x < world_origin(&sampled, "ik_target").x);
+}
+
+#[test]
+fn two_bone_ik_squashes_within_the_limit_to_a_near_target() {
+    let mut doc = v2_base();
+    let distance = 1.0;
+    set_target_local(&mut doc, Vec2::new(distance, BODY_ORIGIN.y));
+    doc.constraints.push(two_bone_ik_limited(
+        "reach",
+        None,
+        1.0,
+        true,
+        None,
+        Some(0.5),
+    ));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    let scale = distance / REST_MIN_REACH;
+    assert!(scale >= 0.5 && scale < 1.0);
+    assert_lengths(&sampled, &doc, scale);
+    approx_point(
+        tip_end(&sampled, &doc, "forearm"),
+        world_origin(&sampled, "ik_target"),
+        1e-9,
+    );
+    approx(body_scale(&sampled).x, scale, 1e-12);
+}
+
+#[test]
+fn two_bone_ik_squash_stops_at_the_configured_limit() {
+    let mut doc = v2_base();
+    // Coincident target: the most compression the solve can ask for.
+    set_target_local(&mut doc, BODY_ORIGIN);
+    doc.constraints.push(two_bone_ik_limited(
+        "reach",
+        None,
+        1.0,
+        true,
+        None,
+        Some(0.25),
+    ));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    assert_lengths(&sampled, &doc, 0.75);
+    approx(body_scale(&sampled).x, 0.75, 1e-12);
+    let tip = tip_end(&sampled, &doc, "forearm");
+    approx(distance(BODY_ORIGIN, tip), REST_MIN_REACH * 0.75, 1e-9);
+    // A zero-length target direction folds along the deterministic +x side.
+    approx(tip.y, BODY_ORIGIN.y, 1e-9);
+
+    let again = sample(&doc, &request(None, 0.0)).unwrap();
+    for (left, right) in sampled.nodes.iter().zip(&again.nodes) {
+        assert_eq!(left.local, right.local, "solve must be deterministic");
+    }
+}
+
+#[test]
+fn two_bone_ik_limits_leave_a_reachable_target_unscaled() {
+    let mut doc = v2_base();
+    doc.constraints.push(two_bone_ik_limited(
+        "reach",
+        Some(Vec2::new(0.5, 2.0)),
+        1.0,
+        true,
+        Some(0.5),
+        Some(0.5),
+    ));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    assert_lengths(&sampled, &doc, 1.0);
+    approx(body_scale(&sampled).x, 1.0, 1e-12);
+    approx_point(
+        tip_end(&sampled, &doc, "forearm"),
+        world_origin(&sampled, "ik_target"),
+        1e-9,
+    );
+}
+
+#[test]
+fn two_bone_ik_stretches_from_a_rotated_scaled_parent() {
+    let mut doc = v2_base();
+    let root = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "root")
+        .expect("root node present");
+    root.local.translation = Vec2::new(3.0, -1.0);
+    root.local.rotation_rad = 0.7;
+    root.local.scale = Vec2::new(2.0, 2.0);
+    let distance = REST_REACH + 0.6;
+    set_target_local(&mut doc, Vec2::new(distance, BODY_ORIGIN.y));
+    doc.constraints.push(two_bone_ik_limited(
+        "reach",
+        None,
+        1.0,
+        true,
+        Some(0.5),
+        None,
+    ));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    let scale = distance / REST_REACH;
+    // The root parent doubles every world length before the bounded stretch.
+    assert_lengths(&sampled, &doc, 2.0 * scale);
+    approx_point(
+        tip_end(&sampled, &doc, "forearm"),
+        world_origin(&sampled, "ik_target"),
+        1e-9,
+    );
+    // Only the chain root's own scale is bounded; the transformed parent still
+    // multiplies the world lengths.
+    approx(body_scale(&sampled).x, scale, 1e-12);
+    approx(node(&sampled, "root").local.scale.x, 2.0, 1e-12);
 }
 
 #[test]

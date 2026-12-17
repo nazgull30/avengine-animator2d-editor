@@ -148,6 +148,67 @@ try {
   assert.deepEqual(await download(), before);
   await capture("diagonal-rejected");
   await click("Done");
+  // A bending strip: the right edge follows the elbow; the left edge stays
+  // on the root, so its corrective displacement can be measured in isolation.
+  const bent = structuredClone(fixture);
+  bent.name = "Bent strip";
+  const rest = { translation: point(0, 0), rotation_rad: 0, scale: point(1, 1) };
+  Object.assign(bent.skeleton.nodes[0], { rest, local: rest });
+  bent.skeleton.nodes.push({ id: "elbow", name: "Elbow", parent: "root", rest,
+    local: { ...rest, rotation_rad: Math.PI / 4 }, length: null });
+  const strip = bent.skins[0].slots[0].attachments[0];
+  strip.pivot = { offset: point(0, 0), rotation_rad: 0 };
+  strip.kind.bone_influences = [{ bone: "root", weights: [1, 0, 1, 0] }, { bone: "elbow", weights: [0, 1, 0, 1] }];
+  await open(bent);
+  // Opening a different pose refits the view. The left edge spans 35 local X units.
+  const height = async () => {
+    const [a, b] = await Promise.all([0, 2].map((i) => vertex(i).evaluate((v) => [v.cx.baseVal.value, v.cy.baseVal.value])));
+    return 35 * (a[1] - b[1]) / (b[0] - a[0]);
+  };
+  const neutral = await height();
+  await click("Correctives (0)");
+  const field = (name) => page.locator(`.correcting [name="${name}"]`);
+  await field("id").fill("fold");
+  await field("driver").selectOption("elbow");
+  await vertex(2).click();
+  await click("Add offset #2");
+  await field("y2").fill("20");
+  await field("to").fill("0");
+  await click("Create shape");
+  await page.getByText(/Choose distinct start/).waitFor();
+  await field("to").fill("90");
+  await click("Create shape");
+  await button("Apply shape").waitFor();
+  const half = await height() - neutral;
+  assert(Math.abs(half - 10) < 0.01);
+  await field("y2").fill("40");
+  await click("Apply shape");
+  const near = (a, b) => assert(Math.abs(a - b) < 0.01, `${a} vs ${b}`);
+  near(await height(), neutral + 2 * half);
+  await click("Undo");
+  near(await height(), neutral + half);
+  await click("Redo");
+  near(await height(), neutral + 2 * half);
+  await capture("corrective-bent");
+  const saved = await download();
+  assert.deepEqual(saved.skins[0].slots[0].attachments[0].kind.corrective_shapes[0].offsets,
+    [{ vertex: 2, offset: point(0, 40) }]);
+  await click("Remove shape");
+  near(await height(), neutral);
+  await click("Undo");
+  await download();
+  await click("Done");
+  for (const [degrees, factor] of [[0, 0], [45, 2], [90, 4], [110, 0]]) {
+    saved.name = `Reload ${degrees}`;
+    saved.skeleton.nodes[1].local.rotation_rad = degrees * Math.PI / 180;
+    await open(saved);
+    near(await height(), neutral + factor * half);
+    await click("Correctives (1)");
+    assert.equal(await field("driver").inputValue(), "elbow");
+    assert.equal(await field("y2").inputValue(), "40");
+    await capture(`corrective-${degrees}`);
+    await click("Done");
+  }
   // Use a temporary mesh on Orbit's first slot, leaving the example untouched.
   orbit.schema_version = 2;
   orbit.name = "Orbit mesh";
@@ -173,13 +234,20 @@ try {
   assert.equal(rigid.vertices.length, 5);
   assert(Math.abs(rigid.vertices[4].x + 5/9) < 1 && Math.abs(rigid.vertices[4].y + 1) < 1);
   await capture("orbit-inserted");
+  await click("Correctives (0)");
+  await field("id").fill("test_fold");
+  await click("Create shape");
+  await button("Apply shape").waitFor();
+  assert.equal((await save()).corrective_shapes[0].id, "test_fold");
+  await click("Undo");
+  await click("Correctives (0)");
   await click("Undo");
   assert.equal((await save()).vertices.length, 4);
   await click("Preview");
   assert.equal(await vertex(0).count(), 0);
   await capture("orbit-preview");
   assert.deepEqual(errors, []);
-  console.log(`Chromium ${browser.version()}: Orbit and transformed mesh vertex and diagonal checks passed`);
+  console.log(`Chromium ${browser.version()}: Orbit, vertex, diagonal and bent mesh corrective checks passed`);
 } catch (error) {
   if (page) {
     await page.screenshot({ path: `${dir}/failure.png` });

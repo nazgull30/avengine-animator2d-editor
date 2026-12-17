@@ -13,6 +13,7 @@
 
 pub mod auto_weights;
 pub mod image_mesh;
+pub mod mesh_corrective_edit;
 pub mod mesh_deform_edit;
 pub mod mesh_diagonal_edit;
 pub mod mesh_vertex_edit;
@@ -485,11 +486,36 @@ pub enum Command {
     /// UVs and every bone weight of the removed vertex are dropped at the same
     /// index. An unreferenced vertex, a non-manifold or self-intersecting ring,
     /// a ring above `MAX_VERTEX_RING`, or a removal that would leave fewer than
-    /// three vertices or no triangles is `invalid_argument`.
+    /// three vertices or no triangles is `invalid_argument`. A vertex named by
+    /// any corrective shape offset is rejected as well, and surviving corrective
+    /// offsets follow the same index remap as the geometry.
     RemoveMeshVertex {
         slot: SlotId,
         attachment: AttachmentId,
         vertex: u16,
+    },
+    /// Insert or replace one named pose-driven corrective shape.
+    ///
+    /// The shape lives on the addressed mesh attachment and is addressed by
+    /// `shape.id`, which is unique within that mesh. A present id replaces
+    /// exactly that shape in place and keeps its blend position; a new id is
+    /// appended. Every other shape keeps its id, name, driver, arc and offsets.
+    /// A malformed id, a missing driver node, a non-finite or zero-span arc
+    /// outside `-180..=180` degrees, or sparse offsets that are out of range,
+    /// duplicated, unsorted or non-finite rejects the whole command before any
+    /// write, so the staged revision stays unchanged. Mesh attachments need
+    /// schema v2, so the document is already at v2 when a shape is authored.
+    SetMeshCorrectiveShape {
+        attachment: AttachmentId,
+        shape: avengine_animator_schema::MeshCorrectiveShape,
+    },
+    /// Remove one named corrective shape from a mesh attachment.
+    ///
+    /// A missing attachment or shape is `unknown_id`. The remaining shapes keep
+    /// their order and every field, and the mesh geometry is untouched.
+    RemoveMeshCorrectiveShape {
+        attachment: AttachmentId,
+        shape: avengine_animator_schema::CorrectiveShapeId,
     },
     /// Flip one interior mesh diagonal to the quad's other diagonal.
     ///
@@ -1265,6 +1291,12 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         } => remove_mesh_vertex(document, &slot, &attachment, vertex)
             .map(|_| ())
             .map_err(mesh_vertex_command_error),
+        Command::SetMeshCorrectiveShape { attachment, shape } => {
+            crate::mesh_corrective_edit::set_mesh_corrective_shape(document, &attachment, shape)
+        }
+        Command::RemoveMeshCorrectiveShape { attachment, shape } => {
+            crate::mesh_corrective_edit::remove_mesh_corrective_shape(document, &attachment, &shape)
+        }
         Command::FlipMeshDiagonal {
             slot,
             attachment,
@@ -1338,6 +1370,12 @@ fn command_required_schema_version(command: &Command) -> u32 {
         Command::SetMeshDeformKey { .. }
         | Command::MoveMeshDeformKey { .. }
         | Command::RemoveMeshDeformKey { .. } => SCHEMA_VERSION_V2,
+        // Corrective shapes live on a v2 mesh attachment, so a document that
+        // can carry one is already at v2; declaring it here keeps a future v2
+        // upgrade rule in one place.
+        Command::SetMeshCorrectiveShape { .. } | Command::RemoveMeshCorrectiveShape { .. } => {
+            SCHEMA_VERSION_V2
+        }
         // A linked mesh attachment is the only v3 construct, and detaching one
         // keeps the document at the version that already carries the link.
         Command::CreateLinkedMeshAttachment { .. } | Command::DetachLinkedMeshAttachment { .. } => {
@@ -1452,7 +1490,7 @@ fn detach_linked_mesh_attachment(
                 attachment.as_str()
             ))),
         })?;
-    let (vertices, uvs, triangles, bone_influences, bone_weight_locks) =
+    let (vertices, uvs, triangles, bone_influences, bone_weight_locks, corrective_shapes) =
         match &find_slot_attachment(document, slot, &source)
             .ok_or_else(|| CommandError::unknown_id("mesh attachment", source.as_str()))?
             .kind
@@ -1463,6 +1501,7 @@ fn detach_linked_mesh_attachment(
                 triangles,
                 bone_influences,
                 bone_weight_locks,
+                corrective_shapes,
                 ..
             } => (
                 vertices.clone(),
@@ -1470,6 +1509,7 @@ fn detach_linked_mesh_attachment(
                 triangles.clone(),
                 bone_influences.clone(),
                 bone_weight_locks.clone(),
+                corrective_shapes.clone(),
             ),
             _ => {
                 return Err(CommandError::invalid_argument(format!(
@@ -1497,6 +1537,7 @@ fn detach_linked_mesh_attachment(
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes,
     };
     Ok(())
 }

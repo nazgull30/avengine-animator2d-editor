@@ -1,5 +1,6 @@
 import { useState, type PointerEvent } from "react";
-import type { MeshVertexCommand } from "./session/commands";
+import { Correctives } from "./Correctives";
+import type { MeshCorrectiveCommand, MeshVertexCommand } from "./session/commands";
 import type { Layer, MeshDraw, Vec2 } from "./session/types";
 import type { MeshPairedSample } from "./sampleForStage";
 
@@ -7,7 +8,7 @@ export type MeshEditing = {
   sample: MeshPairedSample;
   layers: Layer[];
   revision: number;
-  apply: (command: MeshVertexCommand) => number;
+  apply: (command: MeshVertexCommand | MeshCorrectiveCommand) => number;
 };
 
 type View = Vec2 & { scale: number };
@@ -36,6 +37,7 @@ export function MeshSetup(props: MeshEditing & { view: View; pan: boolean }) {
 function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: MeshEditing & {
   mesh: MeshDraw; view: View; pan: boolean; picker: React.ReactNode;
 }) {
+  const [correcting, correct] = useState(false);
   const [adding, add] = useState(false);
   const [selection, select] = useState<{ revision: number } & ({ vertex: number } | { edge: string })>();
   const [drag, setDrag] = useState<Drag>();
@@ -61,12 +63,13 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
   const det = w.m11 * w.m22 - w.m12 * w.m21;
   // Skinned positions can differ from the rigid attachment frame. Never invert
   // that frame for a deformed surface; it would commit a different local point.
-  const deformed = kind.bone_influences?.length && kind.vertices.some(({ x, y }, i) =>
+  const deformed = (kind.bone_influences?.length || kind.corrective_shapes?.length) && kind.vertices.some(({ x, y }, i) =>
     Math.hypot(w.m11*x + w.m12*y + w.tx - positions[i].x,
       w.m21*x + w.m22*y + w.ty - positions[i].y) > 1e-5);
-  const blocked = layers.find((l) => l.id === mesh.layer)?.locked ? "Unlock this layer to edit."
+  const locked = layers.find((l) => l.id === mesh.layer)?.locked;
+  const blocked = locked ? "Unlock this layer to edit."
     : !Number.isFinite(det) || det === 0 ? "Cannot edit a singular attachment transform."
-    : deformed ? "Return weighted bones to rest before editing this mesh." : "";
+    : deformed ? "Return bones to rest and neutralize correctives before editing geometry." : "";
   const pinned = selected !== undefined && kind.bone_weight_locks?.some((l) => l.vertices.includes(selected));
   const point = (e: PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -93,8 +96,13 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
     y: view.y - y * view.scale + (drag?.vertex === i ? drag.point.y - drag.start.y : 0),
   }));
   return <>
-    <div className="meshTools">
+    <div className={correcting ? "meshTools correcting" : "meshTools"}>
       {picker}
+      <button aria-pressed={correcting} onClick={() => { correct(!correcting); add(false); report(""); }}>
+        Correctives ({kind.corrective_shapes?.length ?? 0})
+      </button>
+      {correcting ? <Correctives shapes={kind.corrective_shapes ?? []} nodes={sample.nodes}
+        {...{ attachment, revision, selected, locked, apply }} /> : <>
       <button disabled={!!blocked} aria-pressed={adding} onClick={() => { add(!adding); report(""); }}>
         {adding ? "Cancel add" : "Add vertex"}
       </button>
@@ -109,9 +117,10 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
       <span role="status">{blocked || error || (adding ? "Click inside a triangle."
         : edge ? edge.count === 2 ? `Diagonal ${edge.pair.join("–")}` : "Choose an interior edge shared by exactly two triangles."
         : selected === undefined ? "Select an edge or drag a vertex." : `Vertex ${selected}${pinned ? " · weight lock prevents removal" : ""}`)}</span>
+      </>}
     </div>
     <svg aria-label="Mesh vertices" width="100%" height="100%"
-      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || blocked ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
+      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || (!correcting && blocked) ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
       onPointerDown={(e) => {
         if (e.button !== 0 || e.altKey || drag) return;
         const target = e.target as SVGElement;
@@ -125,6 +134,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
         } else if (target.hasAttribute("data-vertex")) {
           const vertex = Number(target.dataset.vertex);
           select({ revision, vertex });
+          if (correcting) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           setDrag({ vertex, pointer: e.pointerId, start, point: start });
         } else select(undefined);
@@ -147,7 +157,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
         {kind.triangles.map((indices, i) => <polygon key={i} data-triangle={i}
           points={indices.map((j) => `${points[j].x},${points[j].y}`).join(" ")}
           stroke="#73e5c4" fill="#73e5c420" />)}
-        {!adding && Array.from(edges, ([key, item]) => {
+        {!adding && !correcting && Array.from(edges, ([key, item]) => {
           const [a, b] = item.pair;
           return <line key={key} data-edge={key} x1={points[a].x} y1={points[a].y} x2={points[b].x} y2={points[b].y}
             stroke={item === edge ? "#ff9842" : "transparent"} strokeWidth={item === edge ? 4 : 10}
@@ -155,7 +165,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
         })}
         {points.map(({ x, y }, i) => <circle key={i} data-vertex={i} cx={x} cy={y} r={6}
           stroke="#192331" strokeWidth={2} fill={selected === i ? "#ff9842" : "#fff"}
-          style={{ cursor: "grab", pointerEvents: adding ? "none" : undefined }} />)}
+          style={{ cursor: correcting ? "pointer" : "grab", pointerEvents: adding ? "none" : undefined }} />)}
       </g>
     </svg>
   </>;

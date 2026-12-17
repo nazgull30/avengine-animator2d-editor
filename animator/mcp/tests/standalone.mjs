@@ -428,6 +428,142 @@ describe("standalone surface", () => {
     }
   });
 
+  test("two-bone IK stretch and squash limits are authored, bounded and persistent", async () => {
+    // The committed Orbit rig already carries the two-bone chain
+    // `upper_arm.R -> forearm.R -> joint_2`; `joint_1` is its target node and
+    // hangs off the identity root, so its local translation is a world point.
+    const root = "upper_arm.R";
+    const twoBoneIk = (id, limits = {}) => {
+      const kind = {
+        kind: "two_bone_ik",
+        root,
+        mid: "forearm.R",
+        tip: "joint_2",
+        target: "joint_1",
+        pole: null,
+      };
+      if (limits.stretch_limit !== undefined) kind.stretch_limit = limits.stretch_limit;
+      if (limits.squash_limit !== undefined) kind.squash_limit = limits.squash_limit;
+      return { type: "add_constraint", id, name: id, enabled: true, kind };
+    };
+    const snapshot = async () => envelope(await tools.call("animator_inspect", { mode: "snapshot" })).document;
+    const constraints = async () => (await snapshot()).constraints;
+    const constraint = async (id) => (await constraints()).find((item) => item.id === id);
+    const sample = async () =>
+      envelope(await tools.call("animator_sample", { skin: "orbit", time_s: 0 })).sample;
+    const scaleOf = async () => sample().then((pose) => pose.nodes.find((node) => node.id === root).local.scale);
+    const moveTarget = async (point) => {
+      const document = await snapshot();
+      document.skeleton.nodes.find((node) => node.id === "joint_1").local.translation = point;
+      const base_revision = envelope(await tools.call("animator_inspect", {})).revision;
+      const moved = envelope(
+        await tools.call("animator_apply", { base_revision, command: { type: "replace_document", document } }),
+      );
+      assert.equal(moved.ok, true, `target move: ${JSON.stringify(moved.error)}`);
+      return moved.revision;
+    };
+    const assertScale = (scale, expected) => {
+      // The chain scales uniformly: both axes carry the same bounded factor.
+      assert.ok(Math.abs(scale.x - expected) < 1e-9, `expected scale ${expected}, got ${scale.x}`);
+      assert.ok(Math.abs(scale.y - expected) < 1e-9, `expected scale ${expected}, got ${scale.y}`);
+    };
+
+    await openOrbit(tools);
+    const rootWorld = (await sample()).nodes.find((node) => node.id === root).world;
+    const far = { x: 5000, y: rootWorld.ty };
+    const near = { x: rootWorld.tx, y: rootWorld.ty };
+
+    // Legacy default: absent limits keep the chain rigid, so a distant target
+    // still samples the rest reach and the wire keeps the fields absent.
+    let revision = await moveTarget(far);
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: revision, command: twoBoneIk("ik_plain") })),
+      { ok: true, revision: revision + 1 },
+    );
+    revision += 1;
+    assertScale(await scaleOf(), 1);
+    const plainKind = (await constraint("ik_plain")).kind;
+    assert.equal(Object.hasOwn(plainKind, "stretch_limit"), false);
+    assert.equal(Object.hasOwn(plainKind, "squash_limit"), false);
+
+    // The constraint is an ordinary undoable edit.
+    const undone = envelope(await tools.call("animator_undo", { base_revision: revision }));
+    assert.equal(undone.ok, true);
+    revision = undone.revision;
+    assert.equal((await constraints()).some((item) => item.id === "ik_plain"), false);
+    const redone = envelope(await tools.call("animator_redo", { base_revision: revision }));
+    assert.equal(redone.ok, true);
+    revision = redone.revision;
+    assert.equal(Object.hasOwn((await constraint("ik_plain")).kind, "stretch_limit"), false);
+
+    // Adding a stretch limit through update_constraint saturates at the bound:
+    // the request distance / rest reach is far beyond 1 + 0.2.
+    const limited = envelope(
+      await tools.call("animator_apply", {
+        base_revision: revision,
+        command: { type: "update_constraint", id: "ik_plain", kind: twoBoneIk("ik_plain", { stretch_limit: 0.2 }).kind },
+      }),
+    );
+    assert.deepEqual(limited, { ok: true, revision: revision + 1 });
+    revision += 1;
+    assert.equal((await constraint("ik_plain")).kind.stretch_limit, 0.2);
+    assertScale(await scaleOf(), 1.2);
+
+    // A target at the chain root asks for scale 0. With no squash limit the
+    // chain stays rigid there; the added squash limit then clamps the request.
+    revision = await moveTarget(near);
+    assertScale(await scaleOf(), 1);
+    assert.deepEqual(
+      envelope(
+        await tools.call("animator_apply", {
+          base_revision: revision,
+          command: { type: "update_constraint", id: "ik_plain", kind: twoBoneIk("ik_plain", { squash_limit: 0.25 }).kind },
+        }),
+      ),
+      { ok: true, revision: revision + 1 },
+    );
+    revision += 1;
+    assertScale(await scaleOf(), 0.75);
+
+    // The authored limits round-trip through RON and keep the same solve.
+    const exported = envelope(await tools.call("animator_export", { format: "ron" }));
+    assert.equal(exported.ok, true);
+    const squashed = await scaleOf();
+    const reopened = envelope(await tools.call("animator_open", { content: exported.document }));
+    assert.equal(reopened.ok, true);
+    assert.deepEqual((await constraint("ik_plain")).kind.squash_limit, 0.25);
+    assert.deepEqual(await scaleOf(), squashed);
+
+    // Invalid limits are rejected before the document changes: a negative
+    // stretch and a squash outside 0..1 both fail validation.
+    for (const limits of [{ stretch_limit: -0.1 }, { squash_limit: 1.5 }, { squash_limit: -1 }]) {
+      const base_revision = envelope(await tools.call("animator_inspect", {})).revision;
+      const rejected = envelope(
+        await tools.call("animator_apply", {
+          base_revision,
+          command: { type: "add_constraint", id: "ik_bad", name: "ik_bad", enabled: true, kind: twoBoneIk("ik_bad", limits).kind },
+        }),
+      );
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.error.code, "invalid_document");
+      assert.match(rejected.error.message, /stretch_limit|squash_limit/);
+      assert.equal((await constraints()).some((item) => item.id === "ik_bad"), false);
+      assert.equal(envelope(await tools.call("animator_inspect", {})).revision, base_revision);
+    }
+
+    // A rejected update leaves the authored limits untouched as well.
+    const base_revision = envelope(await tools.call("animator_inspect", {})).revision;
+    const badUpdate = envelope(
+      await tools.call("animator_apply", {
+        base_revision,
+        command: { type: "update_constraint", id: "ik_plain", kind: twoBoneIk("ik_plain", { stretch_limit: -2 }).kind },
+      }),
+    );
+    assert.equal(badUpdate.ok, false);
+    assert.equal((await constraint("ik_plain")).kind.stretch_limit, undefined);
+    assert.deepEqual((await constraint("ik_plain")).kind.squash_limit, 0.25);
+  });
+
   test("analyze reports a summary, a full report and honours base_revision", async () => {
     await openOrbit(tools);
     const summary = envelope(await tools.call("animator_analyze", { clip: "wave", skin: "orbit", sample_count: 5 }));

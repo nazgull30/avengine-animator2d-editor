@@ -58,6 +58,8 @@ fn two_bone_constraint(enabled: bool, blend: f64) -> Command {
             tip: NodeId::from("forearm"),
             target: NodeId::from("ik_target"),
             pole: None,
+            stretch_limit: None,
+            squash_limit: None,
         },
     }
 }
@@ -620,5 +622,158 @@ fn switches_are_deterministic_single_revisions_and_undoable() {
             "constraint": CONSTRAINT,
             "time_s": 0.4,
         })
+    );
+}
+
+fn bounded_constraint(
+    enabled: bool,
+    blend: f64,
+    stretch_limit: Option<f64>,
+    squash_limit: Option<f64>,
+) -> Command {
+    Command::AddConstraint {
+        id: ConstraintId::from(CONSTRAINT),
+        name: CONSTRAINT.to_owned(),
+        enabled,
+        blend,
+        kind: ConstraintKind::TwoBoneIk {
+            root: NodeId::from("body"),
+            mid: NodeId::from("arm"),
+            tip: NodeId::from("forearm"),
+            target: NodeId::from("ik_target"),
+            pole: None,
+            stretch_limit,
+            squash_limit,
+        },
+    }
+}
+
+/// A target on the sampled chain direction at `factor` times the rest reach,
+/// so the bounded solve asks for exactly that uniform chain scale.
+fn scaled_target(document: &AnimDocument, time_s: f64, factor: f64) -> Vec2 {
+    let sample = sample_at(document, time_s);
+    let points = chain_points(document, &sample);
+    let root = points[0];
+    let tip_end = points[3];
+    let reach = (tip_end.x - root.x).hypot(tip_end.y - root.y);
+    Vec2::new(
+        root.x + (tip_end.x - root.x) / reach * reach * factor,
+        root.y + (tip_end.y - root.y) / reach * reach * factor,
+    )
+}
+
+#[test]
+fn ik_to_fk_bakes_bounded_stretch_and_leaves_neighbouring_frames_alone() {
+    let mut document = base_document();
+    // Ask for 20% more than the rest reach; the 0.5 stretch limit allows it, so
+    // the solve is exact at chain scale 1.2.
+    let target = scaled_target(&document, 0.4, 1.2);
+    place_target(&mut document, target);
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(0, bounded_constraint(true, 1.0, Some(0.5), Some(0.0)))
+        .expect("bounded constraint accepted");
+
+    let before = store.document().clone();
+    let before_sample = sample_at(&before, 0.4);
+    let before_points = chain_points(&before, &before_sample);
+    let target_point = origin(node_sample(&before_sample, "ik_target").world);
+    let stretch = (before_points[3].x - target_point.x).hypot(before_points[3].y - target_point.y);
+    assert!(
+        stretch <= MEASURED_TOLERANCE,
+        "the bounded solve reaches the stretched target, missing by {stretch:e}"
+    );
+    let baked_scale = node_sample(&before_sample, "body").local.scale;
+    eprintln!("sampled body scale at the stretch frame {baked_scale:?}");
+    assert!(
+        baked_scale.x > 1.0 && baked_scale.x <= 1.5 + 1e-9,
+        "the stretch limit bounds the baked chain scale, got {baked_scale:?}"
+    );
+    assert!((baked_scale.x - baked_scale.y).abs() <= 1e-12, "stretch is uniform");
+    // Neighbouring frames before the switch, measured for comparison.
+    let earlier = chain_points(&before, &sample_at(&before, 0.2));
+    let later_ik = chain_points(&before, &sample_at(&before, 0.6));
+
+    assert_eq!(store.apply(1, ik_to_fk(0.4)).unwrap(), 2);
+    let after = store.document().clone();
+    let after_sample = sample_at(&after, 0.4);
+    let measured = max_joint_delta(&before_points, &chain_points(&after, &after_sample));
+    eprintln!("bounded stretch bake: measured world joint error {measured:e} rig units");
+    assert!(measured <= MEASURED_TOLERANCE, "stretch bake moved by {measured}");
+    // The sampled scale at the switch frame is baked, not dropped.
+    let after_scale = node_sample(&after_sample, "body").local.scale;
+    assert!(
+        (after_scale.x - baked_scale.x).abs() <= 1e-12
+            && (after_scale.y - baked_scale.y).abs() <= 1e-12,
+        "the sampled stretch is baked at the switch frame"
+    );
+
+    // Frames strictly before the switch keep their samples exactly.
+    let earlier_after = chain_points(&after, &sample_at(&after, 0.2));
+    let earlier_delta = max_joint_delta(&earlier, &earlier_after);
+    assert!(
+        earlier_delta <= MEASURED_TOLERANCE,
+        "an earlier frame moved by {earlier_delta}"
+    );
+    // Only the switch frame gained keys; no neighbouring frame was authored.
+    let clip = after.clips.iter().find(|clip| clip.id.as_str() == CLIP).unwrap();
+    for node in ["body", "arm"] {
+        let track = clip
+            .transform_tracks
+            .iter()
+            .find(|track| track.node.as_str() == node)
+            .unwrap();
+        assert!(track.translation.iter().any(|key| key.time_s == 0.4));
+        assert!(track.rotation.iter().any(|key| key.time_s == 0.4));
+        assert!(track.scale.iter().any(|key| key.time_s == 0.4));
+    }
+    assert!(later_ik[0].x.is_finite());
+}
+
+#[test]
+fn bounded_squash_round_trips_and_preserves_sampled_scale() {
+    let mut document = base_document();
+    // Well inside the minimum reach, so the bounded solve squashes the chain
+    // rather than folding it at the rest links.
+    let target = scaled_target(&document, 0.4, 0.3);
+    place_target(&mut document, target);
+    // The FK-to-IK leg keys the target, so clear the fixture clip mask.
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(0, bounded_constraint(true, 1.0, Some(0.0), Some(0.9)))
+        .expect("bounded constraint accepted");
+    let before = store.document().clone();
+    let before_sample = sample_at(&before, 0.4);
+    let before_points = chain_points(&before, &before_sample);
+    let squashed = node_sample(&before_sample, "body").local.scale;
+    eprintln!("sampled body scale at the squash frame {squashed:?}");
+    assert!(
+        squashed.x >= 0.1 - 1e-9 && squashed.x < 1.0,
+        "the squash limit bounds the baked chain scale, got {squashed:?}"
+    );
+
+    assert_eq!(store.apply(1, ik_to_fk(0.4)).unwrap(), 2);
+    let baked = store.document().clone();
+    let baked_points = chain_points(&baked, &sample_at(&baked, 0.4));
+    let measured = max_joint_delta(&before_points, &baked_points);
+    eprintln!("bounded squash bake: measured world joint error {measured:e} rig units");
+    assert!(measured <= MEASURED_TOLERANCE, "squash bake moved by {measured}");
+
+    // An FK state with a bounded entry can be switched back to IK and keeps the
+    // squashed sampled scale at the switch frame.
+    assert_eq!(store.apply(2, fk_to_ik(0.4)).unwrap(), 3);
+    let round_trip = store.document().clone();
+    let round_trip_sample = sample_at(&round_trip, 0.4);
+    let round_trip_points = chain_points(&round_trip, &round_trip_sample);
+    let round_trip_delta = max_joint_delta(&baked_points, &round_trip_points);
+    assert!(
+        round_trip_delta <= MEASURED_TOLERANCE,
+        "bounded round trip moved by {round_trip_delta}"
+    );
+    let restored = node_sample(&round_trip_sample, "body").local.scale;
+    assert!(
+        (restored.x - squashed.x).abs() <= 2e-9 && (restored.y - squashed.y).abs() <= 2e-9,
+        "the squashed sampled scale survives the round trip, got {restored:?} from {squashed:?}"
     );
 }

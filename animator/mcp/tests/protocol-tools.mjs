@@ -166,6 +166,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'ch',
     'coef',
     'command',
+    'corrective_shape',
     'interp',
     'kinds',
     'locks',
@@ -217,6 +218,10 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'insert_mesh_vertex',
     'remove_mesh_vertex',
     'flip_mesh_diagonal',
+    'set_mesh_corrective_shape',
+    'remove_mesh_corrective_shape',
+    'switch_two_bone_ik_to_fk',
+    'switch_two_bone_fk_to_ik',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -356,6 +361,17 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
   assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
   assert.equal(springBone.additionalProperties, false);
+
+  // Two-bone IK limits are optional bounds on the uniform chain scale: an
+  // omitted limit keeps the chain rigid, so legacy documents and reachable
+  // targets are unaffected.
+  const twoBoneIk = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'two_bone_ik');
+  assert.deepEqual(twoBoneIk.properties.stretch_limit, { minimum: 0, type: 'number' });
+  assert.deepEqual(twoBoneIk.properties.squash_limit, { maximum: 1, minimum: 0, type: 'number' });
+  assert.ok(!twoBoneIk.required.includes('stretch_limit'), 'stretch limit must stay optional');
+  assert.ok(!twoBoneIk.required.includes('squash_limit'), 'squash limit must stay optional');
+  assert.deepEqual(twoBoneIk.required, ['kind', 'root', 'mid', 'tip', 'target', 'pole']);
+  assert.equal(twoBoneIk.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -557,6 +573,94 @@ test('the mesh diagonal command variant stays closed, bounded and complete', () 
   });
 });
 
+test('the corrective shape command variants stay closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+
+  // Both commands address one named shape on one mesh attachment: a corrective
+  // is keyed by attachment, never by slot or clip, and its id is a plain string
+  // because the document crate owns the identifier grammar.
+  const set = variants.get('set_mesh_corrective_shape');
+  assert.ok(set !== undefined, 'tools.json is missing the set_mesh_corrective_shape command variant');
+  assert.deepEqual(set.required, ['type', 'attachment', 'shape']);
+  assert.equal(set.additionalProperties, false, 'set_mesh_corrective_shape must stay closed');
+  assert.deepEqual(Object.keys(set.properties).sort(), ['attachment', 'shape', 'type']);
+  assert.deepEqual(set.properties.shape, { $ref: '#/$defs/corrective_shape' });
+
+  const remove = variants.get('remove_mesh_corrective_shape');
+  assert.ok(remove !== undefined, 'tools.json is missing the remove_mesh_corrective_shape command variant');
+  assert.deepEqual(remove.required, ['type', 'attachment', 'shape']);
+  assert.equal(remove.additionalProperties, false, 'remove_mesh_corrective_shape must stay closed');
+  assert.deepEqual(Object.keys(remove.properties).sort(), ['attachment', 'shape', 'type']);
+  assert.deepEqual(remove.properties.shape, { type: 'string' });
+
+  // The shape definition is closed, bounds both arc endpoints to the degree
+  // range the document validates and reuses the shared bounded offset list.
+  const shape = defs.corrective_shape;
+  assert.equal(shape.additionalProperties, false);
+  assert.deepEqual(shape.required, ['id', 'driver', 'from_deg', 'to_deg']);
+  assert.deepEqual(Object.keys(shape.properties).sort(), [
+    'driver',
+    'from_deg',
+    'id',
+    'name',
+    'offsets',
+    'to_deg',
+  ]);
+  assert.deepEqual(shape.properties.id, { type: 'string' });
+  assert.deepEqual(shape.properties.driver, { type: 'string' });
+  assert.deepEqual(shape.properties.name, { default: '', type: 'string' });
+  for (const field of ['from_deg', 'to_deg']) {
+    assert.deepEqual(
+      shape.properties[field],
+      { maximum: 180, minimum: -180, type: 'number' },
+      `${field} must stay inside the authored degree range`,
+    );
+  }
+  assert.deepEqual(shape.properties.offsets, {
+    items: { $ref: '#/$defs/offset' },
+    maxItems: 65536,
+    type: 'array',
+  });
+  assert.match(shape.description, /corrective shape/i);
+});
+
+test('the two-bone switch command variants stay closed and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(
+    defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]),
+  );
+
+  // Both switches address one clip frame and one named two-bone constraint:
+  // the chain and target come from the constraint, never from the request.
+  for (const tag of ['switch_two_bone_ik_to_fk', 'switch_two_bone_fk_to_ik']) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, ['type', 'clip', 'constraint', 'time_s']);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [
+      'clip',
+      'constraint',
+      'time_s',
+      'type',
+    ]);
+    // Every field is required in Rust: the frame, clip and constraint have no
+    // defaults, so the advertisement must not offer to omit them.
+    assert.deepEqual(variant.properties.clip, { type: 'string' });
+    assert.deepEqual(variant.properties.constraint, { type: 'string' });
+    assert.deepEqual(variant.properties.time_s, { type: 'number' });
+  }
+
+  // The apply description names both switches and the state refusals the
+  // document crate enforces, so discovery can choose the direction without
+  // reading the full guide.
+  assert.match(apply.description, /switch_two_bone_ik_to_fk/);
+  assert.match(apply.description, /switch_two_bone_fk_to_ik/);
+  assert.match(apply.description, /refuse/i);
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -595,21 +699,25 @@ test('the advertised list stays inside its size budget', () => {
   const bridge = JSON.stringify(tools);
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
-  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
-  // triangle diagnostic families together with the bone path constraint and
-  // its nested authored path. That measures 21274 B, 1078 B over the 20 KiB
-  // ceiling, because the closed path schema (start, line and cubic segments,
-  // bounded chain, spacing) needs its own `$defs` shapes. The ceiling moves to
-  // the next whole KiB, 21 KiB (21504 B), rather than dropping the nested path
-  // validation or the readable descriptions. The additive projection stays
-  // inside 10 KiB and the bridge projection stays inside 40 KiB.
-  const standaloneKiB = 21;
+  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
+  // triangle diagnostic, bone path constraint, authored path and pose
+  // corrective shape families, the optional two-bone IK stretch and squash
+  // limits, and the two single-frame two-bone IK/FK switch variants. That
+  // measures 23065 B, 537 B over the 22 KiB ceiling the merged corrective
+  // shape, authored path and IK limit documentation reached. Rather than drop a
+  // closed variant, its behaviour description or the nested path validation,
+  // the ceiling moved to the smallest measured whole KiB. The additive
+  // projection stays inside 10 KiB and the bridge projection moves to 42 KiB
+  // (43008 B), measured at 42722 B, for the same shapes in the bridge-only
+  // tools.
+  const standaloneKiB = 23; // 23552 B, 487 B of headroom
+  const bridgeKiB = 42; // 43008 B, 286 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
-  assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+  assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 
 test('animator_analyze advertises motion and mesh triangle targets', () => {

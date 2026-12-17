@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Pivot, Transform2d, Units, Vec2};
 use crate::id::{
-    AssetId, AttachmentId, ClipId, ConstraintId, EventId, LayerId, MaskId, NodeId, PoseId, SkinId,
-    SlotId,
+    AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MaskId,
+    NodeId, PoseId, SkinId, SlotId,
 };
 use crate::path::PathSpec;
 
@@ -259,6 +259,19 @@ pub enum AttachmentKind {
         /// writes the canonical `bone_weight_locks` field name.
         #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "weight_locks")]
         bone_weight_locks: Vec<MeshBoneWeightLock>,
+        /// Optional pose-driven corrective shapes for this mesh. Omitted when
+        /// empty, so meshes without correctives serialize exactly as before.
+        ///
+        /// A corrective adds a sparse, additive displacement to the same
+        /// attachment-local rig-unit vertices as a keyed deformation offset,
+        /// weighted by one smooth scalar function of a driver bone's sampled
+        /// local rotation. See [`MeshCorrectiveShape`] for the exact blend and
+        /// angle-wrap rules. Corrective offsets are added once on top of any
+        /// keyed deformation, never instead of it, and they are independent of
+        /// clip time, so crossfaded and composed samples apply them exactly
+        /// once too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        corrective_shapes: Vec<MeshCorrectiveShape>,
     },
     /// Linked textured mesh attachment. Reuses another attachment's geometry,
     /// normalized UVs and bone weights instead of duplicating them in the
@@ -427,13 +440,28 @@ pub enum ConstraintKind {
     },
     /// Two-bone inverse kinematics over the contiguous chain
     /// `root -> mid -> tip`, solving toward `target`. `pole` is an optional
-    /// document-space pole vector hint. Requires schema v2.
+    /// document-space pole vector hint.
+    ///
+    /// `stretch_limit` and `squash_limit` optionally allow bounded squash and
+    /// stretch of the whole chain by scaling the root link uniformly. Each is
+    /// a fraction of the chain's rest reach: `stretch_limit = 0.2` lets the
+    /// chain scale up to `1.2` of its rest length when the target is farther
+    /// than it can reach, and `squash_limit = 0.2` lets it scale down to `0.8`
+    /// when the target is closer than the folded chain allows. Absent limits
+    /// keep the chain rigid, so the reachable pose is exact and out-of-reach
+    /// targets extend or fold at the rest lengths. The resulting scale never
+    /// exceeds the configured bounds, and non-uniform or non-positive root
+    /// scales still leave the chain unchanged. Requires schema v2.
     TwoBoneIk {
         root: NodeId,
         mid: NodeId,
         tip: NodeId,
         target: NodeId,
         pole: Option<Vec2>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stretch_limit: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        squash_limit: Option<f64>,
     },
     /// Copy `source` transform channels onto `target`, each scaled by a
     /// coefficient in `0..=1`. Requires schema v2.
@@ -759,6 +787,60 @@ pub struct MeshDeformKey {
 pub struct MeshVertexOffset {
     pub vertex: u16,
     pub offset: Vec2,
+}
+
+/// One pose-driven corrective shape on a mesh attachment.
+///
+/// A corrective is a sparse set of attachment-local offsets that is blended in
+/// by one driver bone's sampled **local** rotation, independent of clip time.
+/// It shares the coordinate convention of [`MeshDeformTrack`]: offsets are
+/// attachment-local rig units in the same frame as
+/// `AttachmentKind::Mesh::vertices`, added to the rest vertices before the
+/// pivot, bone and skin transforms, and never affected by pixel scale or a
+/// Y-down renderer. Keyed deformation and correctives are added together, each
+/// exactly once.
+///
+/// Blend semantics, with all angles in authored degrees (+Y up, so a positive
+/// rotation turns counter-clockwise) and `driver_deg` the sampled
+/// `Node::local.rotation_rad` converted to degrees:
+///
+/// ```text
+/// span     = rem_euclid(to_deg - from_deg, 360)
+/// progress = rem_euclid(driver_deg - from_deg, 360) / span
+/// weight   = 0                    when progress > 1
+///          = smoothstep(progress)  when progress in 0..=1
+/// offset(v) = weight * sparse_offset(v)   (zero for an absent vertex)
+/// ```
+///
+/// The arc is directed: it starts at `from_deg` with zero influence, reaches
+/// full influence exactly at `to_deg`, and a `to_deg` smaller than `from_deg`
+/// wraps through ±180°, so `from_deg: 170, to_deg: -170` spans 20°. Influence
+/// is exactly zero everywhere outside the arc, including the short way back
+/// around, so a corrective never snaps on at a distant angle. `smoothstep(t) =
+/// t * t * (3 - 2t)` has zero slope at both ends, so the blend starts and stops
+/// without a visible kink. A shape at `from_deg` is therefore bit-identical to
+/// no corrective at all.
+///
+/// `id` is unique within the owning mesh; `driver` must name an existing
+/// skeleton node. Both degree bounds are finite, within `-180..=180`, and
+/// different, so the arc always has a non-zero span. `offsets` follows the
+/// same sparse rules as a [`MeshDeformKey`]: vertex indices are strictly
+/// increasing, unique and in range, and every offset is finite.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshCorrectiveShape {
+    pub id: CorrectiveShapeId,
+    #[serde(default)]
+    pub name: String,
+    /// Skeleton node whose sampled local rotation drives the blend.
+    pub driver: NodeId,
+    /// Start of the directed degree arc; the shape is exactly neutral here.
+    pub from_deg: f64,
+    /// End of the directed degree arc; the shape is fully applied here.
+    pub to_deg: f64,
+    /// Sparse additive attachment-local corrections, in `vertices` order.
+    #[serde(default)]
+    pub offsets: Vec<MeshVertexOffset>,
 }
 
 /// One node transform entry in a named pose.

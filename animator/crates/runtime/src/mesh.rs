@@ -20,12 +20,13 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, LayerId, MeshBoneInfluence,
+    MeshCorrectiveShape,
     MeshDeformTrack, MeshVertexOffset, NodeId, SlotId, Vec2,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Affine2, Sample, SlotSample, eased_parameter, normalize_time};
+use crate::{Affine2, Sample, SlotSample, angle::smoothstep, eased_parameter, normalize_time};
 
 /// Failure to resolve one mesh slot for binding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,8 +254,75 @@ pub(crate) fn rest_worlds(document: &AnimDocument) -> HashMap<&str, Affine2> {
         .collect()
 }
 
-/// Concrete mesh data a slot draws, before any skinning.
+/// Blend weight of one pose-driven corrective shape at one driver angle.
 ///
+/// `from_deg` and `to_deg` are authored degrees and define a directed arc:
+/// zero influence at `from_deg`, full influence at `to_deg`, wrapping through
+/// ±180° when `to_deg` is smaller than `from_deg`. The result is the Hermite
+/// smoothstep of the normalized arc progress, and exactly `0.0` everywhere
+/// outside the arc (including the short way back around) or for a non-finite
+/// driver angle or an empty arc. It is therefore safe to call with any sampled
+/// rotation: a document that validates cannot produce a span of zero, and a
+/// defensive caller still gets a neutral shape instead of a panic.
+pub fn corrective_shape_weight_deg(driver_deg: f64, from_deg: f64, to_deg: f64) -> f64 {
+    if !driver_deg.is_finite() || !from_deg.is_finite() || !to_deg.is_finite() {
+        return 0.0;
+    }
+    let span = (to_deg - from_deg).rem_euclid(360.0);
+    if !(span > 0.0) {
+        return 0.0;
+    }
+    let progress = (driver_deg - from_deg).rem_euclid(360.0) / span;
+    if progress > 1.0 {
+        0.0
+    } else {
+        smoothstep(progress.clamp(0.0, 1.0))
+    }
+}
+
+/// Sum the blended sparse corrections of one mesh attachment in one sample.
+///
+/// Returns dense attachment-local offsets parallel to `vertices`, or `None`
+/// when nothing contributes, so a mesh without an active corrective keeps the
+/// previous allocation-free path. A shape whose driver is absent from the
+/// sample or whose weight is exactly zero is skipped, so a neutral shape can
+/// never perturb a rest vertex. Overlapping shapes add, which keeps the result
+/// independent of shape order.
+fn corrective_offsets(
+    shapes: &[MeshCorrectiveShape],
+    sample: &Sample,
+    vertex_count: usize,
+) -> Option<Vec<Vec2>> {
+    if shapes.is_empty() {
+        return None;
+    }
+    let mut offsets = vec![Vec2::ZERO; vertex_count];
+    let mut contributed = false;
+    for shape in shapes {
+        let Some(node) = sample.nodes.iter().find(|node| node.id == shape.driver) else {
+            continue;
+        };
+        let weight = corrective_shape_weight_deg(
+            node.local.rotation_rad.to_degrees(),
+            shape.from_deg,
+            shape.to_deg,
+        );
+        if weight == 0.0 || !weight.is_finite() {
+            continue;
+        }
+        contributed = true;
+        for entry in &shape.offsets {
+            let Some(target) = offsets.get_mut(usize::from(entry.vertex)) else {
+                continue;
+            };
+            target.x += weight * entry.offset.x;
+            target.y += weight * entry.offset.y;
+        }
+    }
+    contributed.then_some(offsets)
+}
+
+/// Concrete mesh data a slot draws, before any skinning.
 /// A concrete `mesh` attachment supplies its own fields; a `linked_mesh`
 /// attachment supplies its own `asset` and `region` but borrows geometry, UVs,
 /// triangle indices and bone weights from the linked source. `source` is the
@@ -265,6 +333,8 @@ pub(crate) struct MeshGeometry<'a> {
     pub(crate) uvs: &'a [Vec2],
     pub(crate) triangles: &'a [[u16; 3]],
     pub(crate) bone_influences: &'a [MeshBoneInfluence],
+    /// Pose-driven corrective shapes of the canonical concrete mesh attachment.
+    pub(crate) corrective_shapes: &'a [MeshCorrectiveShape],
     pub(crate) asset: &'a AssetId,
     pub(crate) region: Option<[u16; 4]>,
     pub(crate) source: &'a AttachmentId,
@@ -290,12 +360,14 @@ pub(crate) fn resolve_mesh_geometry<'a>(
             uvs,
             triangles,
             bone_influences,
+            corrective_shapes,
             ..
         } => Ok(MeshGeometry {
             vertices,
             uvs,
             triangles,
             bone_influences,
+            corrective_shapes,
             asset,
             region: *region,
             source: attachment_id,
@@ -310,6 +382,7 @@ pub(crate) fn resolve_mesh_geometry<'a>(
                 uvs,
                 triangles,
                 bone_influences,
+                corrective_shapes,
                 ..
             } = linked_mesh_source(document, slot_id, source).ok_or_else(|| {
                 MeshBindingError::BrokenLink {
@@ -328,6 +401,7 @@ pub(crate) fn resolve_mesh_geometry<'a>(
                 uvs,
                 triangles,
                 bone_influences,
+                corrective_shapes,
                 asset,
                 region: *region,
                 source,
@@ -425,6 +499,9 @@ pub fn skin_mesh_slot_with_deform(
     let geometry = resolve_mesh_geometry(document, slot_id, attachment_id, kind)?;
     let vertices = geometry.vertices;
     let bone_influences = geometry.bone_influences;
+    // Correctives are keyed on the canonical concrete mesh attachment, so a
+    // linked mesh applies the source set exactly once and never its own.
+    let corrective_shapes = geometry.corrective_shapes;
 
     // Deformation is interpolated in attachment-local rig units and added to the
     // rest vertices before the pivot, bone and skin transforms, exactly as the
@@ -447,14 +524,41 @@ pub fn skin_mesh_slot_with_deform(
                 clip_mesh_deform_offsets(clip, geometry.source, vertices.len(), sample.time_s)
             }),
     };
-    let deformed = deformed.map(|offsets| {
+    let keyed = deformed.as_deref().map(|offsets| {
         vertices
             .iter()
-            .zip(offsets)
-            .map(|(vertex, offset)| Vec2::new(vertex.x + offset.x, vertex.y + offset.y))
+            .enumerate()
+            .map(|(index, vertex)| match offsets.get(index) {
+                Some(offset) => Vec2::new(vertex.x + offset.x, vertex.y + offset.y),
+                None => *vertex,
+            })
             .collect::<Vec<_>>()
     });
-    let rest_vertices: &[Vec2] = deformed.as_deref().unwrap_or(vertices);
+    // Pose-driven correctives are independent of clip time and of any composed
+    // deformation override, so they are resolved from this sample's own pose
+    // and added here once, together with the keyed offsets already folded in
+    // above. That is also why a composed sample cannot apply them twice.
+    let correctives = corrective_offsets(corrective_shapes, sample, vertices.len());
+    let rest_owned = match (keyed, correctives) {
+        (None, None) => None,
+        (keyed, correctives) => Some(
+            vertices
+                .iter()
+                .enumerate()
+                .map(|(index, vertex)| {
+                    let keyed = keyed.as_ref().and_then(|list| list.get(index));
+                    let corrective = correctives.as_ref().and_then(|list| list.get(index));
+                    let mut point = keyed.copied().unwrap_or(*vertex);
+                    if let Some(corrective) = corrective {
+                        point.x += corrective.x;
+                        point.y += corrective.y;
+                    }
+                    point
+                })
+                .collect::<Vec<_>>(),
+        ),
+    };
+    let rest_vertices: &[Vec2] = rest_owned.as_deref().unwrap_or(vertices);
 
     if bone_influences.is_empty() {
         let attachment_world =

@@ -363,9 +363,7 @@ fn reports_slot_errors_and_missing_slot_bone() {
         .retain(|node| node.id.as_str() != "arm");
     assert_eq!(
         skin_mesh_slot(&missing_bone, &valid_sample, &"body".into()).unwrap_err(),
-        MeshBindingError::MissingBone {
-            node: "arm".into()
-        }
+        MeshBindingError::MissingBone { node: "arm".into() }
     );
 }
 
@@ -451,7 +449,11 @@ fn mesh_drawables_carries_uvs_indices_region_and_skinned_positions() {
     assert_eq!(draw.region, Some([4, 8, 16, 32]));
     assert_eq!(
         draw.uvs,
-        vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]
+        vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0)
+        ]
     );
     assert_eq!(draw.indices, vec![0, 1, 2]);
     // Rigid vertices reuse skin_mesh_slot exactly.
