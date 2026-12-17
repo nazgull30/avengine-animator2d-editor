@@ -47,6 +47,12 @@ import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./referenc
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler, speedPathSampler } from "./overlays";
 import { formatSpeed, speedGradientCss } from "./motionPath";
+import {
+  balanceRelationLabel,
+  buildBalanceOverlay,
+  formatBalanceDistance,
+  formatOverlayPoint,
+} from "./silhouetteBalance";
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
 import type { StageSample } from "./sampleStage";
@@ -267,6 +273,7 @@ function AnimatorEditor({
     [onion, setOnion] = useState(false),
     [trail, setTrail] = useState(false),
     [speedOn, setSpeedOn] = useState(false),
+    [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
   const [left, setLeft] = useState(249),
     [right, setRight] = useState(267),
@@ -376,15 +383,43 @@ function AnimatorEditor({
       };
     }
   }, [mode, speedOn, clip, skin, selected, session, snapshot, sampleError]);
+  const balanceOverlay = React.useMemo(() => {
+    if (mode !== "Animate" || !balanceOn || !sample || sampleError)
+      return undefined;
+    return buildBalanceOverlay(sample, () =>
+      session.balance(
+        clip
+          ? { clip: clip.id, pose: null, skin, time_s }
+          : { pose: null, skin },
+      ),
+    );
+  }, [mode, balanceOn, sample, sampleError, session, clip, skin, time_s, snapshot]);
   const overlays = React.useMemo(() => {
     if (mode !== "Animate" || !sample) return undefined;
     const base =
       onion || trail ? neighbors?.(frame, loop, onion, trail) : undefined;
-    const result = base ?? (speedPath
-      ? { past: [], future: [], onion, trail }
-      : undefined);
-    return speedPath && result ? { ...result, path: speedPath } : result;
-  }, [mode, onion, trail, sample, neighbors, frame, loop, speedPath]);
+    const result =
+      base ??
+      (speedPath || balanceOverlay
+        ? { past: [], future: [], onion, trail }
+        : undefined);
+    if (!result) return undefined;
+    return {
+      ...result,
+      ...(speedPath ? { path: speedPath } : {}),
+      ...(balanceOverlay ? { balance: balanceOverlay } : {}),
+    };
+  }, [
+    mode,
+    onion,
+    trail,
+    sample,
+    neighbors,
+    frame,
+    loop,
+    speedPath,
+    balanceOverlay,
+  ]);
   const weighted = React.useMemo(() => influenceTargets(doc, skin), [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
   const influenceMesh = !preview && influence ? target : undefined;
@@ -884,6 +919,12 @@ function AnimatorEditor({
                       active={speedOn}
                       onClick={() => setSpeedOn(!speedOn)}
                     />
+                    <Tool
+                      label="Silhouette and balance"
+                      icon={ScanEye}
+                      active={balanceOn}
+                      onClick={() => setBalanceOn(!balanceOn)}
+                    />
                   </>
                 )}
               </>
@@ -1020,6 +1061,41 @@ function AnimatorEditor({
                   <span>
                     {formatSpeed(speedPath.max_speed_units_per_s)} u/s
                   </span>
+                </>
+              )}
+            </div>
+          )}
+          {!preview && balanceOverlay && (
+            <div
+              className="balanceLegend"
+              role="group"
+              aria-label="Silhouette and balance"
+              data-relation={balanceOverlay.report?.relation ?? "unavailable"}
+            >
+              <strong>Silhouette and balance</strong>
+              {balanceOverlay.report ? (
+                <>
+                  <span>{balanceRelationLabel(balanceOverlay.report.relation)}</span>
+                  <span>
+                    COM {formatOverlayPoint(balanceOverlay.report.center_of_mass.center)}
+                  </span>
+                  <span>
+                    {balanceOverlay.report.support_points.length} support
+                    {balanceOverlay.report.support_points.length === 1 ? "" : "s"}
+                  </span>
+                  <span>{formatBalanceDistance(balanceOverlay.report)}</span>
+                  {balanceOverlay.silhouetteError && (
+                    <span role="alert">{balanceOverlay.silhouetteError}</span>
+                  )}
+                </>
+              ) : (
+                <>
+                  {balanceOverlay.balanceError && (
+                    <span role="alert">{balanceOverlay.balanceError}</span>
+                  )}
+                  {balanceOverlay.silhouetteError && (
+                    <span role="alert">{balanceOverlay.silhouetteError}</span>
+                  )}
                 </>
               )}
             </div>

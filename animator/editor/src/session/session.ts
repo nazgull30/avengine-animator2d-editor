@@ -1,5 +1,7 @@
 import type {
   AdvanceEventsRequest,
+  BalanceEnvelope,
+  BalanceRequest,
   ApplyRequest,
   BreathingRequest,
   Command,
@@ -60,6 +62,7 @@ import type {
   RigSummaryRequest,
   ExportFormat,
   ExportResult,
+  BalanceReport,
   MeshDraw,
   Sample,
   SampleRequest,
@@ -90,6 +93,7 @@ export type SessionErrorCode =
   | "mix_error"
   | "retarget_error"
   | "procedural_error"
+  | "balance_error"
   | "disposed"
   | "invalid_response";
 
@@ -524,6 +528,19 @@ export class AnimatorSession {
     );
     if (!response.ok) throw fromFailure(response);
     return { revision: response.revision, batch: response.batch };
+  }
+
+  /**
+   * Evaluate the shared runtime balance report for one sampled pose; never
+   * mutates the store, revision or history.
+   */
+  balance(request: BalanceRequest): BalanceReport {
+    const response = parseEnvelope<BalanceEnvelope>(
+      this.alive().balance_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return response.report;
   }
 
   /** Diagnose clip motion; never mutates the store, revision or history. */
