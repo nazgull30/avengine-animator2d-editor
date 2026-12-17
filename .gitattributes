@@ -15,3 +15,6 @@ examples/*/license.txt -text
 *.webp filter=lfs diff=lfs merge=lfs -text
 *.zip filter=lfs diff=lfs merge=lfs -text
 *.webm filter=lfs diff=lfs merge=lfs -text
+
+# Keep the third-party raptor license byte-for-byte, including CRLF.
+examples/raptor/license.txt -text
