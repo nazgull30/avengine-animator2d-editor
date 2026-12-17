@@ -6,10 +6,10 @@ use std::fmt;
 use crate::annotation::is_valid_annotation_label;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
-    FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
-    MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
-    MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, ParameterChannel,
-    Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
+    FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_CLIP_NOTE_LEN,
+    MAX_MESH_VERTICES, MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence,
+    MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset,
+    ParameterChannel, Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
@@ -2330,6 +2330,52 @@ fn validate_clip_shape<'a>(
     check_unique("clip", seen, clip.id.as_str())
 }
 
+/// Validate free-form clip notes against the clip they name.
+fn validate_clip_notes(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let durations: HashMap<&str, f64> = doc
+        .clips
+        .iter()
+        .map(|clip| (clip.id.as_str(), clip.duration_s))
+        .collect();
+    for (i, note) in doc.clip_notes.iter().enumerate() {
+        let path = format!("clip_notes[{i}]");
+        let duration =
+            durations
+                .get(note.clip.as_str())
+                .ok_or_else(|| ValidationError::UnknownReference {
+                    kind: "clip",
+                    from: path.clone(),
+                    target: note.clip.0.clone(),
+                })?;
+        validate_time(note.time_s, &format!("{path}.time_s"), *duration)?;
+        if note.text.is_empty() {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.text"),
+                message: "must not be empty".to_owned(),
+            });
+        }
+        if note.text.len() > MAX_CLIP_NOTE_LEN {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.text"),
+                message: format!("must be at most {MAX_CLIP_NOTE_LEN} bytes"),
+            });
+        }
+        if note.text.trim() != note.text {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.text"),
+                message: "must not have leading or trailing whitespace".to_owned(),
+            });
+        }
+        if note.text.chars().any(char::is_control) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.text"),
+                message: "must not contain control characters".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate one annotation's label list.
 fn validate_annotation_labels(
     path: &str,
@@ -2862,5 +2908,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_locked_tracks(doc)?;
     validate_locked_keys(doc)?;
     validate_locked_time_ranges(doc)?;
+    validate_clip_notes(doc)?;
     Ok(())
 }

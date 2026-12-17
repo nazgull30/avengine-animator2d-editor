@@ -224,6 +224,17 @@ pub struct AnimDocument {
     /// validating. See `animator/README.md` ("Time range locks").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_time_ranges: Vec<LockedTimeRange>,
+    /// Optional free-form authoring notes anchored to a clip and time.
+    ///
+    /// Each entry names one existing clip by its stable id and carries a time
+    /// inside that clip plus text of 1..=2000 bytes. Notes never affect
+    /// sampling or playback and stay attached to the clip id across renames.
+    /// The list is version-neutral, omitted while empty and kept in authored
+    /// order, so documents without notes keep their exact RON and JSON bytes
+    /// and legacy projects keep validating. See `animator/README.md` ("Clip
+    /// notes").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_notes: Vec<ClipNote>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the
@@ -1010,6 +1021,25 @@ pub struct EventKey {
     pub id: EventId,
     #[serde(default)]
     pub payload: BTreeMap<String, String>,
+}
+
+/// Longest accepted clip note text, in bytes.
+///
+/// The bound keeps one note's serialized size predictable while leaving room
+/// for a full sentence or a short paragraph of authoring commentary.
+pub const MAX_CLIP_NOTE_LEN: usize = 2000;
+
+/// Free-form authoring note anchored to one clip and time.
+///
+/// Notes are commentary only: sampling, playback and validation never
+/// interpret the text, and no note changes a pose, key or event. The owning
+/// clip is named by its stable id, so a renamed clip keeps its notes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipNote {
+    pub clip: ClipId,
+    pub time_s: f64,
+    pub text: String,
 }
 
 /// Animation clip over continuous time in seconds.

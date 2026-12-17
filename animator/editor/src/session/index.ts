@@ -121,6 +121,7 @@ export {
   type ContactWindow,
   type DrawOrderKey,
   type DrawOrderTrack,
+  type ClipNote,
   type Drawable,
   type EventBatch,
   type EventId,

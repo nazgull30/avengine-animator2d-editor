@@ -1398,27 +1398,45 @@ h4 {
 .lane {
   position: relative;
 }
+.noteLabel,
 .eventLabel,
+.noteEditor form > div,
 .eventEditor form > div,
 .recentEvents summary {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+.noteLabel,
 .eventLabel,
+.noteLane,
 .eventLane,
 .recentEvents summary svg,
+.noteEditor strong,
 .eventEditor strong {
   color: #ffbf78;
 }
+.noteLabel,
 .eventLabel,
+.noteLane,
 .eventLane {
   background: #ffbf7806;
 }
+.noteLabel,
+.noteLane,
+.noteEditor strong {
+  color: #8fd0ff;
+}
+.noteLabel,
+.noteLane {
+  background: #8fd0ff06;
+}
+.trackNames .noteLabel button:last-child,
 .trackNames .eventLabel button:last-child {
   width: 35px;
   padding: 0 8px;
 }
+.noteLane button,
 .eventLane button {
   position: absolute;
   transform: translateX(-50%);
@@ -1444,6 +1462,7 @@ h4 {
   white-space: nowrap;
 }
 .recentEvents > div,
+.noteEditor,
 .eventEditor {
   background: var(--panel);
   color: inherit;
@@ -1466,23 +1485,29 @@ h4 {
   color: #ffbf78;
   margin-right: 6px;
 }
+.noteEditor,
 .eventEditor {
   width: 360px;
 }
+.noteEditor::backdrop,
 .eventEditor::backdrop {
   background: #080b1266;
 }
+.noteEditor form,
 .eventEditor form,
+.noteEditor label,
 .eventEditor label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 13px;
 }
+.noteEditor label,
 .eventEditor label {
   gap: 5px;
   color: var(--muted);
   font-size: 12px;
 }
+.noteEditor :is(select, input, textarea),
 .eventEditor :is(select, input, textarea) {
   background: #191c23;
   border: 1px solid var(--line);
@@ -1492,16 +1517,20 @@ h4 {
   color: #e4e6ed;
   font-size: 13px;
 }
+.noteEditor select,
 .eventEditor select {
   max-width: none;
 }
+.noteEditor button,
 .eventEditor button {
   padding: 6px 9px;
 }
+.noteEditor button[type="submit"],
 .eventEditor button[type="submit"] {
   background: var(--mint);
   color: #162824;
 }
+.noteEditor small,
 .eventEditor small {
   color: #ff998a;
   overflow-wrap: anywhere;

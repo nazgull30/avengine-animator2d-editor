@@ -39,6 +39,9 @@ try {
     await page.locator(".stage canvas").waitFor();
   }
   async function drag(time, frame) {
+    // The notes lane adds a marker row, so the key row can sit just below the
+    // scrolled sheet and has to be brought into view before the drag.
+    await key(time).scrollIntoViewIfNeeded();
     const box = await key(time).boundingBox();
     const lane = await page.getByRole("slider").boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
