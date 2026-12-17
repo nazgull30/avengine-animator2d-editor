@@ -855,9 +855,10 @@ test('the advertised list stays inside its size budget', () => {
   // `set_node_inheritance` and `set_node_parent` commands with the patch node
   // flags, the two object annotation patch operations, and the
   // `animator_apply` preview switch that proposes a batch without writing it.
-  // Each branch met the ceiling on its own; the merged list measures 25928 B,
-  // so the legacy ceiling stays at 26 KiB (26624 B, 696 B of headroom) rather
-  // than dropping the mask, annotation or preview surface from discovery. The
+  // Each branch met the ceiling on its own; the merged list measures 26117 B
+  // after the read-only `animator_inspect` `limits` mode was added, so the legacy
+  // ceiling stays at 26 KiB (26624 B, 507 B of headroom) rather than dropping
+  // the mask, annotation, preview or limit-reading surface from discovery. The
   // additive projection measures 10189 B inside 10 KiB (51 B of headroom
   // against 10240 B), so the next addition there must reclaim bytes.
   //
@@ -868,15 +869,15 @@ test('the advertised list stays inside its size budget', () => {
   // change to its schema has to stay inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation and preview schemas for the bridge-only tools, measures 46820 B
-  // for the seventeen original names inside 46 KiB (47104 B, 284 B of
-  // headroom). Adding the shared checkpoint entry appends the same 1308 B, so
-  // the bridge list is 48128 B: 46 KiB plus the documented 2 KiB incremental
-  // listing cap, not a raised blanket ceiling. Both original budgets from main
-  // are unchanged.
-  const legacyKiB = 26; // 26624 B, 696 B of headroom over 25928 B
+  // annotation, preview and limit-reading schemas for the bridge-only tools,
+  // measures 47009 B for the seventeen original names inside 46 KiB (47104 B,
+  // 95 B of headroom). Adding the shared checkpoint entry appends the same
+  // 1308 B, so the bridge list is 48317 B: 46 KiB plus the documented 2 KiB
+  // incremental listing cap, not a raised blanket ceiling. Both original
+  // budgets from main are unchanged.
+  const legacyKiB = 26; // 26624 B, 507 B of headroom over 26117 B
   const checkpointKiB = 2; // 2048 B, 740 B of headroom over 1308 B
-  const bridgeKiB = 46; // 47104 B, 284 B of headroom over 46820 B
+  const bridgeKiB = 46; // 47104 B, 95 B of headroom over 47009 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

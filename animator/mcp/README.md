@@ -127,7 +127,11 @@ Stable error codes match the document store: `stale_revision`,
   `{ ok, revision, document }`; explicit `mode: "order"` returns
   `{ ok, revision, order }` with the effective constraint evaluation order
   described in
-  [Evaluation order and inspection](#evaluation-order-and-inspection).
+  [Evaluation order and inspection](#evaluation-order-and-inspection);
+  explicit `mode: "limits"` with a required `node` returns
+  `{ ok, revision, node, clip?, time_s?, rotation_rad?, limits }` for that
+  node's authored `rotation_limit` entries, described in
+  [Effective rotation limits over `animator_inspect`](#effective-rotation-limits-over-animator_inspect).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
@@ -544,21 +548,22 @@ ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
 `$defs.blendMode` reference to the slot create and update schemas. The merged
-standalone surface including order inspection measures 25928 B, past the old
-25 KiB ceiling, so that budget moves to the smallest whole KiB above it,
-26 KiB (26624 B, 696 B of headroom): the alternative was dropping the switch
-command names, the reparent variant, the mask fields, the annotation operations
-or the blend mode reference from discovery. The additive tools keep their
-10 KiB budget (measured 10189 B, 51 B of headroom). The shared
+standalone surface including order and limit inspection measures 26117 B, past
+the old 25 KiB ceiling, so that budget moves to the smallest whole KiB above it,
+26 KiB (26624 B, 507 B of headroom): the alternative was dropping the switch
+command names, the reparent variant, the mask fields, the annotation operations,
+the limit reading or the blend mode reference from discovery. The additive tools
+keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
 `animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
 1307 B alone, 1308 B appended, 740 B of headroom) instead of being folded into
 either mode's ceiling. The bridge projection, which repeats the document,
-switch, mask, annotation and preview schemas for the bridge-only tools,
-measures 46820 B for its seventeen original names inside 46 KiB (47104 B, 284 B
-of headroom); appending the same checkpoint definition makes the eighteen-tool
-list 48128 B, i.e. those 46 KiB plus the documented 2 KiB incremental listing
-cap rather than a raised blanket ceiling. Both original budgets from the merge
-are unchanged, and every closed variant stays discoverable.
+switch, mask, annotation, preview and limit-reading schemas for the bridge-only
+tools, measures 47009 B for its seventeen original names inside 46 KiB (47104 B,
+95 B of headroom); appending the same checkpoint definition makes the
+eighteen-tool bridge list 48317 B, i.e. those 46 KiB plus the documented 2 KiB
+incremental listing cap rather than a raised blanket ceiling. Both original
+budgets from the merge are unchanged, and every closed variant stays
+discoverable.
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -669,6 +674,53 @@ listed, because resolved influence depends on the clip and time, not on the
 document. A document the sampler would reject for a duplicate writer or a
 driver cycle fails with `code: "sample_error"` and the unchanged revision, so an
 agent never reads an order the sampler cannot apply.
+
+#### Effective rotation limits over `animator_inspect`
+
+`rotation_limit` entries are authored intervals, and schema validation accepts
+one that the solver then skips as nonrestricting, so an agent reads the
+effective reading instead of the raw fields:
+
+```json
+{"mode": "limits", "node": "arm", "clip": "aim_cycle", "time_s": 0.5,
+ "rotation_rad": 0.5}
+```
+
+returns the node's entries in `document.constraints` order:
+
+```json
+{"ok": true, "revision": 2, "node": "arm", "clip": "aim_cycle",
+ "time_s": 0.5, "rotation_rad": 0.5, "limits": [{
+   "constraint": "arm_limit",
+   "document_index": 3,
+   "min_rad": -1.5,
+   "max_rad": 1.5,
+   "enabled": true,
+   "influence": 1.0,
+   "keyed": true,
+   "span_inside_one_turn": true,
+   "enforced": true,
+   "accepts": true
+ }]}
+```
+
+`clip` and `time_s` must be supplied together: with both, a keyed influence
+curve is resolved at that clip-local time; with neither, the reading is the
+static one a sample without a clip resolves, and `keyed` is `false`. The fields
+keep the four cases apart: `enabled` separates a disabled entry from a key that
+resolves to zero, `span_inside_one_turn` marks a valid full-turn entry the
+solver skips, `influence` separates a partial blend from a fully applied entry,
+and `keyed` marks a clip curve instead of the constant `blend`. `enforced` is
+true only at influence exactly `1.0` inside one full turn, and `accepts` appears
+only when `rotation_rad` was supplied. `min_rad`, `max_rad` and `rotation_rad`
+are raw authored radians, so a positive angle turns counter-clockwise; the
+acceptance test is the sampler's own, so any `2*pi`-equivalent inside the
+inclusive interval is accepted and a full-turn span accepts everything. An
+unknown node returns an empty `limits` list rather than a failure. The reply is
+read-only: the revision, document and history never change, and a `clip` or
+`time_s` supplied alone fails with `invalid_argument` at the unchanged revision.
+The manual **Local rotation limits** check in the editor is still typed by hand
+and does not consume this reading yet.
 
 ## Independent inheritance flags
 

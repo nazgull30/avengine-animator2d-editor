@@ -20,6 +20,12 @@
 //!   rotation, so only an influence of exactly `1.0` guarantees the sampled
 //!   rotation ends inside the interval. A blended entry is reported as applied
 //!   but not enforced.
+//! - The fields are intentionally orthogonal instead of one status enum, so the
+//!   four cases stay distinguishable without guessing: `enabled` separates a
+//!   disabled entry from a key that resolves to zero, `span_inside_one_turn`
+//!   marks a full-turn entry the solver skips, `influence` separates a partial
+//!   blend from a fully applied entry, and `keyed` marks an influence that comes
+//!   from a clip curve rather than the constant `blend`.
 //! - Entries are listed in `document.constraints` order because that is the
 //!   order the sampler runs them, and a later entry reads the pose an earlier
 //!   one produced.
@@ -30,6 +36,7 @@ use avengine_animator_schema::{AnimDocument, ClipId, ConstraintId, ConstraintKin
 use serde::Serialize;
 
 use crate::constraint_influence_at;
+use crate::constraint_influence_is_keyed;
 use crate::modifier::rotation_limit_contains;
 
 /// One authored `rotation_limit` entry that targets a node.
@@ -47,8 +54,14 @@ pub struct EffectiveRotationLimit {
     pub min_rad: f64,
     /// Authored inclusive upper bound on local `rotation_rad`, radians.
     pub max_rad: f64,
+    /// The authored `enabled` switch. A disabled entry never clamps, even when
+    /// `blend` is `1.0`; it is still listed so the authored interval is visible.
+    pub enabled: bool,
     /// Resolved influence in `0..=1`; `0` for a disabled entry or a zero key.
     pub influence: f64,
+    /// `true` when the selected clip owns a non-empty influence curve for this
+    /// entry, so `influence` is a sampled key rather than the constant `blend`.
+    pub keyed: bool,
     /// `true` when the sampler's span guard lets the clamp run.
     pub span_inside_one_turn: bool,
     /// `true` only when the entry fully clamps: applied and influence `1.0`.
@@ -127,7 +140,9 @@ fn collect(
             document_index,
             min_rad: *min_rad,
             max_rad: *max_rad,
+            enabled: constraint.enabled,
             influence,
+            keyed: constraint_influence_is_keyed(document, clip, &constraint.id),
             span_inside_one_turn,
             enforced: influence == 1.0 && span_inside_one_turn,
         });

@@ -164,6 +164,8 @@ fn disabled_limit_is_reported_but_never_clamps() {
     assert_eq!(entry.constraint, "limit".into());
     assert_eq!((entry.min_rad, entry.max_rad), (-0.5, 0.5));
     assert_eq!(entry.influence, 0.0);
+    assert!(!entry.enabled);
+    assert!(!entry.keyed);
     assert!(entry.span_inside_one_turn);
     assert!(!entry.enforced);
 }
@@ -183,6 +185,8 @@ fn blended_limit_is_applied_without_being_enforced() {
 
     let limits = effective_rotation_limits(&doc, &"arm".into());
     assert_eq!(limits[0].influence, 0.25);
+    assert!(limits[0].enabled);
+    assert!(!limits[0].keyed);
     assert!(limits[0].span_inside_one_turn);
     assert!(!limits[0].enforced);
 
@@ -305,6 +309,8 @@ fn keyed_influence_lowers_the_effective_limit_at_a_time() {
     let arm: avengine_animator_schema::NodeId = "arm".into();
     let at_start = effective_rotation_limits_at(&doc, &arm, Some(&clip), 0.0);
     assert_eq!(at_start[0].influence, 0.0);
+    assert!(at_start[0].keyed);
+    assert!(at_start[0].enabled);
     assert!(!at_start[0].enforced);
 
     let at_mid = effective_rotation_limits_at(&doc, &arm, Some(&clip), 0.5);
@@ -313,7 +319,15 @@ fn keyed_influence_lowers_the_effective_limit_at_a_time() {
 
     let at_end = effective_rotation_limits_at(&doc, &arm, Some(&clip), 1.0);
     assert!((at_end[0].influence - 0.25).abs() < 1e-12);
+    assert!(at_end[0].keyed);
     assert!(!at_end[0].enforced);
+
+    // Without a clip there is no keyed curve to read, so the same entry falls
+    // back to its authored constant `blend` and must not claim to be keyed.
+    let static_read = effective_rotation_limits(&doc, &arm);
+    assert_eq!(static_read[0].influence, 0.0);
+    assert!(!static_read[0].keyed);
+    assert!(!static_read[0].enforced);
 
     // At the fully enforced midpoint the exact endpoint is untouched; at the
     // quarter-influenced end the clamp is blended and stays outside.

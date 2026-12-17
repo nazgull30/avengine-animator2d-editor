@@ -647,7 +647,13 @@ v2 kinds, each requiring `schema_version: 2`:
   Bounds are inclusive and any `2*pi`-equivalent inside the interval is accepted
   unchanged. A span of exactly one full turn is valid but the sampler skips the
   entry, so it limits nothing; `runtime::effective_rotation_limits` reports
-  which entries actually apply and their resolved influence.
+  which entries actually apply and their resolved influence. The same read-only
+  reading is reachable from automation as the WASM `rotation_limits_json` call,
+  the MCP `animator_inspect { mode: "limits" }` mode and the editor
+  `AnimatorSession.effectiveRotationLimits` method; each reports `enabled`,
+  `influence`, `keyed`, `span_inside_one_turn` and `enforced` so a disabled,
+  full-turn, partially blended or keyed entry is never mistaken for an enforced
+  one.
 - `spring_bone { node, stiffness >= 0, damping in 0..=1, mass > 0,
   gravity: Vec2, max_offset > 0, history }` — secondary motion over a bounded
   history buffer. `mass` is the integrated point mass in kilograms: finite and

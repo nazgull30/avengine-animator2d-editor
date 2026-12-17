@@ -2767,3 +2767,186 @@ fn mesh_angle_and_mix_envelopes_follow_the_evaluated_pose() {
     assert_eq!(stale["ok"], false);
     assert_eq!(stale["revision"], 0);
 }
+
+/// A schema v2 document whose `arm` node owns one of every `rotation_limit`
+/// shape the reader has to distinguish, plus a keyed influence curve on the
+/// `aim` entry.
+const ROTATION_LIMITS_JSON: &str = r#"{
+  "schema_version": 2,
+  "name": "rotation_limit_read",
+  "units": {"pixels_per_unit": 1.0},
+  "skeleton": {"nodes": [{
+    "id": "root",
+    "name": "Root",
+    "parent": null,
+    "rest": {"translation": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "local": {"translation": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "length": null
+  }, {
+    "id": "arm",
+    "name": "Arm",
+    "parent": "root",
+    "rest": {"translation": {"x": 1.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+    "local": {"translation": {"x": 1.0, "y": 0.0}, "rotation_rad": 0.75, "scale": {"x": 1.0, "y": 1.0}},
+    "length": 1.0
+  }]},
+  "slots": [],
+  "skins": [{"id": "default", "name": "Default", "slots": []}],
+  "default_skin": "default",
+  "layers": [{"id": "base", "name": "Base", "visible": true, "locked": false, "mask": null}],
+  "constraints": [
+    {"id": "tight", "name": "", "enabled": true, "blend": 1.0,
+     "kind": {"kind": "rotation_limit", "node": "arm", "min_rad": -0.5, "max_rad": 0.5}},
+    {"id": "off", "name": "", "enabled": false, "blend": 1.0,
+     "kind": {"kind": "rotation_limit", "node": "arm", "min_rad": -1.0, "max_rad": 1.0}},
+    {"id": "turn", "name": "", "enabled": true, "blend": 1.0,
+     "kind": {"kind": "rotation_limit", "node": "arm", "min_rad": -3.141592653589793, "max_rad": 3.141592653589793}},
+    {"id": "half", "name": "", "enabled": true, "blend": 0.25,
+     "kind": {"kind": "rotation_limit", "node": "arm", "min_rad": -0.25, "max_rad": 0.25}},
+    {"id": "aim", "name": "", "enabled": true, "blend": 0.0,
+     "kind": {"kind": "rotation_limit", "node": "arm", "min_rad": -1.5, "max_rad": 1.5}}
+  ],
+  "clips": [{
+    "id": "aim_cycle",
+    "name": "Aim Cycle",
+    "duration_s": 1.0,
+    "looping": false,
+    "mask": null,
+    "transform_tracks": [],
+    "attachment_tracks": [],
+    "draw_order_tracks": [],
+    "influence_tracks": [{"constraint": "aim", "keys": [
+      {"time_s": 0.0, "value": 0.0, "interpolation": {"mode": "linear"}},
+      {"time_s": 0.5, "value": 1.0, "interpolation": {"mode": "linear"}},
+      {"time_s": 1.0, "value": 0.25, "interpolation": {"mode": "linear"}}
+    ]}],
+    "events": []
+  }]
+}"#;
+
+#[test]
+fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(ROTATION_LIMITS_JSON))["ok"], true);
+    let before = animator.snapshot_json();
+    assert_eq!(animator.revision(), 0.0);
+
+    // Static read: no clip is named, so the keyed entry falls back to its
+    // authored `blend` and every entry reports `keyed: false`.
+    let statics = parse(&animator.rotation_limits_json(r#"{"node":"arm"}"#));
+    assert_eq!(statics["ok"], true);
+    assert_eq!(statics["revision"], 0);
+    assert_eq!(statics["node"], "arm");
+    assert!(statics.get("clip").is_none(), "an absent clip is not echoed");
+    assert!(statics.get("time_s").is_none());
+    assert!(statics.get("rotation_rad").is_none());
+    let limits = statics["limits"].as_array().expect("limits array");
+    assert_eq!(limits.len(), 5);
+    let ids: Vec<&str> = limits
+        .iter()
+        .map(|entry| entry["constraint"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["tight", "off", "turn", "half", "aim"]);
+    let indices: Vec<u64> = limits
+        .iter()
+        .map(|entry| entry["document_index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(indices, [0, 1, 2, 3, 4]);
+
+    // The four cases stay distinguishable: disabled, full-turn nonrestricting,
+    // partial and keyed (which is false without a clip).
+    assert_eq!(limits[0]["enabled"], true);
+    assert_eq!(limits[0]["influence"], 1.0);
+    assert_eq!(limits[0]["span_inside_one_turn"], true);
+    assert_eq!(limits[0]["enforced"], true);
+    assert_eq!(limits[1]["enabled"], false);
+    assert_eq!(limits[1]["influence"], 0.0);
+    assert_eq!(limits[1]["enforced"], false);
+    assert_eq!(limits[2]["span_inside_one_turn"], false);
+    assert_eq!(limits[2]["enforced"], false);
+    assert_eq!(limits[3]["influence"], 0.25);
+    assert_eq!(limits[3]["keyed"], false);
+    assert_eq!(limits[3]["enforced"], false);
+    assert_eq!(limits[4]["influence"], 0.0);
+    assert_eq!(limits[4]["keyed"], false);
+    // An unknown node is a total read, not an error.
+    assert_eq!(
+        parse(&animator.rotation_limits_json(r#"{"node":"nope"}"#))["limits"],
+        serde_json::json!([])
+    );
+
+    // A clip-local read resolves the keyed curve and echoes the selection.
+    let keyed = parse(
+        &animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle","time_s":0.5}"#),
+    );
+    assert_eq!(keyed["ok"], true);
+    assert_eq!(keyed["revision"], 0);
+    assert_eq!(keyed["clip"], "aim_cycle");
+    assert_eq!(keyed["time_s"], 0.5);
+    let limits = keyed["limits"].as_array().expect("limits array");
+    assert_eq!(limits[4]["keyed"], true);
+    assert_eq!(limits[4]["influence"], 1.0);
+    assert_eq!(limits[4]["enforced"], true);
+    let partial = parse(
+        &animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle","time_s":1.0}"#),
+    );
+    let partial_aim = &partial["limits"][4];
+    assert_eq!(partial_aim["keyed"], true);
+    assert!((partial_aim["influence"].as_f64().unwrap() - 0.25).abs() < 1e-12);
+    assert_eq!(partial_aim["enforced"], false);
+
+    // Angle units are raw authored radians. The inclusive endpoints are
+    // accepted bit-identically, a full-turn equivalent is accepted, and a value
+    // just outside the interval is rejected.
+    let unit = 1e-9;
+    for (rotation_rad, accepts) in [
+        (-0.5, true),
+        (0.5, true),
+        (0.5 + std::f64::consts::TAU, true),
+        (-0.5 - unit, false),
+    ] {
+        let response = parse(
+            &animator.rotation_limits_json(&format!(
+                r#"{{"node":"arm","rotation_rad":{rotation_rad}}}"#
+            )),
+        );
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["rotation_rad"].as_f64(), Some(rotation_rad));
+        let limits = response["limits"].as_array().expect("limits array");
+        assert_eq!(
+            limits[0]["accepts"], accepts,
+            "tight accepts {rotation_rad}"
+        );
+        // A full-turn span accepts everything, because the sampler skips it.
+        assert_eq!(limits[2]["accepts"], true);
+    }
+
+    // The mutually dependent pair is rejected, and the store is untouched.
+    let half_selection = parse(
+        &animator.rotation_limits_json(r#"{"node":"arm","clip":"aim_cycle"}"#),
+    );
+    assert_eq!(half_selection["ok"], false);
+    assert_eq!(half_selection["revision"], 0);
+    assert_eq!(half_selection["error"]["code"], "invalid_argument");
+    assert_eq!(
+        half_selection["error"]["message"],
+        "clip and time_s must be provided together"
+    );
+    let unpaired = parse(&animator.rotation_limits_json(r#"{"node":"arm","time_s":0.5}"#));
+    assert_eq!(unpaired["error"]["code"], "invalid_argument");
+
+    // A malformed request is a parse error at the same revision.
+    let unknown = parse(
+        &animator.rotation_limits_json(r#"{"node":"arm","angle_deg":90.0}"#),
+    );
+    assert_eq!(unknown["ok"], false);
+    assert_eq!(unknown["revision"], 0);
+    assert_eq!(unknown["error"]["code"], "parse_error");
+    let missing = parse(&animator.rotation_limits_json(r#"{}"#));
+    assert_eq!(missing["error"]["code"], "parse_error");
+
+    // Read-only: the document, revision and history are unchanged, so a later
+    // edit at the same base revision is still accepted.
+    assert_eq!(animator.snapshot_json(), before);
+    assert_eq!(animator.revision(), 0.0);
+}

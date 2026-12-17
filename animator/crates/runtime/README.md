@@ -536,15 +536,24 @@ let report = diagnose_motion(&document, &request)?;
   and `effective_rotation_limits_at(document, node, clip, time_s)` read the
   authored `rotation_limit` entries that target one node, in
   `document.constraints` order. Each `EffectiveRotationLimit` carries
-  `constraint`, `document_index`, the authored `min_rad..=max_rad`, the
-  influence the sampler resolves (`enabled ? influence_track(t) ?? blend : 0`),
-  `span_inside_one_turn` and `enforced`. Values are authored-space radians with
-  +Y up, so a positive rotation turns counter-clockwise; nothing is wrapped or
-  mirrored. `enforced` is `true` only at influence exactly `1.0` inside one full
-  turn, because a partially blended entry blends back toward the incoming angle
-  and can still end outside its interval. `rotation_limit_accepts(min_rad,
-  max_rad, rotation_rad)` exposes the sampler's own acceptance predicate: any
-  `2*pi`-equivalent inside the inclusive interval is accepted unchanged.
+  `constraint`, `document_index`, the authored `min_rad..=max_rad`, `enabled`,
+  the influence the sampler resolves (`enabled ? influence_track(t) ?? blend :
+  0`), `keyed`, `span_inside_one_turn` and `enforced`. Values are authored-space
+  radians with +Y up, so a positive rotation turns counter-clockwise; nothing is
+  wrapped or mirrored. The fields are orthogonal so every case stays
+  distinguishable: `enabled` separates a disabled entry from a key that
+  resolves to zero, `span_inside_one_turn` marks a full-turn entry the solver
+  skips, `influence` separates a partial blend from a fully applied entry, and
+  `keyed` marks an influence read from a non-empty clip curve rather than the
+  constant `blend` (so a static read is never keyed). `enforced` is `true` only
+  at influence exactly `1.0` inside one full turn, because a partially blended
+  entry blends back toward the incoming angle and can still end outside its
+  interval. `rotation_limit_accepts(min_rad, max_rad, rotation_rad)` exposes the
+  sampler's own acceptance predicate: any `2*pi`-equivalent inside the inclusive
+  interval is accepted unchanged. The same reading and predicate are reachable
+  from the shipped WebAssembly and automation surfaces through
+  `rotation_limits_json` and `animator_inspect { mode: "limits" }`; the editor
+  session exposes it as `effectiveRotationLimits`.
   Measured boundaries: an authored endpoint angle is bit-identical and never
   flagged by the diagnostics; a clamp from just outside lands on the endpoint
   within a few ulps and on the branch nearest the incoming raw angle (for
@@ -552,7 +561,10 @@ let report = diagnose_motion(&document, &request)?;
   exactly one full turn passes schema validation while the solver skips it, so
   it reports `span_inside_one_turn = false`; motion diagnostics deliberately
   compare raw authored angles, so a rig that satisfies its limit only through a
-  `2*pi` equivalent is reported as a violation there.
+  `2*pi` equivalent is reported as a violation there. The reader is a static or
+  clip-local description, not a sampled verification: it does not report whether
+  a specific pose is inside the interval, and the manual analysis panel still
+  takes its own typed limits until a later task connects them.
 - **Issues.** `thresholds` is optional and every limit inside it is opt-in;
   an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
   the metric-only behaviour and old requests keep parsing. Each configured
