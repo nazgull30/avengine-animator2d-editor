@@ -120,9 +120,88 @@ try {
   await button("New clip").hover();
   await check("New clip", /blank clip/);
   assert.equal(await footer.innerText(), dirty);
+  // The hint follows a rebinding and the real keys keep dispatch.
+  const binding = (name) => page.getByLabel(`${name} shortcut`, { exact: true });
+  const shortcuts = async () => {
+    await button("Keyboard shortcuts").click();
+    await page.locator(".shortcutGuide[open]").waitFor();
+  };
+  const rebind = async (name, key) => {
+    await button(`Change ${name} shortcut`).click();
+    await binding(name)
+      .filter({ hasText: "Press keys" })
+      .waitFor();
+    await page.keyboard.press(key);
+    await binding(name)
+      .filter({ hasText: key.toUpperCase() })
+      .waitFor();
+  };
+  await shortcuts();
+  assert.equal(await binding("Open help").innerText(), "F1");
+  assert.equal(await binding("Play or pause").innerText(), "Space");
+  await binding("Open help")
+    .filter({ hasText: "F1" })
+    .waitFor();
+  await rebind("Open help", "h");
+  await rebind("Play or pause", "p");
+  await button("Done").click();
+  await page.locator(".shortcutGuide").waitFor({ state: "hidden" });
+  await page.mouse.move(600, 300);
+  await help.hover();
+  await check("Help", /^H$/m);
+  assert.equal(await tip.locator("kbd").innerText(), "H");
+  await capture("hover-rebound-help");
+  await page.mouse.move(600, 300);
+  await hidden();
+  await page.keyboard.press("h");
+  await page.locator(".helpGuide[open]").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".helpGuide").waitFor({ state: "hidden" });
+  // Closing a dialog returns focus to its launcher, which owns its own keys.
+  await page.evaluate(() =>
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement.blur()
+      : undefined,
+  );
+  await button("Play").hover();
+  await check("Play", /^P$/m);
+  assert.equal(await tip.locator("kbd").innerText(), "P");
+  await page.mouse.move(600, 300);
+  await hidden();
+  await page.keyboard.press("p");
+  await button("Pause").waitFor();
+  await page.keyboard.press("p");
+  await button("Play").waitFor();
+  await shortcuts();
+  await button("Reset all to defaults").click();
+  await button("Done").click();
+  await page.locator(".shortcutGuide").waitFor({ state: "hidden" });
+  await page.evaluate(() =>
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement.blur()
+      : undefined,
+  );
+  await page.keyboard.press("h");
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator(".helpGuide[open]").count(), 0);
+  await page.keyboard.press("F1");
+  await page.locator(".helpGuide[open]").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".helpGuide").waitFor({ state: "hidden" });
+  await page.evaluate(() =>
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement.blur()
+      : undefined,
+  );
+  await button("Play").hover();
+  await check("Play", /^Space$/m);
+  assert.equal(await tip.locator("kbd").innerText(), "Space");
+  await page.mouse.move(600, 300);
+  await hidden();
+  assert.equal(await footer.innerText(), dirty);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS hover, focus, bounds, dismiss, playback, language, modal, setup, dirty state",
+    "PASS hover, focus, bounds, dismiss, playback, language, modal, setup, rebinding, dirty state",
   );
 } finally {
   await browser?.close();
