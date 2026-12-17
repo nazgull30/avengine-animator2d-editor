@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
+mod balance;
 mod contact;
 mod mass;
 mod mesh;
@@ -54,6 +55,7 @@ mod mesh_self_intersections;
 mod mix;
 mod modifier;
 mod motion;
+mod motion_filter;
 mod parameter;
 mod path;
 mod playback;
@@ -76,6 +78,10 @@ pub use angle::{
     ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,
     ANGLE_MODIFIER_VERSION, AngleJoint, AngleModifierError, AngleModifierPreset, SampleAngleError,
     angle_fade_factor, resolve_angle_offsets, resolve_angle_offsets_at_time, sample_angle_modifier,
+};
+pub use balance::{
+    BALANCE_BOUNDARY_EPSILON, BalanceError, BalanceRelation, BalanceReport, evaluate_balance,
+    evaluate_balance_at,
 };
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
@@ -106,7 +112,13 @@ pub use motion::{
     JointLimitDiagnostic, JointLimitViolation, LoopPoseGap, MAX_MOTION_ISSUES,
     MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
-    MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, Vec2Bounds, diagnose_motion,
+    MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, SegmentStretchDiagnostic,
+    SegmentStretchTolerance, Vec2Bounds, diagnose_motion,
+};
+pub use motion_filter::{
+    DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH, DEFAULT_MOTION_FILTER_TOLERANCE,
+    FilteredMotion, MIN_MOTION_FILTER_SEGMENT_KEYS, MotionFilterError, MotionFilterOptions,
+    filter_clip_motion,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
