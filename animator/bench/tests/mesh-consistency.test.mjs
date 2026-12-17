@@ -85,3 +85,33 @@ test("drawable count follows the mesh count", () => {
   assert.equal(heavyMeshes, 6);
   assert.equal(heavy.drawables.length - light.drawables.length, 4);
 });
+
+/// The controls `sample-isolation.mjs` measures must stay loadable and keep the
+/// same drawables, otherwise a timing difference would be a document difference.
+test("frame controls keep the sampled drawables", () => {
+  const document = JSON.parse(lean.content);
+  const base = sampleAt(lean.content, 0.5).drawables.map((drawable) => drawable.attachment_id).sort();
+  const strip = (kind) => {
+    const copy = structuredClone(document);
+    for (const clip of copy.clips) {
+      if (kind === "no-deform" || kind === "no-tracks") clip.mesh_deform_tracks = [];
+      if (kind === "no-tracks") clip.transform_tracks = [];
+    }
+    if (kind === "rigid") {
+      for (const skin of copy.skins) {
+        for (const slot of skin.slots) {
+          for (const attachment of slot.attachments) {
+            if (attachment.kind?.kind !== "mesh") continue;
+            const count = attachment.kind.vertices.length;
+            attachment.kind.bone_influences = [{ bone: slot.bone ?? "root", weights: Array(count).fill(1) }];
+          }
+        }
+      }
+    }
+    return JSON.stringify(copy);
+  };
+  for (const kind of ["no-deform", "no-tracks", "rigid"]) {
+    const sample = sampleAt(strip(kind), 0.5);
+    assert.deepEqual(sample.drawables.map((drawable) => drawable.attachment_id).sort(), base, `${kind} changed the drawables`);
+  }
+});
