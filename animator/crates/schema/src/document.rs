@@ -189,6 +189,18 @@ pub struct AnimDocument {
     /// `animator/README.md` ("Bone locks").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_bones: Vec<NodeId>,
+    /// Optional authoring locks for individual animation tracks.
+    ///
+    /// Each entry names one existing clip and skeleton node whose transform
+    /// track in that clip - its translation, rotation and scale keys, including
+    /// creating or removing the track - is protected from document commands.
+    /// A track lock is independent of `locked_bones`, which protects every
+    /// track of a bone together with the bone's other authored state. The list
+    /// is version-neutral and omitted while empty, so documents without track
+    /// locks keep their exact RON and JSON bytes and legacy rigs keep
+    /// validating. See `animator/README.md` ("Track locks").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_tracks: Vec<LockedTrack>,
     /// Optional per-key authoring locks for transform keyframes.
     ///
     /// Each entry names one existing transform key at an exact `time_s` in one
@@ -950,6 +962,19 @@ pub struct NodeTransformTrack {
     pub rotation: Vec<ScalarKey>,
     #[serde(default)]
     pub scale: Vec<Vec2Key>,
+}
+
+/// Authoring lock for one node's transform track in one clip.
+///
+/// `clip` and `node` are stable references and the pair is the track identity,
+/// so reordering either array never moves a lock. A lock may name a pair that
+/// has no track yet; creating that track is then still refused. Validation
+/// requires both references to resolve and rejects a repeated pair.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedTrack {
+    pub clip: ClipId,
+    pub node: NodeId,
 }
 
 /// Attachment visibility/selection change for one slot. Discrete (stepped)

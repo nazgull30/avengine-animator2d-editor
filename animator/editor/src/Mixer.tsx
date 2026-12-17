@@ -1,4 +1,5 @@
 import { Rehearsal, type RehearsalContext } from "./rehearsal/Rehearsal";
+import { Versions, type VersionsContext } from "./versions";
 import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import type { AnimatorSession } from "./session";
 import type { Clip, Mask } from "./session/types";
@@ -62,6 +63,7 @@ export function Mixer({
   mix,
   change,
   time,
+  versions,
   ...context
 }: RehearsalContext & {
   clips: Clip[];
@@ -70,6 +72,7 @@ export function Mixer({
   mix: MixState;
   change: (mix: MixState) => void;
   time: number;
+  versions: Pick<VersionsContext, "current" | "baseline" | "replaceBaseline">;
 }) {
   const options = clips.filter((c) => c !== primary);
   const update = (index: number, patch: Partial<MixLayerState>) =>
@@ -98,7 +101,16 @@ export function Mixer({
         Clip mixer
       </h2>
       {clips.some(c => c.duration_s > 0) && (
-        <Rehearsal key={context.revision} {...context} clips={clips} primary={primary} />
+        <>
+          <Rehearsal key={context.revision} {...context} clips={clips} primary={primary} />
+          <Versions
+            images={context.images}
+            skin={context.skin}
+            clip={primary?.id ?? null}
+            pause={context.pause}
+            {...versions}
+          />
+        </>
       )}
       {!options.length ? (
         <p>Mixing needs two clips. Create or duplicate a clip in Animate.</p>

@@ -32,7 +32,7 @@ pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     ClipNote, Constraint, ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey,
     DrawOrderTrack, EventKey, FootLockWindow, InfluenceTrack, Interpolation, Layer, LockedKey,
-    LockedTimeRange, MAX_BONE_PATH_CHAIN, MAX_CLIP_NOTE_LEN, MAX_MESH_VERTICES,
+    LockedTimeRange, LockedTrack, MAX_BONE_PATH_CHAIN, MAX_CLIP_NOTE_LEN, MAX_MESH_VERTICES,
     MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
     Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
     MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
