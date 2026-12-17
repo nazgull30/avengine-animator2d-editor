@@ -81,9 +81,10 @@ Previews and captures also reach disk as PNG files, and every large transfer is 
 ```sh
 node animator/launcher/call.mjs animator_preview '{"clip":"orbit","times_s":[0,0.5,1]}' --out sheet.png
 node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
+node animator/launcher/call.mjs animator_export_video '{"clips":["orbit","wave"],"skin":null,"format":"webm","preset":"compact","background":"#101418","repeats":1}' --out reel.webm
 ```
 
-A capture prints a short receipt with the path, byte count and SHA-256 instead of image data, and `--out` refuses to replace an existing file unless you add `--force`.
+A capture prints a short receipt with the path, byte count and SHA-256 instead of image data, and `--out` refuses to replace an existing file unless you add `--force`. A video batch replaces `clip` with `clips`, reuses every other setting and writes one distinct derived file per clip (`reel.orbit.webm`, `reel.wave.webm`); it reports a failed clip without stopping the rest and exits `1` when any clip failed.
 
 ## Try Orbit
 

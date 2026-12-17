@@ -2502,6 +2502,12 @@ skin uses the document default), `format` is `mp4`, `webm`, `gif` or `webp`,
 integer `1..=67108864`. All options except `maxBytes` are required and no other
 field is accepted. The bridge never receives a path, never writes a file and
 never uploads anything; the browser owns the job and the resulting `Blob`.
+One call encodes one clip, so a batch is the agent CLI repeating this tool once
+per clip on one shared settings object and writing one derived file each: the
+`clips` array, the `reel.<clip>.webm` naming, the 16-clip bound and the mixed
+success/failure receipt are CLI behaviour only (see
+[Private IPC and the CLI](../launcher/server.md#private-ipc-and-the-cli)), and
+the bridge schema above stays closed.
 
 The tool never mutates the document and never captures the UI. Successful
 results are one text item holding exactly one of these compact objects:
