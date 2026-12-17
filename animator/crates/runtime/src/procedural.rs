@@ -1,5 +1,5 @@
 //! Pure procedural authoring of editable breathing, walk-cycle, anticipation,
-//! follow-through and motion-arc clips.
+//! follow-through, motion-arc and squash-and-stretch clips.
 //!
 //! Every generator takes a validated schema v1 document, explicit node
 //! bindings and finite authoring parameters. They return a new editable
@@ -35,6 +35,8 @@ pub const MAX_ROTATION_AMPLITUDE_RAD: f64 = std::f64::consts::PI;
 pub const MAX_TRANSLATION_AMPLITUDE_UNITS: f64 = 1_000_000.0;
 /// Minimum accepted number of waypoints in a motion-arc request.
 pub const MIN_MOTION_ARC_WAYPOINTS: usize = 2;
+/// Largest accepted squash-and-stretch amplitude (dimensionless fraction).
+pub const MAX_SQUASH_STRETCH_AMPLITUDE: f64 = 100.0;
 
 /// Explicit cubic Bezier easing applied to every authored segment.
 ///
@@ -272,6 +274,41 @@ pub struct MotionArcRequest {
     #[serde(default)]
     pub arc_height: f64,
     /// Cubic easing for every authored segment.
+    pub easing: CubicEasing,
+}
+
+/// Serializable squash-and-stretch generator request.
+///
+/// The explicitly bound node starts at and exactly returns to its document
+/// `local.scale` baseline. At `peak_time_s` it reaches a volume-preserving
+/// deformation: local Y is multiplied by `1 + amplitude` and local X is
+/// divided by `1 + amplitude`, so a positive amplitude stretches vertically
+/// while squashing horizontally without changing the baseline aspect ratio at
+/// the clip boundaries. Intermediate sampled times interpolate the two scale
+/// channels with the request easing. Zero `amplitude` authors no scale track.
+/// Only the node's local scale is authored; translation, rotation and all other
+/// nodes keep the document/pose values. The clip is a one-shot
+/// (`looping = false`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SquashStretchRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    /// Explicit node that squashes and stretches; no name inference is
+    /// performed.
+    pub node: NodeId,
+    /// Clip duration in seconds, `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Time of maximum deformation in seconds, strictly inside
+    /// `0..duration_s`.
+    pub peak_time_s: f64,
+    /// Dimensionless stretch fraction applied to local Y, with reciprocal
+    /// squash on local X, in `0..=MAX_SQUASH_STRETCH_AMPLITUDE`.
+    pub amplitude: f64,
+    /// Cubic easing for both authored segments.
     pub easing: CubicEasing,
 }
 
@@ -869,6 +906,97 @@ pub fn generate_motion_arc_clip(
             rotation: Vec::new(),
             scale: Vec::new(),
         }],
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Generate an editable one-shot squash-and-stretch clip for one explicitly
+/// bound node.
+///
+/// The returned clip is validated against a clone of `document` and uses only
+/// schema v1 scale keys with the requested cubic Bezier easing. It authors
+/// baseline scale at time `0` and `duration_s`, and at `peak_time_s` scales
+/// local Y by `1 + amplitude` and local X by `1 / (1 + amplitude)`, preserving
+/// the baseline area and exactly restoring the original proportions at both
+/// ends. Zero amplitude produces a clip without transform tracks. The caller
+/// inserts the returned clip; `document` is never modified.
+pub fn generate_squash_stretch_clip(
+    document: &AnimDocument,
+    request: &SquashStretchRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+    let node = node_by_id(document, &request.node).ok_or_else(|| ProceduralError::UnknownNode {
+        node: request.node.clone(),
+    })?;
+    validate_duration(request.duration_s)?;
+    validate_finite("peak_time_s", request.peak_time_s)?;
+    if !(request.peak_time_s > 0.0 && request.peak_time_s < request.duration_s) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "peak_time_s".into(),
+            value: request.peak_time_s,
+            min: 0.0,
+            max: request.duration_s,
+        });
+    }
+    validate_finite("amplitude", request.amplitude)?;
+    if !(0.0..=MAX_SQUASH_STRETCH_AMPLITUDE).contains(&request.amplitude) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "amplitude".into(),
+            value: request.amplitude,
+            min: 0.0,
+            max: MAX_SQUASH_STRETCH_AMPLITUDE,
+        });
+    }
+    request.easing.validate()?;
+
+    let base = node.local;
+    let interpolation = request.easing.interpolation();
+    let duration_s = request.duration_s;
+    let mut transform_tracks = Vec::new();
+    if request.amplitude != 0.0 {
+        let factor = 1.0 + request.amplitude;
+        let peak = Vec2::new(base.scale.x / factor, base.scale.y * factor);
+        let scale = vec![
+            Vec2Key {
+                time_s: 0.0,
+                value: base.scale,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: request.peak_time_s,
+                value: peak,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: duration_s,
+                value: base.scale,
+                interpolation,
+            },
+        ];
+        transform_tracks.push(NodeTransformTrack {
+            node: request.node.clone(),
+            translation: Vec::new(),
+            rotation: Vec::new(),
+            scale,
+        });
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s,
+        looping: false,
+        mask: None,
+        transform_tracks,
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),
         influence_tracks: Vec::new(),
