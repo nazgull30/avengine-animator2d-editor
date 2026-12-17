@@ -191,3 +191,38 @@ fn an_invalid_map_keeps_the_legacy_behavior() {
     assert_eq!(batch.events.len(), 1);
     assert_eq!(batch.events[0].occurrence_s, 0.5);
 }
+
+/// A nonuniform playback-to-source map is applied on every call, so a
+/// sequential playback and a direct seek at the same `f64` agree bit for
+/// bit, including the loop seam and a nonmonotone repeat.
+#[test]
+fn mapped_playback_matches_direct_seeks_at_identical_times() {
+    let mut document = fixture();
+    with_map(&mut document, to_source_04());
+    let before = document.clone();
+
+    let playback: Vec<_> = (0..=120)
+        .map(|frame| sample(&document, frame as f64 * 0.01))
+        .collect();
+    // The map changes the sampled pose, so the comparison is not degenerate.
+    assert_ne!(playback[20], sample(&fixture(), 0.2));
+
+    let script = [0usize, 20, 20, 60, 1, 119, 59, 120, 2, 45, 45, 90, 0, 30];
+    for &frame in &script {
+        assert_eq!(
+            sample(&document, frame as f64 * 0.01),
+            playback[frame],
+            "direct seek differs from sequential playback at frame {frame}"
+        );
+    }
+    for frame in (0..=120).rev() {
+        assert_eq!(
+            sample(&document, frame as f64 * 0.01),
+            playback[frame],
+            "reverse frame {frame}"
+        );
+    }
+
+    assert_eq!(sample(&document, 1.0), sample(&document, 0.0));
+    assert_eq!(document, before);
+}

@@ -2121,6 +2121,9 @@ unkeyed and masked channel preservation, additive base-relative deltas and raw
 radians, ordered composition, explicit discrete track policies and draw order,
 crossfade endpoints/midpoint, post-mix single IK solve, invalid weights/IDs/
 times and no document mutation, the orbit editor demo fixture pose/wrap reference,
+sequential playback/direct seek/repeated-evaluation agreement for a clip whose
+IK influence is keyed and whose discrete attachment changes with time, mapped
+playback matching direct seeks at identical times,
 playback events: unsorted/tied ordering, start zero keys, exact zero and
 duration endpoints, repeated advance versus one multi-wrap advance, no
 duplicates, mask independence, non-loop clamping, invalid times/clips/event
