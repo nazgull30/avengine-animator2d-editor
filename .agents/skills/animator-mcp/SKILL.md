@@ -71,7 +71,7 @@ Work from measurements before editing timing.
 1. `animator_analyze` in default summary mode reports velocity and acceleration peaks, loop gaps, contact sliding and joint-limit findings for a clip. Add `thresholds` only for the checks you care about, and switch to `mode: "full"` for per-node detail.
 2. `animator_sample` at specific `time_s` values shows exact node transforms, which is how you confirm a peak or a contact without guessing.
 3. Make one narrow command batch, then sample and analyze again at the same times to compare before and after.
-4. In a live session `animator_preview` renders a bounded grid of times as a PNG in the tool result, so you can compare poses without describing them. Use it before and after an edit at the same times, and pass `--out` on the CLI when the frame should survive as a file.
+4. In a live session `animator_preview` renders a bounded grid of times as a PNG in the tool result, so you can compare poses without describing them. Use it before and after an edit at the same times, and pass `--out` on the CLI when the frame should survive as a file. To audit a motion diagnostic problem, select reference frames from the full report's peaks (error-severity issue `time_s` values first, then warning issues and per-node velocity, acceleration, jerk or path-turn peaks), deduplicate, cap at 12 and sort chronologically, then pass them as `times_s`; every selected frame shows its rounded timestamp, including a single frame.
 
 Diagnostics are read-only: they never change the revision or history, so measure as often as the question needs.
 

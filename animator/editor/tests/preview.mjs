@@ -21,11 +21,22 @@ const server = await createServer({
 let browser;
 try {
   await server.listen();
+  const address = server.httpServer.address();
+  const port = typeof address === "object" && address ? address.port : null;
+  if (!port) throw Error("Vite did not report a loopback port");
+  const origin = `http://127.0.0.1:${port}`;
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--enable-unsafe-swiftshader"],
+    args: [
+      "--enable-unsafe-swiftshader",
+      `--unsafely-treat-insecure-origin-as-secure=${origin}`,
+      `--ip-address-space-overrides=127.0.0.1:${port}=public`,
+    ],
   });
   const page = await browser.newPage();
+  await page
+    .context()
+    .grantPermissions(["local-network-access"], { origin });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (msg) => {
@@ -37,7 +48,7 @@ try {
       body: "<!doctype html><body></body>",
     }),
   );
-  await page.goto(server.resolvedUrls.local[0] + "preview-test.html");
+  await page.goto(origin + "/preview-test.html");
   const captures = await page.evaluate(
     async (data) => (await import("/tests/preview.browser.ts")).test(data),
     fixtures,
