@@ -707,41 +707,42 @@ command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; the two closed slot range mask command variants that add the
 schema v4 authoring surface; the two closed contact point commands; the two
-closed symmetric pair commands; and the optional `variants` and `sample` fields
-that compare two proposals without writing. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. The shared
-`objectRef` definition reused by `animator_inspect`'s `symmetry` mode and the
-symmetric pair commands keeps that projection complete.
+closed symmetric pair commands; the optional `variants` and `sample` fields
+that compare two proposals without writing; and the closed `build_skeleton`
+anchor and link operation in the additive patch schema. The slot blend mode
+adds one shared `$defs.blendMode` reference to the slot create and update
+schemas. The shared `objectRef` definition reused by `animator_inspect`'s
+`symmetry` mode and the symmetric pair commands keeps that projection complete.
 The merged standalone surface including order inspection, the jerk threshold,
 limit inspection, the closed symmetric pair commands, the bounded symmetry
 inspection fields, the contact point commands and the variant comparison
 arguments measures 30691 B, inside the 30 KiB ceiling (30720 B, 29 B of
-headroom). Measured against main at 3f4507a, the identical additive and
-checkpoint schema groups are unchanged at 10189 B and 1857 B, keeping their
+headroom). Measured against main at be55e36, the identical additive and
+checkpoint schema groups are unchanged at 10137 B and 1857 B, keeping their
 10 KiB and 2 KiB limits. The legacy standalone group grew from 26503 B to
-30691 B and the seventeen-name bridge group from 47395 B to 51583 B, each
+30691 B and the seventeen-name bridge group from 47343 B to 51531 B, each
 exactly +4188 B from the closed symmetric pair and symmetry inspection surface;
 main's 26/47 KiB ceilings cannot hold that surface, so the minimal increases
 are 30 KiB and 51 KiB with no other limit changed and no extra slack added.
 Compacting the shared descriptions absorbed the merge without dropping the
 switch command names, the reparent variant, the mask fields, the annotation
 operations, the jerk threshold, the limit reading, the pair or contact point
-commands, the symmetry inspection fields, the variant comparison arguments or
-the blend mode reference from discovery. The additive tools keep their 10 KiB
-budget (measured 10189 B, 51 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
+commands, the symmetry inspection fields, the variant comparison arguments,
+the blend mode reference or the closed build_skeleton anchor and link shapes
+from discovery. The additive tools keep their 10 KiB budget (measured 10137 B,
+103 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
 2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
 instead of being folded into either mode's ceiling. The bridge projection,
-which repeats the document, switch, mask, annotation, preview, analyze
-threshold, limit-reading, symmetry, contact point and variant schemas for the
-bridge-only tools, measures 51583 B for its seventeen original names inside
-51 KiB (52224 B, 641 B of headroom); appending the same checkpoint definition
-makes the eighteen-tool bridge list 53439 B, i.e. those 51 KiB plus the
-documented 2 KiB incremental listing cap rather than a raised blanket ceiling.
-The additive and checkpoint limits are unchanged from main; the legacy and
-bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required by
-the +4188 B symmetry surface, every closed variant stays discoverable and the
-jerk threshold stays advertised on both surfaces.
-The
+which repeats the document, switch, mask, annotation, build_skeleton, preview,
+analyze threshold, limit-reading, symmetry, contact point and variant schemas
+for the bridge-only tools, measures 51531 B for its seventeen original names
+inside 51 KiB (52224 B, 693 B of headroom); appending the same checkpoint
+definition makes the eighteen-tool bridge list 53387 B, i.e. those 51 KiB plus
+the documented 2 KiB incremental listing cap rather than a raised blanket
+ceiling. The additive and checkpoint limits are unchanged from main; the legacy
+and bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required
+by the +4188 B symmetry surface, every closed variant stays discoverable and
+the jerk threshold stays advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -1142,6 +1143,48 @@ same `role`, `tag` and revision to read the rest. The same annotations are
 visible in the `animator_inspect` snapshot, which is the canonical whole
 document, and the whole-document parser still rejects a dangling or duplicate
 annotation on `animator_open` and on a raw `replace_document`.
+
+## Skeleton construction from anchors and links
+`animator_patch` also accepts one `build_skeleton` operation that constructs
+skeleton nodes from explicit rest-space anchors and parent/child links. It needs
+no image, attachment geometry or recognition result, adds no tool name, and
+compiles to ordinary node `create` operations before the patch is submitted as
+one `replace_document` in either standalone or bridge mode.
+```json
+{
+  "base_revision": 2,
+  "operations": [{
+    "op": "build_skeleton",
+    "anchors": [
+      { "id": "torso", "x": 2, "y": 0 },
+      { "id": "arm_a", "x": 6, "y": 0 },
+      { "id": "leg_a", "x": 2, "y": 4 }
+    ],
+    "links": [
+      { "parent": "root", "child": "torso" },
+      { "parent": "torso", "child": "arm_a" },
+      { "parent": "torso", "child": "leg_a" }
+    ]
+  }]
+}
+```
+`anchors` holds at most 256 `{id, x, y}` records and `links` at most 256
+`{parent, child}` records; every field is closed. Each anchor creates one new
+node with that id and name at its explicit document-space rest coordinate.
+`parent` may name another anchor or an existing skeleton node, so a new branch
+joins the existing root; `child` must name a new anchor. Parents may branch to
+many children, but each anchor has at most one parent link. Nodes are emitted
+parent before child, keep their rest transform as `local`, inherit the parent
+rest linear part with local rotation `0` and scale `1`, and take the positive
+Euclidean link distance as `length` (`null` for zero distance and roots).
+A missing endpoint is `dangling_reference`; a child that names an existing node
+is `invalid_argument`; a duplicate anchor id or collision is `duplicate_id`; a
+self link, second parent link, cycle, empty anchor list or a result other than
+exactly one skeleton root is `invalid_value`; unknown keys are `unknown_field`.
+The annotation is compiled and validated before any operation runs, and the
+whole list still commits or rolls back as one revision and one undo step. A
+stale `base_revision` is refused before any write, as with every patch. The
+full shapes, examples and error list are in [tests/targets.md](tests/targets.md).
 
 ## Mesh weight commands
 
@@ -1932,6 +1975,7 @@ node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent ov
 node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range masks over real WASM
 node --test animator/mcp/tests/standalone-contact-points.mjs # contact and support points over real WASM
 node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
+node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link build_skeleton over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
@@ -2004,13 +2048,14 @@ node, a nullable parent and nothing else, keeps the annotation patch operations
 closed over their exact fields, keeps both symmetric pair commands closed over
 their typed `objectRef` references and the closed eleven-kind `objectRef` union
 complete, keeps the `animator_inspect` symmetry fields bounded, keeps the
-contact point and two-variant comparison arguments covered, and keeps the four
-size budgets — 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared
-checkpoint and 51 KiB bridge for its seventeen original names, plus the
-documented 2 KiB incremental cap that covers the shared checkpoint entry in
-bridge mode. Against main's 26/47 KiB standalone and bridge ceilings, the
-identical additive and checkpoint groups are unchanged and the +4188 B from
-the symmetry surface makes 30/51 KiB the minimal no-slack increases. When
+`build_skeleton` anchor and link shapes closed and bounded, keeps the contact
+point and two-variant comparison arguments covered, and keeps the four size
+budgets — 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint
+and 51 KiB bridge for its seventeen original names, plus the documented 2 KiB
+incremental cap that covers the shared checkpoint entry in bridge mode.
+Against main's 26/47 KiB standalone and bridge ceilings, the identical additive
+and checkpoint groups are unchanged and the +4188 B from the symmetry surface
+makes 30/51 KiB the minimal no-slack increases. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

@@ -936,6 +936,50 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
   assert.match(inspect.description, /symmetric pairs/);
 });
 
+test('animator_patch advertises closed build_skeleton anchors and links', () => {
+  const patch = tools.find((tool) => tool.name === 'animator_patch');
+  assert.ok(patch !== undefined, 'tools.json is missing animator_patch');
+  assert.match(patch.description, /build_skeleton/);
+  const build = patch.inputSchema.properties.operations.items.oneOf.find(
+    (entry) => entry.properties.op.const === 'build_skeleton',
+  );
+  assert.ok(build !== undefined, 'tools.json is missing the build_skeleton operation');
+  assert.equal(build.additionalProperties, false);
+  assert.deepEqual(build.required, ['op', 'anchors', 'links']);
+  assert.deepEqual(Object.keys(build.properties).sort(), ['anchors', 'links', 'op']);
+  assert.deepEqual(build.properties.anchors, {
+    items: { $ref: '#/$defs/anchor' },
+    maxItems: 256,
+    minItems: 1,
+    type: 'array',
+  });
+  assert.deepEqual(build.properties.links, {
+    items: { $ref: '#/$defs/link' },
+    maxItems: 256,
+    type: 'array',
+  });
+  const defs = patch.inputSchema.$defs;
+  assert.deepEqual(defs.anchor, {
+    additionalProperties: false,
+    properties: {
+      id: { $ref: '#/$defs/id' },
+      x: { type: 'number' },
+      y: { type: 'number' },
+    },
+    required: ['id', 'x', 'y'],
+    type: 'object',
+  });
+  assert.deepEqual(defs.link, {
+    additionalProperties: false,
+    properties: {
+      child: { $ref: '#/$defs/id' },
+      parent: { $ref: '#/$defs/id' },
+    },
+    required: ['parent', 'child'],
+    type: 'object',
+  });
+});
+
 test('the contact point command variants and inspect mode stay closed and discoverable', () => {
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
@@ -998,13 +1042,13 @@ test('the advertised list stays inside its size budget', () => {
   // the preview switch and the read-only `animator_inspect` `limits` mode, with
   // each closed definition kept intact, now including the two closed symmetric
   // pair commands, the shared typed `objectRef` definition, the read-only
-  // `symmetry` inspection mode, the two closed contact point commands and the
-  // optional two-variant comparison arguments. Compact shared descriptions keep
-  // the merged list at 30691 B inside 30 KiB (30720 B, 29 B of headroom),
-  // rather than dropping any definition from discovery; the next addition must
-  // reclaim bytes. The additive projection measures 10189 B inside 10 KiB (51 B
-  // of headroom against 10240 B), so the next addition there must also reclaim
-  // bytes.
+  // `symmetry` inspection mode, the two closed contact point commands, the
+  // optional two-variant comparison arguments, and the closed `build_skeleton`
+  // anchor and link shapes. Compact shared descriptions keep the merged list at
+  // 30691 B inside 30 KiB (30720 B, 29 B of headroom), rather than dropping any
+  // definition from discovery; the next addition must reclaim bytes. The
+  // additive projection measures 10137 B inside 10 KiB (103 B of headroom
+  // against 10240 B), so the next addition there must also reclaim bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
@@ -1014,25 +1058,25 @@ test('the advertised list stays inside its size budget', () => {
   // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, preview, analyze threshold, limit-reading, symmetry and
-  // contact-point schemas for the bridge-only tools, measures 51583 B for the
-  // seventeen original names inside 51 KiB (52224 B, 641 B of headroom). Adding
-  // the shared checkpoint entry appends the same 1856 B, so the bridge list is
-  // 53439 B: 51 KiB plus the documented 2 KiB incremental listing cap, not a
-  // raised blanket ceiling.
+  // annotation, build_skeleton, preview, analyze threshold, limit-reading,
+  // symmetry and contact-point schemas for the bridge-only tools, measures
+  // 51531 B for the seventeen original names inside 51 KiB (52224 B, 693 B of
+  // headroom). Adding the shared checkpoint entry appends the same 1856 B, so
+  // the bridge list is 53387 B: 51 KiB plus the documented 2 KiB incremental
+  // listing cap, not a raised blanket ceiling.
   //
-  // Measured against main at 3f4507a, the identical additive and checkpoint
-  // schema groups are unchanged at 10189 B and 1857 B (each with the same
+  // Measured against main at be55e36, the identical additive and checkpoint
+  // schema groups are unchanged at 10137 B and 1857 B (each with the same
   // limits, 10 KiB and 2 KiB). The legacy standalone group grows from 26503 B
-  // to 30691 B and the seventeen-name bridge group from 47395 B to 51583 B,
+  // to 30691 B and the seventeen-name bridge group from 47343 B to 51531 B,
   // both exactly +4188 B from the symmetric pair and symmetry inspection
   // surface. Main's 26/47 KiB ceilings cannot hold those additions, so the
   // required minimal increases are 30 KiB (30720 B, 29 B of headroom) and
-  // 51 KiB (52224 B, 641 B of headroom); no other limit changed and no extra
+  // 51 KiB (52224 B, 693 B of headroom); no other limit changed and no extra
   // slack was added.
   const legacyKiB = 30; // 30720 B, 29 B of headroom over 30691 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 51; // 52224 B, 641 B of headroom over 51583 B
+  const bridgeKiB = 51; // 52224 B, 693 B of headroom over 51531 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

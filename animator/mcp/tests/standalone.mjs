@@ -1091,7 +1091,7 @@ describe("standalone surface", () => {
     assert.equal(badWindow.error.code, "parse_error");
     assert.equal(
       badWindow.error.message,
-      "parse arguments: unknown field `nope`, expected one of `node`, `start_s`, `end_s`, `max_slide_units`",
+      "parse arguments: unknown field `nope`, expected one of `node`, `start_s`, `end_s`, `max_slide_units`, `target`",
     );
 
     for (const result of [unknownMember, badType]) {
@@ -1152,7 +1152,7 @@ describe("standalone surface", () => {
     );
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, contact_windows: [{ a: 1 }], mode: "bogus" }),
-      "parse arguments: unknown field `a`, expected one of `node`, `start_s`, `end_s`, `max_slide_units`",
+      "parse arguments: unknown field `a`, expected one of `node`, `start_s`, `end_s`, `max_slide_units`, `target`",
     );
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, joint_limits: [{ b: 1 }], mode: "bogus" }),

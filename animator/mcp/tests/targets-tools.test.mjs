@@ -507,6 +507,17 @@ test('valid, refused, stale and undone patches through the real process', async 
         operations: [
           { op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } },
           { op: 'create', kind: 'layer', value: { id: 'overlay', name: 'Overlay' } },
+          {
+            op: 'build_skeleton',
+            anchors: [
+              { id: 'probe_a', x: 10, y: 10 },
+              { id: 'probe_b', x: 20, y: 10 },
+            ],
+            links: [
+              { parent: 'root', child: 'probe_a' },
+              { parent: 'probe_a', child: 'probe_b' },
+            ],
+          },
         ],
       },
     }),
@@ -544,7 +555,9 @@ test('valid, refused, stale and undone patches through the real process', async 
   assert.equal(appliedBody.ok, true);
   assert.equal(appliedBody.base_revision, 0);
   assert.equal(appliedBody.revision, 1);
-  assert.equal(appliedBody.applied.length, 2);
+  assert.equal(appliedBody.applied.length, 3);
+  assert.equal(appliedBody.applied[2].op, 'build_skeleton');
+  assert.deepEqual(appliedBody.applied[2].created, ['probe_a', 'probe_b']);
 
   const refused = replies.get(4).result;
   assert.equal(refused.isError, true);
@@ -641,7 +654,20 @@ test('the composed pair runs through the loopback bridge as legacy calls', async
   assert.equal(selected.ok, true);
   const patched = await composed.call('animator_patch', {
     base_revision: selected.revision,
-    operations: [{ op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } }],
+    operations: [
+      { op: 'update', kind: 'clip', id: 'wave', fields: { looping: false } },
+      {
+        op: 'build_skeleton',
+        anchors: [
+          { id: 'probe_a', x: 10, y: 10 },
+          { id: 'probe_b', x: 20, y: 10 },
+        ],
+        links: [
+          { parent: 'root', child: 'probe_a' },
+          { parent: 'probe_a', child: 'probe_b' },
+        ],
+      },
+    ],
   });
   assert.equal(patched.isError, false);
   const patchedBody = JSON.parse(patched.content[0].text);
@@ -666,6 +692,13 @@ test('the composed pair runs through the loopback bridge as legacy calls', async
   );
   assert.equal(snapshot.ok, true);
   assert.equal(snapshot.revision, patchedBody.revision);
+  const built = JSON.parse(
+    (await composed.call('animator_select', {
+      kinds: ['node'],
+      ids: ['probe_a', 'probe_b'],
+    })).content[0].text,
+  );
+  assert.deepEqual(built.targets.map((target) => target.parent), ['root', 'probe_a']);
 });
 
 // ---------------------------------------------------------------------------
