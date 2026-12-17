@@ -672,9 +672,12 @@ test('the advertised list stays inside its size budget', () => {
   // behaviour description or the nested path validation, the ceiling moved to
   // the smallest measured whole KiB. The additive projection stays inside
   // 10 KiB and the bridge projection moves to 41 KiB (41984 B) for the same
-  // shapes in the bridge-only tools.
+  // shapes in the bridge-only tools. The additive patch schema now declares its
+  // nullable animator ID reference once as `$defs.idOrNull` and reuses it for
+  // the parent, mask and default-attachment fields, which shrank the additive
+  // projection to 8692 B and the bridge projection to 41791 B.
   const standaloneKiB = 22; // 22528 B, 223 B of headroom
-  const bridgeKiB = 41; // 41984 B, 22 B of headroom
+  const bridgeKiB = 41; // 41984 B, 193 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

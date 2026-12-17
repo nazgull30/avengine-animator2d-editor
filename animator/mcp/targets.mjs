@@ -2186,6 +2186,12 @@ const TARGETS_DEFS = Object.freeze({
     maxLength: MAX_ID_LEN,
     pattern: "^[A-Za-z_][A-Za-z0-9_.:-]*$",
   },
+  // `null` is a meaningful value on several create/update fields (clear the
+  // parent, mask or default attachment), so the nullable reference to
+  // `animatorId` is declared once and reused instead of repeated inline.
+  idOrNull: {
+    anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }],
+  },
   payload: {
     type: "object",
     propertyNames: { minLength: 1 },
@@ -2198,7 +2204,7 @@ const TARGETS_DEFS = Object.freeze({
     properties: {
       id: { $ref: "#/$defs/animatorId" },
       name: { type: "string" },
-      parent: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      parent: { $ref: "#/$defs/idOrNull" },
       rest: { $ref: "#/$defs/transform" },
       local: { $ref: "#/$defs/transform" },
       length: { anyOf: [{ type: "number" }, { type: "null" }] },
@@ -2210,7 +2216,7 @@ const TARGETS_DEFS = Object.freeze({
     minProperties: 1,
     properties: {
       name: { type: "string" },
-      parent: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      parent: { $ref: "#/$defs/idOrNull" },
       rest: { $ref: "#/$defs/transform" },
       local: { $ref: "#/$defs/transform" },
       length: { anyOf: [{ type: "number" }, { type: "null" }] },
@@ -2225,7 +2231,7 @@ const TARGETS_DEFS = Object.freeze({
       name: { type: "string" },
       duration_s: { type: "number", exclusiveMinimum: 0 },
       looping: { type: "boolean" },
-      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      mask: { $ref: "#/$defs/idOrNull" },
     },
   },
   clipFields: {
@@ -2236,7 +2242,7 @@ const TARGETS_DEFS = Object.freeze({
       name: { type: "string" },
       duration_s: { type: "number", exclusiveMinimum: 0 },
       looping: { type: "boolean" },
-      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      mask: { $ref: "#/$defs/idOrNull" },
     },
   },
   slotCreate: {
@@ -2248,7 +2254,7 @@ const TARGETS_DEFS = Object.freeze({
       name: { type: "string" },
       bone: { $ref: "#/$defs/animatorId" },
       layer: { $ref: "#/$defs/animatorId" },
-      default_attachment: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
     },
   },
@@ -2260,7 +2266,7 @@ const TARGETS_DEFS = Object.freeze({
       name: { type: "string" },
       bone: { $ref: "#/$defs/animatorId" },
       layer: { $ref: "#/$defs/animatorId" },
-      default_attachment: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
     },
   },
@@ -2273,7 +2279,7 @@ const TARGETS_DEFS = Object.freeze({
       name: { type: "string", minLength: 1 },
       visible: { type: "boolean" },
       locked: { type: "boolean" },
-      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      mask: { $ref: "#/$defs/idOrNull" },
     },
   },
   layerFields: {
@@ -2284,7 +2290,7 @@ const TARGETS_DEFS = Object.freeze({
       name: { type: "string", minLength: 1 },
       visible: { type: "boolean" },
       locked: { type: "boolean" },
-      mask: { anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }] },
+      mask: { $ref: "#/$defs/idOrNull" },
     },
   },
   eventCreate: {
