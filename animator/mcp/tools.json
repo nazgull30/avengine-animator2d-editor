@@ -35,7 +35,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -961,6 +961,54 @@
                 "type",
                 "attachment",
                 "shape"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "switch_two_bone_ik_to_fk"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "switch_two_bone_fk_to_ik"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
               ],
               "type": "object"
             },

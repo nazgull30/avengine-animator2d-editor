@@ -735,7 +735,15 @@ All constraint math is deterministic and platform independent.
   it, a pole on the line behaves exactly like no pole at all. At full extension
   and at the tightest fold the elbow collapses onto that line, so the tip still
   reaches the target but the chosen side has no visible effect until the target
-  leaves the line again. Solved rotations are placed on the nearest
+  leaves the line again. The extension comparison carries a `32 * f64::EPSILON`
+  fraction of the rest reach, because `distance` and
+  `first_length + second_length` are assembled from different rounded
+  operations and an exactly extended chain can compare a few ulps short of its
+  own reach; without that allowance the near-singular triangle would turn the
+  rounding into an elbow sweep of `sqrt(ulp)` scale (`2.6e-8` rig units in the
+  document switch fixture). A target a nanometre inside the reach is still a
+  real bend and is solved as one, and a pole on the other side of a bent chain
+  still selects its own branch. Solved rotations are placed on the nearest
   `2*pi`-equivalent branch to the incoming locals and both candidates are
   blended from the pre-entry locals by the entry's influence. A singular parent
   world, a non-uniform local scale on the root or mid joint, and degenerate
@@ -759,6 +767,18 @@ All constraint math is deterministic and platform independent.
   extends or folds at the bounded lengths and no link exceeds the configured
   scale. `stretch_limit` must be finite and non-negative; `squash_limit` must
   be finite and within `0..1`.
+- **Two-bone IK/FK switching.** The document commands
+  `switch_two_bone_ik_to_fk` and `switch_two_bone_fk_to_ik` reuse this solver
+  and the influence resolution described above. IK to FK bakes the sampled
+  `root` and `mid` locals and steps the entry's per-clip influence off; FK to IK
+  places the target node on the FK tip bone end and steps the influence back
+  on. Both re-sample the requested frame with the shared sampler and reject the
+  edit when the chain's world root, mid and tip origins or the tip bone end
+  move more than the document crate's `TWO_BONE_SWITCH_TOLERANCE`, so the
+  documented tolerance is enforced, not merely asserted. A bounded stretch or
+  squash target still bakes the sampled scale, and a switch writes only the
+  requested frame, so neighbouring frames keep their samples. See the
+  [document crate guide](../document/README.md) for the full command contract.
 - **Foot lock.** `foot_lock` holds a node's world origin at the document-space
   `anchor` while the sampled clip-local time falls inside a half-open
   `start_s..end_s` window (inside from the start until, not including, the end).
@@ -1569,6 +1589,14 @@ let result: Sample = sample(&document, &request)?;
   `reason`) and `unsupported_constraint`. Every schema v2 kind has a solver, so
   ordinary `sample` no longer emits `unsupported_constraint`; the variant stays
   in the public error shape for callers that match it.
+- `constraint_influence_at(&AnimDocument, Option<&ClipId>, f64, &ConstraintId)
+  -> Option<f64>` resolves one stack entry's effective influence exactly as
+  sampling does (`enabled ? influence_track(t) ?? blend : 0`, clamped to
+  `0..=1`) and returns `None` for an unknown constraint. Authoring code uses it
+  to decide whether a mode switch is meaningful at a frame.
+- `clip_mask_allows_node(&AnimDocument, &Clip, &NodeId) -> bool` reports whether
+  a clip's mask lets that node's transform keys apply, so a writer can check a
+  key it is about to add instead of discovering the mask at sample time.
 - All request/result/error types derive `Serialize` and `Deserialize` for
   WASM/MCP callers.
 
@@ -1636,7 +1664,11 @@ rest and from rotated uniform and non-uniform parents, the world-space
 reach staying exact while link lengths follow the parent distortion, a
 non-uniform local chain scale skipping the solve, pole-side and
 preserved-incoming-bend selection in both directions while approaching,
-reaching and retracting from full extension, a bounded stretch across reach,
+reaching and retracting from full extension, a chain pinned onto its own tip
+end at exactly full extension staying put (elbow, tip and a bounded stretch
+scale all within `1e-12`) while a target a nanometre inside the reach still
+bends,
+a bounded stretch across reach,
 rotated uniform and sheared parents keeping the document-space pole side, a
 pole on or within rounding noise of the base-target line falling back to the
 incoming elbow side, out-of-reach extension and too-close
