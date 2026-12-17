@@ -6,8 +6,9 @@ use std::fmt;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
-    MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey,
-    MeshGeometryBinding, Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+    MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
+    MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, Pose, ScalarKey,
+    Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
@@ -285,9 +286,7 @@ fn validate_texture_path(path_field: &str, value: &str) -> Result<(), Validation
             return Err(invalid("texture path must not contain encoded escapes"));
         }
         if ch == '?' || ch == '#' {
-            return Err(invalid(
-                "texture path must not contain a query or fragment",
-            ));
+            return Err(invalid("texture path must not contain a query or fragment"));
         }
     }
     if value.starts_with('/') || value.starts_with('~') {
@@ -307,9 +306,7 @@ fn validate_texture_path(path_field: &str, value: &str) -> Result<(), Validation
     let (stem, extension) = match last.rsplit_once('.') {
         Some((stem, extension)) => (stem, extension),
         None => {
-            return Err(invalid(
-                "texture path must end in .png or .webp",
-            ));
+            return Err(invalid("texture path must end in .png or .webp"));
         }
     };
     if stem.is_empty() {
@@ -588,6 +585,7 @@ fn validate_attachment(
             triangles,
             bone_influences,
             bone_weight_locks,
+            corrective_shapes,
         } => {
             require_version(version, &format!("{path}.kind"), "mesh attachment")?;
             check_id("asset", asset.as_str())?;
@@ -623,11 +621,7 @@ fn validate_attachment(
                 });
             }
             for (i, triangle) in triangles.iter().enumerate() {
-                validate_triangle(
-                    &format!("{path}.kind.triangles[{i}]"),
-                    *triangle,
-                    vertices,
-                )?;
+                validate_triangle(&format!("{path}.kind.triangles[{i}]"), *triangle, vertices)?;
             }
             validate_mesh_bone_influences(
                 &format!("{path}.kind.bone_influences"),
@@ -639,6 +633,12 @@ fn validate_attachment(
                 &format!("{path}.kind.bone_weight_locks"),
                 bone_weight_locks,
                 bone_influences,
+                vertices.len(),
+                node_ids,
+            )?;
+            validate_mesh_corrective_shapes(
+                &format!("{path}.kind.corrective_shapes"),
+                corrective_shapes,
                 vertices.len(),
                 node_ids,
             )?;
@@ -865,11 +865,7 @@ fn validate_triangle(
     let ab_y = b.y - a.y;
     let ac_x = c.x - a.x;
     let ac_y = c.y - a.y;
-    let scale = ab_x
-        .abs()
-        .max(ab_y.abs())
-        .max(ac_x.abs())
-        .max(ac_y.abs());
+    let scale = ab_x.abs().max(ab_y.abs()).max(ac_x.abs()).max(ac_y.abs());
     if !scale.is_finite() {
         return Err(ValidationError::InvalidValue {
             path: path.to_owned(),
@@ -962,7 +958,9 @@ fn validate_skins<'a>(
                     ));
                 }
                 if let AttachmentKind::Mesh {
-                    vertices, triangles, ..
+                    vertices,
+                    triangles,
+                    ..
                 } = &attachment.kind
                 {
                     mesh_geometries.insert(
@@ -1226,7 +1224,11 @@ fn validate_constraint<'a>(
             min_rad,
             max_rad,
         } => {
-            require_version(version, &format!("{path}.kind"), "rotation_limit constraint")?;
+            require_version(
+                version,
+                &format!("{path}.kind"),
+                "rotation_limit constraint",
+            )?;
             check_reference(
                 "node",
                 &format!("{path}.kind.node"),
@@ -1333,7 +1335,12 @@ fn validate_constraint<'a>(
             squash_limit,
         } => {
             require_version(version, &format!("{path}.kind"), "two_bone_ik constraint")?;
-            for (field, node) in [("root", root), ("mid", mid), ("tip", tip), ("target", target)] {
+            for (field, node) in [
+                ("root", root),
+                ("mid", mid),
+                ("tip", tip),
+                ("target", target),
+            ] {
                 check_reference(
                     "node",
                     &format!("{path}.kind.{field}"),
@@ -1395,7 +1402,11 @@ fn validate_constraint<'a>(
             target,
             coefficients,
         } => {
-            require_version(version, &format!("{path}.kind"), "copy_transform constraint")?;
+            require_version(
+                version,
+                &format!("{path}.kind"),
+                "copy_transform constraint",
+            )?;
             check_reference(
                 "node",
                 &format!("{path}.kind.source"),
@@ -1615,9 +1626,7 @@ fn validate_foot_lock_window(
     {
         return Err(ValidationError::InvalidValue {
             path: format!("{path}.end_s"),
-            message: format!(
-                "must be within the longest clip duration_s ({max_clip_duration})"
-            ),
+            message: format!("must be within the longest clip duration_s ({max_clip_duration})"),
         });
     }
     Ok(())
@@ -1733,36 +1742,105 @@ fn validate_mesh_deform_keys(
         }
         previous_time = Some(key.time_s);
         validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
-        let mut previous_vertex: Option<u16> = None;
-        for (k, entry) in key.offsets.iter().enumerate() {
-            let offset_path = format!("{key_path}.offsets[{k}]");
-            let vertex = usize::from(entry.vertex);
-            if vertex >= vertex_count {
-                return Err(ValidationError::InvalidValue {
-                    path: format!("{offset_path}.vertex"),
-                    message: format!(
-                        "vertex index {vertex} is outside the mesh's {vertex_count} vertices"
-                    ),
+        validate_sparse_mesh_offsets(&key.offsets, &format!("{key_path}.offsets"), vertex_count)?;
+    }
+    Ok(())
+}
+
+/// Validate one sparse attachment-local vertex offset list.
+///
+/// The canonical encoding is strictly increasing, unique vertex indices, so a
+/// reordered list is a different topology claim and is rejected rather than
+/// sorted. Every index must address an existing mesh vertex and every offset
+/// must be finite.
+fn validate_sparse_mesh_offsets(
+    offsets: &[MeshVertexOffset],
+    path: &str,
+    vertex_count: usize,
+) -> Result<(), ValidationError> {
+    let mut previous_vertex: Option<u16> = None;
+    for (k, entry) in offsets.iter().enumerate() {
+        let offset_path = format!("{path}[{k}]");
+        let vertex = usize::from(entry.vertex);
+        if vertex >= vertex_count {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{offset_path}.vertex"),
+                message: format!(
+                    "vertex index {vertex} is outside the mesh's {vertex_count} vertices"
+                ),
+            });
+        }
+        match previous_vertex {
+            Some(prev) if entry.vertex == prev => {
+                return Err(ValidationError::InvalidKeys {
+                    path: offset_path.clone(),
+                    message: "duplicate vertex index".to_owned(),
                 });
             }
-            match previous_vertex {
-                Some(prev) if entry.vertex == prev => {
-                    return Err(ValidationError::InvalidKeys {
-                        path: offset_path.clone(),
-                        message: "duplicate vertex index".to_owned(),
-                    });
-                }
-                Some(prev) if entry.vertex < prev => {
-                    return Err(ValidationError::InvalidKeys {
-                        path: offset_path,
-                        message: "vertex indices must be strictly increasing".to_owned(),
-                    });
-                }
-                _ => {}
+            Some(prev) if entry.vertex < prev => {
+                return Err(ValidationError::InvalidKeys {
+                    path: offset_path,
+                    message: "vertex indices must be strictly increasing".to_owned(),
+                });
             }
-            previous_vertex = Some(entry.vertex);
-            check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+            _ => {}
         }
+        previous_vertex = Some(entry.vertex);
+        check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+    }
+    Ok(())
+}
+
+/// Validate optional pose-driven corrective shapes of one mesh attachment.
+///
+/// Each shape needs a unique, well-formed id, an existing driver node and two
+/// finite degree bounds within `-180..=180` that differ, so the directed arc
+/// always has a non-zero span. Sparse offsets reuse the keyed deformation
+/// rules. An empty list keeps the mesh exactly as it was.
+fn validate_mesh_corrective_shapes(
+    path: &str,
+    shapes: &[MeshCorrectiveShape],
+    vertex_count: usize,
+    node_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    let mut ids = HashSet::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        let item_path = format!("{path}[{i}]");
+        check_id("corrective shape", shape.id.as_str())?;
+        if !ids.insert(shape.id.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "corrective shape",
+                path: format!("{item_path}.id"),
+                target: shape.id.0.clone(),
+            });
+        }
+        let driver_path = format!("{item_path}.driver");
+        check_reference(
+            "node",
+            &driver_path,
+            shape.driver.as_str(),
+            node_ids.contains(shape.driver.as_str()),
+        )?;
+        for (field, value) in [("from_deg", shape.from_deg), ("to_deg", shape.to_deg)] {
+            check_finite(&format!("{item_path}.{field}"), value)?;
+            if !(-180.0..=180.0).contains(&value) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{item_path}.{field}"),
+                    message: "corrective angle bounds must be within -180..=180 degrees".to_owned(),
+                });
+            }
+        }
+        if shape.from_deg == shape.to_deg {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{item_path}.to_deg"),
+                message: "corrective angle range must span a non-zero arc".to_owned(),
+            });
+        }
+        validate_sparse_mesh_offsets(
+            &shape.offsets,
+            &format!("{item_path}.offsets"),
+            vertex_count,
+        )?;
     }
     Ok(())
 }
@@ -1924,11 +2002,7 @@ fn validate_clips(
                     path: format!("{track_path}.keys"),
                 });
             }
-            validate_influence_keys(
-                &track.keys,
-                &format!("{track_path}.keys"),
-                clip.duration_s,
-            )?;
+            validate_influence_keys(&track.keys, &format!("{track_path}.keys"), clip.duration_s)?;
         }
 
         let mut deform_attachments = HashSet::new();
@@ -1942,12 +2016,12 @@ fn validate_clips(
                 track.attachment.as_str(),
                 attachment_ids.contains(track.attachment.as_str()),
             )?;
-            let geometry = mesh_geometries
-                .get(track.attachment.as_str())
-                .ok_or(ValidationError::InvalidValue {
+            let geometry = mesh_geometries.get(track.attachment.as_str()).ok_or(
+                ValidationError::InvalidValue {
                     path: attachment_path,
                     message: "mesh deform tracks require a mesh attachment".to_owned(),
-                })?;
+                },
+            )?;
             if track.geometry.vertices != geometry.vertices {
                 return Err(ValidationError::InvalidValue {
                     path: format!("{track_path}.geometry.vertices"),
@@ -2104,25 +2178,20 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         .filter(|duration| duration.is_finite() && *duration > 0.0)
         .reduce(f64::max);
 
-    validate_constraints(
-        doc,
-        version,
-        &node_ids,
-        &parents,
-        max_clip_duration,
-    )
-    .and_then(|constraint_ids| {
-        validate_clips(
-            doc,
-            version,
-            &node_ids,
-            &slot_ids,
-            &mask_ids,
-            &attachment_ids,
-            &summary.mesh_geometries,
-            &constraint_ids,
-        )
-    })?;
+    validate_constraints(doc, version, &node_ids, &parents, max_clip_duration).and_then(
+        |constraint_ids| {
+            validate_clips(
+                doc,
+                version,
+                &node_ids,
+                &slot_ids,
+                &mask_ids,
+                &attachment_ids,
+                &summary.mesh_geometries,
+                &constraint_ids,
+            )
+        },
+    )?;
     validate_poses(doc, &node_ids)?;
     Ok(())
 }

@@ -157,6 +157,68 @@ Semantics:
   current geometry into a concrete mesh, so a detached attachment can own an
   independent track from then on.
 
+### Pose corrective shapes
+
+Two typed commands author `AttachmentKind::Mesh::corrective_shapes`, the
+pose-driven additive offsets sampled by the runtime. They address one mesh
+attachment by its document-unique `AttachmentId` and one shape by its
+`CorrectiveShapeId`, which is unique within that mesh, so no slot is needed.
+Both share the store contract: one staged clone, one revision, one
+notification, and any failure leaves the document, revision and history
+untouched.
+
+- `set_mesh_corrective_shape { attachment, shape }` — create or replace one
+  named shape. `shape` is the complete
+  `{ id, name, driver, from_deg, to_deg, offsets }` payload. A present `id`
+  replaces exactly that shape in place, so its blend position in the list is
+  kept; a new `id` is appended. Every other shape keeps its id, name, driver,
+  arc and offsets.
+- `remove_mesh_corrective_shape { attachment, shape }` — remove that one named
+  shape. The remaining shapes keep their order and every field, and the mesh
+  geometry is untouched. A missing attachment or shape is `unknown_id`.
+
+Validation runs before the first write, so a rejected command stages nothing:
+
+- the `id` must follow the identifier grammar, and a missing driver node is
+  `unknown_id`;
+- `from_deg` and `to_deg` must be finite, inside `-180..=180` and different,
+  so the directed arc always has a non-zero span;
+- `offsets` follows the keyed-deformation rules: strictly increasing, unique,
+  in-range vertex indices and finite offsets. A duplicate, unordered or
+  out-of-range entry and a non-finite offset are `invalid_argument`;
+- a non-mesh attachment is `invalid_argument` and an unknown attachment is
+  `unknown_id`.
+
+Corrective coverage of a mesh is additive, so an empty list is the neutral
+document and a mesh that never authored a shape serializes exactly as before.
+Neither command changes `schema_version`, because a mesh attachment already
+requires v2.
+
+A corrective set lives on the canonical concrete mesh, like a deformation
+track: a `linked_mesh` resolves the source set once per draw and stores none of
+its own, so addressing a link here is `invalid_argument`.
+`detach_linked_mesh_attachment` copies the set into the new concrete mesh in
+the same revision, which keeps the detached copy corrected while later source
+edits stop reaching it. See [Linked mesh creation and detaching](#linked-mesh-creation-and-detaching).
+
+Wire examples:
+
+```json
+{ "base_revision": 3, "command": { "type": "set_mesh_corrective_shape",
+  "attachment": "body_mesh", "shape": { "id": "bend", "name": "Bend",
+  "driver": "arm", "from_deg": 0.0, "to_deg": 90.0,
+  "offsets": [{ "vertex": 3, "offset": { "x": 0.0, "y": 0.2 } }] } } }
+
+{ "base_revision": 4, "command": { "type": "remove_mesh_corrective_shape",
+  "attachment": "body_mesh", "shape": "bend" } }
+```
+
+A vertex edit keeps correctives valid in the same atomic revision:
+`insert_mesh_vertex` gives the appended vertex the barycentric interpolation
+of the corner offsets of every shape, and `remove_mesh_vertex` rejects a
+vertex any shape corrects and remaps the surviving offsets. See
+[Mesh vertex editing](#mesh-vertex-editing).
+
 ### Baking the modifier stack into one clip
 
 - `bake_modifiers { clip, fps }` — replace that clip's transform tracks with
@@ -368,6 +430,11 @@ rest geometry and any drift makes the whole document fail validation.
 - A flip rewrites the recorded triangles of the binding and touches no key or
   offset: a flip introduces no vertex, so the sparse offset encoding keeps
   addressing exactly the same stable indices.
+- Corrective shapes follow the same rules without a geometry binding: an insert
+  appends the new vertex and interpolates each shape's corner offsets exactly
+  like a key, and a removal rejects a vertex any corrective names and remaps
+  every surviving corrective offset. See
+  [Pose corrective shapes](#pose-corrective-shapes).
 
 Locks and tracks compose: a single removal remaps both, a lock still rejects
 its own vertex, and one undo or redo restores or reapplies the geometry, the

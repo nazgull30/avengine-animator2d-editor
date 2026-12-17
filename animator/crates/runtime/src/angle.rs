@@ -337,7 +337,7 @@ pub fn angle_fade_factor(fade_fraction: f64, time_s: f64, duration_s: f64) -> f6
 }
 
 /// Hermite smoothstep of an already clamped `[0, 1]` parameter.
-fn smoothstep(t: f64) -> f64 {
+pub(crate) fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 

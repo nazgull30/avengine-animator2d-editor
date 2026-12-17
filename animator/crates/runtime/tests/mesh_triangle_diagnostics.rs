@@ -10,7 +10,9 @@ use avengine_animator_runtime::{
     MeshTriangleDiagnosticsRequest, MeshTriangleIssueKind, MeshTriangleThresholds, SampleRequest,
     diagnose_mesh_triangles, evaluate_mesh_triangles, sample, triangle_signed_area,
 };
-use avengine_animator_schema::{AnimDocument, Vec2};
+use avengine_animator_schema::{
+    AnimDocument, AttachmentKind, CorrectiveShapeId, MeshCorrectiveShape, MeshVertexOffset, Vec2,
+};
 
 /// Square mesh fixture with one root bone, an unweighted mesh and one clip.
 fn simple_document(clip_body: &str) -> AnimDocument {
@@ -593,6 +595,75 @@ fn request_validation_rejects_invalid_input() {
         MeshTriangleThresholds::default().min_area_ratio,
         DEFAULT_MESH_MIN_AREA_RATIO
     );
+}
+
+#[test]
+fn corrective_shapes_reach_triangle_diagnostics() {
+    let mut document = simple_document(
+        r#"id: "probe", name: "Probe", duration_s: 1.0, looping: false,
+        transform_tracks: [(
+            node: "root",
+            rotation: [
+                (time_s: 0.0, value: 0.0),
+                (time_s: 1.0, value: 1.5707963267948966),
+            ],
+        )]"#,
+    );
+    // The shape is neutral at 0° and fully applied at 90°, where vertex 2 is
+    // pulled from (0, 1) to (0, -1) in attachment-local space, so triangle 0
+    // folds over once the root is rotated a quarter turn.
+    let AttachmentKind::Mesh {
+        corrective_shapes, ..
+    } = &mut document.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected a mesh attachment");
+    };
+    corrective_shapes.push(MeshCorrectiveShape {
+        id: CorrectiveShapeId::from("fold"),
+        name: "Fold".to_owned(),
+        driver: "root".into(),
+        from_deg: 0.0,
+        to_deg: 90.0,
+        offsets: vec![MeshVertexOffset {
+            vertex: 2,
+            offset: Vec2::new(0.0, -2.0),
+        }],
+    });
+
+    // The diagnostics read the same evaluated draws as a renderer, so they must
+    // see the corrected geometry instead of the uncorrected rest mesh.
+    let report = diagnose_mesh_triangles(&document, &request(2)).expect("diagnostics run");
+    assert_eq!(report.triangle_evaluations, 4);
+    assert_eq!(report.collapsed_evaluations, 0);
+    assert_eq!(report.inverted_evaluations, 1);
+    assert_eq!(report.issues.len(), 1);
+    let issue = &report.issues[0];
+    assert_eq!(issue.kind, MeshTriangleIssueKind::Inverted);
+    assert_eq!(issue.triangle, 0);
+    assert!((issue.time_s - 1.0).abs() < 1e-12);
+    // Corrected rest corner (0, -1) rotated a quarter turn is (1, 0), so the
+    // authored +0.5 area becomes -0.5 while the prediction stays 0.5.
+    assert!((issue.signed_area_units2 + 0.5).abs() < 1e-12);
+    assert!((issue.predicted_area_units2.expect("prediction") - 0.5).abs() < 1e-12);
+
+    let sampled =
+        sample(&document, &SampleRequest::clip("probe", "default", 1.0)).expect("sample succeeds");
+    let triangles = evaluate_mesh_triangles(&document, &sampled, None).expect("evaluation");
+    assert!((triangles[0].positions[2].x - 1.0).abs() < 1e-12);
+    assert!((triangles[0].positions[2].y).abs() < 1e-12);
+
+    // Without the shape the same clip is healthy, which proves the finding came
+    // from the corrective and not from the rig rotation.
+    if let AttachmentKind::Mesh {
+        corrective_shapes, ..
+    } = &mut document.skins[0].slots[0].attachments[0].kind
+    {
+        corrective_shapes.clear();
+    }
+    let clean = diagnose_mesh_triangles(&document, &request(2)).expect("diagnostics run");
+    assert_eq!(clean.inverted_evaluations, 0);
+    assert_eq!(clean.collapsed_evaluations, 0);
+    assert!(clean.issues.is_empty());
 }
 
 /// Six-vertex mesh whose triangle `[0, 1, 5]` has noncontiguous corners, while

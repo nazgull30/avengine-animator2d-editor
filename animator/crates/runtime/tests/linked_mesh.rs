@@ -536,6 +536,7 @@ fn detached_link_stops_following_canonical_source_offsets() {
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes,
     } = doc.skins[0].slots[0].attachments[0].kind.clone()
     else {
         panic!("fixture source is a mesh");
@@ -548,6 +549,7 @@ fn detached_link_stops_following_canonical_source_offsets() {
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes,
     };
     doc.validate().expect("detached fixture validates");
 
@@ -580,5 +582,111 @@ fn detached_link_stops_following_canonical_source_offsets() {
         &deltas(&source_rest[0].positions, &source[0].positions, "source"),
         [(0.0, 0.0), (2.0, 0.5), (0.0, 0.25)],
         "source keeps its track",
+    );
+}
+
+// --- Canonical corrective shapes across a link -------------------------------
+
+/// Give the fixture a pose that turns `arm` a full quarter turn, the arc end of
+/// the corrective shape used below, so the shape is fully applied.
+fn bend_pose(doc: &mut AnimDocument) {
+    use avengine_animator_schema::{Pose, PoseEntry, Transform2d};
+    doc.poses.push(Pose {
+        id: "bend".into(),
+        name: "Bend".to_owned(),
+        nodes: vec![PoseEntry {
+            node: "arm".into(),
+            transform: Transform2d {
+                translation: Vec2::new(1.0, 0.0),
+                rotation_rad: std::f64::consts::FRAC_PI_2,
+                scale: Vec2::new(1.0, 1.0),
+            },
+        }],
+    });
+    doc.validate().expect("bend pose fixture validates");
+}
+
+/// Positions of both skins in the fixture under the `bend` pose: the source
+/// skin first, then the linked skin.
+fn bent_points(doc: &AnimDocument) -> [[(f64, f64); 3]; 2] {
+    [("default", None), ("alt", Some("switch_alt"))].map(|(skin, clip)| {
+        let sample = sample(doc, &request(Some("bend"), skin, clip)).expect("bend samples");
+        let draws = mesh_drawables(doc, &sample).expect("bend binds");
+        assert_eq!(draws.len(), 1);
+        [
+            point_of(&draws[0], 0),
+            point_of(&draws[0], 1),
+            point_of(&draws[0], 2),
+        ]
+    })
+}
+
+#[test]
+fn link_applies_canonical_correctives_exactly_once() {
+    use avengine_animator_schema::{CorrectiveShapeId, MeshCorrectiveShape};
+
+    // Variant A: the canonical source carries one full-weight corrective that
+    // pulls vertex 2 down by half a rig unit in attachment-local space, a shift
+    // small enough to keep the rest triangle counter-clockwise.
+    let mut shaped = fixture();
+    bend_pose(&mut shaped);
+    let AttachmentKind::Mesh {
+        corrective_shapes, ..
+    } = &mut shaped.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("fixture source is a mesh");
+    };
+    corrective_shapes.push(MeshCorrectiveShape {
+        id: CorrectiveShapeId::from("bend"),
+        name: "Bend".to_owned(),
+        driver: "arm".into(),
+        from_deg: 0.0,
+        to_deg: 90.0,
+        offsets: vec![MeshVertexOffset {
+            vertex: 2,
+            offset: Vec2::new(0.0, -0.5),
+        }],
+    });
+    shaped.validate().expect("shaped fixture validates");
+
+    // Variant B: no corrective at all, but the same authored offset baked into
+    // the shared rest vertex. Applying the shape once must equal this exactly.
+    let mut baked = fixture();
+    bend_pose(&mut baked);
+    let AttachmentKind::Mesh { vertices, .. } = &mut baked.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("fixture source is a mesh");
+    };
+    vertices[2].y -= 0.5;
+    baked.validate().expect("baked fixture validates");
+
+    let shaped_points = bent_points(&shaped);
+    let baked_points = bent_points(&baked);
+    for (skin, skin_points) in shaped_points.iter().enumerate() {
+        for (index, shaped_point) in skin_points.iter().enumerate() {
+            let baked_point = baked_points[skin][index];
+            assert!(
+                (shaped_point.0 - baked_point.0).abs() < 1e-9
+                    && (shaped_point.1 - baked_point.1).abs() < 1e-9,
+                "skin {skin} vertex {index}: corrective {shaped_point:?} should match  the baked vertex {baked_point:?}"
+            );
+        }
+    }
+    // Shared geometry means the link and its canonical source agree corner for
+    // corner, so the shape was applied once in each skin.
+    for (skin, skin_points) in shaped_points.iter().enumerate() {
+        assert_eq!(*skin_points, shaped_points[0], "skin {skin} differs from the source");
+    }
+
+    // The check is not vacuous: without the shape the same pose differs.
+    let mut unshaped = fixture();
+    bend_pose(&mut unshaped);
+    let plain_points = bent_points(&unshaped);
+    assert!(
+        (plain_points[0][2].0 - shaped_points[0][2].0).abs() > 1e-6
+            || (plain_points[0][2].1 - shaped_points[0][2].1).abs() > 1e-6,
+        "the corrective must move vertex 2: plain {:?} shaped {:?}",
+        plain_points[0],
+        shaped_points[0]
     );
 }

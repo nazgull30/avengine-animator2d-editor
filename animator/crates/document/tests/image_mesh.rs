@@ -139,6 +139,7 @@ fn conversion_preserves_identity_pivot_placement_and_size_mapping() {
         triangles,
         bone_influences,
         bone_weight_locks,
+        corrective_shapes: _,
     } = &attachment.kind
     else {
         panic!("expected a mesh attachment");
@@ -146,7 +147,10 @@ fn conversion_preserves_identity_pivot_placement_and_size_mapping() {
     assert_eq!(asset, &AssetId::new("hero_body"));
     assert_eq!(*stored_region, region);
     assert!(bone_influences.is_empty());
-    assert!(bone_weight_locks.is_empty(), "conversion clears weight locks");
+    assert!(
+        bone_weight_locks.is_empty(),
+        "conversion clears weight locks"
+    );
 
     // The displayed image rectangle maps onto attachment-local space with the
     // pivot at its centre and the pixel row 0 at local +y.

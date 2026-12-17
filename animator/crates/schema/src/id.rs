@@ -111,3 +111,7 @@ define_id!(
     /// External art/asset identifier referenced by image attachments.
     AssetId
 );
+define_id!(
+    /// Pose-driven corrective shape identifier, unique within one mesh.
+    CorrectiveShapeId
+);
