@@ -839,20 +839,23 @@ test('the advertised list stays inside its size budget', () => {
   // surface, the optional two-bone IK stretch and squash limits, the two
   // single-frame two-bone IK/FK switch variants, the closed
   // `set_node_inheritance` and `set_node_parent` commands with the patch node
-  // flags, and the `animator_apply` preview switch that proposes a batch
-  // without writing it. Merging the range mask surface, the reparent command
-  // and the preview switch into one list, with each closed definition kept
-  // intact, measures 25928 B, so the standalone ceiling moves from 24 KiB to
-  // 26 KiB (26624 B, 696 B of headroom) rather than dropping the mask variants,
-  // the reparent command, the switch names or the preview switch from
-  // discovery. The additive projection stays inside its 10 KiB ceiling. The
-  // bridge projection, which repeats the document, switch, mask and preview
-  // schemas for the bridge-only tools, measures 45747 B, past the 44 KiB
-  // ceiling by 691 B; reclaiming that from the closed variants was not possible
-  // without dropping one, so the bridge ceiling moves to the smallest whole
-  // KiB, 45 KiB (46080 B, 333 B of headroom).
+  // flags, the two object annotation patch operations, and the
+  // `animator_apply` preview switch that proposes a batch without writing it.
+  // Each branch met the ceiling on its own; the merged list carries slot range
+  // masks, the reparent command, the switch names, the annotation read kind and
+  // patch operations plus the preview switch, and measures 25928 B, so the
+  // standalone ceiling stays at 26 KiB (26624 B, 696 B of headroom) rather than
+  // dropping any of them from discovery. The additive projection stayed inside
+  // 10 KiB by naming the query fields, role/tag annotation narrowing,
+  // revision-bound next_cursor, stale_cursor and the byte-capped mesh page
+  // once, and measures 10189 B (51 B of headroom), so the next addition there
+  // must reclaim bytes. The bridge projection, which repeats the document,
+  // switch, mask, annotation and preview schemas for the bridge-only tools,
+  // measures 46820 B inside 46 KiB (47104 B, 284 B of headroom); 45 KiB was
+  // exceeded by the merged surface before compaction, so that ceiling had
+  // already moved to the smallest whole KiB that fits.
   const standaloneKiB = 26;
-  const bridgeKiB = 45;
+  const bridgeKiB = 46;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

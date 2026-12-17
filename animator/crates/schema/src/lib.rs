@@ -13,12 +13,17 @@
 //! carry slot range clipping masks. A document declaring an older version that
 //! carries a newer construct fails validation.
 
+pub mod annotation;
 pub mod document;
 pub mod geometry;
 pub mod id;
 pub mod path;
 pub mod validate;
 
+pub use annotation::{
+    MAX_ANNOTATION_LABEL_LEN, MIN_ANNOTATION_LABEL_LEN, ObjectAnnotation, ObjectKind, ObjectRef,
+    is_valid_annotation_label,
+};
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     Constraint, ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack, EventKey,

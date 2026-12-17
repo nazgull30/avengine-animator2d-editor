@@ -390,7 +390,7 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
   // parent, mask and default-attachment fields, and only the tool that
   // references it ships it.
   assert.deepEqual(patch.inputSchema.$defs.idOrNull, {
-    anyOf: [{ $ref: '#/$defs/animatorId' }, { type: 'null' }],
+    anyOf: [{ $ref: '#/$defs/id' }, { type: 'null' }],
   });
   assert.equal(
     JSON.stringify(patch.inputSchema).split('"$ref":"#/$defs/idOrNull"').length - 1,
@@ -748,6 +748,121 @@ test('a preview keeps a target cursor valid and a commit invalidates it', async 
   const stale = await composed.call('animator_select', {
     kinds: ['node'],
     limit: 2,
+    cursor,
+  });
+  assert.equal(stale.isError, true);
+  assert.equal(JSON.parse(stale.content[0].text).error.code, 'stale_cursor');
+});
+
+test('annotation pages keep a preview cursor and refuse it after commit', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  const opened = bodyOf(await store.call('animator_open', { content: orbitRon }));
+  assert.equal(opened.ok, true);
+  const snapshot = bodyOf(await store.call('animator_inspect', { mode: 'snapshot' }));
+  const document = clone(snapshot.document);
+  // Alternate one role and one tag so each filter narrows the list on its own
+  // and the pair narrows it further; the annotation kind is the only read that
+  // offers those filters.
+  document.annotations = document.skeleton.nodes.map((node, index) => ({
+    target: { kind: 'node', node: node.id },
+    roles: [index % 2 === 0 ? 'socket' : 'prop'],
+    tags: [index % 3 === 0 ? 'reach' : 'pose'],
+  }));
+  const applied = bodyOf(
+    await store.call('animator_apply', {
+      base_revision: snapshot.revision,
+      command: { type: 'replace_document', document },
+    }),
+  );
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  const revision = applied.revision;
+  const composed = composeTargets(store);
+
+  const sockets = document.skeleton.nodes.filter((_node, index) => index % 2 === 0);
+  const expected = document.skeleton.nodes
+    .filter((_node, index) => index % 6 === 0)
+    .map((node) => node.id)
+    .sort();
+  assert.ok(expected.length > 1, 'the paired filters must leave more than one page');
+
+  const firstPage = bodyOf(
+    await composed.call('animator_select', {
+      kinds: ['annotation'],
+      role: 'socket',
+      tag: 'reach',
+      limit: 1,
+    }),
+  );
+  assert.equal(firstPage.ok, true);
+  assert.equal(firstPage.revision, revision);
+  assert.equal(firstPage.counts.annotation, expected.length);
+  assert.equal(firstPage.truncated, true);
+  assert.equal(typeof firstPage.next_cursor, 'string');
+  assert.deepEqual(firstPage.targets.map((target) => target.id), expected.slice(0, 1));
+  const cursor = firstPage.next_cursor;
+
+  // Each filter is meaningful on its own, and both still page.
+  const roleOnly = bodyOf(
+    await composed.call('animator_select', { kinds: ['annotation'], role: 'socket', limit: 100 }),
+  );
+  assert.equal(roleOnly.counts.annotation, sockets.length);
+  const tagOnly = bodyOf(
+    await composed.call('animator_select', { kinds: ['annotation'], tag: 'reach', limit: 100 }),
+  );
+  assert.equal(
+    tagOnly.counts.annotation,
+    document.skeleton.nodes.filter((_node, index) => index % 3 === 0).length,
+  );
+
+  // A preview never moves the revision the annotation cursor is bound to.
+  const command = {
+    type: 'set_keyframe',
+    clip: 'wave',
+    node: 'chest',
+    channel: 'rotation',
+    time_s: 0.25,
+    value: 0.1,
+    interpolation: { mode: 'linear' },
+  };
+  const preview = bodyOf(
+    await store.call('animator_apply', { base_revision: revision, command, preview: true }),
+  );
+  assert.equal(preview.ok, true);
+  assert.equal(preview.preview, true);
+  assert.equal(preview.revision, revision);
+  assert.equal(preview.next_revision, revision + 1);
+
+  const resumed = bodyOf(
+    await composed.call('animator_select', {
+      kinds: ['annotation'],
+      role: 'socket',
+      tag: 'reach',
+      limit: expected.length,
+      cursor,
+      base_revision: revision,
+    }),
+  );
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.revision, revision);
+  assert.deepEqual(resumed.targets.map((target) => target.id), expected.slice(1));
+  assert.equal(resumed.next_cursor, null);
+
+  // The commit the preview described moves the revision, so the old annotation
+  // cursor itself is what refuses.
+  const committed = bodyOf(
+    await store.call('animator_apply', { base_revision: revision, command }),
+  );
+  assert.equal(committed.ok, true);
+  assert.equal(committed.revision, revision + 1);
+  const stale = await composed.call('animator_select', {
+    kinds: ['annotation'],
+    role: 'socket',
+    tag: 'reach',
+    limit: 1,
     cursor,
   });
   assert.equal(stale.isError, true);

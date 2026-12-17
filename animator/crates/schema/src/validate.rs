@@ -3,13 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::annotation::is_valid_annotation_label;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
     MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
     MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, ParameterChannel,
-    Pose, ScalarKey,
-    Skin, Slot, SpringHistory, Vec2Key,
+    Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
@@ -1261,9 +1261,7 @@ fn driver_source(
     else {
         return None;
     };
-    writers
-        .get(&(driver.0.clone(), *driver_channel))
-        .copied()
+    writers.get(&(driver.0.clone(), *driver_channel)).copied()
 }
 
 /// `driver -> target` label pair used in cycle messages.
@@ -1580,8 +1578,7 @@ fn validate_constraint<'a>(
                 if !(0.0..1.0).contains(limit) {
                     return Err(ValidationError::InvalidValue {
                         path: format!("{path}.kind.squash_limit"),
-                        message: "two_bone_ik squash_limit must be within 0..1"
-                            .to_owned(),
+                        message: "two_bone_ik squash_limit must be within 0..1".to_owned(),
                     });
                 }
             }
@@ -1711,7 +1708,10 @@ fn validate_bone_path_chain(
     if chain.len() > MAX_BONE_PATH_CHAIN {
         return Err(ValidationError::InvalidValue {
             path: path.to_owned(),
-            message: format!("holds {} nodes but at most {MAX_BONE_PATH_CHAIN} are supported", chain.len()),
+            message: format!(
+                "holds {} nodes but at most {MAX_BONE_PATH_CHAIN} are supported",
+                chain.len()
+            ),
         });
     }
     let mut seen = HashSet::new();
@@ -2329,6 +2329,70 @@ fn validate_clip_shape<'a>(
     check_unique("clip", seen, clip.id.as_str())
 }
 
+/// Validate one annotation's label list.
+fn validate_annotation_labels(
+    path: &str,
+    field: &str,
+    labels: &[String],
+) -> Result<(), ValidationError> {
+    let mut seen = HashSet::new();
+    for (j, label) in labels.iter().enumerate() {
+        if !is_valid_annotation_label(label) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.{field}[{j}]"),
+                message: format!(
+                    "annotation label must be 1..={} bytes with no leading, trailing or control whitespace",
+                    crate::annotation::MAX_ANNOTATION_LABEL_LEN
+                ),
+            });
+        }
+        if !seen.insert(label.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "annotation label",
+                path: format!("{path}.{field}"),
+                target: label.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate the optional top-level `annotations` list.
+///
+/// Annotations are version-neutral: every supported schema version may carry
+/// them, and a document without any keeps its exact bytes because the field is
+/// skipped while empty. Each entry must name one existing object through a
+/// typed reference and must not repeat another entry's target, and each label
+/// must satisfy [`is_valid_annotation_label`].
+fn validate_annotations(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, annotation) in doc.annotations.iter().enumerate() {
+        let path = format!("annotations[{i}]");
+        let target = &annotation.target;
+        check_id(target.kind().as_str(), target.id())?;
+        if let Some(clip) = target.owning_clip() {
+            check_id("clip", clip.as_str())?;
+        }
+        if !target.resolves_in(doc) {
+            return Err(ValidationError::UnknownReference {
+                kind: target.kind().as_str(),
+                from: format!("{path}.target"),
+                target: target.id().to_owned(),
+            });
+        }
+        if !seen.insert(target.label()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "annotation",
+                path: "annotations".to_owned(),
+                target: target.label(),
+            });
+        }
+        validate_annotation_labels(&path, "roles", &annotation.roles)?;
+        validate_annotation_labels(&path, "tags", &annotation.tags)?;
+    }
+    Ok(())
+}
+
 fn validate_poses(doc: &AnimDocument, node_ids: &HashSet<&str>) -> Result<(), ValidationError> {
     let mut seen = HashSet::new();
     for (i, pose) in doc.poses.iter().enumerate() {
@@ -2437,5 +2501,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         },
     )?;
     validate_poses(doc, &node_ids)?;
+    validate_annotations(doc)?;
     Ok(())
 }

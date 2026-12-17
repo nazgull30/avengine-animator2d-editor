@@ -20,6 +20,8 @@ import type {
   MeshVertexOffset,
   MotionDiagnosticsReport,
   NodeId,
+  ObjectAnnotation,
+  ObjectRef,
   PoseId,
   Sample,
   SkinId,
@@ -134,6 +136,8 @@ export type Command =
   | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand
+  | ({ type: "set_object_annotation" } & ObjectAnnotation)
+  | { type: "remove_object_annotation"; target: ObjectRef }
   | { type: "set_node_parent"; node: NodeId; parent: NodeId | null }
   | { type: "set_node_inheritance"; node: NodeId; inherit_rotation: boolean; inherit_scale: boolean }
   | SetKeyframeCommand
