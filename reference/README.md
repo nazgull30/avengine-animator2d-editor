@@ -32,6 +32,14 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 Together the three documents cover a chain without constraints, a rig where
 active constraints dominate the pose, and a mechanical rig driven by an IK arm.
 A fourth archetype (deforming mesh) is outside this fixture set.
+A fourth archetype (deforming mesh) is outside this fixture set.
+
+## External example audit
+
+The public Spine example projects were reviewed only as a feature map, never as
+importable data: see [spine-examples.md](spine-examples.md) for the verdicts, the
+supported and unsupported feature tags and the gaps that would justify a fourth
+hand-authored fixture. Nothing from those projects is copied into this tree.
 
 ## Reference poses
 
