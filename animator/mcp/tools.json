@@ -4815,7 +4815,8 @@
                   "enum": [
                     "mp4",
                     "webm",
-                    "gif"
+                    "gif",
+                    "webp"
                   ],
                   "type": "string"
                 },

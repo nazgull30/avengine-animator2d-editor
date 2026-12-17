@@ -175,7 +175,7 @@ export function videoOptionsIfValid(options) {
     if (typeof value !== "string" || value === "") return null;
   }
   const format = options.format;
-  if (format !== "mp4" && format !== "webm" && format !== "gif") return null;
+  if (!["mp4", "webm", "gif", "webp"].includes(format)) return null;
   const preset = options.preset;
   if (preset !== "compact" && preset !== "standard" && preset !== "high") return null;
   const background = options.background;
@@ -387,7 +387,7 @@ export function validVideoReadyText(value, expectedId) {
   if (size > MAX_VIDEO_EXPORT_BYTES) return null;
   const sha256 = value.sha256;
   if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) return null;
-  if (!["video/mp4", "video/webm", "image/gif"].includes(value.mime)) return null;
+  if (!["video/mp4", "video/webm", "image/gif", "image/webp"].includes(value.mime)) return null;
   return size;
 }
 

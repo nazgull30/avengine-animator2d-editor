@@ -33,6 +33,7 @@ export const MIME_BY_FORMAT = Object.freeze({
   mp4: "video/mp4",
   webm: "video/webm",
   gif: "image/gif",
+  webp: "image/webp",
 });
 
 const FORMATS = Object.keys(MIME_BY_FORMAT);

@@ -36,9 +36,9 @@ export type VideoOptions = {
   clip: string | null;
   /** Skin id, or `null` for the document default. */
   skin: string | null;
-  format: "mp4" | "webm" | "gif" | "png";
+  format: "mp4" | "webm" | "gif" | "webp" | "png";
   preset: "compact" | "standard" | "high";
-  /** `#RRGGBB` fill, or `transparent` (webm, gif and png only). */
+  /** `#RRGGBB` fill, or `transparent` (webm, gif, webp and png only). */
   background: string;
   /** Whole passes over each clip, 1..10. */
   repeats: number;
