@@ -38,8 +38,8 @@ use std::fmt;
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
     ConstraintId,
-    ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
-    SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
+    ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId,
+    ScalarKey, SkinId, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,7 @@ mod path;
 mod playback;
 mod procedural;
 mod retarget;
+mod rotation_limit;
 
 pub use alpha_contours::{
     AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
@@ -93,7 +94,7 @@ pub use motion::{
     ContactSlidingDiagnostic, ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit,
     JointLimitDiagnostic, LoopPoseGap, MAX_MOTION_ISSUES, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
-    MotionIssueThresholds, NodeMotionDiagnostic, Vec2Bounds, diagnose_motion,
+    MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, Vec2Bounds, diagnose_motion,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
@@ -111,6 +112,10 @@ pub use procedural::{
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
     TargetStack, required_schema_version, retarget_clip,
+};
+pub use rotation_limit::{
+    EffectiveRotationLimit, effective_rotation_limits, effective_rotation_limits_at,
+    rotation_limit_accepts,
 };
 
 /// Deterministic bisection tolerance on the Bezier parameter `s`.
@@ -671,23 +676,33 @@ fn constraint_influence(
             0.0
         };
     }
-    let keyed = context.and_then(|context| {
-        context
-            .clip
-            .and_then(|clip| {
-                clip.influence_tracks
-                    .iter()
-                    .find(|track| track.constraint == constraint.id)
-            })
-            .filter(|track| !track.keys.is_empty())
-            .map(|track| sample_scalar_channel(&track.keys, context.time_s))
-    });
+    let keyed = keyed_influence_track(
+        context.and_then(|context| context.clip),
+        &constraint.id,
+    )
+    .map(|track| sample_scalar_channel(&track.keys, context.map_or(0.0, |context| context.time_s)));
     let influence = keyed.unwrap_or(constraint.blend);
     if influence.is_finite() {
         influence.clamp(0.0, 1.0)
     } else {
         0.0
     }
+}
+
+/// The keyed influence curve that overrides `constraint`'s constant `blend`.
+///
+/// An empty track is ignored: the sampler falls back to `Constraint::blend`,
+/// so a reader must not report such an entry as keyed.
+fn keyed_influence_track<'a>(
+    clip: Option<&'a Clip>,
+    constraint: &ConstraintId,
+) -> Option<&'a InfluenceTrack> {
+    clip.and_then(|clip| {
+        clip.influence_tracks
+            .iter()
+            .find(|track| &track.constraint == constraint)
+    })
+    .filter(|track| !track.keys.is_empty())
 }
 
 /// Effective influence of one modifier-stack entry at a clip-local `time_s`.
@@ -723,6 +738,22 @@ pub fn constraint_influence_at(
             resolved: None,
         }),
     ))
+}
+
+/// Whether `constraint` resolves its influence from a keyed curve in `clip`.
+///
+/// True only when the clip owns a non-empty `influence_tracks` entry for the
+/// constraint, because that is when the sampler reads a key at `time_s`
+/// instead of `Constraint::blend`. A missing clip, another clip or an empty
+/// track reports `false`, matching the sampler's own fallback.
+#[must_use]
+pub fn constraint_influence_is_keyed(
+    document: &AnimDocument,
+    clip: Option<&ClipId>,
+    constraint: &ConstraintId,
+) -> bool {
+    let clip = clip.and_then(|id| document.clips.iter().find(|entry| &entry.id == id));
+    keyed_influence_track(clip, constraint).is_some()
 }
 
 /// One entry of the sampler's effective constraint evaluation order.

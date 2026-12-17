@@ -494,6 +494,13 @@ export type LoopPoseGap = {
   world_scale: number;
 };
 
+export type PathTurnDiagnostic = {
+  max_turn_rad: number;
+  max_turn_time_s: number;
+  total_turn_rad: number;
+  corner_ratio: number;
+};
+
 export type NodeMotionDiagnostic = {
   node: NodeId;
   velocity_peak_units_per_s: number;
@@ -502,7 +509,11 @@ export type NodeMotionDiagnostic = {
   acceleration_peak_units_per_s2: number;
   acceleration_peak_time_s: number;
   acceleration_bounds_units_per_s2: Vec2Bounds;
+  jerk_peak_units_per_s3: number;
+  jerk_peak_time_s: number;
   loop_gap: LoopPoseGap | null;
+  /** Discrete world-origin path turns over the same uniform samples. */
+  path_turn: PathTurnDiagnostic;
 };
 
 export type ContactWindow = {
@@ -542,7 +553,7 @@ export type JointLimitDiagnostic = {
 
 export type DiagnosticIssue = {
   kind: "foot_slide" | "joint_break" | "loop_gap" | "loop_velocity"
-    | "speed_spike" | "rotation_spike" | "ground_penetration";
+    | "speed_spike" | "rotation_spike" | "jerk_spike" | "ground_penetration";
   severity: "warning" | "error";
   node: NodeId;
   time_s: number;
@@ -630,6 +641,50 @@ export type EvaluationStep = {
 export type ConstraintEvaluationOrder = {
   driver_prepass: EvaluationStep[];
   constraint_stack: EvaluationStep[];
+};
+
+/**
+ * One authored `rotation_limit` entry that targets a node, as the sampler reads
+ * it. The fields are orthogonal rather than one status, so a caller can
+ * distinguish every case: `enabled` separates a disabled entry from a key that
+ * resolves to zero, `span_inside_one_turn` marks a full-turn entry the solver
+ * skips, `influence` separates a partial blend from a fully applied entry, and
+ * `keyed` marks an influence that comes from a clip curve instead of `blend`.
+ * Bounds are inclusive authored-space radians with +Y up.
+ */
+export type EffectiveRotationLimit = {
+  constraint: string;
+  document_index: number;
+  min_rad: number;
+  max_rad: number;
+  enabled: boolean;
+  influence: number;
+  keyed: boolean;
+  span_inside_one_turn: boolean;
+  enforced: boolean;
+  /** Present only when the request carried `rotation_rad`. */
+  accepts?: boolean;
+};
+
+/**
+ * `clip` and `time_s` must be supplied together: with both, a keyed influence is
+ * resolved at that clip-local time; with neither, the reading is static. An
+ * optional `rotation_rad` is a raw authored local angle, and every entry then
+ * reports the sampler's own full-turn-aware `accepts` verdict for it.
+ */
+export type EffectiveRotationLimitsRequest = {
+  node: string;
+  clip?: string;
+  time_s?: number;
+  rotation_rad?: number;
+};
+
+export type EffectiveRotationLimits = {
+  node: string;
+  clip?: string;
+  time_s?: number;
+  rotation_rad?: number;
+  limits: EffectiveRotationLimit[];
 };
 
 export type ExportFormat = "json" | "ron";

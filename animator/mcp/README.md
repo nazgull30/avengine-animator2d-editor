@@ -40,7 +40,7 @@ unbounded, which is the parity default.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the seventeen `tools/list` definitions, bridge-only tools last |
+| `tools.json` | The single copy of the eighteen `tools/list` definitions, bridge-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -57,16 +57,15 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all seventeen definitions in bridge mode: the nine
-standalone tools, the two additive target tools, then the six bridge-only tools.
-Standalone mode filters the six bridge-only names, so it advertises the eleven
-tools it can actually serve; bridge mode advertises all seventeen and also
-accepts `animator_preview`, `animator_export_video`, `animator_view`,
-`animator_assets`, `animator_library` and `animator_screenshot`. The nine
-standalone tools keep their names, arguments, results and error codes, and the
-additive names are the only addition — no protocol revision changes. The one
-additive argument is `animator_apply`'s optional `preview` switch, which changes
-nothing when it is omitted; see [Previewing a batch](#previewing-a-batch).
+`tools/list` advertises all eighteen definitions. Standalone mode filters the
+six bridge-only names, so it advertises the twelve tools it can actually serve;
+bridge mode advertises all eighteen and also accepts `animator_preview`,
+`animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
+and `animator_screenshot`. The nine standalone tools keep their names, arguments,
+results and error codes, and the additive names and `animator_checkpoint` are the
+only additions — no protocol revision changes. The one additive argument is
+`animator_apply`'s optional `preview` switch, which changes nothing when it is
+omitted; see [Previewing a batch](#previewing-a-batch).
 
 `animator_select` and `animator_patch` are composed in `server.mjs` from the
 legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
@@ -76,6 +75,22 @@ legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
 nothing, and the bridge only ever sees the two legacy calls. The composed calls
 are serialized with every other tool call, so no request can land between the
 read and the write. See [tests/targets.md](tests/targets.md) for the shapes.
+
+`animator_checkpoint` is advertised in both modes, but the two owners keep
+the snapshots in different places. Standalone stdio holds them in the MCP
+process, beside the document store they capture; bridge mode forwards the call
+to the connected editor, which owns one isolated namespace per loaded document
+and clears it on every document open or reset. Both owners apply the same
+bounds (8 snapshots, 64-character names, 4 MiB of document text) and the same
+revision guard: `save` records the revision it captured, and `restore` commits
+the snapshot as one `replace_document` at the caller's `base_revision`, so a
+stale request writes nothing and a successful restore stays one undo step.
+Neither has a local fallback when its owner is missing: standalone reports
+`not_loaded` and bridge mode reports that no editor is connected. A save never
+replaces a name without `replace: true` and never drops another snapshot to make
+room, so a refused save leaves the old snapshot and both history stacks intact.
+room, so a refused save leaves the old snapshot and both history stacks intact.
+
 
 `animator_view` is bridge-only and carries the editor's own live-view schema
 (`animator/editor/src/bridge/view.schema.json`) verbatim: `{}` reads the view,
@@ -112,7 +127,11 @@ Stable error codes match the document store: `stale_revision`,
   `{ ok, revision, document }`; explicit `mode: "order"` returns
   `{ ok, revision, order }` with the effective constraint evaluation order
   described in
-  [Evaluation order and inspection](#evaluation-order-and-inspection).
+  [Evaluation order and inspection](#evaluation-order-and-inspection);
+  explicit `mode: "limits"` with a required `node` returns
+  `{ ok, revision, node, clip?, time_s?, rotation_rad?, limits }` for that
+  node's authored `rotation_limit` entries, described in
+  [Effective rotation limits over `animator_inspect`](#effective-rotation-limits-over-animator_inspect).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
@@ -143,7 +162,44 @@ Stable error codes match the document store: `stale_revision`,
   payload instead of committing it; see
   [Previewing a batch](#previewing-a-batch).
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
-  bounded history operations that increment the revision monotonically.
+  bounded history operations that increment the revision monotonically. The
+  store keeps the last 64 undo states, so a long editing run can age out the
+  document you started from; `animator_checkpoint` is the way back.
+- `animator_checkpoint { operation, name?, base_revision?, replace? }` —
+  in-session snapshots in both modes. `operation: "save"` captures the
+  validated document text at the current revision under `name` (1 to 64
+  characters); `operation: "list"` reports `{ ok, revision, operation,
+  checkpoints, limit, total_bytes }` with the snapshots sorted by name;
+  `operation: "drop"` returns the removed entry as `checkpoint` and reports
+  only the remaining entries in `checkpoints` and `total_bytes`;
+  `operation: "restore"` commits one snapshot
+  as a single `replace_document` revision. A save never replaces an existing
+  name unless `replace: true`, so nothing is overwritten silently. Storage is
+  bounded to 8 checkpoints and 4 MiB of snapshot text, and both limits are
+  reported by `limit` and `total_bytes`. A restore is an ordinary revision at
+  the caller's `base_revision`: a stale request returns `stale_revision` with
+  `expected` and `actual` and writes nothing, the revision increments, and the
+  replaced document stays in the undo history, so one `animator_undo` returns
+  to it. A missing name is `invalid_argument` with `unknown checkpoint <name>`.
+  `operation: "compare"` is the read-only inspection described under
+  [Comparing a checkpoint](#comparing-a-checkpoint) below.
+  Snapshots belong to the loaded document: standalone starts an empty namespace
+  after a successful `animator_open` (a failed open keeps it), and the bridged
+  editor keeps one namespace per mounted document, cleared on every open or
+  reset. Two surfaces never share snapshots, revisions or history. Typical
+  recovery: save `initial` right after `animator_open`, edit freely, then
+  `restore` `initial` at the current `base_revision`. The operations do not
+  ride on `animator_undo` or `animator_redo`: both are legacy parity names
+  whose schemas must stay byte-identical to the previous server. The separate
+  tool is therefore the compatible shape, and its measured incremental cost is
+  1856 B (1855 B of definition plus its list separator) inside a dedicated
+  2 KiB budget instead of a raised legacy or bridge ceiling.
+- Bridge recovery therefore has both paths: the checkpoint tool above, whose
+  snapshots live in the connected editor and never in the MCP process, and the
+  tool-free path where `animator_inspect { mode: "snapshot" }` captures the
+  document text and one `animator_apply` with `replace_document` at the exact
+  `base_revision` restores it as an ordinary revision. Both refuse a stale base
+  without writing and both keep the restored document undoable.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — pure runtime
   sample over the current store. Optional `nodes` filters `sample.nodes` to
   the listed node ids in document order; unknown node ids fail with
@@ -166,12 +222,37 @@ Stable error codes match the document store: `stale_revision`,
   `invalid_contact_window`, `invalid_issue_threshold`, `unknown_ground_node`,
   `invalid_threshold`, `triangle_budget_exceeded`).
 
-  `target: "motion"` reports the clip header, node count, worst velocity and
-  acceleration peaks, loop-gap count and worst gap, contact and joint-limit
-  counts and worst slide/deviation, plus `issue_count`, `issue_error_count`,
-  `issue_warning_count` and `issues_truncated`; the full report adds per-node
-  peaks/bounds/loop gaps, contact sliding and joint-angle diagnostics, and the
-  bounded `issues` list with its `truncated` flag.
+  `target: "motion"` reports the clip header, node count, worst velocity,
+  acceleration and jerk peaks, worst path-turn peak, loop-gap count and worst
+  gap, contact and joint-limit counts and worst slide/deviation, plus
+  `issue_count`, `issue_error_count`, `issue_warning_count` and
+  `issues_truncated`; the full report adds per-node peaks/bounds/jerk values
+  and `path_turn`, loop gaps, contact sliding and joint-angle diagnostics, and
+  the bounded `issues` list with its `truncated` flag.
+
+  `jerk_peak` carries `node`, `units_per_s3` in rig units per second cubed and
+  `time_s`; the reported time is a grid sample and is only accurate to one
+  sample interval, because a velocity kink produces a two-lobe jerk signature
+  on either side of the kink.
+
+  Path turns come from the same uniform grid as velocity and acceleration, with
+  no extra sampling: consecutive nonzero world-origin displacements define a
+  direction, and `path_turn` reports the largest single-vertex change
+  (`max_turn_rad`, radians) and its earliest vertex time, the sum of all changes
+  (`total_turn_rad`, radians, not wrapped) and the dimensionless
+  `corner_ratio = max_turn_rad / total_turn_rad` (`0` when the path never
+  turns). The summary `path_turn_peak` identifies the `node` with the largest
+  maximum turn and reports its turn metrics, using `time_s` for the full
+  report’s `max_turn_time_s`. Stationary or repeated positions are skipped rather
+  than adding a turn or a `NaN`, and the loop seam is not folded in. A polyline
+  corner aligned with a sample reports its full authored angle at any sample
+  rate; a smooth arc spreads the same total across its steps, so for a uniformly
+  sampled arc `corner_ratio` is about `1 / (sample_count - 2)` while
+  `max_turn_rad` is rate-dependent. Angles survive translation and uniform
+  scale but shift under non-uniform scale, and an off-sample corner
+  under-reports the maximum; only world-origin paths are measured, not node
+  rotation or scale. Path turns add no issue threshold and stay out of
+  `issues`.
 
   `target: "mesh"` reports complete evaluation counts (samples, triangle
   evaluations, skipped triangles, collapsed and inverted evaluations) and one
@@ -191,14 +272,19 @@ Stable error codes match the document store: `stale_revision`,
   The motion `thresholds` object is optional and each member is opt-in, using
   exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
   `loop_gap_units`, `loop_velocity_units_per_s`, `speed_units_per_s`,
-  `rotation_rad_per_s`, `ground_y_units` and `ground_nodes`. Omitting the object
+  `rotation_rad_per_s`, `jerk_units_per_s3`, `ground_y_units` and
+  `ground_nodes`. `jerk_units_per_s3` compares world-origin jerk in rig units
+  per second cubed and reports one `jerk_spike` warning per node at its peak
+  grid time, so a spike's timestamp is a sampled neighbourhood accurate to one
+  sample interval rather than an exact event time. Omitting the object
   keeps the measurement-only report, with `issues` present as `[]` and
   `truncated` as `false`. A finding is reported without any threshold only when
   an explicit contact tolerance is exceeded. Unknown threshold members,
   non-finite limits, negative limits other than the signed `ground_y_units`
   floor, a missing `ground_y_units` for listed `ground_nodes` and unknown
   `ground_nodes` ids are rejected. Thresholds never appear in the report; the
-  motion summary carries only the four counts listed above.
+  motion summary carries only the issue counts and the measured peaks listed
+  above.
 - `animator_export { format? }` — `format: "json"` (default) or `"ron"`.
   Returns `{ ok, revision, format, document }` where `document` is the document
   content text; nothing is written to disk. Pass that text to `animator_open`
@@ -329,6 +415,30 @@ one rendered value is cut at 120 characters, and the traversal stops after
 20000 visited values. `change_count` counts every difference seen and
 `truncated` reports that a bound cut the list or the traversal short, so a client
 never reads a partial list as the whole change set.
+
+## Comparing a checkpoint
+
+`animator_checkpoint { operation: "compare", name }` compares one saved
+snapshot with the current document without writing the document, the revision
+or the history. Optional `against` names a second checkpoint, so two named
+snapshots can be compared without restoring either; unknown names are
+`invalid_argument` with `unknown checkpoint <name>`. The response keeps the
+snapshot list fields and adds `target` (`{kind: "document" | "checkpoint",
+revision, name?}`), `change_count`, `truncated`, `changed_node_ids`, `clips`
+and the same bounded `changes` list a preview returns. No document text is
+included.
+
+`changed_node_ids` collects node ids from skeleton entries, pose entries and
+transform tracks in first-seen order. Each `clips` entry is
+`{clip, first_time_s, last_time_s, change_count, node_ids}`: times come from
+the `time_s` keys of transform, attachment, draw-order, influence and
+deform tracks and from events, so a changed key reports the touched span
+rather than the whole clip. A clip that changed without a timestamped key,
+such as an added whole track, reports `null` times and still appears with its
+change count. The diff uses the preview bounds and the summary caps node ids
+at 32, clips at 16 and node ids per clip at 32; any cap sets `truncated`.
+Bridge mode forwards the same comparison to the editor's checkpoint namespace,
+so both owners answer the same schema.
 
 A refusal is the store's own failure envelope at the live revision and the same
 `isError` result a commit returns, so an invalid late command in a batch reports
@@ -473,16 +583,25 @@ command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. The merged
-standalone surface including order inspection measures 25842 B, past the old
-25 KiB ceiling, so that budget moves to the smallest
-whole KiB above it, 26 KiB (26624 B, 782 B of headroom): the alternative was
-dropping the switch command names, the reparent variant, the mask fields or the
-blend mode reference from discovery. The additive tools keep their 10 KiB
-budget. The bridge projection, which repeats the document, switch and mask
-schemas for the bridge-only tools, measures 45661 B, 605 B past its current
-44 KiB ceiling, so that ceiling also moves to the smallest whole KiB, 45 KiB
-(46080 B, 419 B of headroom); every closed variant stays discoverable. The
+`$defs.blendMode` reference to the slot create and update schemas.
+The merged standalone surface including order inspection, the jerk threshold and
+limit inspection measures 26164 B, past the old 25 KiB ceiling, so that budget
+moves to the smallest whole KiB above it, 26 KiB (26624 B, 460 B of headroom):
+the alternative was dropping the switch command names, the reparent variant, the
+mask fields, the annotation operations, the jerk threshold, the limit reading or
+the blend mode reference from discovery. The additive
+tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
+`animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
+1857 B alone, 1856 B appended, 191 B of headroom) instead of being folded into
+either mode's ceiling. The bridge projection, which repeats the document,
+switch, mask, annotation, preview, analyze threshold and limit-reading schemas
+for the bridge-only tools, measures 47056 B for its seventeen original names
+inside 46 KiB (47104 B, 48 B of headroom); appending the same checkpoint
+definition makes the eighteen-tool bridge list 48912 B, i.e. those 46 KiB plus
+the documented 2 KiB incremental listing cap rather than a raised blanket
+ceiling. Both original budgets from the merge are unchanged, every closed
+variant stays discoverable and the jerk threshold stays advertised on both
+surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -593,6 +712,53 @@ listed, because resolved influence depends on the clip and time, not on the
 document. A document the sampler would reject for a duplicate writer or a
 driver cycle fails with `code: "sample_error"` and the unchanged revision, so an
 agent never reads an order the sampler cannot apply.
+
+#### Effective rotation limits over `animator_inspect`
+
+`rotation_limit` entries are authored intervals, and schema validation accepts
+one that the solver then skips as nonrestricting, so an agent reads the
+effective reading instead of the raw fields:
+
+```json
+{"mode": "limits", "node": "arm", "clip": "aim_cycle", "time_s": 0.5,
+ "rotation_rad": 0.5}
+```
+
+returns the node's entries in `document.constraints` order:
+
+```json
+{"ok": true, "revision": 2, "node": "arm", "clip": "aim_cycle",
+ "time_s": 0.5, "rotation_rad": 0.5, "limits": [{
+   "constraint": "arm_limit",
+   "document_index": 3,
+   "min_rad": -1.5,
+   "max_rad": 1.5,
+   "enabled": true,
+   "influence": 1.0,
+   "keyed": true,
+   "span_inside_one_turn": true,
+   "enforced": true,
+   "accepts": true
+ }]}
+```
+
+`clip` and `time_s` must be supplied together: with both, a keyed influence
+curve is resolved at that clip-local time; with neither, the reading is the
+static one a sample without a clip resolves, and `keyed` is `false`. The fields
+keep the four cases apart: `enabled` separates a disabled entry from a key that
+resolves to zero, `span_inside_one_turn` marks a valid full-turn entry the
+solver skips, `influence` separates a partial blend from a fully applied entry,
+and `keyed` marks a clip curve instead of the constant `blend`. `enforced` is
+true only at influence exactly `1.0` inside one full turn, and `accepts` appears
+only when `rotation_rad` was supplied. `min_rad`, `max_rad` and `rotation_rad`
+are raw authored radians, so a positive angle turns counter-clockwise; the
+acceptance test is the sampler's own, so any `2*pi`-equivalent inside the
+inclusive interval is accepted and a full-turn span accepts everything. An
+unknown node returns an empty `limits` list rather than a failure. The reply is
+read-only: the revision, document and history never change, and a `clip` or
+`time_s` supplied alone fails with `invalid_argument` at the unchanged revision.
+The manual **Local rotation limits** check in the editor is still typed by hand
+and does not consume this reading yet.
 
 ## Independent inheritance flags
 
@@ -1505,6 +1671,7 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
+node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
@@ -1538,6 +1705,7 @@ authentication, verbatim `animator_generate` forwarding and result passthrough,
 a batch `animator_apply` forwarded as one request with its refusal echoed back,
 a `preview` request refused instead of forwarded as a write, correlated success
 and `isError` proxying, preview text-plus-image results,
+checkpoint comparison envelopes accepted and malformed ones refused,
 invalid and oversized results, the full `animator_export_video`
 begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
 result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token close
@@ -1571,8 +1739,11 @@ corrective shape variants and their closed `corrective_shape` payload bounded
 to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
 pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
-node, a nullable parent and nothing else, and keeps the three size budgets —
-26 KiB standalone, 10 KiB additive, 45 KiB bridge. When
+node, a nullable parent and nothing else, keeps the annotation patch operations
+closed over their exact fields, and keeps the four size budgets — 26 KiB
+legacy standalone, 10 KiB additive, 2 KiB shared checkpoint and 46 KiB bridge
+for its seventeen original names, plus the documented 2 KiB incremental cap
+that covers the shared checkpoint entry in bridge mode. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

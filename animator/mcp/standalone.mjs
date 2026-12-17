@@ -23,7 +23,7 @@
 
 import { readFile } from "node:fs/promises";
 
-import { diffDocuments } from "./preview.mjs";
+import { diffDocuments, summarizeDocumentDiff } from "./preview.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -634,6 +634,10 @@ export async function createStandalone() {
       return toolText(contractFailure(current, field(envelope, "error")), true);
     }
     const document = field(parseTree(animator.snapshot_json()), "document");
+    // Checkpoints belong to the loaded document: a successful open starts an
+    // empty namespace, so a snapshot can never be restored into another
+    // document. A failed open keeps both the store and its checkpoints.
+    checkpoints.clear();
     const body = emitTree(
       sortedTree(
         object([
@@ -669,10 +673,30 @@ export async function createStandalone() {
   function toolInspect(args) {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
     let mode = "summary";
+    let node;
+    let clip = null;
+    let clipProvided = false;
+    let timeS;
+    let rotationRad;
     try {
-      rejectUnknownFields(requireObject(args, "InspectArgs"), ["mode"]);
+      rejectUnknownFields(requireObject(args, "InspectArgs"), [
+        "mode",
+        "node",
+        "clip",
+        "time_s",
+        "rotation_rad",
+      ]);
       if (Object.hasOwn(args, "mode")) {
-        mode = expectVariant(args.mode, ["summary", "snapshot", "order"]);
+        mode = expectVariant(args.mode, ["summary", "snapshot", "order", "limits"]);
+      }
+      if (mode === "limits") {
+        node = expectString(requireField(args, "node"));
+        if (Object.hasOwn(args, "clip")) {
+          clip = expectOptionalId(args.clip);
+          clipProvided = clip !== null;
+        }
+        if (Object.hasOwn(args, "time_s")) timeS = expectF64(args.time_s);
+        if (Object.hasOwn(args, "rotation_rad")) rotationRad = expectF64(args.rotation_rad);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -686,6 +710,22 @@ export async function createStandalone() {
       // The adapter resolves the sampler's own dependency plan, so the reported
       // pre-pass order cannot drift from the order a sample applies.
       const envelope = parseTree(animator.evaluation_order_json());
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "limits") {
+      if (clipProvided !== (timeS !== undefined)) {
+        return toolText(
+          commandFailure(current, simpleError("invalid_argument", "clip and time_s must be provided together")),
+          true,
+        );
+      }
+      // The adapter reads the sampler's own intervals and acceptance predicate,
+      // so the reported limits and `accepts` verdicts cannot drift from a sample.
+      const request = { node };
+      if (clipProvided) request.clip = clip;
+      if (timeS !== undefined) request.time_s = timeS;
+      if (rotationRad !== undefined) request.rotation_rad = rotationRad;
+      const envelope = parseTree(animator.rotation_limits_json(JSON.stringify(request)));
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "snapshot") {
@@ -861,6 +901,20 @@ export async function createStandalone() {
     return object(entries);
   }
 
+  /// One `clips` entry in a checkpoint comparison: the affected clip, its
+  /// changed time span (null when only an untimed whole track changed) and the
+  /// bounded node ids that changed inside it.
+  function compareClipTree() {
+    return (clip) =>
+      object([
+        ["clip", str(clip.clip)],
+        ["first_time_s", clip.first_time_s === null ? { kind: "null" } : num(clip.first_time_s)],
+        ["last_time_s", clip.last_time_s === null ? { kind: "null" } : num(clip.last_time_s)],
+        ["change_count", num(clip.change_count)],
+        ["node_ids", array(clip.node_ids.map((id) => str(id)))],
+      ]);
+  }
+
   const BOUNDED_MESSAGE_CHARS = 512;
 
   function boundedMessage(message) {
@@ -995,6 +1049,18 @@ export async function createStandalone() {
 
     const velocityPeak = peak(nodes, "velocity_peak_units_per_s");
     const accelerationPeak = peak(nodes, "acceleration_peak_units_per_s2");
+    const jerkPeak = peak(nodes, "jerk_peak_units_per_s3");
+    const turnField = (node, name) => {
+      const turn = field(node, "path_turn");
+      if (turn === undefined || turn.kind === "null") return 0;
+      return numberValue(field(turn, name)) ?? 0;
+    };
+    let pathTurnPeak;
+    for (const node of nodes) {
+      if (pathTurnPeak === undefined || turnField(node, "max_turn_rad") > turnField(pathTurnPeak, "max_turn_rad")) {
+        pathTurnPeak = node;
+      }
+    }
     let maxLoopGap;
     for (const node of nodes) {
       const gap = field(node, "loop_gap");
@@ -1039,6 +1105,28 @@ export async function createStandalone() {
               ["node", field(accelerationPeak, "node") ?? str("")],
               ["units_per_s2", field(accelerationPeak, "acceleration_peak_units_per_s2") ?? num(0)],
               ["time_s", field(accelerationPeak, "acceleration_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      [
+        "jerk_peak",
+        jerkPeak === undefined
+          ? nul
+          : object([
+              ["node", field(jerkPeak, "node") ?? str("")],
+              ["units_per_s3", field(jerkPeak, "jerk_peak_units_per_s3") ?? num(0)],
+              ["time_s", field(jerkPeak, "jerk_peak_time_s") ?? num(0)],
+            ]),
+      ],
+      [
+        "path_turn_peak",
+        pathTurnPeak === undefined
+          ? nul
+          : object([
+              ["node", field(pathTurnPeak, "node") ?? str("")],
+              ["max_turn_rad", num(turnField(pathTurnPeak, "max_turn_rad"))],
+              ["time_s", num(turnField(pathTurnPeak, "max_turn_time_s"))],
+              ["total_turn_rad", num(turnField(pathTurnPeak, "total_turn_rad"))],
+              ["corner_ratio", num(turnField(pathTurnPeak, "corner_ratio"))],
             ]),
       ],
       ["loop_gap_count", num(loopGapCount)],
@@ -1518,6 +1606,253 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  // --- animator_checkpoint -------------------------------------------------
+
+  // In-session snapshots for recovery. Each checkpoint holds the validated
+  // document text captured at one revision, so restoring it is an ordinary
+  // `replace_document` at the caller's `base_revision`: the store rejects a stale
+  // request without writing, the revision advances and the replaced document
+  // stays in the undo history. Storage is bounded by count, name length and total
+  // text bytes, and a save refuses to overwrite a name without `replace: true`,
+  // so neither the document nor a snapshot is ever replaced implicitly.
+  const CHECKPOINT_LIMIT = 8;
+  const CHECKPOINT_NAME_MAX_CHARS = 64;
+  const CHECKPOINT_BUDGET_BYTES = 4 * 1024 * 1024;
+
+  const checkpoints = new Map();
+
+  const checkpointTotalBytes = () => {
+    let total = 0;
+    for (const entry of checkpoints.values()) total += entry.bytes;
+    return total;
+  };
+
+  const checkpointBody = (entry) =>
+    object([
+      ["name", rawStr(entry.name)],
+      ["revision", num(entry.revision)],
+      ["bytes", num(entry.bytes)],
+    ]);
+
+  const checkpointListBody = () =>
+    array([...checkpoints.keys()].sort().map((name) => checkpointBody(checkpoints.get(name))));
+
+  /// `{ error }` for one rejected checkpoint request. Every rejection before the
+  /// restore write leaves the document, revision and history untouched.
+  const checkpointFailure = (current, message) =>
+    commandFailure(current, simpleError("invalid_argument", message));
+
+  function toolCheckpoint(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let operation;
+    let name;
+    let against;
+    let baseRevision;
+    let replace = false;
+    try {
+      const object = requireObject(args, "CheckpointArgs");
+      rejectUnknownFields(object, ["operation", "name", "against", "base_revision", "replace"]);
+      operation = expectVariant(requireField(object, "operation"), ["save", "list", "restore", "drop", "compare"]);
+      if (operation !== "list") {
+        name = expectString(requireField(object, "name"));
+        const length = [...name].length;
+        if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
+        if (length > CHECKPOINT_NAME_MAX_CHARS) {
+          throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
+        }
+      }
+      if (Object.hasOwn(object, "against") && object.against !== null) {
+        if (operation !== "compare") throw new ArgumentError("against is only valid for compare");
+        against = expectString(object.against);
+        const length = [...against].length;
+        if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
+        if (length > CHECKPOINT_NAME_MAX_CHARS) {
+          throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
+        }
+      }
+      if (operation === "restore") baseRevision = expectU64(requireField(object, "base_revision"));
+      if (Object.hasOwn(object, "replace") && object.replace !== null) {
+        if (typeof object.replace !== "boolean") {
+          throw new ArgumentError(`invalid type: ${describeJson(object.replace)}, expected a boolean`);
+        }
+        replace = object.replace;
+      }
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+
+    if (operation === "list") {
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("list")],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    const existing = checkpoints.get(name);
+    if (operation === "compare") {
+      if (existing === undefined) {
+        return toolText(checkpointFailure(current, `unknown checkpoint ${name}`), true);
+      }
+      let targetRevision = current;
+      let targetName = null;
+      let targetDocument = plainValue(field(parseTree(animator.snapshot_json()), "document"));
+      if (against !== undefined) {
+        const other = checkpoints.get(against);
+        if (other === undefined) {
+          return toolText(checkpointFailure(current, `unknown checkpoint ${against}`), true);
+        }
+        targetRevision = other.revision;
+        targetName = other.name;
+        targetDocument = JSON.parse(other.text);
+      }
+      const diff = diffDocuments(JSON.parse(existing.text), targetDocument);
+      const summary = summarizeDocumentDiff(diff);
+      const targetEntries = [
+        ["kind", rawStr(targetName === null ? "document" : "checkpoint")],
+        ["revision", num(targetRevision)],
+      ];
+      if (targetName !== null) targetEntries.push(["name", rawStr(targetName)]);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("compare")],
+              ["checkpoint", checkpointBody(existing)],
+              ["target", object(targetEntries)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+              ["change_count", num(diff.change_count)],
+              ["truncated", bool(summary.truncated)],
+              ["changed_node_ids", array(summary.changed_node_ids.map((id) => str(id)))],
+              ["clips", array(summary.clips.map(compareClipTree()))],
+              ["changes", array(diff.changes.map(changeTree))],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    if (operation === "save") {
+      if (existing !== undefined && !replace) {
+        return toolText(
+          checkpointFailure(current, `checkpoint ${name} already exists; pass replace:true to replace it`),
+          true,
+        );
+      }
+      if (existing === undefined && checkpoints.size >= CHECKPOINT_LIMIT) {
+        return toolText(
+          checkpointFailure(current, `checkpoint limit ${CHECKPOINT_LIMIT} reached; drop a checkpoint first`),
+          true,
+        );
+      }
+      const text = JSON.stringify(JSON.parse(animator.snapshot_json()).document);
+      const bytes = Buffer.byteLength(text, "utf8");
+      const used = checkpointTotalBytes() - (existing?.bytes ?? 0);
+      if (used + bytes > CHECKPOINT_BUDGET_BYTES) {
+        return toolText(
+          checkpointFailure(
+            current,
+            `checkpoint storage is limited to ${CHECKPOINT_BUDGET_BYTES} bytes; drop a checkpoint first`,
+          ),
+          true,
+        );
+      }
+      const entry = { name, revision: current, text, bytes };
+      checkpoints.set(name, entry);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("save")],
+              ["checkpoint", checkpointBody(entry)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    if (existing === undefined) {
+      return toolText(checkpointFailure(current, `unknown checkpoint ${name}`), true);
+    }
+
+    if (operation === "drop") {
+      checkpoints.delete(name);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("drop")],
+              ["checkpoint", checkpointBody(existing)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    // restore: one explicit, revisioned `replace_document`, so a stale
+    // `base_revision` is refused by the store and a successful restore is itself
+    // one undo step.
+    const applied = parseTree(
+      animator.apply_command_json(
+        JSON.stringify({
+          base_revision: baseRevision,
+          command: { type: "replace_document", document: JSON.parse(existing.text) },
+        }),
+      ),
+    );
+    if (booleanValue(field(applied, "ok")) !== true) return toolText(emitTree(applied), true);
+    const restoredRevision = numberValue(field(applied, "revision")) ?? baseRevision;
+    return toolText(
+      emitTree(
+        sortedTree(
+          object([
+            ["ok", bool(true)],
+            ["revision", num(restoredRevision)],
+            ["operation", rawStr("restore")],
+            ["checkpoint", checkpointBody(existing)],
+            ["checkpoints", checkpointListBody()],
+            ["limit", num(CHECKPOINT_LIMIT)],
+            ["total_bytes", num(checkpointTotalBytes())],
+          ]),
+        ),
+      ),
+      false,
+    );
+  }
+
   // --- dispatch ------------------------------------------------------------
 
   const handlers = {
@@ -1530,6 +1865,7 @@ export async function createStandalone() {
     animator_analyze: toolAnalyze,
     animator_export: toolExport,
     animator_generate: toolGenerate,
+    animator_checkpoint: toolCheckpoint,
   };
 
   return {

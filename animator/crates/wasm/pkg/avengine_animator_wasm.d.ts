@@ -200,6 +200,27 @@ export class Animator {
      */
     revision(): number;
     /**
+     * Return a node's effective `rotation_limit` entries without sampling or
+     * mutating anything.
+     *
+     * The request is `{ node, clip?, time_s?, rotation_rad? }`. `clip` and
+     * `time_s` must appear together and select the clip-local time whose keyed
+     * influence applies; omitting both reports the static influence a sample
+     * without a clip resolves. `rotation_rad` is an optional raw authored local
+     * angle: when present every entry reports `accepts`, the sampler's own
+     * full-turn-aware verdict for that angle, so a caller never reimplements
+     * the predicate.
+     *
+     * Success returns `{ ok, revision, node, clip?, time_s?, rotation_rad?,
+     * limits }` where each entry carries the authored `min_rad..=max_rad` in
+     * radians, `document_index`, `enabled`, the resolved `influence`, `keyed`,
+     * `span_inside_one_turn` and `enforced`. Read-only: the store, revision and
+     * history are unchanged. An unknown node yields an empty `limits` list,
+     * and a request that names only one of `clip`/`time_s` fails with
+     * `invalid_argument` at the unchanged revision.
+     */
+    rotation_limits_json(request_json: string): string;
+    /**
      * Sample the current document and apply one standalone additive pose-angle
      * modifier preset with a `{ sample, preset, angle_deg }` JSON request.
      *
@@ -264,6 +285,7 @@ export interface InitOutput {
     readonly animator_redo: (a: number, b: number) => [number, number];
     readonly animator_retarget_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_revision: (a: number) => number;
+    readonly animator_rotation_limits_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_sample_angle_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_sample_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_snapshot_json: (a: number) => [number, number];

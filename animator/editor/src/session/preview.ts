@@ -282,6 +282,150 @@ export function diffDocuments(
   return { changes, change_count: changeCount, truncated };
 }
 
+/** Summary bounds applied when a caller does not override them. */
+export const COMPARE_LIMITS = Object.freeze({
+  max_node_ids: 32,
+  max_clips: 16,
+  max_clip_nodes: 32,
+});
+
+export type CompareLimits = {
+  max_node_ids: number;
+  max_clips: number;
+  max_clip_nodes: number;
+};
+
+export type CompareClip = {
+  clip: string;
+  first_time_s: number | null;
+  last_time_s: number | null;
+  change_count: number;
+  node_ids: string[];
+};
+
+export type CompareSummary = {
+  changed_node_ids: string[];
+  clips: CompareClip[];
+  truncated: boolean;
+};
+
+/** Decode one JSON Pointer segment (RFC 6901). */
+function pointerValue(segment: string): string {
+  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/** One finite time from a pointer segment, or `null`. */
+function timeValue(segment: string | undefined): number | null {
+  if (segment === undefined || segment === "") return null;
+  const value = Number(segment);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Summarise a bounded document diff by changed node ids and affected clip time
+ * ranges. It is a port of `summarizeDocumentDiff` in `animator/mcp/preview.mjs`.
+ * A clip that changed without a timestamped key reports `null` times.
+ */
+export function summarizeDocumentDiff(
+  diff: PreviewDiff,
+  limits: Partial<CompareLimits> = {},
+): CompareSummary {
+  const options: CompareLimits = { ...COMPARE_LIMITS, ...limits };
+  const nodeIds: string[] = [];
+  const nodeSeen = new Set<string>();
+  const clips = new Map<string, {
+    clip: string;
+    first: number | null;
+    last: number | null;
+    count: number;
+    nodes: string[];
+    nodeSeen: Set<string>;
+  }>();
+  let truncated = diff.truncated === true;
+
+  const addNode = (id: string): void => {
+    if (nodeSeen.has(id)) return;
+    if (nodeIds.length >= options.max_node_ids) {
+      truncated = true;
+      return;
+    }
+    nodeSeen.add(id);
+    nodeIds.push(id);
+  };
+
+  const clipAt = (clip: string) => {
+    const existing = clips.get(clip);
+    if (existing !== undefined) return existing;
+    if (clips.size >= options.max_clips) {
+      truncated = true;
+      return null;
+    }
+    const summary = {
+      clip,
+      first: null as number | null,
+      last: null as number | null,
+      count: 0,
+      nodes: [] as string[],
+      nodeSeen: new Set<string>(),
+    };
+    clips.set(clip, summary);
+    return summary;
+  };
+
+  for (const change of diff.changes) {
+    const segments = change.path.split("/").slice(1).map(pointerValue);
+    if (segments[0] === "skeleton" && segments[1] === "nodes" && segments[2]) addNode(segments[2]);
+    if (segments[0] === "poses" && segments[2] === "nodes" && segments[3]) addNode(segments[3]);
+    if (segments[0] !== "clips" || !segments[1]) continue;
+    const summary = clipAt(segments[1]);
+    if (summary === null) continue;
+    summary.count += 1;
+
+    let node: string | null = null;
+    let time: number | null = null;
+    if (segments[2] === "transform_tracks" && segments[3]) {
+      node = segments[3];
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "influence_tracks") {
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "mesh_deform_tracks") {
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "attachment_tracks" || segments[2] === "draw_order_tracks") {
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "events") {
+      time = timeValue(segments[3]);
+    }
+
+    if (node !== null) {
+      addNode(node);
+      if (!summary.nodeSeen.has(node)) {
+        if (summary.nodes.length >= options.max_clip_nodes) {
+          truncated = true;
+        } else {
+          summary.nodeSeen.add(node);
+          summary.nodes.push(node);
+        }
+      }
+    }
+    if (time !== null) {
+      if (summary.first === null || time < summary.first) summary.first = time;
+      if (summary.last === null || time > summary.last) summary.last = time;
+    }
+  }
+
+  return {
+    changed_node_ids: nodeIds,
+    clips: [...clips.values()].map((summary) => ({
+      clip: summary.clip,
+      first_time_s: summary.first,
+      last_time_s: summary.last,
+      change_count: summary.count,
+      node_ids: summary.nodes,
+    })),
+    truncated,
+  };
+}
+
 /** Recursively order object keys, so both sides of a diff render canonically. */
 export function sortedValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => sortedValue(item));

@@ -128,6 +128,8 @@ Callbacks:
 
 - `getSession()` returns the active `AnimatorSession` (or `null`); it is called
   per tool request so a workspace may replace its session between calls.
+- `getCheckpoints()` returns the checkpoint namespace of the loaded document,
+  or `null` when the host owns none; the transport calls it per request.
 - `getSelectedClip()` supplies the live selection for library saves without an
   explicit clip, including the retained selection in Setup.
 - `onChange(event)` fires after a successful open, apply, undo, redo, generation
@@ -149,10 +151,15 @@ ever sees these legacy calls:
 - `animator_open { content }` — format is detected by content (JSON starts
   with `{`, otherwise RON); success resets the session to revision `0` and
   returns `{ ok, revision, format, summary }`.
-- `animator_inspect { mode? }` — `summary` (default), `snapshot` or `order`;
-  never returns the document body for summary. `order` returns
+- `animator_inspect { mode? }` — `summary` (default), `snapshot`, `order` or
+  `limits`; never returns the document body for summary. `order` returns
   `{ ok, revision, order }` with the runtime's dependency-ordered
   `driver_prepass` and the document-ordered `constraint_stack`, read-only.
+  `limits` requires `node` and accepts `clip`/`time_s` together plus an
+  optional `rotation_rad`, returning `{ ok, revision, node, clip?, time_s?,
+  rotation_rad?, limits }` from `session.effectiveRotationLimits`; it resolves a
+  keyed influence at a clip-local time, reports the sampler's own `accepts`
+  verdict per entry, and never changes the revision.
 - `animator_apply { base_revision, command? | commands?, preview? }` — one
   command or an atomic `commands` batch; stale bases and failed batches preserve
   the revision and document. With `preview: true` the client calls
@@ -180,7 +187,9 @@ ever sees these legacy calls:
   runtime `MotionIssueThresholds` names, so the browser rejects unknown,
   negative, non-finite and inconsistent members through the WASM adapter
   instead of the bridge. The summary carries `issue_count`,
-  `issue_error_count`, `issue_warning_count` and `issues_truncated` in place of
+  `issue_error_count`, `issue_warning_count`, `issues_truncated` and the worst
+  `jerk_peak` (node, `units_per_s3`, `time_s`) and `path_turn_peak` (node,
+  `max_turn_rad`, `time_s`, `total_turn_rad`, `corner_ratio`) in place of
   the findings, matching standalone mode, so both modes report the same issue
   totals for the same request. Optional `base_revision` is checked by the WASM
   session (`stale_revision` expected/actual, or `invalid_argument` for a
@@ -213,6 +222,33 @@ ever sees these legacy calls:
   `role`, `node`, `first`, `second`, `parameter`, `value`, `min`, `max`,
   `duration_s`). Every rejection leaves the browser document, revision and
   undo/redo history untouched, so one undo removes one generated clip.
+
+### Checkpoint snapshots
+
+`animator_checkpoint { operation, name?, base_revision?, replace? }` is the
+editor-side owner of the shared checkpoint contract
+([schema and envelopes](../../../mcp/README.md#tools)). The editor keeps one
+`CheckpointStore` per mounted document, passed as `getCheckpoints()`; the
+workspace remounts the editor on every open or reset, so an old snapshot can
+never be restored into a document that replaced it. A store holds at most 8
+snapshots, names of 1 to 64 characters and 4 MiB of document text; `save`
+refuses to overwrite a name without `replace: true` and refuses to grow past the
+budget, so a refused save leaves both the stored snapshots and the document
+untouched. `list` and `drop` never write; `restore` commits the snapshot as one
+`session.apply` `replace_document` at the caller's `base_revision`, so a stale
+base returns `stale_revision` (`expected`/`actual`) without writing, the
+revision advances and the restored document stays one undo step. Omitting
+`getCheckpoints` makes the tool fail with `invalid_argument` instead of
+touching the document.
+
+`tests/checkpoint-bridge.mjs` builds only this module and the WASM session, then
+checks save/list/restore/drop, the stale restore, a refused overwrite, the 4 MiB
+refusal with the earlier snapshot still restorable, per-document isolation and
+the undo step:
+
+```sh
+CHROMIUM_PATH=<chromium-headless-shell> node --test tests/checkpoint-bridge.mjs
+```
 
 The bridge additionally accepts `animator_preview { clip?, skin?, times_s,
 cell_width?, cell_height?, columns?, bones? }`. Invalid arguments return a

@@ -31,6 +31,7 @@ import {
   videoToolResult,
 } from "./video";
 import { createAssets, type AssetHost } from "./assets";
+import { executeCheckpoint, type CheckpointStore } from "./checkpoint";
 import { executeLibrary } from "./library";
 import { toolScreenshot } from "./screenshot";
 
@@ -46,6 +47,7 @@ export const TOOL_NAMES = [
   "animator_analyze",
   "animator_export",
   "animator_generate",
+  "animator_checkpoint",
   "animator_preview",
   "animator_export_video",
   "animator_view",
@@ -134,6 +136,12 @@ export type BrowserMcpBridgeOptions = {
   secret: string;
   /** Returns the caller's active session; the client never creates one. */
   getSession: () => AnimatorSession | null;
+  /**
+   * Returns the checkpoint namespace of the loaded document. The editor owns
+   * it and replaces it with every open or reset, so the transport never keeps a
+   * snapshot of a document that is no longer loaded.
+   */
+  getCheckpoints?: () => CheckpointStore | null;
   onView?: (args: Record<string, unknown>) => BridgeEnvelope;
   getSelectedClip?: () => string | null;
   assetHost?: AssetHost;
@@ -294,6 +302,8 @@ function failureFromError(error: unknown, fallbackRevision: number): BridgeEnvel
 function summarizeMotion(report: MotionDiagnosticsReport) {
   let velocityPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
   let accelerationPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
+  let jerkPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
+  let pathTurnPeak: MotionDiagnosticsReport["nodes"][number] | null = null;
   let maxLoopGap: {
     node: MotionDiagnosticsReport["nodes"][number];
     gap: NonNullable<MotionDiagnosticsReport["nodes"][number]["loop_gap"]>;
@@ -311,6 +321,18 @@ function summarizeMotion(report: MotionDiagnosticsReport) {
         accelerationPeak.acceleration_peak_units_per_s2
     ) {
       accelerationPeak = node;
+    }
+    if (
+      jerkPeak === null ||
+      node.jerk_peak_units_per_s3 > jerkPeak.jerk_peak_units_per_s3
+    ) {
+      jerkPeak = node;
+    }
+    if (
+      pathTurnPeak === null ||
+      node.path_turn.max_turn_rad > pathTurnPeak.path_turn.max_turn_rad
+    ) {
+      pathTurnPeak = node;
     }
     if (
       node.loop_gap !== null &&
@@ -359,6 +381,22 @@ function summarizeMotion(report: MotionDiagnosticsReport) {
           node: accelerationPeak.node,
           units_per_s2: accelerationPeak.acceleration_peak_units_per_s2,
           time_s: accelerationPeak.acceleration_peak_time_s,
+        }
+      : null,
+    jerk_peak: jerkPeak
+      ? {
+          node: jerkPeak.node,
+          units_per_s3: jerkPeak.jerk_peak_units_per_s3,
+          time_s: jerkPeak.jerk_peak_time_s,
+        }
+      : null,
+    path_turn_peak: pathTurnPeak
+      ? {
+          node: pathTurnPeak.node,
+          max_turn_rad: pathTurnPeak.path_turn.max_turn_rad,
+          time_s: pathTurnPeak.path_turn.max_turn_time_s,
+          total_turn_rad: pathTurnPeak.path_turn.total_turn_rad,
+          corner_ratio: pathTurnPeak.path_turn.corner_ratio,
         }
       : null,
     loop_gap_count: report.nodes.filter((node) => node.loop_gap !== null).length,
@@ -469,6 +507,7 @@ type ToolEnvironment = {
   onView?: BrowserMcpBridgeOptions["onView"];
   getSelectedClip?: BrowserMcpBridgeOptions["getSelectedClip"];
   getSession: () => AnimatorSession | null;
+  getCheckpoints?: BrowserMcpBridgeOptions["getCheckpoints"];
   onChange?: (event: BridgeChangeEvent) => void;
   guardOpen?: (request: BridgeOpenRequest) => boolean | Promise<boolean>;
   onPreview?: (request: BridgePreviewRequest) => Promise<string>;
@@ -527,6 +566,23 @@ async function executeTool(
         return toolExport(session, args);
       case "animator_generate":
         return toolGenerate(env, session, args);
+      case "animator_checkpoint": {
+        const store = env.getCheckpoints?.() ?? null;
+        if (store === null) {
+          return failure(
+            currentRevision(session),
+            "invalid_argument",
+            "checkpoint store unavailable",
+          );
+        }
+        const result = executeCheckpoint(session, args, store);
+        if (result.ok && args.operation === "restore" && env.getSession() === session) {
+          // A restore is a real revision; republish the snapshot so the stage,
+          // inspectors and dirty flag follow it like any other apply.
+          notifyChange(env, { type: "apply", revision: result.revision });
+        }
+        return result;
+      }
     }
   } catch (error) {
     return failureFromError(error, currentRevision(session));
@@ -803,17 +859,68 @@ function toolInspect(
   }
   const revision = currentRevision(session);
   for (const key of Object.keys(args)) {
-    if (key !== "mode") return parseArgsFailure(revision, `unknown field ${key}`);
+    if (
+      key !== "mode" &&
+      key !== "node" &&
+      key !== "clip" &&
+      key !== "time_s" &&
+      key !== "rotation_rad"
+    ) {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
   }
   const mode = args.mode === undefined ? "summary" : args.mode;
-  if (mode !== "summary" && mode !== "snapshot" && mode !== "order") {
-    return parseArgsFailure(revision, "mode must be summary, snapshot or order");
+  if (mode !== "summary" && mode !== "snapshot" && mode !== "order" && mode !== "limits") {
+    return parseArgsFailure(revision, "mode must be summary, snapshot, order or limits");
   }
   if (mode === "order") {
     return {
       ok: true,
       revision,
       order: session.evaluationOrder(),
+    };
+  }
+  if (mode === "limits") {
+    if (typeof args.node !== "string") {
+      return parseArgsFailure(revision, "node must be a string");
+    }
+    const clip = args.clip === null ? undefined : args.clip;
+    if (clip !== undefined && typeof clip !== "string") {
+      return parseArgsFailure(revision, "clip must be a string or null");
+    }
+    if (
+      args.time_s !== undefined &&
+      (typeof args.time_s !== "number" || !Number.isFinite(args.time_s))
+    ) {
+      return parseArgsFailure(revision, "time_s must be a finite number");
+    }
+    if (
+      args.rotation_rad !== undefined &&
+      (typeof args.rotation_rad !== "number" || !Number.isFinite(args.rotation_rad))
+    ) {
+      return parseArgsFailure(revision, "rotation_rad must be a finite number");
+    }
+    if ((clip === undefined) !== (args.time_s === undefined)) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "clip and time_s must be provided together",
+      );
+    }
+    const limits = session.effectiveRotationLimits({
+      node: args.node,
+      ...(clip === undefined ? {} : { clip }),
+      ...(args.time_s === undefined ? {} : { time_s: args.time_s }),
+      ...(args.rotation_rad === undefined ? {} : { rotation_rad: args.rotation_rad }),
+    });
+    return {
+      ok: true,
+      revision,
+      node: limits.node,
+      ...(limits.clip === undefined ? {} : { clip: limits.clip }),
+      ...(limits.time_s === undefined ? {} : { time_s: limits.time_s }),
+      ...(limits.rotation_rad === undefined ? {} : { rotation_rad: limits.rotation_rad }),
+      limits: limits.limits,
     };
   }
   const snapshot = session.snapshot();
@@ -1281,6 +1388,7 @@ export class BrowserMcpBridgeClient {
     this.secret = validateSecret(options.secret);
     this.env = {
       getSession: options.getSession,
+      getCheckpoints: options.getCheckpoints,
       onChange: options.onChange,
       guardOpen: options.guardOpen,
       onPreview: options.onPreview,

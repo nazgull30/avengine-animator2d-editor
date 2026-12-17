@@ -223,6 +223,18 @@ export type EvaluationOrderEnvelope =
     }
   | FailureEnvelope;
 
+export type EffectiveRotationLimitsEnvelope =
+  | {
+      ok: true;
+      revision: number;
+      node: string;
+      clip?: string;
+      time_s?: number;
+      rotation_rad?: number;
+      limits: import("./types").EffectiveRotationLimit[];
+    }
+  | FailureEnvelope;
+
 export type SampleEnvelope =
   | { ok: true; revision: number; sample: import("./types").Sample }
   | FailureEnvelope;
@@ -265,6 +277,7 @@ export type MotionDiagnosticsRequest = {
     loop_velocity_units_per_s?: number;
     speed_units_per_s?: number;
     rotation_rad_per_s?: number;
+    jerk_units_per_s3?: number;
     ground_y_units?: number;
     ground_nodes?: NodeId[];
   };

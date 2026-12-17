@@ -225,7 +225,7 @@ suites live in `animator/mcp/tests` and are listed in the
   module over the store and sampler, with one Rust store per JS `Animator`.
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
   standalone WebAssembly store and an optional loopback browser bridge, plus its
-  test suites and the seventeen `tools/list` definitions.
+  test suites and the eighteen `tools/list` definitions.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.
@@ -703,6 +703,16 @@ v2 kinds, each requiring `schema_version: 2`:
   that rotation.
 - `rotation_limit { node, min_rad, max_rad }` — clamps the node's local
   rotation; `min_rad <= max_rad` and the span may not exceed one full turn.
+  Bounds are inclusive and any `2*pi`-equivalent inside the interval is accepted
+  unchanged. A span of exactly one full turn is valid but the sampler skips the
+  entry, so it limits nothing; `runtime::effective_rotation_limits` reports
+  which entries actually apply and their resolved influence. The same read-only
+  reading is reachable from automation as the WASM `rotation_limits_json` call,
+  the MCP `animator_inspect { mode: "limits" }` mode and the editor
+  `AnimatorSession.effectiveRotationLimits` method; each reports `enabled`,
+  `influence`, `keyed`, `span_inside_one_turn` and `enforced` so a disabled,
+  full-turn, partially blended or keyed entry is never mistaken for an enforced
+  one.
 - `spring_bone { node, stiffness >= 0, damping in 0..=1, mass > 0,
   gravity: Vec2, max_offset > 0, history }` — secondary motion over a bounded
   history buffer. `mass` is the integrated point mass in kilograms: finite and

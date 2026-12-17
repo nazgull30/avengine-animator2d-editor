@@ -208,3 +208,121 @@ export function diffDocuments(before, after, limits = {}) {
   visit(before, after, "", 0);
   return { changes, change_count: changeCount, truncated };
 }
+
+/** Summary bounds applied when a caller does not override them. */
+export const COMPARE_LIMITS = Object.freeze({
+  max_node_ids: 32,
+  max_clips: 16,
+  max_clip_nodes: 32,
+});
+
+/** Decode one JSON Pointer segment (RFC 6901). */
+function pointerValue(segment) {
+  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/** One finite time from a pointer segment, or `null`. */
+function timeValue(segment) {
+  if (segment === undefined || segment === "") return null;
+  const value = Number(segment);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Summarise a bounded document diff by changed node ids and affected clip time
+ * ranges, so a caller does not need the whole documents.
+ *
+ * Node ids come from the skeleton, pose entries and transform tracks. Clip
+ * times come from the `time_s` keys of transform, attachment, draw-order,
+ * influence and mesh-deform tracks and from event entries. A clip that changed
+ * without a timestamped key reports `null` times; that whole-track case is
+ * still listed with its change count.
+ *
+ * @param {{changes: Array<{path: string}>, truncated?: boolean}} diff Bounded diff.
+ * @param {Partial<typeof COMPARE_LIMITS>} [limits] Summary bounds.
+ * @returns {{changed_node_ids: string[], clips: Array<{clip: string, first_time_s: number|null, last_time_s: number|null, change_count: number, node_ids: string[]}>, truncated: boolean}}
+ *   Node ids in first-seen order, one entry per affected clip, and whether a
+ *   diff or summary bound was hit.
+ */
+export function summarizeDocumentDiff(diff, limits = {}) {
+  const options = { ...COMPARE_LIMITS, ...limits };
+  const nodeIds = [];
+  const nodeSeen = new Set();
+  const clips = new Map();
+  let truncated = diff.truncated === true;
+
+  const addNode = (id) => {
+    if (nodeSeen.has(id)) return;
+    if (nodeIds.length >= options.max_node_ids) {
+      truncated = true;
+      return;
+    }
+    nodeSeen.add(id);
+    nodeIds.push(id);
+  };
+
+  const clipAt = (clip) => {
+    const existing = clips.get(clip);
+    if (existing !== undefined) return existing;
+    if (clips.size >= options.max_clips) {
+      truncated = true;
+      return null;
+    }
+    const summary = { clip, first: null, last: null, count: 0, nodes: [], nodeSeen: new Set() };
+    clips.set(clip, summary);
+    return summary;
+  };
+
+  for (const change of diff.changes) {
+    const segments = change.path.split("/").slice(1).map(pointerValue);
+    if (segments[0] === "skeleton" && segments[1] === "nodes" && segments[2]) addNode(segments[2]);
+    if (segments[0] === "poses" && segments[2] === "nodes" && segments[3]) addNode(segments[3]);
+    if (segments[0] !== "clips" || !segments[1]) continue;
+    const summary = clipAt(segments[1]);
+    if (summary === null) continue;
+    summary.count += 1;
+
+    let node = null;
+    let time = null;
+    if (segments[2] === "transform_tracks" && segments[3]) {
+      node = segments[3];
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "influence_tracks") {
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "mesh_deform_tracks") {
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "attachment_tracks" || segments[2] === "draw_order_tracks") {
+      time = timeValue(segments[5]);
+    } else if (segments[2] === "events") {
+      time = timeValue(segments[3]);
+    }
+
+    if (node !== null) {
+      addNode(node);
+      if (!summary.nodeSeen.has(node)) {
+        if (summary.nodes.length >= options.max_clip_nodes) {
+          truncated = true;
+        } else {
+          summary.nodeSeen.add(node);
+          summary.nodes.push(node);
+        }
+      }
+    }
+    if (time !== null) {
+      if (summary.first === null || time < summary.first) summary.first = time;
+      if (summary.last === null || time > summary.last) summary.last = time;
+    }
+  }
+
+  return {
+    changed_node_ids: nodeIds,
+    clips: [...clips.values()].map((summary) => ({
+      clip: summary.clip,
+      first_time_s: summary.first,
+      last_time_s: summary.last,
+      change_count: summary.count,
+      node_ids: summary.nodes,
+    })),
+    truncated,
+  };
+}

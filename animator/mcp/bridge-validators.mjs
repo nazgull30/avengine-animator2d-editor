@@ -6,6 +6,9 @@
 
 import {
   MAX_ASSETS_CHUNK_BASE64_CHARS,
+  MAX_CHECKPOINT_BYTES,
+  MAX_CHECKPOINT_NAME_CHARS,
+  MAX_CHECKPOINTS,
   MAX_SCREENSHOT_BASE64_CHARS,
   MAX_SCREENSHOT_SIDE_PX,
   MAX_VIDEO_CHUNK_BYTES,
@@ -493,6 +496,132 @@ export function validEnvelopeToolResult(result, kind) {
   if (Object.keys(value).length < 3) return false;
   if ("error" in value) return false;
   return kind === "view" ? validViewState(value.view) : true;
+}
+
+/**
+ * `animator_checkpoint` result: exactly one bridge envelope text item. `ok`
+ * agrees with `isError`, `revision` is a u64, a failure is
+ * `{ok:false, revision, error:{code, message}}` with optional expected/actual,
+ * and a success names one of the five operations and carries the bounded
+ * snapshot list the advertised schema promises: at most 8 entries of
+ * `{name, revision, bytes}` with a 64-character name and a 4 MiB total.
+ * A `compare` success additionally carries the bounded summary and change list
+ * and never a full document.
+ *
+ * @param {unknown} result
+ */
+export function validCheckpointToolResult(result) {
+  const single = singleTextResult(result);
+  if (single === null) return false;
+  const value = textObject(single.text);
+  if (value === null) return false;
+  if (typeof value.ok !== "boolean") return false;
+  if (!isU64(value.revision)) return false;
+  const failed = value.ok === false;
+  if (single.isError !== failed) return false;
+  if (failed) {
+    const keys = Object.keys(value);
+    if (keys.length !== 3) return false;
+    const error = value.error;
+    if (!isObject(error)) return false;
+    const errorKeys = Object.keys(error);
+    if (errorKeys.length < 2 || errorKeys.length > 4) return false;
+    for (const key of errorKeys) {
+      if (key !== "code" && key !== "message" && key !== "expected" && key !== "actual") {
+        return false;
+      }
+    }
+    if (typeof error.code !== "string" || error.code === "" || error.code.length > 64) {
+      return false;
+    }
+    if (typeof error.message !== "string" || error.message === "") return false;
+    if (error.message.length > 512) return false;
+    for (const key of ["expected", "actual"]) {
+      if (key in error && !isU64(error[key])) return false;
+    }
+    return true;
+  }
+  if ("error" in value) return false;
+  const operation = value.operation;
+  if (
+    operation !== "save" &&
+    operation !== "list" &&
+    operation !== "restore" &&
+    operation !== "drop" &&
+    operation !== "compare"
+  ) {
+    return false;
+  }
+  if (!Number.isInteger(value.limit) || value.limit < 1 || value.limit > 64) return false;
+  if (!isU64(value.total_bytes) || value.total_bytes > MAX_CHECKPOINT_BYTES) return false;
+  const checkpoints = value.checkpoints;
+  if (!Array.isArray(checkpoints) || checkpoints.length > MAX_CHECKPOINTS) return false;
+  let total = 0;
+  const names = new Set();
+  function validEntry(entry) {
+    return isObject(entry) && Object.keys(entry).length === 3 &&
+      typeof entry.name === "string" && entry.name !== "" &&
+      entry.name.length <= MAX_CHECKPOINT_NAME_CHARS && isU64(entry.revision) &&
+      isU64(entry.bytes) && entry.bytes <= MAX_CHECKPOINT_BYTES;
+  }
+  for (const entry of checkpoints) {
+    if (!validEntry(entry) || names.has(entry.name)) return false;
+    names.add(entry.name);
+    total += entry.bytes;
+  }
+  if (total > MAX_CHECKPOINT_BYTES) return false;
+  if (total !== value.total_bytes) return false;
+  if (operation === "list") return !("checkpoint" in value);
+  const checkpoint = value.checkpoint;
+  if (!validEntry(checkpoint)) return false;
+  if (operation === "compare") {
+    const target = value.target;
+    if (!isObject(target)) return false;
+    if (target.kind !== "document" && target.kind !== "checkpoint") return false;
+    if (!isU64(target.revision)) return false;
+    if (target.kind === "checkpoint") {
+      if (typeof target.name !== "string" || target.name === "" ||
+        target.name.length > MAX_CHECKPOINT_NAME_CHARS) return false;
+    } else if ("name" in target) return false;
+    if (!isU64(value.change_count) || typeof value.truncated !== "boolean") return false;
+    const nodeIds = value.changed_node_ids;
+    if (!Array.isArray(nodeIds) || nodeIds.length > 32) return false;
+    for (const id of nodeIds) {
+      if (typeof id !== "string" || id === "" || id.length > 64) return false;
+    }
+    const clips = value.clips;
+    if (!Array.isArray(clips) || clips.length > 16) return false;
+    for (const clip of clips) {
+      if (!isObject(clip)) return false;
+      if (typeof clip.clip !== "string" || clip.clip === "") return false;
+      for (const key of ["first_time_s", "last_time_s"]) {
+        if (clip[key] !== null && (typeof clip[key] !== "number" || !Number.isFinite(clip[key]))) {
+          return false;
+        }
+      }
+      if (!isU64(clip.change_count)) return false;
+      if (!Array.isArray(clip.node_ids) || clip.node_ids.length > 32) return false;
+      for (const id of clip.node_ids) {
+        if (typeof id !== "string" || id === "" || id.length > 64) return false;
+      }
+    }
+    const changes = value.changes;
+    if (!Array.isArray(changes) || changes.length > 32) return false;
+    for (const change of changes) {
+      if (!isObject(change)) return false;
+      if (typeof change.path !== "string" || change.path === "") return false;
+      if (change.change !== "added" && change.change !== "removed" && change.change !== "changed") {
+        return false;
+      }
+      for (const key of ["before", "after"]) {
+        if (key in change && (typeof change[key] !== "string" || change[key].length > 1024)) {
+          return false;
+        }
+      }
+    }
+  }
+  // Drop returns the removed entry alongside the post-operation list.
+  return names.has(checkpoint.name) === (operation !== "drop");
 }
 
 /** One `animator_view` state object, exactly as the editor reports it. */

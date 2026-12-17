@@ -32,6 +32,7 @@ import {
   BRIDGE_ONLY_TOOL_NAMES,
   LEGACY_TOOL_NAMES,
   SERVER_NAME,
+  CHECKPOINT_TOOL_NAMES,
   STANDALONE_TOOL_NAMES,
   TARGET_TOOL_NAMES,
 } from '../protocol.mjs';
@@ -366,6 +367,7 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
     ...TARGET_TOOL_NAMES,
+    ...CHECKPOINT_TOOL_NAMES,
     ...BRIDGE_ONLY_TOOL_NAMES,
   ]);
   assert.deepEqual(
@@ -375,6 +377,13 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
       ...BRIDGE_ONLY_TOOL_NAMES.filter((name) => !ADDITIVE_BRIDGE_TOOL_NAMES.includes(name)),
     ],
   );
+  // The checkpoint tool sits between the additive targets and the bridge-only
+  // tail. Both modes serve it and its schema is shared, so it must stay out of
+  // the legacy projection and out of the bridge-only name list.
+  for (const name of CHECKPOINT_TOOL_NAMES) {
+    assert.equal(LEGACY_TOOL_NAMES.includes(name), false, `${name} must stay out of the legacy projection`);
+    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(name), false, `${name} must not be bridge-only`);
+  }
   for (const name of ADDITIVE_BRIDGE_TOOL_NAMES) {
     assert.equal(LEGACY_TOOL_NAMES.includes(name), false, `${name} must stay additive`);
   }
@@ -465,7 +474,7 @@ test('the real stdio process advertises and runs the additive tools', async () =
   assert.equal(opened.lines[0].result.serverInfo.name, SERVER_NAME);
   assert.deepEqual(
     opened.lines[1].result.tools.map((tool) => tool.name),
-    [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES],
+    [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES],
   );
 
   const openBody = JSON.parse(opened.lines[2].result.content[0].text);

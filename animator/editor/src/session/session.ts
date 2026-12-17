@@ -20,6 +20,7 @@ import type {
   MotionDiagnosticsEnvelope,
   MotionDiagnosticsRequest,
   MotionDiagnosticsResult,
+  EffectiveRotationLimitsEnvelope,
   MoveKeyframeCommand,
   MoveKeyframeTarget,
   MutationEnvelope,
@@ -46,6 +47,8 @@ import {
 import { previewCommand, type PreviewEnvelope } from "./preview";
 import type {
   AnimDocument,
+  EffectiveRotationLimits,
+  EffectiveRotationLimitsRequest,
   ExportFormat,
   ExportResult,
   MeshDraw,
@@ -368,6 +371,33 @@ export class AnimatorSession {
     );
     if (!response.ok) throw fromFailure(response);
     return response.order;
+  }
+
+  /**
+   * Effective `rotation_limit` entries for one node, in document order.
+   *
+   * Reuses the sampler's own intervals, influence resolution and full-turn
+   * acceptance predicate; never mutates the store, revision or history. With a
+   * `clip` and `time_s` the keyed influence of that clip-local time applies;
+   * without them the reading is static. An optional `rotation_rad` reports the
+   * sampler's `accepts` verdict for that raw authored angle on every entry.
+   */
+  effectiveRotationLimits(
+    request: EffectiveRotationLimitsRequest,
+  ): EffectiveRotationLimits {
+    const backend = this.alive();
+    const response = parseEnvelope<EffectiveRotationLimitsEnvelope>(
+      backend.rotation_limits_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      node: response.node,
+      clip: response.clip,
+      time_s: response.time_s,
+      rotation_rad: response.rotation_rad,
+      limits: response.limits,
+    };
   }
 
   /** Sample the current document; never mutates the store or revision. */

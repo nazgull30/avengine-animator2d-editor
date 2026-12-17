@@ -1413,3 +1413,178 @@ test("a view state outside the editor contract is refused", async (t) => {
     peer.destroy();
   }
 });
+
+test("checkpoint envelopes carry the bounded snapshot list and refuse malformed ones", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+
+  const entry = { name: "initial", revision: 2, bytes: 128 };
+  const listed = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "list" },
+    textResult({
+      ok: true,
+      revision: 2,
+      operation: "list",
+      checkpoints: [entry],
+      limit: 8,
+      total_bytes: 128,
+    }),
+  );
+  assert.equal((await listed.pending).isError, false);
+
+  const refused = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "save", name: "initial" },
+    textResult(
+      {
+        ok: false,
+        revision: 2,
+        error: {
+          code: "invalid_argument",
+          message: "checkpoint initial already exists; pass replace:true to replace it",
+        },
+      },
+      true,
+    ),
+  );
+  const failure = await refused.pending;
+  assert.equal(failure.isError, true);
+  assert.match(failure.content[0].text, /already exists/);
+
+  const dropped = {
+    ok: true, revision: 3, operation: "drop", checkpoint: entry,
+    checkpoints: [], limit: 8, total_bytes: 0,
+  };
+  const removal = await callAndReply(
+    bridge, peer, "animator_checkpoint", { operation: "drop", name: entry.name }, textResult(dropped),
+  );
+  assert.equal((await removal.pending).isError, false);
+
+  const compared = {
+    ok: true,
+    revision: 3,
+    operation: "compare",
+    checkpoint: entry,
+    target: { kind: "checkpoint", revision: 2, name: "edited" },
+    checkpoints: [entry],
+    limit: 8,
+    total_bytes: 128,
+    change_count: 1,
+    truncated: false,
+    changed_node_ids: ["root"],
+    clips: [
+      { clip: "wave", first_time_s: 0.25, last_time_s: 0.5, change_count: 1, node_ids: ["root"] },
+    ],
+    changes: [
+      {
+        path: "/clips/wave/transform_tracks/root/rotation/0.25/value",
+        change: "changed",
+        before: "0",
+        after: "1",
+      },
+    ],
+  };
+  const comparison = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "compare", name: entry.name, against: "edited" },
+    textResult(compared),
+  );
+  assert.equal((await comparison.pending).isError, false);
+
+  const tooMany = Array.from({ length: 9 }, (_, index) => ({
+    name: `c${index}`,
+    revision: 0,
+    bytes: 1,
+  }));
+  const cases = [
+    [
+      "unknown operation",
+      { ok: true, revision: 2, operation: "purge", checkpoints: [], limit: 8, total_bytes: 0 },
+    ],
+    [
+      "dropped checkpoint still listed",
+      { ...dropped, checkpoints: [entry], total_bytes: entry.bytes },
+    ],
+    [
+      "invalid dropped checkpoint metadata",
+      { ...dropped, checkpoint: { ...entry, bytes: -1 } },
+    ],
+    [
+      "nine checkpoints",
+      { ok: true, revision: 2, operation: "list", checkpoints: tooMany, limit: 8, total_bytes: 9 },
+    ],
+    [
+      "bytes above the 4 MiB cap",
+      {
+        ok: true,
+        revision: 2,
+        operation: "list",
+        checkpoints: [{ name: "a", revision: 0, bytes: 4 * 1024 * 1024 + 1 }],
+        limit: 8,
+        total_bytes: 4 * 1024 * 1024 + 1,
+      },
+    ],
+    [
+      "total_bytes disagrees with the entries",
+      {
+        ok: true,
+        revision: 2,
+        operation: "list",
+        checkpoints: [{ name: "a", revision: 0, bytes: 2 }],
+        limit: 8,
+        total_bytes: 3,
+      },
+    ],
+    [
+      "operation without the checkpoint it returns",
+      {
+        ok: true,
+        revision: 2,
+        operation: "restore",
+        checkpoints: [entry],
+        limit: 8,
+        total_bytes: 128,
+      },
+    ],
+    [
+      "failure carrying extra fields",
+      { ok: false, revision: 2, error: { code: "invalid_argument", message: "x" }, checkpoints: [] },
+    ],
+    [
+      "compare without a target",
+      { ...compared, target: undefined },
+    ],
+    [
+      "compare with more than 32 changed node ids",
+      { ...compared, changed_node_ids: Array.from({ length: 33 }, (_, index) => `n${index}`) },
+    ],
+    [
+      "compare with a non-finite clip time",
+      { ...compared, clips: [{ ...compared.clips[0], first_time_s: null, last_time_s: "0.5" }] },
+    ],
+    [
+      "compare with a malformed change entry",
+      { ...compared, changes: [{ path: "/x", change: "moved", after: "1" }] },
+    ],
+  ];
+  for (const [label, value] of cases) {
+    const isolated = await startBridge(t);
+    const isolatedPeer = await authenticatedPeer(isolated.bridge);
+    const { pending } = await callAndReply(
+      isolated.bridge,
+      isolatedPeer,
+      "animator_checkpoint",
+      { operation: "list" },
+      textResult(value, value.ok === false),
+    );
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    isolatedPeer.destroy();
+  }
+});

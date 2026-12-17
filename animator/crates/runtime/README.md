@@ -482,14 +482,44 @@ let report = diagnose_motion(&document, &request)?;
   its exact start and end boundaries. A request whose total required
   evaluations exceed `MAX_MOTION_SAMPLES` fails with
   `SampleBudgetExceeded { required_samples, max_samples }` before sampling.
-- **World velocity and acceleration.** For every skeleton node, world origins
-  are differentiated per unit time. Velocity uses one-sided differences at the
-  first and last grid samples and central differences in the interior;
-  acceleration uses central second differences at interior samples. Each node
+- **World velocity, acceleration and jerk.** For every skeleton node, world
+  origins are differentiated per unit time. Velocity uses one-sided
+  differences at the first and last grid samples and central differences in
+  the interior; acceleration uses central second differences at interior
+  samples; jerk is the central difference of that same acceleration series,
+  computed for interior samples with an acceleration sample on both sides. The
+  document is sampled once, so jerk never adds sampler evaluations. Each node
   reports peak speed (`units_per_s`) and time, component velocity bounds
-  (`Vec2Bounds`), peak acceleration magnitude (`units_per_s2`) and time, and
-  component acceleration bounds. Ties keep the earliest sample time. The
-  report carries rig units and seconds; world translation is in rig units.
+  (`Vec2Bounds`), peak acceleration magnitude (`units_per_s2`) and time,
+  component acceleration bounds, and peak jerk magnitude (`units_per_s3`) and
+  time. Ties keep the earliest sample time. The report carries rig units and
+  seconds; world translation is in rig units. A three- or four-sample grid has
+  no jerk stencil and reports a zero jerk peak at `0.0`; jerk sample times are
+  always within `[2 * sample_dt_s, duration_s - 2 * sample_dt_s]`, because the
+  ends have no central acceleration sample. A velocity kink appears as a
+  two-lobe jerk signature one grid step on either side of the kink, so the
+  reported peak time is grid-relative and carries one sample interval of
+  timing uncertainty; read it as the spike's neighbourhood rather than an
+  exact event time.
+- **Path turns.** From the same sampled world origins each node reports
+  `path_turn`: the largest single-vertex direction change (`max_turn_rad`,
+  radians) and its earliest vertex time, the sum of all single-vertex changes
+  (`total_turn_rad`, radians, not wrapped), and
+  `corner_ratio = max_turn_rad / total_turn_rad` (dimensionless, `0` when the
+  path never turns). Directions come from consecutive nonzero displacements, so
+  stationary samples and repeated positions are skipped instead of adding a
+  turn or producing `NaN`. A polyline corner aligned with a sample reports its
+  full authored angle at any sample rate, while a smooth arc spreads the same
+  total turn across its steps; for a uniformly sampled arc the ratio is about
+  `1 / (sample_count - 2)`, which makes it the sampling-robust discriminator and
+  `max_turn_rad` alone rate-dependent. Angles are invariant under translation
+  and uniform scale, but non-uniform scale or a corner falling between samples
+  changes the measured maximum. The loop seam is not folded in, so a looping
+  path gets no artificial turn at the seam. Only world-origin paths are
+  measured, not node rotation or scale, and the minimum three-sample grid has a
+  single turn, so max and ratio cannot separate a corner from an arc there. A
+  report serialized before this field existed still parses with a zero
+  `path_turn`.
 - **Loop gaps.** For looping clips the same uniform samples are taken over the
   authored timeline `[0, duration_s]` without wrapping: a private clone of the
   document with only the diagnosed clip's `looping` flag disabled lets the
@@ -513,6 +543,39 @@ let report = diagnose_motion(&document, &request)?;
   compared against sampled local `rotation_rad` (raw authored local angles,
   not wrapped). Reports carry node id, limits, `max_deviation_rad` outside the
   interval, earliest worst time and angle, and `violated`.
+- **Effective rotation limits.** `effective_rotation_limits(document, node)`
+  and `effective_rotation_limits_at(document, node, clip, time_s)` read the
+  authored `rotation_limit` entries that target one node, in
+  `document.constraints` order. Each `EffectiveRotationLimit` carries
+  `constraint`, `document_index`, the authored `min_rad..=max_rad`, `enabled`,
+  the influence the sampler resolves (`enabled ? influence_track(t) ?? blend :
+  0`), `keyed`, `span_inside_one_turn` and `enforced`. Values are authored-space
+  radians with +Y up, so a positive rotation turns counter-clockwise; nothing is
+  wrapped or mirrored. The fields are orthogonal so every case stays
+  distinguishable: `enabled` separates a disabled entry from a key that
+  resolves to zero, `span_inside_one_turn` marks a full-turn entry the solver
+  skips, `influence` separates a partial blend from a fully applied entry, and
+  `keyed` marks an influence read from a non-empty clip curve rather than the
+  constant `blend` (so a static read is never keyed). `enforced` is `true` only
+  at influence exactly `1.0` inside one full turn, because a partially blended
+  entry blends back toward the incoming angle and can still end outside its
+  interval. `rotation_limit_accepts(min_rad, max_rad, rotation_rad)` exposes the
+  sampler's own acceptance predicate: any `2*pi`-equivalent inside the inclusive
+  interval is accepted unchanged. The same reading and predicate are reachable
+  from the shipped WebAssembly and automation surfaces through
+  `rotation_limits_json` and `animator_inspect { mode: "limits" }`; the editor
+  session exposes it as `effectiveRotationLimits`.
+  Measured boundaries: an authored endpoint angle is bit-identical and never
+  flagged by the diagnostics; a clamp from just outside lands on the endpoint
+  within a few ulps and on the branch nearest the incoming raw angle (for
+  example `-0.5 - 1e-9` with `-0.5..=0.5` becomes `TAU - 0.5`); a span of
+  exactly one full turn passes schema validation while the solver skips it, so
+  it reports `span_inside_one_turn = false`; motion diagnostics deliberately
+  compare raw authored angles, so a rig that satisfies its limit only through a
+  `2*pi` equivalent is reported as a violation there. The reader is a static or
+  clip-local description, not a sampled verification: it does not report whether
+  a specific pose is inside the interval, and the manual analysis panel still
+  takes its own typed limits until a later task connects them.
 - **Issues.** `thresholds` is optional and every limit inside it is opt-in;
   an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
   the metric-only behaviour and old requests keep parsing. Each configured
@@ -534,6 +597,11 @@ let report = diagnose_motion(&document, &request)?;
     radians per second). Angular velocity is the shortest-arc world rotation
     difference per unit time; the loop seam is not folded into the interior
     angles.
+  - `jerk_spike` reuses the same sampled acceleration series
+    (`jerk_units_per_s3` in rig units per second cubed) and reports the node,
+    the earliest grid time attaining the peak and its magnitude. Short grids
+    whose peak is zero report nothing, and the threshold must be finite and
+    non-negative like the other magnitudes.
   - `ground_penetration` runs only for explicitly listed `ground_nodes` while
     `ground_y_units` is set, and reports the lowest world Y reached (`value`
     below `threshold` = floor); the floor is any finite signed world Y, since Y
@@ -1765,7 +1833,13 @@ and errors, sample-budget boundaries, report/error JSON roundtrips and
 unchanged input, issue thresholds: no findings by default, planted versus
 sliding contacts, rest-relative segment stretch, loop seam gap and velocity
 mismatch against the authored end, speed and rotation peaks with exact times,
-floor tests requiring explicit nodes and a floor, deterministic ordering and
+jerk diagnostics: a smooth constant-velocity control, an isolated velocity
+kink located by node and grid time, independent per-node spikes with
+deterministic ordering, frame-rate scaling of the finite-difference peak
+(`2 / dt^2`) and short-grid/edge behaviour, path turns over an L-shaped corner
+and a quarter-circle arc at five sample rates, straight/stationary/repeated
+positions, uniform-scale invariance and legacy reports without the field, floor
+tests requiring explicit nodes and a floor, deterministic ordering and
 `MAX_MOTION_ISSUES` truncation, invalid threshold rejection and legacy
 request/report JSON parsing; retargeting: identity preservation of tracks/timing/easing/
 events/masks with sampling equivalence, distinct proportion rigs with explicit
