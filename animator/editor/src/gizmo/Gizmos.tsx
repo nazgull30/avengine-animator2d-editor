@@ -24,17 +24,19 @@ type Gesture = {
 export function Gizmos({ posing, selected, select, base, view, preview }: Props) {
   const active = useRef<Gesture | null>(null);
   const [hint, setHint] = useState("");
+  const [refusal, setRefusal] = useState("");
   const [draft, setDraft] = useState<{ sample: StageSample; point: Vec2 }>();
   const { x, y, scale } = view;
   function cancel() {
     const drag = active.current;
+    setHint("");
+    setRefusal("");
     if (!drag) return;
     active.current = null;
     drag.scratch.dispose();
     if (drag.element.hasPointerCapture(drag.pointer)) drag.element.releasePointerCapture(drag.pointer);
     preview();
     setDraft(undefined);
-    setHint("");
   }
   useLayoutEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -56,6 +58,7 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
     if (e.altKey || e.button !== 0 || !e.isPrimary || active.current) return;
     e.preventDefault();
     e.stopPropagation();
+    setRefusal("");
     if (handle.blocked) {
       if (handle.kind === "target") select(handle.id);
       setHint(handle.blocked);
@@ -100,7 +103,7 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
       }
     } catch (error) {
       cancel();
-      setHint(String(error));
+      setRefusal(String(error));
     }
   }
   const screen = (p: Vec2) => ({ x: x + p.x * scale, y: y - p.y * scale });
@@ -141,6 +144,6 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
         </g>;
       })}
     </svg>
-    {hint && <output>{hint}</output>}
+    {(refusal || hint) && <output>{refusal || hint}</output>}
   </div>;
 }
