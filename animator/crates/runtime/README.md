@@ -1425,8 +1425,9 @@ partial-body transfer carries no slots, draw orders, events or clip mask.
 
 ## Procedural clip authoring
 
-`generate_breathing_clip`, `generate_walk_cycle_clip` and
-`generate_periodic_motion_clip` generate new editable looping schema v1 clips
+`generate_breathing_clip`, `generate_walk_cycle_clip`,
+`generate_periodic_motion_clip` and `generate_noise_motion_clip` generate new
+editable looping schema v1 clips
 for arbitrary user rigs. All are pure functions: they validate the input
 document and request, return a `Clip`, and never mutate the document. Bindings are explicit node ids; node names, slot names, scene names,
 game assets and reference data are never inspected or used.
@@ -1556,6 +1557,33 @@ omits that local channel. Invalid periods, non-integral cycle counts,
 non-finite phases or amplitudes, out-of-range amplitudes, unknown or duplicate
 nodes and invalid easing are rejected before any clip is built.
 
+### Noise-motion contract
+
+`generate_noise_motion_clip(&AnimDocument, &NoiseMotionRequest) ->
+Result<Clip, ProceduralError>` authors one independently seeded bounded noise
+channel per explicitly bound node. Each `NoiseChannel` carries its own local
+`translation_units` and `rotation_rad` amplitudes; the generated offset for
+every key is the node's document `local` baseline plus a seeded value in
+`[-amplitude, amplitude]` per component, so keyed and interpolated values stay
+inside the requested bounds. Translation and rotation amplitudes are raw
+magnitudes; signed values simply flip the noise polarity. Zero amplitude omits
+that local channel.
+
+`seed` drives a dependency-free deterministic SplitMix64 stream. Each channel,
+component and rotation uses a separate stream derived from the request seed and
+the channel index, so channel order and zero or absent channels never perturb
+another stream. Identical documents, requests and seeds produce identical
+clips, and a different seed produces different offsets; no random state leaks
+between calls. Keys are authored at time `0`, every whole `key_interval_s`
+inside the open interval and at `duration_s`, with the last value repeating the
+first so the loop seam is exact. `key_interval_s` must be finite and in
+`MIN_NOISE_INTERVAL_S..=duration_s`; a request may author at most
+`MAX_NOISE_KEYS_PER_CHANNEL` keys per channel and at most `MAX_NOISE_CHANNELS`
+channels. Every segment uses `CubicEasing::SMOOTH`, whose control y coordinates
+are `0..=1`, so interpolation cannot exceed the endpoint bounds. Unknown or
+duplicate nodes, non-finite values, out-of-range amplitudes, invalid intervals
+and excessive key counts are rejected before any clip is built.
+
 ### Easing, loop seams and limits
 
 `CubicEasing { control1, control2 }` is serializable and maps directly to
@@ -1571,10 +1599,11 @@ continuity but may have a non-zero endpoint slope.
 
 Numeric ranges are explicit constants: `MIN_DURATION_S = 0.05`,
 `MAX_DURATION_S = 3600.0`, `MAX_ROTATION_AMPLITUDE_RAD = PI`,
-`MAX_TRANSLATION_AMPLITUDE_UNITS = 1_000_000.0`. Rotation amplitudes are raw
-radians; translation/bob amplitudes are rig units per component. Duration must
-be finite and in range; phases must be finite; every numeric field is checked
-before any clip is built.
+`MAX_TRANSLATION_AMPLITUDE_UNITS = 1_000_000.0`, `MIN_NOISE_INTERVAL_S =
+0.05`, `MAX_NOISE_CHANNELS = 64` and `MAX_NOISE_KEYS_PER_CHANNEL = 10_000`.
+Rotation amplitudes are raw radians; translation/bob amplitudes are rig units
+per component. Duration must be finite and in range; phases must be finite;
+every numeric field is checked before any clip is built.
 
 ### Baking procedural clips
 
@@ -1606,7 +1635,9 @@ within the depth budget. The function never mutates its input.
 `invalid_clip_id`, `duplicate_clip`, `unknown_binding_node`,
 `duplicate_binding` (same node bound to two roles, including torso),
 `non_finite_parameter`, `invalid_duration`, `parameter_out_of_range`,
-`invalid_easing`, `torso_bob_without_binding` and `invalid_result`. Invalid
+`invalid_easing`, `empty_channels`, `too_many_channels`,
+`duplicate_channel_node`, `invalid_key_interval`, `too_many_keys`,
+`torso_bob_without_binding` and `invalid_result`. Invalid
 requests produce no partial clip and leave the document unchanged.
 
 ### Limitations
@@ -1625,6 +1656,55 @@ requests produce no partial clip and leave the document unchanged.
 - The walk cycle has one harmonic per cycle for every limb and one bob
   oscillation per cycle; adjust duration, amplitudes, phases and easing to tune
   proportions and overlap.
+
+## Motion variants
+
+`generate_motion_variants(&AnimDocument, &MotionVariantsRequest) ->
+Result<Vec<MotionVariant>, MotionVariantError>` builds `count` distinct
+deterministic overlays of one existing base clip. A variant is not a new clip:
+it samples the base clip, adds seeded local translation or rotation offsets to
+its explicitly bound `NoiseChannel`s, and then removes the resulting
+world-space error at one `SupportPoint` by translating the whole sampled pose
+rigidly. The base clip, its duration, its authored keys and the input document
+are never mutated, and no variant authors keys or changes the base duration.
+
+The support point is the support node's sampled world matrix applied to its
+`local` offset, or that point expressed in the moving `target` frame when one
+is named. Because the correction is one rigid world translation, the support
+point keeps the base clip's evaluated world position (or target-relative
+position) at every sampled time, including when the support node's parents are
+animated by the base clip. Offsets are authored on the noise-motion key grid
+at `0`, every whole `key_interval_s` inside the open interval and at the clip
+duration, then replayed at any time with a bounded smoothstep so interpolated
+offsets stay between their keys.
+
+Each variant derives its own SplitMix64 seed from the request `seed` and its
+index through the shared noise-motion stream helper, so identical documents and
+requests always reproduce identical variants while distinct indices draw
+distinct streams. Generation compares the amplitude-scaled offsets of every
+variant and rejects a request whose derived seed would reproduce an earlier
+pose (`degenerate_variant`); a request whose every amplitude is zero is rejected
+earlier as `no_effective_channels`. `sample_count` sets the
+`support_drift` verification grid in `MIN_VARIANT_SAMPLES..=MAX_VARIANT_SAMPLES`,
+and a request may build at most `MAX_MOTION_VARIANTS` variants. Distinct
+variants are expected to report zero support drift up to floating-point noise.
+
+`MotionVariantError` is serde-tagged by `kind` and reuses `ProceduralError`
+for channel, amplitude and key-interval validation, so both generators reject
+the same channel requests. It wraps that reused error as `procedural` next to
+`invalid_document`, and additionally reports `unknown_clip`, `unknown_skin`,
+`unknown_pose`, `invalid_duration`, `invalid_variant_count`,
+`invalid_sample_count`, `unknown_support_node`, `unknown_support_target`,
+`no_effective_channels`, `degenerate_variant`, `invalid_time`,
+`non_finite_correction` and `sampling`. Invalid requests build nothing and
+leave the document unchanged.
+
+Limitations: variants are evaluated overlays, not serialized clips, so they
+cannot be inserted into a document as-is. Offsets are applied to the bound
+nodes and their descendants, whose world matrices are recomposed from their
+locals; the overlay does not re-solve constraints inside an offset subtree.
+Only translation and rotation are offset, and no scale, event, discrete or
+mask animation is generated.
 
 ## Weight-shift clips
 
@@ -2060,3 +2140,13 @@ the v1 version gate, empty, over-long, unknown, duplicate and non-contiguous
 chains, non-positive or non-finite spacing and start, empty or non-finite
 paths, a path that collapses to one point, a bulging closed cubic that stays
 valid, and `PathSpec` JSON roundtrips.
+
+`motion_variants` checks cover identical regeneration for the same request,
+preserved base-clip duration and verification grid, zero world-space support
+drift under a base clip that both translates and rotates the support node's
+parents, distinct evaluated channel poses per variant, a moving-target support
+frame, rejection of non-finite sample times, and unknown clips, skins, support
+nodes and targets, empty or duplicate channels, zero amplitudes, invalid key
+intervals, out-of-range variant and sample counts, non-finite support offsets
+and out-of-range amplitudes, with the document unchanged after generation and
+sampling.

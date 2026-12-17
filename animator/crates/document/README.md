@@ -106,6 +106,7 @@ unchanged.
 | `filter_clip_motion` | `clip`, `passes?` (`1`), `strength?` (`1`), `tolerance?` (`1e-9`), `anchor_times?` (`[]`) | `filtered_keys` |
 | `simplify_clip_motion` | `clip`, `tolerance?` (`1e-4`), `samples_per_span?` (`16`, `1..=256`) | `keys_before`, `keys_after`, `removed_keys`, `max_error` |
 | `repair_clip_loop_seam` | `clip` | `repaired_keys` |
+| `correct_contact_drift` | `clip`, `skin`, `point?` or `node?`, `start_s`, `end_s`, `pose?`, `target?` | `point?`, `node`, `before_drift_units`, `after_drift_units`, `keys_written` |
 
 The filter rewrites only interior transform-key values and keeps endpoints and
 anchors bit-exact; simplification removes interior transform keys that stay
@@ -117,9 +118,25 @@ array with one entry per correction in execution order (omitted when the command
 contains no correction), so a caller can measure the batch without re-reading
 the snapshot.
 
-The runtime's contact-drift correction is currently a read-only sampling overlay
-with no clip-producing binding, so no persistent contact-drift document command
-is exposed.
+`correct_contact_drift` binds the runtime contact-drift correction into
+persistent clip keys instead of returning a sampling overlay. `point` names a
+contact or support point and resolves both its node and authored `local` offset;
+`node` is the mutually exclusive alternative that holds the node origin with a
+zero offset; supplying both or neither is `invalid_argument`. `skin` selects the
+sample used during the solve, the optional `pose` overlays that sample and the
+optional `target` node holds the same target-relative point instead of a world
+anchor. The selected node's local translation is written at existing transform
+key times and a bounded 120 Hz grid inside the closed interval, with a bridge
+key just after the interval so linear motion and all authored keys outside stay
+unchanged; the edit is one undoable revision and a late failure in a batch rolls
+the whole correction back. The metric measures endpoint drift in the request's
+frame before and after the bake. A clip mask that excludes the contact node, an
+interval above the 12000-sample budget, an unknown point/node/clip/skin/pose/
+target and an invalid window are rejected without writing. Constraints that
+rewrite the node after the clip, non-linear interpolation across the bridge
+boundary and motion between the 120 Hz bake keys are not re-solved, so the
+reported `after_drift_units` is the honest measured endpoint result rather than
+a guarantee for every intermediate curve.
 
 ### Object annotations
 

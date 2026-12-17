@@ -167,7 +167,7 @@ Stable error codes match the document store: `stale_revision`,
   [Pose corrective shape commands](#pose-corrective-shape-commands) and the two
   two-bone IK/FK switch commands in
   [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), the three
-  motion correction commands in [Motion corrections](#motion-corrections), the
+  four motion correction commands in [Motion corrections](#motion-corrections), the
   two contact point commands in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp),
   `batch`)
@@ -753,7 +753,7 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all forty-three `type`-tagged variants, the nested `batch`
+lists all forty-four `type`-tagged variants, the nested `batch`
 `commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
 `transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
 `parameter_channel` enum, the closed eleven-kind `objectRef` union, the nested
@@ -793,7 +793,7 @@ schemas. The shared `objectRef` definition reused by `animator_inspect`'s
 The merged standalone surface including order inspection, the jerk threshold,
 limit inspection, the closed symmetric pair commands, the bounded symmetry and
 rig summary inspection modes, the contact point commands and the variant
-comparison arguments measures 30684 B, inside the 30 KiB ceiling (30720 B, 36 B
+comparison arguments measures 31086 B, inside the 31 KiB ceiling (31744 B, 658 B
 of headroom). Measured against main at be55e36, the identical additive and
 checkpoint schema groups are unchanged at 10137 B and 1857 B, keeping their
 10 KiB and 2 KiB limits. The legacy standalone group grew from 26503 B to
@@ -815,15 +815,17 @@ instead of being folded into either mode's ceiling, and the shared
 legacy, additive or bridge ceilings. The bridge projection, which repeats the
 document, switch, mask, annotation, build_skeleton, preview, analyze threshold,
 limit-reading, symmetry, contact point and variant schemas for the bridge-only
-tools, measures 51524 B for its seventeen original names inside 51 KiB (52224 B,
-700 B of headroom); appending the same checkpoint definition makes the
-eighteen-tool bridge list 53380 B and appending reach makes the full
-nineteen-tool list 54474 B, i.e. those 51 KiB plus the documented 2 KiB
+tools, measures 52622 B for its seventeen original names inside 52 KiB (53248 B,
+626 B of headroom); appending the same checkpoint definition makes the
+eighteen-tool bridge list 54478 B and appending reach makes the full
+nineteen-tool list 55572 B, i.e. those 52 KiB plus the documented 2 KiB
 checkpoint and 2 KiB reach incremental listing caps rather than a raised blanket
 ceiling. The additive and checkpoint limits are unchanged from main and reach
 keeps the same 2 KiB limit; the legacy
 and bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required
-by the +4188 B symmetry surface, every closed variant stays discoverable and
+by the +4188 B symmetry surface; the later contact point and preview overlay
+merges added 402 B and 696 B, so the bridge ceiling took one more 1 KiB step to
+52 KiB while every closed variant stays discoverable and
 the jerk threshold stays advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
@@ -1301,6 +1303,40 @@ document and history unchanged. `animator_select` node targets carry `local` and
 standalone and bridged sessions. The request shape and refusal rules are in
 [tests/targets.md](tests/targets.md#patchtargets).
 
+## Mirroring a pose
+
+Mirroring a pose needs no new command or tool: it swaps the authored `local`
+transforms of the document's explicit symmetric pairs. Read the pairs with
+`animator_inspect { mode: "symmetry" }`, read their current node targets with
+one `animator_select` page, and send one `animator_patch` whose `operations`
+hold two `update` node operations per pair, each carrying its counterpart's
+complete `local`:
+
+```json
+{ "base_revision": 4, "operations": [
+  { "op": "update", "kind": "node", "id": "upper_arm.L",
+    "fields": { "local": { "translation": { "x": 47, "y": 60 },
+      "rotation_rad": 0.8552113334772214, "scale": { "x": 1, "y": 1 } } } },
+  { "op": "update", "kind": "node", "id": "upper_arm.R",
+    "fields": { "local": { "translation": { "x": -47, "y": 60 },
+      "rotation_rad": -0.47123889803846897, "scale": { "x": 1, "y": 1 } } } } ] }
+```
+
+The whole list commits as one `replace_document` at the caller's
+`base_revision`, so both ends swap in one revision and one `animator_undo`
+restores both. Only nodes named by an explicit node pair are written: a node
+that is unpaired, or whose pair joins a non-node object, keeps its authored
+`local` and `rest`. Pairs carry no axis, sign or weight, so the operation
+exchanges the two authored transforms instead of reflecting rotation or
+translation across a mirror plane; `rest` is bind data and is left untouched.
+The swap is its own inverse, so sending the same patch again restores the
+original document exactly. A stale revision (`revision_conflict`), an unknown
+id (`not_found`) or a malformed transform (`invalid_value`) refuses the whole
+patch, writes no revision and creates no history entry. The read and the write
+are two calls, so send the patch with the revision the read reported: the
+composed tool queue serializes each call, and any write in between makes the
+patch stale and it is refused without changing the document.
+
 ## Skeleton construction from anchors and links
 `animator_patch` also accepts one `build_skeleton` operation that constructs
 skeleton nodes from explicit rest-space anchors and parent/child links. It needs
@@ -1682,6 +1718,7 @@ Fields, defaults, validation and error codes are specified in
 | `filter_clip_motion` | `clip`, `passes?`, `strength?` (`0..=1`), `tolerance?`, `anchor_times?` | `filtered_keys` |
 | `simplify_clip_motion` | `clip`, `tolerance?`, `samples_per_span?` (`1..=256`) | `keys_before`, `keys_after`, `removed_keys`, `max_error` |
 | `repair_clip_loop_seam` | `clip` | `repaired_keys` |
+| `correct_contact_drift` | `clip`, `skin`, `point?` or `node?`, `start_s`, `end_s`, `pose?`, `target?` | `point?`, `node`, `before_drift_units`, `after_drift_units`, `keys_written` |
 
 The commands reuse `filter_clip_motion`, `simplify_clip_motion` and
 `repair_clip_loop_seam` from the Rust runtime; no correction logic is duplicated
@@ -1690,9 +1727,19 @@ invalid late correction rolls the entire batch back with the revision and both
 history stacks unchanged. A stale `base_revision` is refused before any write.
 The success envelope adds `metrics` only for correction commands, with one entry
 per correction in execution order; ordinary commands keep the exact `{ok,
-revision}` shape. The runtime contact-drift correction is currently a sampling
-overlay with no persistent clip binding, so it is not exposed as a document
-command here.
+revision}` shape. `correct_contact_drift` persists the runtime contact-drift correction as
+ordinary local translation keys on the named contact or support point's node
+(using its authored `local` offset) or on an explicit node origin. The selected
+interval is sampled at existing transform key times and up to 120 Hz; keys and
+sampled motion outside the interval stay unchanged for linear clips, and the
+successful metric reports endpoint drift before and after the bake plus
+`keys_written`. The whole correction is one revision and one undo step, rolls
+back with a failed batch, rejects an unknown point/node/clip/skin/pose/target,
+invalid windows, mutually exclusive or missing point/node and clip masks that
+exclude the node, and a stale revision writes nothing. Constraints applied after
+the clip and non-linear interpolation at the right bridge boundary are not
+re-solved; see [the document contract](../crates/document/README.md#motion-corrections)
+for the exact limitations.
 
 ```json
 {"base_revision": 0, "commands": [
@@ -2263,14 +2310,18 @@ closed over their exact fields, keeps both symmetric pair commands closed over
 their typed `objectRef` references and the closed eleven-kind `objectRef` union
 complete, keeps the `animator_inspect` symmetry fields bounded, keeps the
 `build_skeleton` anchor and link shapes closed and bounded, keeps the contact
-point and two-variant comparison arguments covered, and keeps the size budgets
-— 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
-shared reach and 51 KiB bridge for its seventeen original names, plus the
+point and two-variant comparison arguments covered, exercises the documented
+mirror-pose swap as one symmetry read plus one atomic patch in both standalone
+and bridge modes, and keeps the size budgets
+— 31 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
+shared reach and 52 KiB bridge for its seventeen original names, plus the
 documented 2 KiB incremental caps that cover the shared checkpoint and reach
 entries in bridge mode.
 Against main's 26/47 KiB standalone and bridge ceilings, the identical additive
 and checkpoint groups are unchanged and the +4188 B from the symmetry surface
-makes 30/51 KiB the minimal no-slack increases. When
+makes 30/51 KiB the minimal no-slack increases; the later contact point and
+preview overlay merges add 402 B and 696 B, so the current 31/52 KiB ceilings
+carry the merged lists with 658 B and 626 B of headroom. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

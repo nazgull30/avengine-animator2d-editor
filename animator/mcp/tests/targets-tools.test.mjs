@@ -857,6 +857,188 @@ test('multiple node pose targets use one revision and undo through the bridge', 
 });
 
 // ---------------------------------------------------------------------------
+// Mirrored pose targets over standalone and bridge
+// ---------------------------------------------------------------------------
+
+const MIRRORED_NODE_PAIRS = [
+  ['upper_arm.L', 'upper_arm.R'],
+  ['thigh.L', 'thigh.R'],
+];
+
+/** The documented mirror read: explicit node pairs plus one node page. */
+async function readMirrorPose(composed) {
+  const symmetry = bodyOf(await composed.call('animator_inspect', { mode: 'symmetry' }));
+  assert.equal(symmetry.ok, true);
+  const pairs = symmetry.pairs
+    .filter((pair) => pair.left.kind === 'node' && pair.right.kind === 'node')
+    .map((pair) => [pair.left.node, pair.right.node]);
+  const ids = [...new Set([...pairs.flat(), 'head'])];
+  const read = bodyOf(await composed.call('animator_select', { kinds: ['node'], ids }));
+  assert.equal(read.ok, true);
+  return {
+    pairs,
+    read,
+    locals: new Map(read.targets.map((target) => [target.id, target.local])),
+  };
+}
+
+/** One atomic swap of every explicit node pair, as documented. */
+async function mirrorPose(composed, extraOperations = []) {
+  const { pairs, read, locals } = await readMirrorPose(composed);
+  const operations = pairs.flatMap(([left, right]) => [
+    { op: 'update', kind: 'node', id: left, fields: { local: locals.get(right) } },
+    { op: 'update', kind: 'node', id: right, fields: { local: locals.get(left) } },
+  ]);
+  operations.push(...extraOperations);
+  const result = await composed.call('animator_patch', {
+    base_revision: read.revision,
+    operations,
+  });
+  return { pairs, read, locals, result, body: bodyOf(result) };
+}
+
+async function nodeLocals(composed, ids) {
+  const selected = bodyOf(await composed.call('animator_select', { kinds: ['node'], ids }));
+  assert.equal(selected.ok, true);
+  return {
+    revision: selected.revision,
+    locals: new Map(selected.targets.map((target) => [target.id, target.local])),
+  };
+}
+
+/**
+ * Mirror a pose with the documented symmetry read plus one atomic patch.
+ *
+ * `composed` may own a standalone store or be composed over the loopback
+ * bridge, so the same assertions cover both transports.
+ */
+async function checkMirroredPoseTargets(composed) {
+  const readIds = [...MIRRORED_NODE_PAIRS.flat(), 'head'];
+  const declared = bodyOf(
+    await composed.call('animator_apply', {
+      base_revision: (await nodeLocals(composed, readIds)).revision,
+      commands: MIRRORED_NODE_PAIRS.map(([left, right]) => ({
+        type: 'set_symmetric_pair',
+        left: { kind: 'node', node: left },
+        right: { kind: 'node', node: right },
+      })),
+    }),
+  );
+  assert.equal(declared.ok, true, JSON.stringify(declared));
+  const original = await nodeLocals(composed, readIds);
+
+  const first = await mirrorPose(composed);
+  assert.equal(first.result.isError, false);
+  assert.equal(first.body.ok, true, JSON.stringify(first.body));
+  assert.equal(first.pairs.length, 2);
+  assert.equal(first.body.revision, original.revision + 1);
+  assert.deepEqual(
+    first.body.applied.map((entry) => entry.id).sort(),
+    [...MIRRORED_NODE_PAIRS.flat()].sort(),
+  );
+  const mirrored = await nodeLocals(composed, readIds);
+  for (const [left, right] of first.pairs) {
+    assert.deepEqual(mirrored.locals.get(left), original.locals.get(right));
+    assert.deepEqual(mirrored.locals.get(right), original.locals.get(left));
+  }
+  assert.deepEqual(mirrored.locals.get('head'), original.locals.get('head'));
+
+  // One undo restores both ends of both pairs as a single history step.
+  const undone = bodyOf(
+    await composed.call('animator_undo', { base_revision: mirrored.revision }),
+  );
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  const restored = await nodeLocals(composed, readIds);
+  for (const id of readIds) assert.deepEqual(restored.locals.get(id), original.locals.get(id));
+  const redone = bodyOf(await composed.call('animator_redo', { base_revision: restored.revision }));
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  const remirrored = await nodeLocals(composed, readIds);
+  for (const [left, right] of first.pairs) {
+    assert.deepEqual(remirrored.locals.get(left), original.locals.get(right));
+    assert.deepEqual(remirrored.locals.get(right), original.locals.get(left));
+  }
+
+  // The swap is its own inverse: a second mirror restores the original pose.
+  const second = await mirrorPose(composed);
+  assert.equal(second.body.ok, true, JSON.stringify(second.body));
+  assert.equal(second.body.revision, remirrored.revision + 1);
+  const twice = await nodeLocals(composed, readIds);
+  for (const id of readIds) assert.deepEqual(twice.locals.get(id), original.locals.get(id));
+
+  // A late invalid target discards every swap in the same request.
+  const refused = await mirrorPose(composed, [
+    {
+      op: 'update',
+      kind: 'node',
+      id: 'missing_mirror_node',
+      fields: { local: poseTransform(1, 1, 0) },
+    },
+  ]);
+  assert.equal(refused.result.isError, true);
+  assert.equal(refused.body.error.code, 'not_found');
+  const afterRefusal = await nodeLocals(composed, readIds);
+  assert.equal(afterRefusal.revision, twice.revision);
+  for (const id of readIds) {
+    assert.deepEqual(afterRefusal.locals.get(id), original.locals.get(id));
+  }
+}
+
+test('mirrored pose targets swap pairs and keep unpaired nodes in standalone', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
+  await checkMirroredPoseTargets(composeTargets(store));
+});
+
+test('mirrored pose targets swap pairs and keep unpaired nodes through the bridge', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
+  const bridge = await createBridge({
+    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
+    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
+    stderr: () => {},
+  });
+  t.after(async () => {
+    await bridge.close();
+  });
+  const peer = await Peer.connect(bridge.port);
+  peer.upgrade();
+  assert.equal(await peer.readHttpStatus(), 101);
+  peer.authenticate();
+  assert.deepEqual(await peer.nextJson(), {
+    type: 'bridge_auth_ok',
+    protocol: 'avengine-animator-mcp-bridge-v1',
+  });
+  let pumping = true;
+  const pump = (async () => {
+    while (pumping) {
+      let message;
+      try {
+        message = await peer.nextJson();
+      } catch {
+        return;
+      }
+      assert.equal(message.type, 'tool_request');
+      const result = await store.call(message.name, message.arguments);
+      peer.sendText({ type: 'tool_result', id: message.id, result });
+    }
+  })();
+  t.after(async () => {
+    pumping = false;
+    peer.destroy();
+    await pump;
+  });
+  await checkMirroredPoseTargets(composeTargets(bridge));
+});
+
+// ---------------------------------------------------------------------------
 // 5. previews and pagination cursors share one revision
 // ---------------------------------------------------------------------------
 

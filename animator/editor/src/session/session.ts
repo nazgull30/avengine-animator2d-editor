@@ -5,6 +5,7 @@ import type {
   ApplyRequest,
   BreathingRequest,
   Command,
+  ContactPointsEnvelope,
   CrossfadeRequest,
   ExportEnvelope,
   FailureEnvelope,
@@ -68,6 +69,8 @@ import type {
   SampleRequest,
   Snapshot,
   ConstraintEvaluationOrder,
+  ContactPointsRequest,
+  ContactPointsResult,
 } from "./types";
 
 // Companion file only; never included in an AnimDocument or its history.
@@ -333,12 +336,19 @@ export class AnimatorSession {
   }
 
   private mutation(envelope: string): number {
+    return this.mutationWithMetrics(envelope).revision;
+  }
+
+  private mutationWithMetrics(envelope: string): {
+    revision: number;
+    metrics: Record<string, unknown>[];
+  } {
     const response = parseEnvelope<MutationEnvelope>(
       envelope,
       this.revisionOrZero(),
     );
     if (!response.ok) throw fromFailure(response);
-    return response.revision;
+    return { revision: response.revision, metrics: response.metrics ?? [] };
   }
 
   /** Parse, validate and replace the document at revision 0. */
@@ -410,6 +420,25 @@ export class AnimatorSession {
       time_s: response.time_s,
       rotation_rad: response.rotation_rad,
       limits: response.limits,
+    };
+  }
+
+  /**
+   * Every user-defined contact and support point resolved to document space
+   * for the current document, or for one clip and time. Read-only; reuses the
+   * WASM adapter's resolution and never mutates the store or revision.
+   */
+  contactPoints(request: ContactPointsRequest = {}): ContactPointsResult {
+    const backend = this.alive();
+    const response = parseEnvelope<ContactPointsEnvelope>(
+      backend.contact_points_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      clip: response.clip,
+      time_s: response.time_s,
+      points: response.points,
     };
   }
 
@@ -630,9 +659,22 @@ export class AnimatorSession {
 
   /** Apply one canonical document-store command against an explicit base. */
   apply(baseRevision: number, command: Command): number {
+    return this.applyWithMetrics(baseRevision, command).revision;
+  }
+
+  /**
+   * Apply one command and keep the measured correction metrics the store
+   * reports; omitted for commands that produce none.
+   */
+  applyWithMetrics(
+    baseRevision: number,
+    command: Command,
+  ): { revision: number; metrics: Record<string, unknown>[] } {
     const backend = this.alive();
     const request: ApplyRequest = { base_revision: baseRevision, command };
-    return this.mutation(backend.apply_command_json(JSON.stringify(request)));
+    return this.mutationWithMetrics(
+      backend.apply_command_json(JSON.stringify(request)),
+    );
   }
 
   /** Insert or replace one transform keyframe atomically. */

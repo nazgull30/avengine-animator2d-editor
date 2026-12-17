@@ -46,6 +46,17 @@ export type ContactPoint = {
 
 export type ContactPointWorld = ContactPoint & { world: Vec2 };
 
+export type ContactPointsRequest = {
+  clip?: ClipId;
+  time_s?: number;
+};
+
+export type ContactPointsResult = {
+  clip?: ClipId;
+  time_s?: number;
+  points: ContactPointWorld[];
+};
+
 export type CenterOfMass = {
   total_mass: number;
   center: Vec2;

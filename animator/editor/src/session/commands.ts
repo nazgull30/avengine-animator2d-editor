@@ -201,7 +201,11 @@ export type LoadEnvelope =
   | FailureEnvelope;
 
 export type MutationEnvelope =
-  | { ok: true; revision: number }
+  | {
+      ok: true;
+      revision: number;
+      metrics?: Record<string, unknown>[];
+    }
   | FailureEnvelope;
 
 export type ExportEnvelope =
@@ -242,6 +246,13 @@ export type RigSummaryEnvelope =
       ok: true;
       revision: number;
     } & import("./types").RigSummary)
+  | FailureEnvelope;
+
+export type ContactPointsEnvelope =
+  | ({
+      ok: true;
+      revision: number;
+    } & import("./types").ContactPointsResult)
   | FailureEnvelope;
 
 export type SampleEnvelope =
