@@ -105,7 +105,7 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'targets.mjs', 'tools.json'];
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'reach.mjs', 'targets.mjs', 'tools.json'];
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.
@@ -581,7 +581,7 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises eighteen tools and returns image content items', () => {
+test('bridge mode advertises nineteen tools and returns image content items', () => {
   const result = spawnFixture({
     scenario: 'bridge',
     env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },

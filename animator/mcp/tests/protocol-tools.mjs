@@ -1,9 +1,9 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the eighteen `tools/list` definitions:
+//! `tools.json` is the single copy of the nineteen `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
-//! checkpoint tool that both modes serve, then the bridge-only entries last (the
-//! previous transport tools and the additive live-view tool). These checks keep
+//! checkpoint and IK reach tools that both modes serve, then the bridge-only
+//! entries last (the previous transport tools and the additive live-view tool). These checks keep
 //! it structurally valid, keep the shared `$defs` reference block resolvable and
 //! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
 //! keep the legacy tool names byte-for-byte identical to what the previous
@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES } from '../protocol.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
 
@@ -32,6 +32,7 @@ const legacyTools = tools.filter(
   (tool) =>
     !TARGET_TOOL_NAMES.includes(tool.name) &&
     !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
+    !REACH_TOOL_NAMES.includes(tool.name) &&
     !ADDITIVE_BRIDGE_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
@@ -93,14 +94,15 @@ function initializeRequest(id) {
   };
 }
 
-test('declares eighteen tools: nine legacy, two additive, one checkpoint, six bridge-only last', () => {
+test('declares nineteen tools: nine legacy, two additive, one checkpoint, one reach, six bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 19);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
     ...TARGET_TOOL_NAMES,
     ...CHECKPOINT_TOOL_NAMES,
+    ...REACH_TOOL_NAMES,
     ...BRIDGE_ONLY_TOOL_NAMES,
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
@@ -1021,10 +1023,17 @@ test('the advertised list stays inside its size budget', () => {
   const legacyCount = STANDALONE_TOOL_NAMES.length;
   const additiveCount = TARGET_TOOL_NAMES.length;
   const checkpointCount = CHECKPOINT_TOOL_NAMES.length;
+  const reachCount = REACH_TOOL_NAMES.length;
   const standalone = JSON.stringify(tools.slice(0, legacyCount));
   const additive = JSON.stringify(tools.slice(legacyCount, legacyCount + additiveCount));
   const checkpoint = JSON.stringify(
     tools.slice(legacyCount + additiveCount, legacyCount + additiveCount + checkpointCount),
+  );
+  const reach = JSON.stringify(
+    tools.slice(
+      legacyCount + additiveCount + checkpointCount,
+      legacyCount + additiveCount + checkpointCount + reachCount,
+    ),
   );
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
@@ -1065,25 +1074,24 @@ test('the advertised list stays inside its size budget', () => {
   // annotation, build_skeleton, preview, analyze threshold, limit-reading,
   // symmetry and contact-point schemas for the bridge-only tools, measures
   // 51512 B for the seventeen original names inside 51 KiB (52224 B, 712 B of
-  // headroom). Adding the shared checkpoint entry appends the same 1856 B, so
-  // the bridge list is 53387 B: 51 KiB plus the documented 2 KiB incremental
-  // listing cap, not a raised blanket ceiling.
-  //
-  // Measured against main at be55e36, the identical additive and checkpoint
-  // schema groups are unchanged at 10137 B and 1857 B (each with the same
-  // limits, 10 KiB and 2 KiB). The legacy standalone group grows from 26503 B
-  // to 30672 B and the seventeen-name bridge group from 47343 B to 51512 B;
-  // the symmetry surface added +4188 B and the rig summary pays for its enum
-  // member through the tightened inspect description. Main's 26/47 KiB ceilings
-  // cannot hold the symmetry additions, so the required minimal increases are
-  // 30 KiB (30720 B, 48 B of headroom) and 51 KiB (52224 B, 712 B of headroom);
-  // no other limit changed and no extra slack was added.
+  // headroom). The shared checkpoint (1857 B) and IK reach (1095 B) tools are
+  // each budgeted on their own incremental listing cap instead of raising that
+  // blanket ceiling: appending checkpoint gives 53368 B and appending reach
+  // gives the full nineteen-tool list at 54462 B, i.e. 51 KiB plus the
+  // documented 2 KiB checkpoint and 2 KiB reach caps.
   const legacyKiB = 30; // 30720 B, 48 B of headroom over 30672 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
+  const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const bridgeKiB = 51; // 52224 B, 712 B of headroom over 51512 B
-  const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
+  const bridgeTools = tools.filter(
+    (tool) =>
+      !CHECKPOINT_TOOL_NAMES.includes(tool.name) && !REACH_TOOL_NAMES.includes(tool.name),
+  );
   const bridge = JSON.stringify(bridgeTools);
-  const bridgeWithCheckpoint = JSON.stringify(tools);
+  const bridgeWithCheckpoint = JSON.stringify(
+    tools.filter((tool) => !REACH_TOOL_NAMES.includes(tool.name)),
+  );
+  const bridgeWithAll = JSON.stringify(tools);
   assert.ok(
     standalone.length < legacyKiB * 1024,
     `legacy standalone tools/list grew to ${standalone.length} B`,
@@ -1093,13 +1101,22 @@ test('the advertised list stays inside its size budget', () => {
     checkpoint.length < checkpointKiB * 1024,
     `the shared checkpoint tool grew to ${checkpoint.length} B`,
   );
+  assert.ok(
+    reach.length < reachKiB * 1024,
+    `the shared reach tool grew to ${reach.length} B`,
+  );
   assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
-  // The slice wraps the single definition in array brackets; appending it to
-  // another array replaces those brackets with one separator.
+  // The slice wraps one definition in array brackets; appending it to another
+  // array replaces those brackets with one separator.
   assert.equal(bridgeWithCheckpoint.length - bridge.length, checkpoint.length - 1);
   assert.ok(
     bridgeWithCheckpoint.length - bridge.length < checkpointKiB * 1024,
     `the checkpoint increment grew to ${bridgeWithCheckpoint.length - bridge.length} B`,
+  );
+  assert.equal(bridgeWithAll.length - bridgeWithCheckpoint.length, reach.length - 1);
+  assert.ok(
+    bridgeWithAll.length - bridgeWithCheckpoint.length < reachKiB * 1024,
+    `the reach increment grew to ${bridgeWithAll.length - bridgeWithCheckpoint.length} B`,
   );
 });
 test('animator_analyze advertises motion and mesh triangle targets', () => {
@@ -1124,9 +1141,9 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES]);
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES]);
   const bridge = createSession({ tools, call, bridge: true });
-  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
 
   for (const name of BRIDGE_ONLY_TOOL_NAMES) {
     const response = await standalone.handleLine(
@@ -1215,14 +1232,17 @@ test('protocol responses match the previous server binary for the same script', 
       // The script runs standalone, so the legacy projection is the previous
       // standalone surface: nine tools, no additive and no bridge-only names.
       const projected = mineReply.result.tools.filter(
-        (tool) => !TARGET_TOOL_NAMES.includes(tool.name) && !CHECKPOINT_TOOL_NAMES.includes(tool.name),
+        (tool) =>
+          !TARGET_TOOL_NAMES.includes(tool.name) &&
+          !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
+          !REACH_TOOL_NAMES.includes(tool.name),
       );
       assert.deepEqual(
         projected,
         legacyTools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)),
         'the legacy projection is not byte-equal',
       );
-      assert.equal(projected.length + TARGET_TOOL_NAMES.length + CHECKPOINT_TOOL_NAMES.length, mineReply.result.tools.length);
+      assert.equal(projected.length + TARGET_TOOL_NAMES.length + CHECKPOINT_TOOL_NAMES.length + REACH_TOOL_NAMES.length, mineReply.result.tools.length);
       comparable = { ...mineReply, result: { ...mineReply.result, tools: projected } };
     }
     assert.deepEqual(comparable, theirs[reply], `reply ${reply + 1} differs`);

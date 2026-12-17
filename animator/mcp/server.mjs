@@ -23,11 +23,27 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, redactSecrets, SERVER_NAME, TARGET_TOOL_NAMES } from './protocol.mjs';
+import {
+  createSession,
+  redactSecrets,
+  REACH_TOOL_NAMES,
+  SERVER_NAME,
+  TARGET_TOOL_NAMES,
+} from './protocol.mjs';
+import {
+  ReachError,
+  REACH_TOOL_NAME,
+  buildReachEdit,
+  evaluateReachSample,
+  parseReachArguments,
+  pointInLocalFrame,
+  sampleNodeWorld,
+  validateReachDocument,
+} from './reach.mjs';
 import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 
-/** Advertised tool definitions, all eighteen with the bridge-only ones last. */
+/** Advertised tool definitions, all nineteen with the bridge-only ones last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
 const FACTORY_MODULES = {
@@ -121,7 +137,7 @@ export function composeTargets(owner) {
   if (owner === null || typeof owner !== 'object' || typeof owner.call !== 'function') {
     throw new TypeError('composeTargets(owner) requires an owner with { call }');
   }
-  const composed = TARGET_TOOL_NAMES;
+  const composed = [...TARGET_TOOL_NAMES, ...REACH_TOOL_NAMES];
   let tail = Promise.resolve();
 
   function serialize(task) {
@@ -248,12 +264,13 @@ export function composeTargets(owner) {
   }
 
   function helperFailure(error, revision) {
-    if (!(error instanceof TargetsError)) throw error;
+    if (!(error instanceof TargetsError) && !(error instanceof ReachError)) throw error;
     const body = {
       code: typeof error.code === 'string' ? error.code : 'invalid_argument',
       message: error instanceof Error ? error.message : String(error),
     };
     if (isPlainObject(error.details)) body.details = error.details;
+    if (typeof error.path === 'string') body.path = error.path;
     return fail({ ...(Number.isSafeInteger(revision) ? { revision } : {}), error: body });
   }
 
@@ -322,9 +339,98 @@ export function composeTargets(owner) {
     });
   }
 
+  async function reachCall(args) {
+    let parsed;
+    try {
+      parsed = parseReachArguments(args);
+    } catch (error) {
+      if (error instanceof ReachError) return helperFailure(error);
+      throw error;
+    }
+    const read = await snapshot();
+    if (read.failure !== undefined) return read.failure;
+    const { revision, document } = read;
+    if (parsed.base_revision !== revision) {
+      return fail({
+        revision,
+        error: {
+          code: 'revision_conflict',
+          message: `base_revision ${parsed.base_revision} is not the current revision ${revision}`,
+          expected: revision,
+          actual: parsed.base_revision,
+        },
+      });
+    }
+    let edit;
+    try {
+      const validated = validateReachDocument(document, parsed);
+      const preSample = await owner.call('animator_sample', {
+        clip: parsed.clip,
+        pose: parsed.pose,
+        skin: parsed.skin,
+        time_s: parsed.time_s,
+        nodes: [validated.root.id],
+      });
+      const preEnvelope = envelopeOf(preSample);
+      if (preSample?.isError === true || preEnvelope === null || preEnvelope.ok !== true) {
+        return failFromEnvelope(preEnvelope, 'sample_error', 'animator_sample returned no result');
+      }
+      const rootLocal = pointInLocalFrame(
+        sampleNodeWorld(preEnvelope.sample, validated.root.id),
+        parsed.target,
+      );
+      edit = buildReachEdit(document, parsed, validated, rootLocal);
+    } catch (error) {
+      if (error instanceof ReachError) return helperFailure(error, revision);
+      throw error;
+    }
+    const applied = await owner.call('animator_apply', {
+      base_revision: revision,
+      command: { type: 'replace_document', document: edit.document },
+    });
+    const appliedEnvelope = envelopeOf(applied);
+    if (applied?.isError === true || appliedEnvelope === null || appliedEnvelope.ok !== true) {
+      return failFromEnvelope(appliedEnvelope, 'internal_error', 'animator_apply returned no result');
+    }
+    const nextRevision = Number.isSafeInteger(appliedEnvelope.revision)
+      ? appliedEnvelope.revision
+      : revision + 1;
+    const sampled = await owner.call('animator_sample', {
+      clip: parsed.clip,
+      pose: parsed.pose,
+      skin: parsed.skin,
+      time_s: parsed.time_s,
+      nodes: [edit.node],
+    });
+    const sampleEnvelope = envelopeOf(sampled);
+    if (sampled?.isError === true || sampleEnvelope === null || sampleEnvelope.ok !== true) {
+      return failFromEnvelope(sampleEnvelope, 'sample_error', 'animator_sample returned no result');
+    }
+    let outcome;
+    try {
+      outcome = evaluateReachSample(sampleEnvelope.sample, parsed, edit);
+    } catch (error) {
+      if (error instanceof ReachError) return helperFailure(error, nextRevision);
+      throw error;
+    }
+    return succeed({
+      revision: nextRevision,
+      base_revision: revision,
+      constraint: edit.constraint,
+      target_node: edit.target_node,
+      node: edit.node,
+      ...outcome,
+      tolerance: parsed.tolerance,
+      iterations: parsed.iterations,
+    });
+  }
+
   return {
     async call(name, args) {
       if (!composed.includes(name)) return serialize(() => owner.call(name, args));
+      if (name === REACH_TOOL_NAME) {
+        return serialize(() => reachCall(args ?? {}));
+      }
       return serialize(async () => {
         const parsed = parseArgs(name, args ?? {});
         if (parsed.error !== undefined) return parsed.error;

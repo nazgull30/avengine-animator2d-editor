@@ -98,6 +98,13 @@ export const TARGET_TOOL_NAMES = Object.freeze(['animator_select', 'animator_pat
  */
 export const CHECKPOINT_TOOL_NAMES = Object.freeze(['animator_checkpoint']);
 
+/**
+ * Additive IK reach tool present in both modes, advertised after the checkpoint
+ * tool. `server.mjs` composes it from one snapshot, one atomic `replace_document`
+ * and one runtime sample, so both owners only see legacy tool names.
+ */
+export const REACH_TOOL_NAMES = Object.freeze(['animator_reach']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([
   ...STANDALONE_TOOL_NAMES,
@@ -140,14 +147,15 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all eighteen tools in four blocks: the nine legacy
- * standalone names, the two additive target tools, the checkpoint tool, then
- * the bridge-only entries last. Standalone mode filters the bridge-only names
- * by name; bridge mode advertises every entry, so the two target tools and
- * `animator_checkpoint` are live in both modes and `animator_view`,
- * `animator_assets`, `animator_library` and `animator_screenshot` stay
- * bridge-only. The checkpoint schema is one definition for both owners, so its
- * cost is budgeted on its own rather than folded into either mode's ceiling.
+ * `tools.json` lists all nineteen tools in five blocks: the nine legacy
+ * standalone names, the two additive target tools, the checkpoint tool, the
+ * additive reach tool, then the bridge-only entries last. Standalone mode
+ * filters the bridge-only names by name; bridge mode advertises every entry, so
+ * the two target tools, `animator_checkpoint` and `animator_reach` are live in
+ * both modes and `animator_view`, `animator_assets`, `animator_library` and
+ * `animator_screenshot` stay bridge-only. The checkpoint and reach schemas are
+ * one definition for both owners each, so their costs are budgeted on their own
+ * rather than folded into either mode's ceiling.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.
