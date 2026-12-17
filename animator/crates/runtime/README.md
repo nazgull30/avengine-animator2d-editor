@@ -636,6 +636,16 @@ All constraint math is deterministic and platform independent.
   blended from the pre-entry locals by the entry's influence. Singular parent
   worlds, non-uniform root/mid scales and degenerate link lengths leave the
   chain unchanged.
+- **Two-bone IK/FK switching.** The document commands
+  `switch_two_bone_ik_to_fk` and `switch_two_bone_fk_to_ik` reuse this solver
+  and the influence resolution described above. IK to FK bakes the sampled
+  `root` and `mid` locals and steps the entry's per-clip influence off; FK to IK
+  places the target node on the FK tip bone end and steps the influence back
+  on. Both re-sample the requested frame with the shared sampler and reject the
+  edit when the chain's world root, mid and tip origins or the tip bone end
+  move more than the document crate's `TWO_BONE_SWITCH_TOLERANCE`, so the
+  documented tolerance is enforced, not merely asserted. See the
+  [document crate guide](../document/README.md) for the full command contract.
 - **Foot lock.** `foot_lock` holds a node's world origin at the document-space
   `anchor` while the sampled clip-local time falls inside a half-open
   `start_s..end_s` window (inside from the start until, not including, the end).
@@ -1414,6 +1424,14 @@ let result: Sample = sample(&document, &request)?;
   `reason`) and `unsupported_constraint`. Every schema v2 kind has a solver, so
   ordinary `sample` no longer emits `unsupported_constraint`; the variant stays
   in the public error shape for callers that match it.
+- `constraint_influence_at(&AnimDocument, Option<&ClipId>, f64, &ConstraintId)
+  -> Option<f64>` resolves one stack entry's effective influence exactly as
+  sampling does (`enabled ? influence_track(t) ?? blend : 0`, clamped to
+  `0..=1`) and returns `None` for an unknown constraint. Authoring code uses it
+  to decide whether a mode switch is meaningful at a frame.
+- `clip_mask_allows_node(&AnimDocument, &Clip, &NodeId) -> bool` reports whether
+  a clip's mask lets that node's transform keys apply, so a writer can check a
+  key it is about to add instead of discovering the mask at sample time.
 - All request/result/error types derive `Serialize` and `Deserialize` for
   WASM/MCP callers.
 
