@@ -305,6 +305,7 @@ node --test tests/schema-versions.mjs
 node tests/retarget.mjs <capture-dir>
 node tests/motion-library.mjs <capture-dir>
 node tests/fabric-demo.mjs <capture-dir>
+node tests/ribbon-demo.mjs <capture-dir>
 ```
 
 `tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v5 and still refusing unknown versions. `tests/motion-library.mjs` covers saving a personal motion, search across categories, compatible and incompatible rigs, the preserved document on refusal and the single undo after insert. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
