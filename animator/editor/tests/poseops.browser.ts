@@ -638,6 +638,160 @@ export async function test(orbitText: string, rigText: string) {
     "unknown_mask",
   );
 
+  // ---- Relative stamping starts from the evaluated current pose ----
+  const relativeSession = await createAnimatorSession();
+  check(relativeSession.loadJson(rigText) === 0, "relative fixture loads");
+  const craftedBase = cloneDocument(relativeSession.snapshot().document);
+  craftedBase.poses.push({
+    id: "crafted",
+    name: "Crafted",
+    nodes: [
+      {
+        node: "arm",
+        transform: {
+          translation: { x: 1.25, y: -0.5 },
+          rotation_rad: 0.8,
+          scale: { x: 1.2, y: 0.5 },
+        },
+      },
+    ],
+  });
+  check(apply(relativeSession, craftedBase) === 1, "crafted pose applies once");
+  const relativeTime = 0.6;
+  const baseSample = relativeSession.sample({
+    clip: "idle",
+    pose: null,
+    skin: "default",
+    time_s: relativeTime,
+  });
+  const armCurrent = baseSample.nodes.find((node) => node.id === "arm")!.local;
+  const armRest = craftedBase.skeleton.nodes.find((node) => node.id === "arm")!.rest;
+  const once = stampPose(relativeSession.snapshot().document, {
+    pose: "crafted",
+    clip: "idle",
+    time_s: relativeTime,
+    relative: true,
+    sample: baseSample,
+  });
+  const onceKey = (channel: "translation" | "rotation" | "scale") =>
+    track(once, "idle", "arm")![channel].find((key) => key.time_s === relativeTime);
+  close(
+    (onceKey("translation") as { value: { x: number } }).value.x,
+    armCurrent.translation.x + 1.25 - armRest.translation.x,
+    "relative translation adds the saved/rest offset to the baseline",
+  );
+  close(
+    (onceKey("translation") as { value: { y: number } }).value.y,
+    armCurrent.translation.y - 0.5 - armRest.translation.y,
+    "relative translation keeps the baseline y",
+  );
+  close(
+    (onceKey("rotation") as { value: number }).value,
+    armCurrent.rotation_rad + 0.8 - armRest.rotation_rad,
+    "relative rotation adds the saved/rest offset to the baseline",
+  );
+  close(
+    (onceKey("scale") as { value: { x: number } }).value.x,
+    armCurrent.scale.x * (1.2 / armRest.scale.x),
+    "relative scale multiplies the baseline by the saved/rest ratio",
+  );
+  const absolute = stampPose(craftedBase, {
+    pose: "crafted",
+    clip: "idle",
+    time_s: relativeTime,
+  });
+  const absoluteKey = track(absolute, "idle", "arm")!.rotation.find(
+    (key) => key.time_s === relativeTime,
+  );
+  close(absoluteKey!.value, 0.8, "absolute stamp still writes saved locals");
+
+  check(apply(relativeSession, once) === 2, "relative stamp applies once");
+  const repeatedSample = relativeSession.sample({
+    clip: "idle",
+    pose: null,
+    skin: "default",
+    time_s: relativeTime,
+  });
+  const repeatedArm = repeatedSample.nodes.find(
+    (node) => node.id === "arm",
+  )!.local;
+  const twice = stampPose(relativeSession.snapshot().document, {
+    pose: "crafted",
+    clip: "idle",
+    time_s: relativeTime,
+    relative: true,
+    sample: repeatedSample,
+    collision: "replace",
+  });
+  close(
+    track(twice, "idle", "arm")!.rotation.find(
+      (key) => key.time_s === relativeTime,
+    )!.value,
+    repeatedArm.rotation_rad + 0.8 - armRest.rotation_rad,
+    "repeated relative rotation adds the offset to the newly evaluated pose",
+  );
+  close(
+    track(twice, "idle", "arm")!.scale.find((key) => key.time_s === relativeTime)!
+      .value.x,
+    repeatedArm.scale.x * (1.2 / armRest.scale.x),
+    "repeated relative scale multiplies the newly evaluated pose",
+  );
+  check(apply(relativeSession, twice) === 3, "repeated relative stamp applies once");
+  check(relativeSession.undo(relativeSession.revision) === 4, "relative undo revision");
+  check(
+    JSON.stringify(relativeSession.snapshot().document) === JSON.stringify(once),
+    "one undo removes exactly the repeated relative stamp",
+  );
+  expectPoseError(
+    () =>
+      stampPose(craftedBase, {
+        pose: "crafted",
+        clip: "idle",
+        time_s: relativeTime,
+        relative: true,
+      }),
+    "invalid_argument",
+  );
+  expectPoseError(
+    () =>
+      stampPose(craftedBase, {
+        pose: "crafted",
+        clip: "idle",
+        time_s: relativeTime,
+        relative: true,
+        sample: {
+          ...baseSample,
+          nodes: baseSample.nodes.filter((node) => node.id !== "arm"),
+        },
+      }),
+    "missing_sample_node",
+  );
+  const zeroScale = cloneDocument(craftedBase);
+  zeroScale.skeleton.nodes.find((node) => node.id === "arm")!.rest.scale.x = 0;
+  expectPoseError(
+    () =>
+      stampPose(zeroScale, {
+        pose: "crafted",
+        clip: "idle",
+        time_s: relativeTime,
+        relative: true,
+        sample: baseSample,
+      }),
+    "invalid_transform",
+  );
+  expectPoseError(
+    () =>
+      stampPose(maskedDoc, {
+        pose: "masked",
+        clip: "idle",
+        time_s: 0.7,
+        relative: true,
+        sample: baseSample,
+      }),
+    "masked_node",
+  );
+  relativeSession.dispose();
+
   // ---- Delete is its own single revisioned edit ----
   const deletedApplied = apply(
     rig,
