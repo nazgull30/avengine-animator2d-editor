@@ -143,7 +143,10 @@ when this run created it. Chunks stay at 384 KiB raw, well under the unchanged
 itself failed (encoder, protocol, checksum or timeout); `2` means usage, a
 missing or existing destination, or a transport problem. The
 `animator/launcher/export.test.mjs` suite covers the protocol against a fake
-launcher and needs no browser or Cargo binary.
+launcher and needs no browser or Cargo binary. It also exports a transparent
+`webp` through the CLI: the receipt must report `image/webp` and the written
+bytes must match the advertised sha256, while a WebP reply that advertises a
+video mime is refused without creating the file.
 
 MP4 export is H.264 only, and the file is written so common players accept it:
 the writer rebuilds the `avcC` sample description from the stream's own SPS/PPS
