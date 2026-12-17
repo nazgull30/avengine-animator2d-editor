@@ -255,6 +255,8 @@ function parseWebm(buffer) {
   let frames = 0;
   let keyFrames = 0;
   let alphaFrames = 0;
+  let blockGroups = 0;
+  let referenceBlocks = 0;
   const colourPayloads = [];
   const alphaPayloads = [];
   for (const cluster of clusters) {
@@ -262,9 +264,12 @@ function parseWebm(buffer) {
       let blockElement = block;
       let additions = null;
       if (block.id === 0xa0) {
+        blockGroups += 1;
         const groupFields = readEbmlChildren(buffer, block.dataStart, block.end);
         blockElement = groupFields.find((element) => element.id === 0xa1);
         additions = groupFields.find((element) => element.id === 0x75a1);
+        // A BlockGroup marks a random access point by omitting ReferenceBlock.
+        if (groupFields.some((element) => element.id === 0xfb)) referenceBlocks += 1;
         if (!blockElement) continue;
       } else if (block.id !== 0xa3) {
         continue;
@@ -304,6 +309,8 @@ function parseWebm(buffer) {
     frames,
     keyFrames,
     alphaFrames,
+    blockGroups,
+    referenceBlocks,
     colourPayloads,
     alphaPayloads,
   };
@@ -787,8 +794,25 @@ try {
         if (webm.alphaFrames !== scenario.frameCount) {
           fail(scenario.name, `alpha layers ${webm.alphaFrames}`);
         }
-      } else if (webm.alphaMode !== 0 || webm.alphaFrames !== 0) {
-        fail(scenario.name, "unexpected alpha in opaque webm");
+        // Chromium reads a BlockGroup's random access point from the absence of
+        // ReferenceBlock; every other alpha frame must carry one, or a decoder
+        // marks the whole reel seekable and a seek shows one frozen picture.
+        if (webm.blockGroups !== scenario.frameCount) {
+          fail(scenario.name, `block groups ${webm.blockGroups}`);
+        }
+        if (webm.referenceBlocks !== webm.blockGroups - webm.keyFrames) {
+          fail(
+            scenario.name,
+            `reference blocks ${webm.referenceBlocks} != ${webm.blockGroups - webm.keyFrames} non-key frames`,
+          );
+        }
+      } else {
+        if (webm.alphaMode !== 0 || webm.alphaFrames !== 0) {
+          fail(scenario.name, "unexpected alpha in opaque webm");
+        }
+        if (webm.blockGroups !== 0 || webm.referenceBlocks !== 0) {
+          fail(scenario.name, "opaque webm should use SimpleBlocks only");
+        }
       }
 
       // Decode the colour (and alpha) payloads to prove the streams are real video.

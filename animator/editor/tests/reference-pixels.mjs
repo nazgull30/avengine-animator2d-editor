@@ -303,6 +303,7 @@ try {
   const crossPairs = [];
   const drifts = [];
   const determinism = [];
+  const repeats = [];
   for (const sample of SAMPLES) {
     await open(sample.file, sample.name);
     const first = {};
@@ -324,9 +325,16 @@ try {
     const tag = `${dir}/${sample.id}`;
     await button("Export Video").click();
     const dialog = page.getByRole("dialog", { name: "Export Video" });
-    // Composite both products over the same backdrop, so a coverage delta can
-    // only come from lossy encoding and not from PNG's clear-alpha default.
+    // One dialog for the whole sample, as a user works: the PNG sequence keeps
+    // alpha, so the following WebM inherits transparency, and a repeat export
+    // reuses the same settings. Composite both products over the same backdrop,
+    // so a coverage delta can only come from lossy encoding and not from PNG's
+    // clear-alpha default.
     await configure(dialog, sample.clip);
+    const swatch = await dialog.locator('input[type="color"]').inputValue();
+    const background = [1, 3, 5].map((offset) =>
+      Number.parseInt(swatch.slice(offset, offset + 2), 16),
+    );
     await dialog.getByLabel("PNG sequence", { exact: true }).check();
     await button("Export PNG sequence").click();
     const pngLink = dialog.getByRole("link", { name: "Download PNG sequence" });
@@ -349,42 +357,62 @@ try {
       );
     }
 
-    // A second export from the same dialog session encodes a frozen mesh reel,
-    // so the video product starts from a fresh dialog. That also keeps the two
-    // products independent instead of inheriting one another's encoder state.
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden" });
-    await button("Export Video").click();
-    const video = page.getByRole("dialog", { name: "Export Video" });
-    await configure(video, sample.clip);
-    await video.getByLabel("WebM", { exact: true }).check();
+    /** Reel frame k shows the pose at the middle of its 1/FPS slot. */
+    const times = probes.map((frame) => (frame - 0.5) / FPS);
+    const decodeReel = async (webm, label) => {
+      const decoded = await videoMetrics(webm.toString("base64"), background, times);
+      probes.forEach((frame, index) => {
+        const hit = decoded[index];
+        assert(hit, `${sample.id}#${frame}: no decoded ${label} frame`);
+        const drift = Math.abs(hit.time - times[index]);
+        assert(
+          drift <= 1.5 / FPS,
+          `${sample.id}#${frame}: ${label} presented ${hit.time.toFixed(3)}s, wanted ${times[index].toFixed(3)}s`,
+        );
+      });
+      // Distinct mtimes are not enough: a frozen reel presents motion times with
+      // one picture. The probes must decode to different artwork.
+      const pictures = decoded.map((hit) =>
+        JSON.stringify([hit.metrics.grid, hit.metrics.colors]),
+      );
+      assert(
+        new Set(pictures).size === pictures.length,
+        `${sample.id}: ${label} decoded one picture for ${pictures.length} distinct reel times`,
+      );
+      return decoded;
+    };
+
+    await dialog.getByLabel("WebM", { exact: true }).check();
     await button("Export WebM").click();
-    const webmLink = video.getByRole("link", { name: "Download WebM" });
-    await webmLink.or(video.getByRole("alert")).first().waitFor({ timeout: 180000 });
-    assert(await webmLink.isVisible(), await video.innerText());
+    const webmLink = dialog.getByRole("link", { name: "Download WebM" });
+    await webmLink.or(dialog.getByRole("alert")).first().waitFor({ timeout: 180000 });
+    assert(await webmLink.isVisible(), await dialog.innerText());
     const webm = await download("Download WebM", `${tag}.webm`);
     assert(webm.length > 0, `${sample.id}: empty WebM`);
-    const swatch = await video.locator('input[type="color"]').inputValue();
-    const background = [1, 3, 5].map((offset) =>
-      Number.parseInt(swatch.slice(offset, offset + 2), 16),
-    );
-    // Reel frame k shows the pose at the middle of its 1/FPS slot.
-    const times = probes.map((frame) => (frame - 0.5) / FPS);
-    const decoded = await videoMetrics(webm.toString("base64"), background, times);
+    const decoded = await decodeReel(webm, "WebM");
     probes.forEach((frame, index) => {
       const hit = decoded[index];
-      assert(hit, `${sample.id}#${frame}: no decoded video frame`);
-      const drift = Math.abs(hit.time - times[index]);
-      assert(
-        drift <= 1.5 / FPS,
-        `${sample.id}#${frame}: presented ${hit.time.toFixed(3)}s, wanted ${times[index].toFixed(3)}s`,
-      );
       measured[`video:${sample.id}#${frame}`] = hit.metrics;
       presented.push({ key: `video:${sample.id}#${frame}`, time: Number(hit.time.toFixed(3)) });
     });
+    // Repeat the export from the same dialog. Switching the format is the
+    // dialog's own reset for a second run: no reopen and no changed settings.
+    await dialog.getByLabel("MP4", { exact: true }).check();
+    await dialog.getByLabel("WebM", { exact: true }).check();
+    await button("Export WebM").click();
+    const repeatLink = dialog.getByRole("link", { name: "Download WebM" });
+    await repeatLink.or(dialog.getByRole("alert")).first().waitFor({ timeout: 180000 });
+    assert(await repeatLink.isVisible(), await dialog.innerText());
+    const repeat = await download("Download WebM", `${tag}-repeat.webm`);
+    const repeated = await decodeReel(repeat, "repeated WebM");
+    probes.forEach((frame, index) => {
+      const reasons = reasonsFor(repeated[index].metrics, decoded[index].metrics, TOLERANCE.video);
+      assert.deepEqual(reasons, [], `${sample.id}#${frame}: repeated WebM differs: ${reasons.join("; ")}`);
+    });
+    repeats.push({ key: sample.id, frames: probes.length, bytes: repeat.length });
     await page.keyboard.press("Escape");
-    await video.waitFor({ state: "hidden" });
-    console.log(`${sample.id}: WebM ${webm.length} bytes`);
+    await dialog.waitFor({ state: "hidden" });
+    console.log(`${sample.id}: WebM ${webm.length} bytes, repeated ${repeat.length} bytes`);
   }
 
   for (const { key, same } of determinism) {
@@ -489,6 +517,7 @@ try {
         presented,
         crossPairs,
         drifts,
+        repeats,
         samples: Object.fromEntries(
           Object.entries(measured).map(([key, value]) => [
             key,
