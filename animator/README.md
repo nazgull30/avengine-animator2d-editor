@@ -671,10 +671,12 @@ sampled result.
 - Limitations: a point is a local offset only — there is no world-space pin, no
   ground line, no tolerance, no locked interval and no solver behavior attached
   to it. Those remain the caller's or a constraint's concern (`foot_lock` pins a
-  node with its own windows and anchor). Remaining adapters: the RON/JSON field
-  is reachable through `replace_document`, but there is no typed `Command` yet,
-  and the WASM session, MCP server and editor do not expose point editing or
-  query tools.
+  node with its own windows and anchor). Editing is exposed through the
+  revisioned `set_contact_point` and `remove_contact_point` commands on the
+  shared store, WASM and standalone MCP surfaces; the WASM
+  `contact_points_json` method and MCP `animator_inspect { mode:
+  "contact_points" }` mode resolve world positions read-only. Editor
+  point-editing UI remains separate.
 
 ### Constraints, IK and the modifier stack
 

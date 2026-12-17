@@ -127,9 +127,8 @@ hierarchy and no label rename; a changed role is written again through
 
 User-defined contact and support points are declared by the schema
 (`ContactPoint`, `ContactPointKind`, `ObjectRef::Point`) and mutated only here,
-so the store, CLI and any future adapter share one edit path. The functions are
-plain `AnimDocument` mutations rather than `Command` variants for now, so they
-are reusable by an adapter that wraps them in its own revisioned edit:
+so the store, CLI, WASM and MCP surfaces share one edit path. The plain
+`AnimDocument` mutations are reusable helpers:
 
 - `set_contact_point(point) -> Result<bool, PointEditError>` — insert or replace
   one point. `point.node` must be an existing skeleton node
@@ -152,10 +151,25 @@ positions come from `runtime::contact_points_at` (authored pose) or
 validation catches a dangling point reference with `invalid_document` and
 variant `UnknownReference`.
 
-Remaining adapter work: a typed `set_contact_point`/`remove_contact_point`
-command pair, the WASM session methods, the MCP tool schema and the editor
-point-editing UI do not exist yet; today those callers can only carry points
-through `replace_document`.
+Two revisioned commands route those helpers through the ordinary store
+contract (one staged clone, whole-document validation, one revision, one undo
+step and atomic batches):
+
+- `set_contact_point { id, name?, node, kind, local }` — insert or replace one
+  point by id. `name` defaults to `""`; an unknown node is `unknown_id`, a
+  malformed id or non-finite local offset is `invalid_argument`, and the list
+  stays in canonical id order. The command is version-neutral and never changes
+  `schema_version`.
+- `remove_contact_point { id }` — remove exactly that point; an unknown id is
+  `unknown_id`.
+
+The WASM adapter exposes both commands through `apply_command_json` plus a
+read-only `contact_points_json` world query, and the standalone MCP server
+exposes the same through `animator_apply` and `animator_inspect { mode:
+"contact_points" }`. Editor point-editing UI remains separate.
+
+A future node-removal command must call `drop_contact_points_of_node` in the
+same revision, because the store has no node-removal command yet.
 
 ### Slot range clipping masks
 

@@ -15,8 +15,8 @@
 
 use avengine_animator_schema::{AnimDocument, ContactPoint, ContactPointId, NodeId, is_valid_id};
 
-/// Rejected contact or support point edit. The store maps these onto
-/// `invalid_argument`.
+/// Rejected contact or support point edit. The store maps `UnknownNode` onto
+/// `unknown_id` and the other variants onto `invalid_argument`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PointEditError {
     /// The point id does not satisfy the identifier grammar.

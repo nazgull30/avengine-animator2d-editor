@@ -54,10 +54,10 @@ use avengine_animator_runtime::{
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
-    Constraint, ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
-    NodeTransformTrack, ObjectRef, Pivot, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
-    ValidationError, Vec2, Vec2Key,
+    Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, ObjectRef, Pivot,
+    SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId,
+    SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,6 +240,23 @@ pub enum Command {
     /// untouched. Removing an absent annotation still succeeds, because the
     /// postcondition (no annotation for `target`) holds either way.
     RemoveObjectAnnotation { target: ObjectRef },
+    /// Insert or replace one user-defined local contact or support point by id.
+    ///
+    /// `local` is an offset in rig units in `node`'s local frame; the document
+    /// never stores or evaluates a world position. The point list stays in
+    /// canonical id order, `name` defaults to `""`, and an unknown node is
+    /// `unknown_id`. Points are version-neutral, so the schema version does not
+    /// change.
+    SetContactPoint {
+        id: ContactPointId,
+        #[serde(default)]
+        name: String,
+        node: NodeId,
+        kind: ContactPointKind,
+        local: Vec2,
+    },
+    /// Remove one contact or support point by id; an unknown id is `unknown_id`.
+    RemoveContactPoint { id: ContactPointId },
     /// Insert or replace one schema v4 slot range clipping mask by id.
     ///
     /// The mask clips every drawable whose slot falls in the inclusive
@@ -1215,6 +1232,31 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             annotations::remove_object_annotation(document, &target);
             Ok(())
         }
+        Command::SetContactPoint {
+            id,
+            name,
+            node,
+            kind,
+            local,
+        } => set_contact_point(
+            document,
+            ContactPoint {
+                id,
+                name,
+                node,
+                kind,
+                local,
+            },
+        )
+        .map(|_| ())
+        .map_err(point_edit_command_error),
+        Command::RemoveContactPoint { id } => {
+            if remove_contact_point(document, &id) {
+                Ok(())
+            } else {
+                Err(CommandError::unknown_id("contact point", id.as_str()))
+            }
+        }
         Command::SetSlotRangeMask {
             id,
             name,
@@ -1732,6 +1774,16 @@ fn reparent_sample_error(error: SampleError) -> CommandError {
     match &error {
         SampleError::UnknownClip { clip } => CommandError::unknown_id("clip", clip.as_str()),
         _ => CommandError::invalid_argument(error.to_string()),
+    }
+}
+
+/// Map a contact or support point edit failure onto the command error contract.
+fn point_edit_command_error(error: PointEditError) -> CommandError {
+    match &error {
+        PointEditError::UnknownNode(node) => CommandError::unknown_id("node", node.as_str()),
+        PointEditError::InvalidId(_) | PointEditError::NonFiniteLocal(_) => {
+            CommandError::invalid_argument(error.to_string())
+        }
     }
 }
 

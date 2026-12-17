@@ -666,6 +666,11 @@ position.
   `diagnose_motion` contact windows are separate, node-level features. There is
   no hierarchical point inheritance beyond the node transform, no world-space
   pin, and no caching between samples.
+- The WASM adapter exposes this entry point as `contact_points_json { clip?,
+  time_s? }` (the pair is supplied together or omitted for the authored base
+  pose) and the standalone MCP server reaches it through `animator_inspect {
+  mode: "contact_points" }`; both return `{ id, node, kind, local, world }`
+  entries without changing the revision.
 
 ## Parent transform inheritance
 

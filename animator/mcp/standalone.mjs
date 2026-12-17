@@ -687,16 +687,18 @@ export async function createStandalone() {
         "rotation_rad",
       ]);
       if (Object.hasOwn(args, "mode")) {
-        mode = expectVariant(args.mode, ["summary", "snapshot", "order", "limits"]);
+        mode = expectVariant(args.mode, ["summary", "snapshot", "order", "limits", "contact_points"]);
       }
-      if (mode === "limits") {
-        node = expectString(requireField(args, "node"));
+      if (mode === "limits" || mode === "contact_points") {
+        if (mode === "limits") node = expectString(requireField(args, "node"));
         if (Object.hasOwn(args, "clip")) {
           clip = expectOptionalId(args.clip);
           clipProvided = clip !== null;
         }
         if (Object.hasOwn(args, "time_s")) timeS = expectF64(args.time_s);
-        if (Object.hasOwn(args, "rotation_rad")) rotationRad = expectF64(args.rotation_rad);
+        if (mode === "limits" && Object.hasOwn(args, "rotation_rad")) {
+          rotationRad = expectF64(args.rotation_rad);
+        }
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -726,6 +728,19 @@ export async function createStandalone() {
       if (timeS !== undefined) request.time_s = timeS;
       if (rotationRad !== undefined) request.rotation_rad = rotationRad;
       const envelope = parseTree(animator.rotation_limits_json(JSON.stringify(request)));
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "contact_points") {
+      if (clipProvided !== (timeS !== undefined)) {
+        return toolText(
+          commandFailure(current, simpleError("invalid_argument", "clip and time_s must be provided together")),
+          true,
+        );
+      }
+      const request = {};
+      if (clipProvided) request.clip = clip;
+      if (timeS !== undefined) request.time_s = timeS;
+      const envelope = parseTree(animator.contact_points_json(JSON.stringify(request)));
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "snapshot") {
