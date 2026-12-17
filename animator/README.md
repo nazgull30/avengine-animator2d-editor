@@ -266,15 +266,15 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are six deliberate exceptions: `textures`
+  versions they do not know. There are seven deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
   `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)),
   `contact_points` (see [Contact and support points](#contact-and-support-points))
-  and `locked_bones` / `locked_keys` (see [Bone locks](#bone-locks) and
-  [Key locks](#key-locks)).
-  All seven are optional fields accepted at every supported version and skipped
+  and `locked_bones` / `locked_keys` / `locked_time_ranges` (see [Bone locks](#bone-locks),
+  [Key locks](#key-locks) and [Time range locks](#time-range-locks)).
+  All eight are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -285,9 +285,9 @@ suites live in `animator/mcp/tests` and are listed in the
   `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures`, `annotations`, `contact_points`, `locked_bones` and a normal
-  `Slot::blend_mode`, which are skipped when empty or at their default so older
-  output is unchanged.
+  `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_keys`,
+  `locked_time_ranges` and a normal `Slot::blend_mode`, which are skipped when
+  empty or at their default, so older output is unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -827,6 +827,49 @@ replaces the whole list and an empty list unlocks every key.
   locks round-trips exactly, so legacy rigs keep validating and keep their
   bytes. A locked bone already protects its whole track; the two locks are
   independent.
+
+### Time range locks
+
+`locked_time_ranges` is an optional top-level list of per-clip time intervals
+protected from keyframe retiming. Each entry addresses one clip and an
+inclusive `start_s..=end_s` interval; it stores no key addresses or values,
+and the order is the authored order: `set_locked_time_ranges` replaces the
+whole list and an empty list unlocks every range.
+
+```json
+{ "locked_time_ranges": [{ "clip": "wave", "start_s": 0.25, "end_s": 0.75 }] }
+```
+
+- The guard captures the set of authored transform key times inside every
+  protected range before a command runs and compares it with the staged clone
+  afterwards. A command that inserts a key inside the range, removes an
+  in-range key, moves a key from outside into the range, from inside out of
+  it, or to another in-range time is rejected atomically as
+  `invalid_argument` naming the changed key and the range; the document,
+  revision and both history stacks stay untouched.
+- Both boundaries are inclusive, so a key at exactly `start_s` or `end_s` is
+  protected and a new key at either boundary is an in-range insertion.
+  Keys outside every range stay editable, and a value or interpolation edit
+  at an already keyed in-range time keeps the captured set unchanged and is
+  accepted.
+- The check compares the staged clone with the state before each command, so
+  `bake_procedural_motion`, another clip-wide correction and a whole
+  `replace_document` cannot bypass it. A replacement that also clears the
+  list is the same bypass and is rejected.
+- Unlocking is always possible because `set_locked_time_ranges` is the one
+  command the time range guard never refuses. A batch guards each command
+  against the staged clone, so `set_locked_time_ranges []`, an insertion and
+  a re-lock commit as one revision, while an in-range edit followed by an
+  unlock in the same batch is rejected.
+- Validation rejects a range naming a missing clip (`UnknownReference`), a
+  non-finite bound (`InvalidNumber`), reversed or out-of-duration bounds
+  (`InvalidValue`) and a repeated range (`DuplicateReference { kind:
+  "locked time range", .. }`). A zero-length range and overlapping ranges
+  are valid and protect their union.
+- The list is version-neutral, omitted while empty, and a document without
+  time range locks round-trips exactly, so legacy rigs keep validating and
+  keep their bytes. Bone locks, key locks and time range locks stay
+  independent authoring gates.
 
 ### Constraints, IK and the modifier stack
 

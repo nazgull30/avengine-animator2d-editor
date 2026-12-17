@@ -2591,6 +2591,58 @@ fn validate_locked_keys(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_time_ranges` list.
+///
+/// Time range locks are version-neutral: every supported schema version may
+/// carry them, the field is skipped while empty, and a legacy rig keeps
+/// validating. Each entry must name an existing clip and an inclusive
+/// `start_s..=end_s` interval inside that clip's duration with
+/// `start_s <= end_s`; the same clip and interval may appear only once.
+/// Overlapping ranges are allowed and protect their union. The list order is
+/// the authored order and is not normalized because the lock list is replaced
+/// as a whole by `set_locked_time_ranges`.
+fn validate_locked_time_ranges(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut seen: HashSet<(&str, u64, u64)> = HashSet::new();
+    for (i, range) in doc.locked_time_ranges.iter().enumerate() {
+        let path = format!("locked_time_ranges[{i}]");
+        let Some(clip) = doc.clips.iter().find(|clip| clip.id == range.clip) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "clip",
+                from: format!("{path}.clip"),
+                target: range.clip.0.clone(),
+            });
+        };
+        check_finite(&format!("{path}.start_s"), range.start_s)?;
+        check_finite(&format!("{path}.end_s"), range.end_s)?;
+        if range.start_s < 0.0 || range.start_s > range.end_s || range.end_s > clip.duration_s {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.start_s/end_s"),
+                message: format!(
+                    "must be an inclusive interval within 0..={} with start_s <= end_s",
+                    clip.duration_s
+                ),
+            });
+        }
+        if !seen.insert((
+            range.clip.as_str(),
+            range.start_s.to_bits(),
+            range.end_s.to_bits(),
+        )) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked time range",
+                path: format!("locked_time_ranges[{i}]"),
+                target: format!(
+                    "{}@{}..={}",
+                    range.clip.as_str(),
+                    range.start_s,
+                    range.end_s
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `contact_points` list.
 ///
 /// Contact and support points are version-neutral: every supported schema
@@ -2765,5 +2817,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_segment_masses(doc)?;
     validate_locked_bones(doc)?;
     validate_locked_keys(doc)?;
+    validate_locked_time_ranges(doc)?;
     Ok(())
 }

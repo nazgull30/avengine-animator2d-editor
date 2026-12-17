@@ -200,6 +200,18 @@ pub struct AnimDocument {
     /// validating. See `animator/README.md` ("Key locks").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_keys: Vec<LockedKey>,
+    /// Optional per-clip authoring locks for keyframe times.
+    ///
+    /// Each entry names one existing clip and an inclusive `start_s..=end_s`
+    /// range whose authored transform key times are protected from document
+    /// commands. A key inside the range cannot be inserted, moved across either
+    /// boundary or removed; keys outside every range, value edits at an already
+    /// keyed in-range time and every other authored field stay editable. The
+    /// list is version-neutral and omitted while empty, so documents without
+    /// time range locks keep their exact RON and JSON bytes and legacy rigs keep
+    /// validating. See `animator/README.md` ("Time range locks").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_time_ranges: Vec<LockedTimeRange>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the
@@ -867,7 +879,7 @@ pub struct Vec2Key {
 }
 
 /// Transform channel addressed by keyframe locks and commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransformChannel {
     Translation,
@@ -888,6 +900,31 @@ pub struct LockedKey {
     pub node: NodeId,
     pub channel: TransformChannel,
     pub time_s: f64,
+}
+
+/// One inclusive time range of one clip protected from keyframe retiming.
+///
+/// A range is addressed by its clip and its inclusive `start_s..=end_s`
+/// bounds. It stores no key addresses or values: every authored transform key
+/// whose time falls inside the bounds is protected, so a command that inserts
+/// a key inside the range, removes one, or moves a key across either boundary
+/// changes the protected set and is rejected. Keys outside every range stay
+/// editable, and a value edit of an already keyed in-range time keeps the set
+/// unchanged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedTimeRange {
+    pub clip: ClipId,
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+impl LockedTimeRange {
+    /// Whether `time_s` falls inside the inclusive protected bounds.
+    #[must_use]
+    pub fn contains(&self, time_s: f64) -> bool {
+        self.start_s <= time_s && time_s <= self.end_s
+    }
 }
 
 /// Keyed transform channels for one node. Empty channel vectors leave that
