@@ -36,7 +36,11 @@ function stored(): unknown {
 }
 
 export function validation() {
-  equal(EXPORT_FORMATS, ["mp4", "webm", "gif", "png", "sheet"], "known formats");
+  equal(
+    EXPORT_FORMATS,
+    ["mp4", "webm", "gif", "webp", "png", "sheet"],
+    "known formats",
+  );
   equal(
     DEFAULT_EXPORT_SETTINGS,
     {
@@ -54,7 +58,7 @@ export function validation() {
   // A profile from a build that adds a format keeps every other setting.
   const future = normalizeExportProfile({
     name: "Future",
-    format: "webp",
+    format: "avif",
     preset: "high",
     background: "#FFEEDD",
     alpha: true,
@@ -69,6 +73,11 @@ export function validation() {
     "unknown format keeps the rest",
   );
   assert(future !== null && !("clip" in future) && !("skin" in future), "no clip or skin");
+
+  // WebP ships in this build, so a stored WebP profile keeps its format on
+  // reload instead of silently falling back to MP4.
+  const webp = normalizeExportProfile({ name: "Reel", format: "webp", preset: "high" });
+  equal([webp?.format, webp?.preset], ["webp", "high"], "webp profile round trips");
 
   // Out-of-range numbers are clamped to the dialog's own bounds.
   const clamped = normalizeExportProfile({
