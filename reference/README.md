@@ -11,6 +11,7 @@ Run the checks from the repository root:
 
 ```sh
 node --test reference/projects.test.mjs
+node --test reference/motion-agent.test.mjs
 ```
 
 The test needs no browser, Cargo build or network access. It loads each project
@@ -36,6 +37,13 @@ Together the five documents cover a chain without constraints, a rig where
 active constraints dominate the pose, a mechanical rig driven by an IK arm,
 shape-only artwork without images, and skinned mesh deformation. Modifier
 stacks, springs, ghosts and video references remain outside this fixture set.
+
+## External example audit
+
+The public Spine example projects were reviewed only as a feature map, never as
+importable data: see [spine-examples.md](spine-examples.md) for the verdicts, the
+supported and unsupported feature tags and the gaps that would justify a fourth
+hand-authored fixture. Nothing from those projects is copied into this tree.
 
 ## Reference poses
 
@@ -138,6 +146,53 @@ Limitations of this pass:
   deliberate regeneration.
 - Timing, audio and codec metadata are out of scope; this pass judges pixels.
 
+## Motion-agent regression
+
+`reference/motion-agent.test.mjs` replays a full edit loop over the marionette
+and keeps the before/after numbers as assertions. It copies the rig into a
+temporary directory (the MCP surface has no file access, so the isolated copy
+is made in Node and the committed file is only read), then:
+
+1. inspects the rig through `animator_inspect`: 24 nodes, five constraints,
+   clips `wave` and `stride`, skin `marionette`;
+2. creates clip `walk_agent` with `animator_generate` (`walk_cycle`), whose
+   default binding keys the leg bones `thigh_l` and `thigh_r` with three
+   rotation keys each. The same reply carries `feedback` warnings that name the
+   erased `left_leg`, `right_leg`, `left_arm` and `right_arm` bindings, their
+   nodes, the enabled IK constraints `leg_ik_l`, `leg_ik_r`, `arm_ik_l` and
+   `arm_ik_r`, and the `foot_target_l`, `foot_target_r`, `hand_target_l` and
+   `hand_target_r` targets to key instead;
+3. evaluates it with `animator_sample` and `animator_analyze` and records the
+   defect: no foot moves on the whole sampling grid (world excursion `0.0`
+   units on both axes), velocity peak `0.95` units/s, and zero contact slide
+   because both feet sit still;
+4. confirms the cause: removing all six thigh keys leaves every foot and knee
+   world transform unchanged to `3.2e-14` units, so those channels were never
+   sampled - the enabled `leg_ik_l`/`leg_ik_r` constraints re-solve both legs
+   onto the static `foot_target_l`/`foot_target_r` nodes;
+5. corrects the clip in one atomic `batch` that keys the IK targets instead of
+   the solved bones (stance constant, swing lifted and advanced), and
+   re-evaluates: each foot now lifts `12` units and strides `10` units, the
+   stance windows still slide `0` units inside a `0.02` unit tolerance, the
+   velocity peak rises to `66.15` units/s, and the seam still closes with a
+   `0` loop gap;
+6. checks that one undo restores the inert clip and one redo replays the fix.
+
+A companion check opens the constraint-free `chain` rig and the marionette in
+isolated surfaces and confirms `feedback` stays empty for an ordinary walk,
+for bindings that avoid every IK chain while the arm and leg IK entries stay
+enabled, and for the default bindings once those entries are disabled.
+
+The same tool calls were exercised over the server's JSON-RPC stdio transport
+before this test was written; the regression reuses `createStandalone` so it
+stays one process and needs no launcher or browser.
+
+The lesson for automation: a procedural generator binds skeleton nodes, so on
+a rig whose active constraints own a chain it produces keys that the sampler
+overwrites. The generator reports the conflict in `feedback`, but automation
+should still measure the sampled world motion before trusting a generated
+clip, and author the constraint targets when the chain is IK driven.
+
 ## Limitations
 
 - `metrics.json` is sampler output, not pixels. It catches pose, hierarchy,
@@ -161,3 +216,18 @@ Limitations of this pass:
   samples use the stable `wave` clip and its name-independent time offsets.
 - Samples are evaluated with the default document time base and skin; other
   skins, unit scales or retargeted copies are out of scope.
+- `walk_cycle` feedback covers enabled `ik` and `two_bone_ik` constraints only.
+  It does not flag `foot_lock` or `transform` entries, a target that a later
+  constraint or parameter driver moves, or a `blend` below `1` where the solver
+  only dominates the authored channel. Both `animator_generate` surfaces apply
+  the same rule from the loaded document, in Node for standalone and in the
+  page for the browser bridge, and
+  `animator/editor/tests/generate-feedback-bridge.mjs` compares their complete
+  envelopes over the real loopback bridge in Chromium.
+- `joint_limits` in `animator_analyze` compare the absolute local rotation with
+  the given window, not the deviation from the rest pose. A narrow window such
+  as `+-0.6` rad therefore reports the marionette's resting bent leg as already
+  violated, so this fixture does not use joint limits as a defect signal.
+- The motion-agent numbers are text metrics from one rig. They do not cover
+  rendered frames, mesh deformation, root motion, retargeted rigs or any
+  second animation archetype.

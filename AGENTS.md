@@ -14,7 +14,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
 | [.agents/skills/codegraph/](.agents/skills/codegraph/SKILL.md) | Skill for navigating the Rust and Node source with the optional CodeGraph CLI |
 | [examples/](examples/README.md) | Orbit project folder and matching ZIP |
-| [reference/](reference/README.md) | Chain, mechanical, shape-only and mesh reference projects with text and pixel metrics for visual regression |
+| [reference/](reference/README.md) | Chain, humanoid and mechanical reference poses with text metrics for visual regression |
 
 ## Workflow
 

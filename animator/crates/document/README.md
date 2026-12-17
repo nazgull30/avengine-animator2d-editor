@@ -997,6 +997,14 @@ and are never downgraded:
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.
 - Undo restores the whole previous document, including a v1 `schema_version`.
+- The upgrade is repeatable: running the same command sequence again commits the
+  same document and the same version, a command whose version is already
+  satisfied leaves it unchanged, and a repeated `set_slot_range_mask` upserts
+  the one mask by id.
+- A document declaring a version this crate does not support is refused as
+  `unsupported_schema_version` before anything is staged, so the live document,
+  its revision and both history stacks stay untouched and the caller's copy is
+  preserved rather than half-migrated.
 
 Clip duplicate, rename and duration changes remain `replace_document` edits. The
 commands above stay coherent under them: ids are stable across renames,
