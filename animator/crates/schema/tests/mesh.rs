@@ -124,6 +124,8 @@ fn weighted_quad_document() -> AnimDocument {
             scale: Vec2::ONE,
         },
         local: Transform2d::IDENTITY,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     });
     if let AttachmentKind::Mesh {
@@ -749,6 +751,8 @@ fn rejects_malformed_mesh_weight_locks() {
         parent: Some(NodeId::from("root")),
         rest: Transform2d::IDENTITY,
         local: Transform2d::IDENTITY,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     });
     if let AttachmentKind::Mesh {

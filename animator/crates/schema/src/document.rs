@@ -35,7 +35,8 @@ pub const SCHEMA_VERSION_V2: u32 = 2;
 pub const SCHEMA_VERSION_V3: u32 = 3;
 
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 3] = [SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3];
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 3] =
+    [SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3];
 
 /// Smallest accepted `SpringHistory::capacity`.
 pub const MIN_SPRING_HISTORY_CAPACITY: u32 = 1;
@@ -120,6 +121,14 @@ pub struct Skeleton {
 /// `rest` is the bind/rest local transform relative to the parent. `local` is
 /// the default local pose used when no pose or clip overrides the node. The
 /// transform of a root node is in document space.
+///
+/// `inherit_rotation` and `inherit_scale` independently select whether the
+/// sampled world transform composes the parent's world rotation and scale into
+/// this node. Both default to `true`, which is the exact
+/// `world = parent_world * local` product every legacy document already uses;
+/// the fields are omitted from serialization while true, so such documents
+/// round-trip byte-compatibly. Translation is always inherited: a node origin
+/// stays attached to its parent's world origin whatever these flags say.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
@@ -129,7 +138,31 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub rest: Transform2d,
     pub local: Transform2d,
+    /// Include the parent's world rotation in this node's world orientation.
+    ///
+    /// `false` interprets this node's local rotation in document axes and
+    /// ignores the parent's rotation both for its own orientation and for the
+    /// orientation part of its world matrix. Position still follows the
+    /// parent's world translation and, when `inherit_scale` is set, its scale.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub inherit_rotation: bool,
+    /// Include the parent's world scale (including a reflected, negative
+    /// determinant) in this node's world transform.
+    ///
+    /// `false` drops the parent's scale from the composed linear part, so the
+    /// node and its descendants are not stretched, shrunk or mirrored by it.
+    /// Rotation inheritance is independent of this flag.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub inherit_scale: bool,
     pub length: Option<f64>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Draw slot: binds an attachment set to a skeleton node and a layer.
@@ -481,6 +514,69 @@ pub enum ConstraintKind {
         spacing: f64,
         start: f64,
     },
+    /// Map one sampled local channel of `driver` onto one local channel of
+    /// `target` over a linear range. Requires schema v3.
+    ///
+    /// The driver value is the current sampled local channel — the base local
+    /// pose with the named pose and the clip track overlay already applied, and
+    /// with every earlier parameter driver in the same document already
+    /// written. It is never a rest value and never a world-space value, so a
+    /// keyed source drives with exactly the key interpolation the shared
+    /// sampling path produced.
+    ///
+    /// With `span = driver_to - driver_from`, which is finite and non-zero,
+    /// `progress = clamp((value - driver_from) / span, 0, 1)`, so the driver
+    /// holds at both ends instead of extrapolating. The target channel is then
+    /// set to `target_from + progress * (target_to - target_from)` and blended
+    /// by the constraint's effective influence, leaving the other components of
+    /// the target transform untouched.
+    ///
+    /// Parameter drivers are evaluated before the document-ordered constraint
+    /// stack, in dependency order rather than array order, so a multi-hop chain
+    /// (`a.rotation -> b.translation_x -> c.rotation`) reaches a fixed point
+    /// once per sample independent of how the entries are arranged. A parameter
+    /// may have at most one writer, a driver and target may not name the same
+    /// parameter, and the dependency graph must stay acyclic; validation rejects
+    /// all three so sampling never iterates.
+    ParameterDriver {
+        driver: NodeId,
+        driver_channel: ParameterChannel,
+        driver_from: f64,
+        driver_to: f64,
+        target: NodeId,
+        target_channel: ParameterChannel,
+        target_from: f64,
+        target_to: f64,
+    },
+}
+
+/// One scalar component of a node's local transform, as read and written by
+/// [`ConstraintKind::ParameterDriver`].
+///
+/// These name local components only, in the encoding order of
+/// [`Transform2d`]; no world-space or derived quantity is addressable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterChannel {
+    TranslationX,
+    TranslationY,
+    Rotation,
+    ScaleX,
+    ScaleY,
+}
+
+impl ParameterChannel {
+    /// Stable wire name, also used in validation and sampling messages.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TranslationX => "translation_x",
+            Self::TranslationY => "translation_y",
+            Self::Rotation => "rotation",
+            Self::ScaleX => "scale_x",
+            Self::ScaleY => "scale_y",
+        }
+    }
 }
 
 /// Bounded spring history with index-based random access.

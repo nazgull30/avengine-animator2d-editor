@@ -1,8 +1,10 @@
+import type { Constraint } from "../session/types";
 import type { Chain, ModifierKind, ModifierType, RigNode } from "./types";
 
 export const modifierLabels: Record<ModifierType, string> = {
   look_at: "Look at", rotation_limit: "Rotation limit", spring_bone: "Spring bone",
   foot_lock: "Foot lock", two_bone_ik: "Two-bone IK", copy_transform: "Copy transform",
+  parameter_driver: "Parameter driver",
 };
 
 export function chains(nodes: readonly RigNode[]): Chain[] {
@@ -19,7 +21,7 @@ export function outside(chain: Chain, id: string) {
 
 /** Null means the rig or clips cannot support this kind. */
 export function defaultModifier(type: ModifierType, nodes: readonly RigNode[], duration: number,
-  selected?: string | null): ModifierKind | null {
+  selected?: string | null, entries: readonly Constraint[] = []): ModifierKind | null {
   const node = nodes.find(n => n.id === selected)?.id ?? nodes[0]?.id;
   if (!node) return null;
   switch (type) {
@@ -40,6 +42,21 @@ export function defaultModifier(type: ModifierType, nodes: readonly RigNode[], d
       const parents = new Set(nodes.map(n => n.parent));
       const target = (candidates.find(n => !parents.has(n.id)) ?? candidates[0])?.id;
       return target ? { kind: type, ...chain, target, pole: null } : null;
+    }
+    case "parameter_driver": {
+      // Adding commits immediately. Start on an unused channel so a second driver
+      // can be added without writing the first one's target or closing a loop.
+      const drivers = entries.flatMap(({ kind }) => kind.kind === "parameter_driver" ? [kind] : []);
+      for (const target of [node, ...nodes.map(n => n.id).filter(id => id !== node)]) {
+        for (const channel of ["scale_x", "scale_y", "translation_x", "translation_y"] as const) {
+          if (drivers.some(d => (d.target === target && d.target_channel === channel) ||
+            (d.driver === target && d.driver_channel === channel))) continue;
+          const base = channel.startsWith("scale") ? 1 : 0;
+          return { kind: type, driver: node, driver_channel: "rotation", driver_from: 0, driver_to: Math.PI / 2,
+            target, target_channel: channel, target_from: base, target_to: base + 1 };
+        }
+      }
+      return null;
     }
     case "copy_transform": {
       const target = nodes.find(n => n.id !== node)?.id;

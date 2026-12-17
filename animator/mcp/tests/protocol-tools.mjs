@@ -172,6 +172,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'locks',
     'offset',
     'optional_locks',
+    'parameter_channel',
     'path',
     'path_segment',
     'transform2d',
@@ -195,6 +196,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_keyframe',
     'move_keyframe',
     'remove_keyframe',
+    'set_node_inheritance',
     'add_constraint',
     'update_constraint',
     'move_constraint',
@@ -228,6 +230,32 @@ test('animator_apply advertises the document command and constraint shapes', () 
     assert.equal(variant.type, 'object', 'command variants must be objects');
     assert.equal(variant.additionalProperties, false, 'command variants must be closed');
     assert.ok(variant.required.includes('type'), 'every command variant requires type');
+  }
+
+  // Independent rotation and scale inheritance are one discoverable, closed
+  // command: both booleans are required so a solve never sees a half-written
+  // pair, and the patch tool exposes the same two fields on nodes.
+  const inheritance = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_node_inheritance',
+  );
+  assert.deepEqual(inheritance.required, [
+    'type',
+    'node',
+    'inherit_rotation',
+    'inherit_scale',
+  ]);
+  assert.deepEqual(Object.keys(inheritance.properties).sort(), [
+    'inherit_rotation',
+    'inherit_scale',
+    'node',
+    'type',
+  ]);
+  assert.deepEqual(inheritance.properties.inherit_rotation, { type: 'boolean' });
+  assert.deepEqual(inheritance.properties.inherit_scale, { type: 'boolean' });
+  const patchDefs = tools.find((tool) => tool.name === 'animator_patch').inputSchema.$defs;
+  for (const name of ['nodeCreate', 'nodeFields']) {
+    assert.deepEqual(patchDefs[name].properties.inherit_rotation, { type: 'boolean' }, name);
+    assert.deepEqual(patchDefs[name].properties.inherit_scale, { type: 'boolean' }, name);
   }
 
   // The alpha command is discoverable: its description names the explicit
@@ -313,8 +341,52 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'two_bone_ik',
     'copy_transform',
     'bone_path',
+    'parameter_driver',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
+
+  // The parameter driver kind reuses one closed channel enum for both sides, so
+  // the nine fields the Rust struct deserializes are the only advertised ones.
+  const parameterDriver = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'parameter_driver',
+  );
+  assert.ok(parameterDriver !== undefined, 'tools.json is missing the parameter_driver kind');
+  assert.equal(parameterDriver.additionalProperties, false);
+  assert.deepEqual(parameterDriver.required, [
+    'kind',
+    'driver',
+    'driver_channel',
+    'driver_from',
+    'driver_to',
+    'target',
+    'target_channel',
+    'target_from',
+    'target_to',
+  ]);
+  assert.deepEqual(Object.keys(parameterDriver.properties).sort(), [
+    'driver',
+    'driver_channel',
+    'driver_from',
+    'driver_to',
+    'kind',
+    'target',
+    'target_channel',
+    'target_from',
+    'target_to',
+  ]);
+  assert.deepEqual(parameterDriver.properties.driver_channel, { $ref: '#/$defs/parameter_channel' });
+  assert.deepEqual(parameterDriver.properties.target_channel, { $ref: '#/$defs/parameter_channel' });
+  assert.deepEqual(defs.parameter_channel, {
+    description: 'One local transform component; no world-space or derived value is addressable.',
+    enum: ['translation_x', 'translation_y', 'rotation', 'scale_x', 'scale_y'],
+    type: 'string',
+  });
+  for (const field of ['driver', 'target']) {
+    assert.deepEqual(parameterDriver.properties[field], { type: 'string' });
+  }
+  for (const field of ['driver_from', 'driver_to', 'target_from', 'target_to']) {
+    assert.deepEqual(parameterDriver.properties[field], { type: 'number' });
+  }
 
   // The bone path constraint is closed and bounded: a contiguous chain, an
   // authored open or closed path, positive spacing and a finite start. The
@@ -700,20 +772,19 @@ test('the advertised list stays inside its size budget', () => {
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
-  // triangle diagnostic, bone path constraint, authored path and pose
-  // corrective shape families, the optional two-bone IK stretch and squash
-  // limits, and the two single-frame two-bone IK/FK switch variants. That
-  // measures 23065 B, 537 B over the 22 KiB ceiling the merged corrective
-  // shape, authored path and IK limit documentation reached. Rather than drop a
-  // closed variant, its behaviour description or the nested path validation,
-  // the ceiling moved to the smallest measured whole KiB. The additive
-  // patch schema declares its nullable animator ID reference once as
-  // `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
-  // fields, which keeps the additive projection at 8692 B inside 10 KiB. The
-  // bridge projection moves to 42 KiB (43008 B), measured at 42551 B, for the
-  // same shapes in the bridge-only tools.
-  const standaloneKiB = 23; // 23552 B, 487 B of headroom
-  const bridgeKiB = 42; // 43008 B, 457 B of headroom
+  // triangle diagnostic, bone path constraint, authored path, pose corrective
+  // shape families, the optional two-bone IK stretch and squash limits, the
+  // two single-frame two-bone IK/FK switch variants, the schema v3 parameter
+  // driver family and the independent rotation/scale inheritance flags, with
+  // the closed `set_node_inheritance` command and the patch node flags. After
+  // the merge of both branches the whole surface measures 24388 B, inside the
+  // 24 KiB ceiling (24576 B, 188 B of headroom), so no compaction was needed to
+  // keep the switch variants and the driver's dependency-order note in
+  // discovery. The additive projection stays inside 10 KiB (8838 B). The
+  // bridge projection, which repeats the switch schema for the bridge-only
+  // tools, measures 44020 B and moves to 44 KiB (45056 B, 1036 B of headroom).
+  const standaloneKiB = 24; // 24576 B, 188 B of headroom
+  const bridgeKiB = 44; // 45056 B, 1036 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

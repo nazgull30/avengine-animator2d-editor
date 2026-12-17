@@ -24,6 +24,8 @@ fn node(id: &str, parent: Option<&str>, rest: Transform2d, local: Transform2d) -
         parent: parent.map(NodeId::from),
         rest,
         local,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     }
 }

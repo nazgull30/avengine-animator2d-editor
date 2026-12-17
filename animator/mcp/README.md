@@ -304,6 +304,21 @@ path tangent. The same open or closed path is rejected when it is finite-empty
 or collapses to a single point, so validation never weakens for a closed cubic
 that bulges out and back.
 
+`parameter_driver` is another payload of the same three commands, so a schema v3
+driver is authored, replaced and removed without a new tool. It maps one sampled
+local channel of `driver` onto one local channel of `target` over
+`driver_from..driver_to`, holds at both ends instead of extrapolating, and
+writes only `target_channel`. `driver_channel` and `target_channel` are one of
+`translation_x`, `translation_y`, `rotation`, `scale_x` or `scale_y`, so no
+world-space or derived value is addressable. The driver value is the sampled
+local channel, keyed clip tracks included, and entries run in dependency order
+before the constraint stack, so a multi-hop chain resolves the same sample after
+`move_constraint` reverses the array. Validation requires v3, existing nodes, a
+non-empty finite range and at most one writer per parameter, and rejects a
+self-drive or an indirect cycle; such a request is refused as
+`invalid_document` without writing a revision, so history and the document stay
+put.
+
 `commands` is one atomic batch committed as a single revision; `command` sends a
 single one. A `two_bone_ik` kind advertises the same optional `stretch_limit`
 (`>= 0`) and `squash_limit` (`0..=1`) the document crate validates, so agents
@@ -352,8 +367,9 @@ binary instead of the bundled Node entry point.
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
 lists all twenty-nine `type`-tagged variants, the nested `batch`
-`commands`, and the nine `kind` payloads in `#/$defs/kinds`; `vec2`,
-`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the nested
+`commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
+`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
+`parameter_channel` enum, the nested
 `path`/`path_segment` shapes, the closed `corrective_shape` payload and the
 five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
 `vertex_locks`, `bone_influences`) are compact shared definitions too,
@@ -368,19 +384,24 @@ are visible there; the document crate remains the authority on validation. The
 nine legacy tools keep one compact `$defs` block with every variant closed and
 bounded, but the combined mesh weight, linked mesh, mesh vertex, sparse mesh
 deformation, mesh diagonal, mesh triangle diagnostic, bone path constraint
-with its authored path, pose corrective shape and two-bone IK/FK switch
-surface no longer fits the original 17 KiB standalone projection. Sharing
-every repeated shape, shortening the internal definition names and tightening
-the descriptions paid for most of that growth; the merged surface measures
-23065 B, 537 B over the 22 KiB ceiling the corrective shape, authored path and
-bounded IK documentation had reached. Deleting the schema documentation to win
-those bytes would make a command undiscoverable, so the ceiling moves to the
-next whole KiB, 23 KiB (23552 B), leaving 487 B of headroom. The additive patch
-schema declares the nullable animator ID reference once as `$defs.idOrNull`
-and reuses it for the parent, mask and default-attachment fields instead of
-repeating that `anyOf` eight times, so the additive tools keep their 10 KiB
-budget (measured 8692 B). The bridge projection moves to 42 KiB (43008 B)
-around the merged surface (measured 42551 B, 457 B of headroom).
+with its authored path, pose corrective shape, two-bone IK/FK switch and
+schema v3 parameter driver surface no longer fits the original 17 KiB
+standalone projection. Sharing every repeated shape, shortening the internal
+definition names and tightening the descriptions paid for most of that growth.
+The merged surface carries both branches: the schema v3 parameter driver kind,
+which reuses one channel enum on both sides and keeps its behaviour description
+because that is what makes the mapping and the dependency order discoverable;
+the closed `set_node_inheritance` command with the two inheritance boolean
+fields it shares with `animator_patch`; and the two single-frame two-bone IK/FK
+switch variants with their bounds. Together they measure 24388 B, inside the
+24 KiB ceiling (24576 B, 188 B of headroom), so the merged standalone surface
+keeps the current budget. The additive tools keep their 10 KiB budget (measured
+8838 B). The bridge projection grows past 43 KiB by 1012 B, so it moves to
+44 KiB (45056 B, 1036 B of headroom): the alternative was dropping the switch
+command names or the driver's dependency-order note from discovery. The
+additive patch schema declares the nullable animator ID reference once as
+`$defs.idOrNull` and reuses it for the parent, mask and default-attachment
+fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -405,6 +426,31 @@ against the schema v1 fixture: revision `1` and `2`):
 
 Empty `influence_tracks` are omitted from snapshots and exports, and
 `animator_apply` failure envelopes carry the unchanged store revision.
+
+## Independent inheritance flags
+
+A node may opt out of its parent's rotation, scale, or both. Translation is
+always inherited, so the node origin stays on the parent's world origin, and a
+legacy document that omits both flags samples the exact legacy world. The flags
+are schema fields `inherit_rotation` and `inherit_scale` on each skeleton node;
+the schema omits either while it is `true`, which is what keeps older documents
+byte-compatible.
+
+The typed command sets both flags atomically in one revision, so no solve ever
+sees a half-written pair; an unknown node is `unknown_id`:
+
+```json
+{"base_revision": 3, "command": {"type": "set_node_inheritance", "node": "forearm", "inherit_rotation": false, "inherit_scale": true}}
+```
+
+`animator_select` node targets report the resolved flags as booleans
+(`inherit_rotation`, `inherit_scale`), so an omitted flag reads back as `true`
+instead of disappearing. `animator_patch` accepts the same two booleans on node
+`create` and `update` fields and writes them canonically: `false` is stored,
+`true` removes the field again. The runtime semantics — the filtered parent
+frame shared by the sampler, constraint solvers, bind and rest hierarchies —
+are specified in
+[`../crates/runtime/README.md`](../crates/runtime/README.md).
 
 ## Mesh weight commands
 
@@ -1162,6 +1208,8 @@ node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shap
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
+node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
+node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -1201,12 +1249,12 @@ selections and influences, the `u16` vertex ceiling and the `u32` smoothing
 iteration range), checks the two linked mesh, the three mesh vertex,
 the three sparse mesh deformation and the mesh diagonal variants the same way,
 the diagonal keeping its exact `edge` pair closed and bounded, keeps the
-corrective shape and the two two-bone IK/FK switch variants closed and complete,
-keeps the bone path constraint closed over a contiguous chain, an authored open
-or closed path, positive spacing and a finite start, keeps the corrective shape
-variants and their closed `corrective_shape` payload bounded to the authored
-degree range and the `u16` offset ceiling, and keeps the three size budgets —
-23 KiB standalone, 10 KiB additive, 42 KiB bridge. When
+two two-bone IK/FK switch variants and the parameter driver closed and
+complete, keeps the bone path constraint closed over a contiguous chain, an
+authored open or closed path, positive spacing and a finite start, keeps the
+corrective shape variants and their closed `corrective_shape` payload bounded
+to the authored degree range and the `u16` offset ceiling, and keeps the three
+size budgets — 24 KiB standalone, 10 KiB additive, 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

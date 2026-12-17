@@ -114,6 +114,7 @@ export function deletionBlock(doc: AnimDocument, { id, parent }: Node) {
         case "bone_path": return k.chain.includes(id);
         case "ik": return k.chain.includes(id) || k.target === id;
         case "two_bone_ik": return [k.root, k.mid, k.tip, k.target].includes(id);
+        case "parameter_driver": return k.driver === id || k.target === id;
         case "copy_transform": return k.source === id || k.target === id;
         case "transform": return k.node === id || k.target === id;
         default: return k.node === id;
@@ -127,15 +128,18 @@ export function RigSetup({
   doc,
   node,
   nextNumber,
+  setInheritance,
   commit,
 }: {
   doc: AnimDocument;
   node: Node;
   nextNumber: () => number;
+  setInheritance: (rotation: boolean, scale: boolean) => void;
   commit: (nodes: Node[], selected: string) => void;
 }) {
   const { nodes } = doc.skeleton;
   const { id, parent, local } = node;
+  const { inherit_rotation: rotation = true, inherit_scale: scale = true } = node;
   const blocked = deletionBlock(doc, node);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   function validParent(candidate: Node) {
@@ -177,7 +181,20 @@ export function RigSetup({
           Add child
         </button>
       </h3>
+      <div className="inheritance">
+        <label>
+          <input type="checkbox" disabled={parent === null} checked={rotation}
+            onChange={(e) => setInheritance(e.target.checked, scale)} />
+          Inherit rotation
+        </label>
+        <label>
+          <input type="checkbox" disabled={parent === null} checked={scale}
+            onChange={(e) => setInheritance(rotation, e.target.checked)} />
+          Inherit scale
+        </label>
+      </div>
       <form
+        key={JSON.stringify([id, node.name, parent, local, node.rest, node.length])}
         onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);

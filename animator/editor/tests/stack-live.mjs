@@ -178,6 +178,57 @@ try {
   assert(Math.abs(rotation(before[0]) - rotation(before[1])) > 0.1);
   const rounded = value => JSON.parse(JSON.stringify(value, (_, n) => typeof n === "number" ? Number(n.toFixed(8)) : n));
   assert.deepEqual(rounded(after), rounded(before));
+  // Orbit's Wave keys turn the pelvis 0°, −3°, +3°. Map ±2° to the head's
+  // horizontal scale, checking both clamped ends and the interior sample.
+  await open("../../examples/orbit/animator.ron");
+  await page.locator(".documentName").filter({ hasText: "Orbit" }).waitFor();
+  await toggle();
+  await add("parameter_driver", "Parameter driver");
+  await patch("Name", "Head width");
+  await field("Driver").selectOption("pelvis");
+  await field("Target").selectOption("head");
+  await patch("Driver from (°)", "-2");
+  await patch("Driver to (°)", "2");
+  await patch("Target from", "0.5");
+  await patch("Target to", "1.5");
+  const driven = await save("driven");
+  assert.equal(driven.schema_version, 3);
+  await click("Undo");
+  assert.equal(await field("Target to").inputValue(), "2");
+  await click("Redo");
+  assert.deepEqual(await save("redo-driver"), driven);
+  await open(await save("driver", "RON"));
+  await panel.waitFor({ state: "hidden" });
+  const reopened = await save("reloaded-driver");
+  assert.deepEqual(reopened, driven);
+  const widths = await page.evaluate(async doc => {
+    const { createAnimatorSession } = await import("/src/session/index.ts");
+    const session = await createAnimatorSession();
+    try {
+      session.loadJson(JSON.stringify(doc));
+      return [0, 0.5, 1.5].map(time_s => session.sample({
+        clip: "wave", pose: null, skin: doc.default_skin, time_s,
+      }).nodes.find(n => n.id === "head").local.scale.x);
+    } finally { session.dispose(); }
+  }, reopened);
+  assert.deepEqual(widths, [1, 0.5, 1.5]);
+  await click("Animate");
+  for (let frame = 0; frame < 12; frame++) await click("Next frame");
+  await toggle();
+  await click("Head width");
+  await field("Target to").scrollIntoViewIfNeeded();
+  await capture("orbit-driver");
+  await add("parameter_driver", "Parameter driver");
+  await field("Target").selectOption("pelvis");
+  await field("Target channel").selectOption("rotation");
+  await field("Driver").selectOption("head");
+  const acyclic = await save("acyclic");
+  await field("Driver channel").selectOption("scale_x");
+  await page.getByText(/form a cycle/i).first().waitFor();
+  assert.equal(await field("Driver channel").inputValue(), "rotation");
+  assert.deepEqual(await save("cycle-refused"), acyclic);
+  await click("Undo");
+  assert.notEqual(await field("Driver").inputValue(), "head");
   assert.deepEqual(errors, []);
   console.log(browser.version(), "Modifier stack OK", result.stale, "pose samples: 0, 0.5, end");
 } catch (error) {

@@ -20,7 +20,9 @@ Implemented in this slice:
   (monotone bisection to `1e-12` on `s`);
 - rotation interpolation in raw radians with no shortest-arc wrapping;
 - forward kinematics in arbitrary node array order using `T * R * S` locals and
-  `world(child) = world(parent) * local(child)`;
+  `world(child) = world(parent) * local(child)` by default, with independent
+  parent rotation and scale inheritance per node (see
+  [parent transform inheritance](#parent-transform-inheritance));
 - constraints evaluated in document order after clip/pose locals, each
   weighted by its **effective influence** — `enabled ? influence(t) ?? blend :
   0` for the sampled clip, the layer-resolved composite influence under layered
@@ -65,7 +67,10 @@ Implemented in this slice:
   bounded findings (see below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
   paths and the `bone_path` constraint that places a bone chain along one (see
-  below).
+  below);
+- dependency-ordered `parameter_driver` mapping of one sampled local channel
+  onto another, with one writer per parameter and an acyclic writer graph (see
+  the constraint conventions below).
 
 Not implemented in this slice (separate follow-ups):
 
@@ -552,6 +557,54 @@ let report = diagnose_motion(&document, &request)?;
   finite negative value keeps the same `value` below `threshold` comparison.
   `ground_y_units` is required whenever `ground_nodes` requests a floor test.
 
+## Parent transform inheritance
+
+Each `Node` carries two independent booleans. Both default to `true`, are
+omitted from RON/JSON while true, and reproduce the legacy behavior exactly:
+
+- `inherit_rotation`: include the parent's world rotation in this node's world
+  orientation.
+- `inherit_scale`: include the parent's world scale, including reflection, in
+  this node's world transform.
+
+With both flags true, `world = parent_world * local` is used verbatim, so
+sheared or otherwise unusual parent matrices keep their exact legacy result.
+When either flag is false the parent's linear part is decomposed the same way
+as `copy_transform` world rotation/scale (`decompose_world`: `+X` column norm,
+`atan2(m21, m11)` and the signed determinant ratio), the disabled component is
+replaced by identity, and the node is composed as
+`T(parent.translation) * R(inherited rotation) * S(inherited scale) * local`.
+The node origin therefore always rides on the parent's world translation;
+the flags only filter the orientation/scale contribution. A parent with a zero,
+singular or reflected scale decomposes to finite values, and a composed result
+that is still non-finite falls back to the full `parent_world * local` product
+rather than emitting NaN. Detection of `inherit_rotation: false` and
+`inherit_scale: false` combinations is covered by
+`runtime/tests/inheritance.rs` for nested nodes, non-uniform and reflected
+scale, and zero-scale parents.
+
+`inherited_parent_frame(parent_world, node)` is the single shared definition of
+that filtered frame and `compose_world(parent_world, node, local)` is the single
+shared composition on top of it. Every consumer uses them: forward kinematics,
+the analytic two-link IK, the general CCD `rotate_joint_toward` step, the `ik`,
+`transform`, `look_at`, `copy_transform`, `two_link_ik`, `foot_lock`,
+`bone_path` and spring solvers (through `SolveContext::parent_world`), the mesh
+rest/bind chain (`node_rest_world`), the motion rest origins and automatic mesh
+weighting in the `document` crate. A constraint therefore solves in the frame
+the node actually inherits; opting out of the parent rotation or scale no longer
+moves a solved node, its bind pose or its auto-assigned weights.
+`runtime/tests/inheritance_constraints.rs` pins the shared semantics, the world
+positions solved under independent flags, bind consistency at the bind pose and
+the unchanged default (`parent_world * local`) behaviour.
+`runtime/tests/inheritance_flags_focused.rs` adds the flag-specific cases for
+`spring_bone` document-space equilibrium, a `bone_path` chain, the filtered
+`foot_lock` pin and corrective mesh rest binding.
+
+Layered mixing and retargeting reuse the same forward kinematics and are
+unaffected. World-space directions handed to the solvers (`pole`, spring
+gravity, `look_at` targets) stay in document space; only the parent frame they
+are converted into is filtered.
+
 ## Constraint conventions
 
 All constraint math is deterministic and platform independent.
@@ -632,7 +685,10 @@ All constraint math is deterministic and platform independent.
   dispatched, so a zero-influence `spring_bone` costs no replay work. Each entry
   recomputes forward kinematics before it runs, so a later entry sees every
   earlier entry's result in document order, and each candidate local is blended
-  from the pre-entry local by that entry's influence.
+  from the pre-entry local by that entry's influence. A looping clip wraps a
+  sample at exactly `duration_s` to `0` before the curve is evaluated, so a key
+  authored at the clip end is reached only by a non-looping clip (or sampled
+  just below the end).
 - **Look-at.** The `target` point is transformed into the node's parent space
   (`inverse(parent_world)`), the aim direction is that point minus the node's
   local translation, and the candidate local rotation is `atan2(direction) +
@@ -736,7 +792,13 @@ All constraint math is deterministic and platform independent.
   without stretching. With only a parent, that parent rotates so the foot origin
   points at the anchor on its fixed radius. Unreachable anchors extend or fold
   the fixed links as far as they allow, and a root foot, singular parent world,
-  non-uniform joint scale or zero-length link leaves the pose unchanged.
+  non-uniform joint scale or zero-length link leaves the pose unchanged. When
+  the foot's parent opts out of the parent rotation or scale, its local
+  transform lives in a filtered frame and the legacy two-link product no longer
+  describes the document-space foot origin; that pose is then solved directly
+  in the frames the chain actually inherits, so a reachable anchor is still
+  pinned exactly and a filtered chain folds only as far as its real degrees of
+  freedom allow.
 - **Bone path.** `bone_path` pins a contiguous root-to-tip chain to an authored
   open or closed path, with joint `i` at arc length `start + i * spacing` rig
   units. Both channels are written: the joint's world origin becomes the
@@ -862,6 +924,32 @@ All constraint math is deterministic and platform independent.
   `retarget_clip` accepts an enabled source stack only when every enabled entry
   is provably inert on that clip (a baked clip's zero keys) and still rejects
   an enabled target stack with its own `RetargetError::UnsupportedConstraint`.
+- **Parameter drivers (schema v3).** `parameter_driver` maps one local channel
+  of `driver` onto one local channel of `target`, where a channel is
+  `translation_x`, `translation_y`, `rotation`, `scale_x` or `scale_y`. The
+  driver value is the *current sampled local* — `Node.local`, a named pose, the
+  clip overlay and any earlier driver already applied — so keyed sources drive
+  through the same interpolation every other consumer sees; it is never a rest
+  pose or a world-space quantity. With `span = driver_to - driver_from` (finite
+  and non-zero), `progress = ((value - driver_from) / span).clamp(0, 1)` holds
+  at both ends rather than extrapolating, and the target channel is set to
+  `target_from + progress * (target_to - target_from)` before the usual
+  componentwise blend by the entry's effective influence. Every other component
+  of the target transform is unchanged, and a driver whose channel value or
+  mapping is non-finite fails with `SampleError::InvalidConstraint`.
+  - **Order.** Drivers run before the document-ordered constraint stack, and
+    among themselves in dependency order (each writer before its consumers,
+    independent entries in document order), never in array order. A multi-hop
+    chain such as `a.rotation -> b.translation_x -> c.rotation` therefore
+    resolves in one pass, and reordering the array cannot change the sample.
+  - **Total by construction.** Validation guarantees one writer per driven
+    parameter and an acyclic writer graph, so evaluation never iterates. A
+    document that skipped validation is still re-checked when the plan is built
+    and fails with the same actionable message (`... form a cycle: a.rotation ->
+    b.translation_x -> a.rotation`) instead of looping.
+  - **Legacy.** A document without a `parameter_driver` entry builds an empty
+    plan, so the pre-driver sampling path is byte-for-byte the one earlier
+    releases produced.
 
 ## Layered mixing
 
@@ -1539,8 +1627,10 @@ skin/layer hiding, fixture `upper_ik` target tolerance and both bend sides,
 reachable/unreachable/disabled/degenerate/singular IK, analytic offset
 geometry, three-link CCD fallback, partial blend, parent transforms, world
 transform copy with offset, ordered constraints, invalid-chain rejection,
-ordered influence curves (full/partial/zero, keyed override of a zero legacy
-`blend`, Bezier overshoot clamping and looping-time normalization), the three
+ordered influence curves (full/partial/zero at keys and between them, stepped
+and linear interpolation, keyed override of a zero legacy `blend`, Bezier
+overshoot clamping and looping-time normalization, and the resulting visible
+node, slot and drawable pose), the three
 modifier solvers (look-at with transformed parents, offset and magnitude clamp,
 rotation-limit wrap/in-range/multi-turn cases, channel-weighted
 `copy_transform` through a transformed parent), sequential document order with

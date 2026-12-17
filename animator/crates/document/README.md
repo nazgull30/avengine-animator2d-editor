@@ -59,6 +59,16 @@ RON:
   key, preserving value and interpolation; moving onto another key is
   `invalid_argument`.
 - `remove_keyframe { clip, node, channel, time_s }`.
+- `set_node_inheritance { node, inherit_rotation, inherit_scale }` — set both
+  independent transform inheritance flags of one skeleton node in a single
+  atomic revision. `false` stops the node composing that part of its parent's
+  world transform: `inherit_rotation` drops the parent's rotation from the
+  node's own orientation, and `inherit_scale` drops its scale (including a
+  reflected determinant). Translation is always inherited, so the node origin
+  stays on the parent's world origin. Both flag values are required so no solve
+  observes a half-written pair; an unknown node is `unknown_id`. The schema
+  defaults both to `true` and omits them while true, so a legacy document that
+  never set them keeps its exact world transform and byte-compatible form.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch.
 
@@ -77,7 +87,10 @@ notification.
 - `move_constraint { id, direction }` — `direction` is `-1` (earlier) or `1`
   (later) and moves exactly one position. A move off either end, or any other
   direction, is `invalid_argument`, so a successful move always changes the
-  document.
+  document. The array order is the saved evaluation order: RON and JSON both
+  encode it, so reopening samples the same stack, and a move is one ordinary
+  revision that undo and redo step over. Reordering constraints that do not
+  commute therefore changes the sampled pose, not only the list display.
 - `delete_constraint { id }` — remove the constraint and every
   `clip.influence_tracks` entry that references it, across all clips, in the
   same revision. No dangling reference can be committed.
@@ -313,6 +326,14 @@ What they do:
    nodes is `invalid_argument` instead of a key the transform overlay silently
    ignores. `clip.mask` itself is never modified, and no other clip, node or
    constraint entry is touched.
+
+Because the frame is sampled through the whole stack, independent rotation and
+scale inheritance and `parameter_driver` entries feed both the measured pose
+and the bake. A driver whose source is one of the nodes the switch bakes, or
+whose target channel is the pin the FK -> IK direction writes, cannot keep both
+the driven pose and the switch; the measured-move check refuses it atomically
+instead of committing a chain that moved. A driver sourced outside the baked
+nodes keeps its exact output across both directions.
 
 A bounded `two_bone_ik` entry keeps working through the switch: the sampled
 `root` and `mid` scales are baked exactly as the bounded solver produced them,
@@ -580,8 +601,13 @@ and are never downgraded:
   `copy_transform`, `bone_path`), `set_influence_key`, `bake_modifiers`,
   `convert_image_attachment_to_mesh` and every `*_mesh_deform_key` command
   upgrade a v1 document to `schema_version: 2` inside the same revision.
+- `add_constraint` or `update_constraint` with the v3 `kind`
+  `parameter_driver` upgrades a v1 or v2 document directly to
+  `schema_version: 3`. A driver graph validation refuses (a self-dependency, a
+  second writer for one parameter, or an indirect cycle) leaves the document,
+  its version, its history and its subscribers untouched.
 - `create_linked_mesh_attachment` upgrades a v1 or v2 document directly to
-  `schema_version: 3`, because a linked mesh is the only v3 construct. The
+  `schema_version: 3`, because a linked mesh is a v3 construct. The
   upgrade never passes through an intermediate version: the committed document
   carries exactly the highest version its content needs, and a `batch` uses the
   maximum over its commands.
@@ -665,6 +691,13 @@ have one row per selected bone and one column per mesh vertex.
 rest hierarchies and non-finite rest points are rejected before any output is
 returned. `Ok` output satisfies the schema's weight range and sum tolerance
 when stored on the mesh.
+- Automatic weighting accumulates `Node::rest` with the shared runtime
+  composition (`compose_world`, which applies the per-node `inherit_rotation`
+  and `inherit_scale` flags and reduces to the legacy `parent_world * local`
+  product when both are true). Weight assignment therefore agrees with the
+  runtime rest pose and the mesh bind chain on rigs that disable parent rotation
+  or scale; `document/tests/auto_weights.rs` covers the flagged rest hierarchy,
+  its full-inheritance control and the unchanged default behaviour.
 
 ### Deterministic mesh weight smoothing
 

@@ -37,8 +37,8 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, Constraint, ConstraintId,
-    ConstraintKind, Interpolation, LayerId, Mask, NodeId, Pivot, PoseId, ScalarKey, SkinId, SlotId,
-    Transform2d, Vec2, Vec2Key,
+    ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
+    SlotId, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,7 @@ mod mesh_diagnostics;
 mod mix;
 mod modifier;
 mod motion;
+mod parameter;
 mod path;
 mod playback;
 mod procedural;
@@ -196,6 +197,17 @@ impl Affine2 {
             self.m11 * point.x + self.m12 * point.y + self.tx,
             self.m21 * point.x + self.m22 * point.y + self.ty,
         )
+    }
+
+    /// Whether every matrix entry is finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.m11.is_finite()
+            && self.m12.is_finite()
+            && self.m21.is_finite()
+            && self.m22.is_finite()
+            && self.tx.is_finite()
+            && self.ty.is_finite()
     }
 
     /// Return `inverse(self)` when the matrix is finite and non-singular.
@@ -741,6 +753,22 @@ fn apply_constraints(
     let mut retained_points = 0usize;
     let mut retained_tracks = 0usize;
 
+    // `parameter_driver` entries write their targets before the document-ordered
+    // stack and in dependency order rather than array order, so a multi-hop
+    // chain resolves in one pass and later constraints read the driven values.
+    // The plan is empty for every document that has no driver, which is the
+    // legacy path unchanged.
+    let parameter_plan = parameter::ParameterPlan::build(document)?;
+    if !parameter_plan.is_empty() {
+        let weights: Vec<f64> = document
+            .constraints
+            .iter()
+            .enumerate()
+            .map(|(index, constraint)| constraint_influence(index, constraint, influence))
+            .collect();
+        parameter_plan.apply(document, locals, &weights)?;
+    }
+
     for (constraint_index, constraint) in document.constraints.iter().enumerate() {
         let weight = constraint_influence(constraint_index, constraint, influence);
         if weight == 0.0 {
@@ -806,12 +834,16 @@ fn apply_constraints(
                     });
                 }
                 let node = &nodes[node_index_value];
+                // Parent space follows the node's inheritance flags, so the
+                // solved local rotation and scale cancel only the component the
+                // node actually inherited.
                 let parent_world = match &node.parent {
-                    Some(parent) => {
+                    Some(parent) => inherited_parent_frame(
                         worlds[*node_index
                             .get(parent.as_str())
-                            .expect("validated document parent must exist")]
-                    }
+                            .expect("validated document parent must exist")],
+                        node,
+                    ),
                     None => Affine2::IDENTITY,
                 };
                 let mut candidate = pre[node_index_value];
@@ -1041,6 +1073,11 @@ fn apply_constraints(
                     }
                 }
             }
+            // Parameter drivers were already applied to `locals` in dependency
+            // order before this loop, so nothing is left to do per entry. The
+            // loop still visits the entry because its index participates in the
+            // shared influence weighting and in the spring chain's ordering.
+            ConstraintKind::ParameterDriver { .. } => {}
         }
     }
     Ok(())
@@ -1176,7 +1213,7 @@ fn try_solve_two_link_ik(
 
     let parent_world = match &base_node.parent {
         Some(parent) => match nodes.iter().position(|node| &node.id == parent) {
-            Some(index) => worlds[index],
+            Some(index) => inherited_parent_frame(worlds[index], base_node),
             None => return false,
         },
         None => Affine2::IDENTITY,
@@ -1376,11 +1413,12 @@ fn rotate_joint_toward(
         .map(|(i, item)| (item.id.as_str(), i))
         .collect();
     let parent_world = match &node.parent {
-        Some(parent) => {
+        Some(parent) => inherited_parent_frame(
             worlds[*node_index
                 .get(parent.as_str())
-                .expect("validated document parent must exist")]
-        }
+                .expect("validated document parent must exist")],
+            node,
+        ),
         None => Affine2::IDENTITY,
     };
     let Some(inverse_parent) = affine_inverse(parent_world) else {
@@ -1469,6 +1507,71 @@ fn decompose_world(matrix: Affine2) -> WorldTrs {
     }
 }
 
+/// Resolve the parent frame a child node actually inherits.
+///
+/// This is the shared transform semantic behind [`compose_world`]: with both
+/// inheritance flags set (the default, and every legacy document) it returns the
+/// parent world unchanged, so `frame.mul(local)` stays the exact legacy product.
+/// Otherwise the parent's linear part is decomposed into a rotation and a signed
+/// scale (`x` is the non-negative column norm, `y` the signed determinant ratio),
+/// the disabled component is replaced by identity, and the rebuilt frame keeps
+/// the parent's world translation.
+///
+/// Constraint solvers, bind and rest hierarchies that need "parent space" must
+/// use this frame instead of the raw parent world, otherwise an independent flag
+/// is silently ignored once a constraint or a rest transform enters the chain.
+#[must_use]
+pub fn inherited_parent_frame(parent_world: Affine2, node: &Node) -> Affine2 {
+    if node.inherit_rotation && node.inherit_scale {
+        return parent_world;
+    }
+    let trs = decompose_world(parent_world);
+    Affine2::from_transform(Transform2d {
+        translation: Vec2::new(parent_world.tx, parent_world.ty),
+        rotation_rad: if node.inherit_rotation {
+            trs.rotation_rad
+        } else {
+            0.0
+        },
+        scale: if node.inherit_scale {
+            trs.scale
+        } else {
+            Vec2::ONE
+        },
+    })
+}
+
+/// Compose one node's world matrix from its parent world and sampled local.
+///
+/// Both inheritance flags set (the default, and every legacy document) return
+/// the exact `parent_world * local` product, so authored matrices keep their
+/// existing bit-identical result and sheared parents stay exact. Otherwise the
+/// parent is filtered through [`inherited_parent_frame`] and multiplied by the
+/// local. The node origin always follows the parent's world translation, so the
+/// flags only filter the orientation/scale contribution.
+///
+/// Reflection is part of the scale: dropping the parent scale also drops its
+/// mirroring, while keeping scale and dropping rotation keeps the reflected
+/// determinant on document axes. A zero-scale or singular parent decomposes
+/// finitely, and the result falls back to full inheritance only when the
+/// composed matrix itself would be non-finite.
+#[must_use]
+pub fn compose_world(parent_world: Option<Affine2>, node: &Node, local: Transform2d) -> Affine2 {
+    let local_matrix = Affine2::from_transform(local);
+    let Some(parent) = parent_world else {
+        return local_matrix;
+    };
+    if node.inherit_rotation && node.inherit_scale {
+        return parent.mul(local_matrix);
+    }
+    let composed = inherited_parent_frame(parent, node).mul(local_matrix);
+    if composed.is_finite() {
+        composed
+    } else {
+        parent.mul(local_matrix)
+    }
+}
+
 fn copy_ratio(target: f64, parent: f64) -> f64 {
     if parent == 0.0 {
         target
@@ -1477,7 +1580,7 @@ fn copy_ratio(target: f64, parent: f64) -> f64 {
     }
 }
 
-fn blend_transform(pre: Transform2d, solved: Transform2d, blend: f64) -> Transform2d {
+pub(crate) fn blend_transform(pre: Transform2d, solved: Transform2d, blend: f64) -> Transform2d {
     if blend >= 1.0 {
         return solved;
     }
@@ -1635,20 +1738,14 @@ fn forward_kinematics(document: &AnimDocument, locals: &[Transform2d]) -> Vec<No
             }
         }
         while let Some(i) = chain.pop() {
-            let local = Affine2::from_transform(locals[i]);
-            let world = match &nodes[i].parent {
-                Some(parent) => {
-                    let parent_index = node_index
-                        .get(parent.as_str())
-                        .copied()
-                        .expect("validated document parent must exist");
-                    worlds[parent_index]
-                        .expect("parent resolved before child")
-                        .mul(local)
-                }
-                None => local,
-            };
-            worlds[i] = Some(world);
+            let parent_world = nodes[i].parent.as_ref().map(|parent| {
+                let parent_index = node_index
+                    .get(parent.as_str())
+                    .copied()
+                    .expect("validated document parent must exist");
+                worlds[parent_index].expect("parent resolved before child")
+            });
+            worlds[i] = Some(compose_world(parent_world, &nodes[i], locals[i]));
         }
     }
 

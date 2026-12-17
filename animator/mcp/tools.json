@@ -35,7 +35,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, and the mesh deformation key commands author per-clip offsets. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -233,6 +233,30 @@
                 "time_s"
               ],
               "type": "object"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "node",
+                "inherit_rotation",
+                "inherit_scale"
+              ],
+              "properties": {
+                "inherit_rotation": {
+                  "type": "boolean"
+                },
+                "inherit_scale": {
+                  "type": "boolean"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "set_node_inheritance"
+                }
+              }
             },
             {
               "additionalProperties": false,
@@ -1466,6 +1490,51 @@
                 "start"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Map one sampled local channel of driver onto one local channel of target over the linear driver range: progress is clamped to 0..1, so the target holds at both ends instead of extrapolating. Entries run in dependency order before the stack and require schema v3.",
+              "properties": {
+                "driver": {
+                  "type": "string"
+                },
+                "driver_channel": {
+                  "$ref": "#/$defs/parameter_channel"
+                },
+                "driver_from": {
+                  "type": "number"
+                },
+                "driver_to": {
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "parameter_driver"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "target_channel": {
+                  "$ref": "#/$defs/parameter_channel"
+                },
+                "target_from": {
+                  "type": "number"
+                },
+                "target_to": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "driver",
+                "driver_channel",
+                "driver_from",
+                "driver_to",
+                "target",
+                "target_channel",
+                "target_from",
+                "target_to"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -1515,6 +1584,17 @@
           },
           "maxItems": 65536,
           "type": "array"
+        },
+        "parameter_channel": {
+          "description": "One local transform component; no world-space or derived value is addressable.",
+          "enum": [
+            "translation_x",
+            "translation_y",
+            "rotation",
+            "scale_x",
+            "scale_y"
+          ],
+          "type": "string"
         },
         "path": {
           "additionalProperties": false,
@@ -2726,6 +2806,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },
@@ -2755,6 +2841,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },

@@ -8,7 +8,8 @@
 use avengine_animator_document::{Command, CommandError, DocumentStore, ErrorCode};
 use avengine_animator_runtime::{constraint_influence_at, sample, Affine2, Sample, SampleRequest};
 use avengine_animator_schema::{
-    AnimDocument, ClipId, ConstraintId, ConstraintKind, Interpolation, Node, NodeId, Vec2,
+    AnimDocument, ClipId, ConstraintId, ConstraintKind, Interpolation, Node, NodeId,
+    ParameterChannel, Vec2,
 };
 
 const FIXTURE_V2: &str = include_str!("../../schema/tests/fixtures/rig_v2.ron");
@@ -1191,4 +1192,221 @@ fn near_extension_round_trips_without_nudging_the_elbow() {
         );
         assert_before_switch_unchanged(&before, &restored, label, NEAR_SINGULAR_TOLERANCE);
     }
+}
+
+#[test]
+fn switched_chain_keeps_filtered_inheritance_and_a_driven_transform() {
+    // The merged branches must compose: the body drops rotation and scale
+    // inheritance from a transformed root, and a schema v3 driver rewrites the
+    // forearm's local translation from the arm rotation. Both affect the pose
+    // the switch bakes, so a switch that sampled the unfiltered frame or the
+    // undriven local would fail its own joint verification.
+    let mut document = base_document();
+    place_target(&mut document, Vec2::new(1.6, 0.7));
+    {
+        let root = node_mut(&mut document, "root");
+        root.local.translation = Vec2::new(0.2, -0.1);
+        root.local.rotation_rad = 0.35;
+        root.local.scale = Vec2::new(1.3, 1.3);
+    }
+    {
+        let body = node_mut(&mut document, "body");
+        body.inherit_rotation = false;
+        body.inherit_scale = false;
+    }
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::AddConstraint {
+                id: ConstraintId::from("arm_drive"),
+                name: "Arm Drive".to_owned(),
+                enabled: true,
+                blend: 1.0,
+                kind: ConstraintKind::ParameterDriver {
+                    driver: NodeId::from("root"),
+                    driver_channel: ParameterChannel::Rotation,
+                    driver_from: 0.0,
+                    driver_to: 1.0,
+                    target: NodeId::from("forearm"),
+                    target_channel: ParameterChannel::TranslationY,
+                    target_from: 0.1,
+                    target_to: 0.3,
+                },
+            },
+        )
+        .expect("driver accepted");
+    store
+        .apply(1, two_bone_constraint(true, 1.0))
+        .expect("two-bone constraint accepted");
+
+    let solved = store.document().clone();
+    let solved_sample = sample_at(&solved, 0.4);
+    // Translation is always inherited, so the filtered body origin ignores the
+    // root rotation and scale while keeping its translation.
+    let body_origin = origin(node_sample(&solved_sample, "body").world);
+    let filtered_gap = point_delta(body_origin, Vec2::new(0.2, 1.4));
+    assert!(
+        filtered_gap <= MEASURED_TOLERANCE,
+        "filtered body origin moved by {filtered_gap} rig units"
+    );
+    // The root rotation is 0.35 rad and is not baked by the switch, so the
+    // driver maps it to y = 0.17 independently of the IK solve.
+    let driven_y = local_translation_y(&solved_sample, "forearm");
+    assert!(
+        (driven_y - 0.17).abs() <= MEASURED_TOLERANCE,
+        "the driver wrote y = {driven_y} instead of 0.17"
+    );
+    let before = chain_points(&solved, &solved_sample);
+    let earlier = chain_points(&solved, &sample_at(&solved, 0.2));
+
+    assert_eq!(store.apply(2, ik_to_fk(0.4)).expect("bake accepted"), 3);
+    let baked = store.document().clone();
+    let baked_sample = sample_at(&baked, 0.4);
+    let baked_points = chain_points(&baked, &baked_sample);
+    assert!(
+        max_joint_delta(&before, &baked_points) <= NEAR_SINGULAR_TOLERANCE,
+        "the bake moved the filtered and driven chain"
+    );
+    let baked_driven_y = local_translation_y(&baked_sample, "forearm");
+    assert!(
+        (baked_driven_y - driven_y).abs() <= MEASURED_TOLERANCE,
+        "the bake lost the driven channel: {baked_driven_y} versus {driven_y}"
+    );
+    let earlier_after = chain_points(&baked, &sample_at(&baked, 0.2));
+    assert!(
+        max_joint_delta(&earlier, &earlier_after) <= NEAR_SINGULAR_TOLERANCE,
+        "a frame before the switch moved"
+    );
+
+    assert_eq!(
+        store.apply(3, fk_to_ik(0.4)).expect("return switch accepted"),
+        4
+    );
+    let restored = store.document().clone();
+    let restored_points = chain_points(&restored, &sample_at(&restored, 0.4));
+    assert!(
+        max_joint_delta(&baked_points, &restored_points) <= NEAR_SINGULAR_TOLERANCE,
+        "the return switch moved the filtered and driven chain"
+    );
+}
+
+#[test]
+fn a_driver_that_rewrites_the_switch_target_is_refused_atomically() {
+    // FK -> IK pins the target onto the FK tip end. When a driver owns the very
+    // channel that pin writes, sampling rewrites the target and the analytic
+    // solve can no longer reproduce the FK pose. That impossible match must be
+    // reported and rolled back rather than committed with moved joints.
+    let mut document = base_document();
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(0, two_bone_constraint(true, 1.0))
+        .expect("two-bone constraint accepted");
+    store
+        .apply(1, set_influence(0.4, 0.0, Interpolation::Stepped))
+        .expect("inert influence accepted");
+    store
+        .apply(
+            2,
+            Command::AddConstraint {
+                id: ConstraintId::from("target_drive"),
+                name: "Target Drive".to_owned(),
+                enabled: true,
+                blend: 1.0,
+                kind: ConstraintKind::ParameterDriver {
+                    driver: NodeId::from("body"),
+                    driver_channel: ParameterChannel::Rotation,
+                    driver_from: 0.0,
+                    driver_to: 1.0,
+                    target: NodeId::from("ik_target"),
+                    target_channel: ParameterChannel::TranslationY,
+                    target_from: 0.5,
+                    target_to: 0.5,
+                },
+            },
+        )
+        .expect("driver accepted");
+
+    let revision = store.revision();
+    let error = store
+        .apply(3, fk_to_ik(0.4))
+        .expect_err("the driven target cannot hold the pin");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error.message.contains("tolerance"),
+        "the refusal names the tolerance, got {}",
+        error.message
+    );
+    assert_eq!(store.revision(), revision, "a refusal spends no revision");
+    let clip = &store.document().clips[0];
+    assert!(
+        !clip
+            .transform_tracks
+            .iter()
+            .find(|track| track.node.as_str() == "ik_target")
+            .is_some_and(|track| track.translation.iter().any(|key| key.time_s == 0.4)),
+        "the refused switch left a target key behind"
+    );
+}
+
+fn local_translation_y(sample: &Sample, node: &str) -> f64 {
+    node_sample(sample, node).local.translation.y
+}
+
+#[test]
+fn a_driver_sourced_by_the_baked_chain_refuses_ik_to_fk_atomically() {
+    // Baking the arm rotation feeds the driver, so the tip end would move. That
+    // pose cannot be both an FK bake and a driven target; the switch reports the
+    // measured move and rolls back every key and influence edit.
+    let mut document = base_document();
+    place_target(&mut document, Vec2::new(1.6, 0.7));
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(0, two_bone_constraint(true, 1.0))
+        .expect("two-bone constraint accepted");
+    store
+        .apply(
+            1,
+            Command::AddConstraint {
+                id: ConstraintId::from("arm_drive"),
+                name: "Arm Drive".to_owned(),
+                enabled: true,
+                blend: 1.0,
+                kind: ConstraintKind::ParameterDriver {
+                    driver: NodeId::from("arm"),
+                    driver_channel: ParameterChannel::Rotation,
+                    driver_from: 0.0,
+                    driver_to: 1.0,
+                    target: NodeId::from("forearm"),
+                    target_channel: ParameterChannel::TranslationY,
+                    target_from: 0.1,
+                    target_to: 0.3,
+                },
+            },
+        )
+        .expect("driver accepted");
+
+    let revision = store.revision();
+    let error = store
+        .apply(2, ik_to_fk(0.4))
+        .expect_err("the driven chain cannot be baked without moving the tip");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error.message.contains("tip origin") && error.message.contains("tolerance"),
+        "the refusal names the moved joint and tolerance, got {}",
+        error.message
+    );
+    assert_eq!(store.revision(), revision, "a refusal spends no revision");
+    let clip = &store.document().clips[0];
+    assert!(
+        !clip
+            .transform_tracks
+            .iter()
+            .any(|track| ["body", "arm"].contains(&track.node.as_str())
+                && track.rotation.iter().any(|key| key.time_s == 0.4)),
+        "the refused bake left a chain key behind"
+    );
 }

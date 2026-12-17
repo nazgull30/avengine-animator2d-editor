@@ -118,7 +118,7 @@ export function Stack({ constraints, nodes, clips, activeClipId, playhead, selec
   const [type, choose] = useState<ModifierType>("look_at");
   const duration = Math.max(0, ...clips.map(c => c.duration_s));
   const clip = clips.find(c => c.id === activeClipId);
-  const kind = defaultModifier(type, nodes, duration, selectedNodeId);
+  const kind = defaultModifier(type, nodes, duration, selectedNodeId, constraints);
   return <section className="modifier-stack" aria-label="Modifier stack">
     <div className="ms-row"><strong className="ms-grow">Modifiers · {constraints.length}</strong>
       <button type="button" disabled={!nodes.length} onClick={() => onIntent({ type: "addIK" })}>Add IK</button>
@@ -130,6 +130,7 @@ export function Stack({ constraints, nodes, clips, activeClipId, playhead, selec
       <button type="button" aria-label="Add modifier" disabled={!kind} onClick={() => kind && onIntent({ type: "add", kind })}><Plus size={16} /></button>
     </div>
     {!kind && <small>{!nodes.length ? "Add a joint first." : type === "foot_lock" ? "Add a clip with duration first." :
+      type === "parameter_driver" ? "No unused translation or scale channel for a new driver." :
       type === "copy_transform" ? "Requires two joints." : "Requires a three-joint chain and separate target."}</small>}
     <SecondaryMotion nodes={nodes} constraints={constraints} selected={selectedNodeId}
       add={links => onIntent({ type: "addChain", links })} />

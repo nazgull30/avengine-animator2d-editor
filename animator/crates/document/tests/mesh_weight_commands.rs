@@ -64,6 +64,8 @@ fn node(id: &str, parent: Option<&str>, x: f64) -> Node {
             ..Transform2d::IDENTITY
         },
         local: Transform2d::IDENTITY,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     }
 }

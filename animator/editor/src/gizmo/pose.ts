@@ -45,8 +45,23 @@ export function handles(p: Posing, sample: StageSample, selected: string, scale:
   function translation(id: string, target?: string): Handle {
     const node = nodes.get(id)!;
     const parent = node.parent === null ? undefined : worlds.get(node.parent);
-    const { m11: a, m12: b, m21: c, m22: d, tx, ty } = parent ??
-      { m11: 1, m12: 0, m21: 0, m22: 1, tx: 0, ty: 0 };
+    const { tx = 0, ty = 0 } = parent ?? {};
+    let { m11: a = 1, m12: b = 0, m21: c = 0, m22: d = 1 } = parent ?? {};
+    // Match runtime inherited_parent_frame: full inheritance keeps shear;
+    // otherwise use the +X direction and signed scales of the solved parent.
+    if (node.inherit_rotation === false || node.inherit_scale === false) {
+      const sx = Math.hypot(a, c);
+      const sy = sx ? (a*d - b*c) / sx : Math.hypot(b, d);
+      const rotate = node.inherit_rotation !== false && sx > 0;
+      const cos = rotate ? a / sx : 1;
+      const sin = rotate ? c / sx : 0;
+      const x = node.inherit_scale === false ? 1 : sx;
+      const y = node.inherit_scale === false ? 1 : sy;
+      a = cos * x;
+      b = -sin * y;
+      c = sin * x;
+      d = cos * y;
+    }
     const det = a * d - b * c;
     const keys = clip.transform_tracks.find(t => t.node === id)?.translation;
     const interpolation = authorInterpolation(autoKey, time_s, keys);
@@ -58,7 +73,7 @@ export function handles(p: Posing, sample: StageSample, selected: string, scale:
       id, point: point(id), kind: target ? "target" : "joint", blocked,
       label: target ? `IK target · ${target}` : `Move ${node.name}`,
       command(world) {
-        // Invert the full solved parent (including shear and reflected axes).
+        // Invert only the components that affect this joint's local offset.
         const x = world.x - tx, y = world.y - ty;
         return {
           type: "set_keyframe", clip: clip.id, node: id, channel: "translation", time_s,

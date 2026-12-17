@@ -20,7 +20,7 @@ use std::fmt;
 use avengine_animator_schema::{AnimDocument, ClipId, NodeId, PoseId, SkinId, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{Affine2, NodeSample, SampleError, SampleRequest, sample};
+use crate::{Affine2, NodeSample, SampleError, SampleRequest, compose_world, sample};
 
 /// Minimum uniform sample count: two intervals are needed for acceleration.
 pub const MIN_MOTION_SAMPLES: u32 = 3;
@@ -1080,7 +1080,6 @@ fn rest_world(document: &AnimDocument, index: usize, cache: &mut [Option<Affine2
         return world;
     }
     let node = &document.skeleton.nodes[index];
-    let local = Affine2::from_transform(node.rest);
     let world = match node.parent.as_ref() {
         Some(parent) => {
             let parent_index = document
@@ -1089,9 +1088,13 @@ fn rest_world(document: &AnimDocument, index: usize, cache: &mut [Option<Affine2
                 .iter()
                 .position(|item| &item.id == parent)
                 .expect("validated parent exists");
-            rest_world(document, parent_index, cache).mul(local)
+            compose_world(
+                Some(rest_world(document, parent_index, cache)),
+                node,
+                node.rest,
+            )
         }
-        None => local,
+        None => Affine2::from_transform(node.rest),
     };
     cache[index] = Some(world);
     world

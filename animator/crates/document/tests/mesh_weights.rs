@@ -95,6 +95,8 @@ fn mesh_document(bone_influences: Vec<MeshBoneInfluence>) -> AnimDocument {
         parent: Some(NodeId::from("root")),
         rest: Transform2d::IDENTITY,
         local: Transform2d::IDENTITY,
+        inherit_rotation: true,
+        inherit_scale: true,
         length: None,
     });
     *attachment_kind_mut(&mut doc) = AttachmentKind::Mesh {
