@@ -2248,10 +2248,10 @@ function slotUses(document, slot) {
             ))),
     );
     if (keyed) return `Used by an attachment track in clip "${clip.id}".`;
-  }
-  const color = isArray(clip.color_tracks) ? clip.color_tracks : [];
-  if (color.some((track) => isPlainObject(track) && track.slot === slot.id)) {
-    return `Used by a color track in clip "${clip.id}".`;
+    const color = isArray(clip.color_tracks) ? clip.color_tracks : [];
+    if (color.some((track) => isPlainObject(track) && track.slot === slot.id)) {
+      return `Used by a color track in clip "${clip.id}".`;
+    }
   }
   return { skin: groups[0].skin, group: groups[0].group };
 }
@@ -3173,17 +3173,24 @@ const TARGETS_DEFS = Object.freeze({
   blendMode: {
     type: "string",
     enum: [...BLEND_MODES],
-  slotTint: {
-    type: "object",
-    additionalProperties: false,
-    required: ["r", "g", "b", "a"],
-    properties: {
-      r: { type: "number", minimum: 0, maximum: 1 },
-      g: { type: "number", minimum: 0, maximum: 1 },
-      b: { type: "number", minimum: 0, maximum: 1 },
-      a: { type: "number", minimum: 0, maximum: 1 },
-    },
   },
+  // A slot tint is nullable: `null` clears it, so the shared definition
+  // carries the null branch and the slot create/update fields reference it.
+  tint: {
+    anyOf: [
+      {
+        type: "object",
+        additionalProperties: false,
+        minProperties: 4,
+        properties: {
+          r: { type: "number", minimum: 0, maximum: 1 },
+          g: { type: "number", minimum: 0, maximum: 1 },
+          b: { type: "number", minimum: 0, maximum: 1 },
+          a: { type: "number", minimum: 0, maximum: 1 },
+        },
+      },
+      { type: "null" },
+    ],
   },
   payload: {
     type: "object",
@@ -3254,7 +3261,7 @@ const TARGETS_DEFS = Object.freeze({
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
-      tint: { anyOf: [{ $ref: "#/$defs/slotTint" }, { type: "null" }] },
+      tint: { $ref: "#/$defs/tint" },
     },
   },
   slotFields: {
@@ -3268,7 +3275,7 @@ const TARGETS_DEFS = Object.freeze({
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
-      tint: { anyOf: [{ $ref: "#/$defs/slotTint" }, { type: "null" }] },
+      tint: { $ref: "#/$defs/tint" },
     },
   },
   layerCreate: {
@@ -3683,13 +3690,13 @@ export const TARGET_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: "animator_select",
     description:
-      "Read compact addressed targets by kinds, ids, clip, limit, cursor or role/tag filters; stale cursors refuse. Mesh fields return one byte-capped page; optional base_revision guards the read.",
+      "Read addressed targets; revision guard.",
     inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
   }),
   Object.freeze({
     name: "animator_patch",
     description:
-      "Apply node, clip, slot, layer, event, annotation or build_skeleton operations atomically at base_revision; deleting an annotated object drops its annotation; refusals write nothing.",
+      "Apply targets or build_skeleton atomically.",
     inputSchema: PATCH_TARGETS_TOOL_INPUT_SCHEMA,
   }),
 ]);

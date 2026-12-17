@@ -1066,8 +1066,8 @@ switch command names, the reparent variant, the mask fields, the annotation
 operations, the jerk threshold, the limit reading, the pair or contact point
 commands, the symmetry inspection fields, the variant comparison arguments,
 the blend mode reference or the closed build_skeleton anchor and link shapes
-from discovery. The additive tools keep their 10 KiB budget (measured 10137 B,
-103 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
+from discovery. The additive tools keep their 10 KiB budget (measured 10210 B,
+30 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
 2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
 instead of being folded into either mode's ceiling, and the shared
 `animator_reach` tool is likewise budgeted on its own 2 KiB increment (measured
