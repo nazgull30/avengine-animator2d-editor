@@ -281,6 +281,68 @@ fn two_bone_ik_reaches_from_a_rotated_scaled_parent() {
 }
 
 #[test]
+fn two_bone_ik_reaches_through_a_rotated_nonuniform_parent() {
+    // An invertible non-uniform parent world is supported: the solve happens in
+    // parent space, so the parent-space reach stays exact even though the
+    // world-space link lengths depend on direction.
+    let mut doc = v2_base();
+    let root = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "root")
+        .expect("root node present");
+    root.local.translation = Vec2::new(3.0, -1.0);
+    root.local.rotation_rad = 0.6;
+    root.local.scale = Vec2::new(2.0, 1.0);
+    doc.constraints
+        .push(two_bone_ik("reach", Some(Vec2::new(0.5, 2.0)), 1.0, true));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    approx_point(
+        tip_end(&sampled, &doc, "forearm"),
+        world_origin(&sampled, "ik_target"),
+        1e-9,
+    );
+    // The non-uniform parent distorts link lengths by direction, so the world
+    // first link is not the uniformly scaled rest length.
+    assert!(
+        (distance(world_origin(&sampled, "body"), world_origin(&sampled, "arm"))
+            - BODY_TO_ARM * 2.0)
+            .abs()
+            > 1e-3
+    );
+}
+
+#[test]
+fn two_bone_ik_skips_a_nonuniform_local_chain_scale() {
+    // Only the parent world's linear part may be non-uniform; a non-uniform
+    // local scale on the chain root or mid leaves the chain unchanged.
+    let mut doc = v2_base();
+    let body = doc
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|node| node.id.as_str() == "body")
+        .expect("body node present");
+    body.local.scale = Vec2::new(2.0, 1.0);
+    doc.constraints.push(two_bone_ik("reach", None, 1.0, true));
+    doc.validate().unwrap();
+
+    let sampled = sample(&doc, &request(None, 0.0)).unwrap();
+    assert_finite_sample(&sampled);
+    let mut inert = doc.clone();
+    inert.constraints[0].enabled = false;
+    inert.validate().unwrap();
+    assert_eq!(
+        sampled.nodes,
+        sample(&inert, &request(None, 0.0)).unwrap().nodes
+    );
+}
+
+#[test]
 fn two_bone_ik_elbow_follows_the_document_space_pole_side() {
     let mut below_doc = v2_base();
     below_doc

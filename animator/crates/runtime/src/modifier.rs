@@ -272,8 +272,11 @@ pub(crate) fn solve_copy_transform(
 /// side of the root-target line when one is present, otherwise the incoming
 /// elbow side is preserved with a deterministic positive-side tie. Solved
 /// rotations are placed on the nearest `2*pi`-equivalent branch to the incoming
-/// locals. Singular parents, non-uniform root/mid scales and degenerate link
-/// lengths leave the chain unchanged instead of producing NaN.
+/// locals. A singular parent world, a non-uniform local scale on the root or
+/// mid joint, or a degenerate link length leaves the chain unchanged instead of
+/// producing NaN. An invertible non-uniform parent world is supported: the
+/// solve runs in the root parent space, so the parent-space reach stays exact
+/// while the resulting world-space link lengths can depend on direction.
 ///
 /// `stretch_limit` and `squash_limit` optionally bound a uniform scale of the
 /// whole chain (applied to the root local scale) so an out-of-reach target

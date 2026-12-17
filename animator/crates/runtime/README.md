@@ -630,9 +630,12 @@ All constraint math is deterministic and platform independent.
   pole off that line exists, otherwise the incoming elbow side with a
   deterministic positive-side tie. Solved rotations are placed on the nearest
   `2*pi`-equivalent branch to the incoming locals and both candidates are
-  blended from the pre-entry locals by the entry's influence. Singular parent
-  worlds, non-uniform root/mid scales and degenerate link lengths leave the
-  chain unchanged.
+  blended from the pre-entry locals by the entry's influence. A singular parent
+  world, a non-uniform local scale on the root or mid joint, and degenerate
+  link lengths leave the chain unchanged. An invertible non-uniform parent
+  world is supported: the solve runs in the root parent space, so the
+  parent-space reach stays exact and the world-space link lengths can depend on
+  direction.
 
   `stretch_limit` and `squash_limit` optionally make the chain squash and
   stretch instead of stopping at the rest links. Each is a fraction of the rest
@@ -1488,8 +1491,11 @@ discontinuous looping seam whose same-frame seeks stay bit-identical while
 adjacent representable times keep their authored jump and a continuous loop
 stays whole-period invariant without live replay state), two-bone
 IK reach from a
-rest and from a rotated/scaled parent, pole-side and preserved-incoming-bend
-selection, out-of-reach extension and too-close folding without length change,
+rest and from rotated uniform and non-uniform parents, the world-space
+reach staying exact while link lengths follow the parent distortion, a
+non-uniform local chain scale skipping the solve, pole-side and
+preserved-incoming-bend selection, out-of-reach extension and too-close
+folding without length change,
 partial blend, disabled/zero-influence no-ops and degenerate/singular
 two-bone chains, foot-lock window pinning, half-open start/end boundaries,
 outside-window and no-clip inertness, looping wraps, unreachable-anchor
