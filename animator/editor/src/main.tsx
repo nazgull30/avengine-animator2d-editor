@@ -1065,6 +1065,7 @@ function AnimatorEditor({
                     })}
                   >
                     <RigSetup
+                      pose={sample?.nodes ?? []}
                       setInheritance={(inherit_rotation, inherit_scale) => mutate(() => {
                         session.apply(revision, {
                           type: "set_node_inheritance", node: selected, inherit_rotation, inherit_scale,

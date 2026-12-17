@@ -38,6 +38,16 @@ try {
   const orbit = await save("orbit");
   await click("Setup");
   await click("Head");
+  await click("Mirror rig X");
+  const mirrored = await save("orbit-mirror");
+  assert.notDeepEqual(mirrored.skeleton, orbit.skeleton);
+  await capture("orbit-mirror");
+  await click("Undo");
+  assert.deepEqual(await save("orbit-undo"), orbit);
+  await click("Redo");
+  assert.deepEqual(await save("orbit-redo"), mirrored);
+  await click("Mirror rig X");
+  assert.deepEqual(await save("orbit-restored"), orbit);
   const rotationFlag = page.getByLabel("Inherit rotation", { exact: true });
   const scaleFlag = page.getByLabel("Inherit scale", { exact: true });
   await rotationFlag.uncheck();
@@ -185,7 +195,16 @@ try {
       await page.waitForFunction((old) => document.querySelector(".toolbar code").innerText !== old, previous);
     }
   }
-  async function pose(turn, stretch) {
+  async function vectors() {
+    return axes.evaluateAll(paths => {
+      const [a, b] = paths.map(p => p.getScreenCTM());
+      return [b.e - a.e, b.f - a.f, ...paths.flatMap(p => {
+        const m = p.getScreenCTM(), length = p.getBBox().width;
+        return [length * m.a, length * m.b];
+      })];
+    });
+  }
+  async function pose(turn, stretch, verifyMirror = false) {
     assert.equal(await rotationFlag.isChecked(), turn);
     assert.equal(await scaleFlag.isChecked(), stretch);
     await axes.nth(1).waitFor();
@@ -206,19 +225,30 @@ try {
     await page.mouse.click(child.x, child.y);
     await page.waitForFunction(() => document.querySelector('.rigSetup [name="name"]')?.value === "Joint 1");
     await capture(`inherit-${turn}-${stretch}`);
+    if (verifyMirror) {
+      const label = `mirror-${turn}-${stretch}`;
+      const original = await save(label);
+      const before = await vectors();
+      for (const [component, axis] of ["X", "Y"].entries()) {
+        await click(`Mirror rig ${axis}`);
+        (await vectors()).forEach((value, i) => close(value, before[i] * (i % 2 === component ? -1 : 1)));
+        await click(`Mirror rig ${axis}`);
+        assert.deepEqual(await save(`${label}-${axis}`), original);
+      }
+    }
   }
   await frameRig();
-  await pose(true, true);
+  await pose(true, true, true);
   await rotationFlag.uncheck();
-  await pose(false, true);
+  await pose(false, true, true);
   await scaleFlag.uncheck();
-  await pose(false, false);
+  await pose(false, false, true);
   await rotationFlag.check();
   await pose(true, false);
   await click("Undo");
   await pose(false, false);
   await click("Redo");
-  await pose(true, false);
+  await pose(true, false, true);
   const flagged = await save("inheritance");
   const child = flagged.skeleton.nodes[1];
   assert.equal(child.inherit_scale, false);
@@ -238,14 +268,37 @@ try {
     const { e, f } = el.getScreenCTM();
     return { x: e, y: f };
   });
-  const start = await center();
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x + 24, start.y + 12, { steps: 4 });
-  await page.mouse.up();
-  const end = await center();
-  assert(Math.abs(end.x - start.x - 24) < 1 && Math.abs(end.y - start.y - 12) < 1,
-    JSON.stringify({ start, end }));
+  async function drag(blocked = false) {
+    assert.equal(await handle.getAttribute("aria-disabled"), String(blocked));
+    const start = await center();
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 24, start.y + 12, { steps: 4 });
+    await page.mouse.up();
+    const end = await center();
+    assert(Math.abs(end.x - start.x - (blocked ? 0 : 24)) < 1 &&
+      Math.abs(end.y - start.y - (blocked ? 0 : 12)) < 1, JSON.stringify({ start, end }));
+  }
+  await drag();
+  await click("Undo");
+  await click("Setup");
+  await click(child.name);
+  await scaleFlag.check();
+  await click("Mirror rig X");
+  await click("Animate");
+  await click("Fit");
+  await drag();
+  await click("Undo");
+  await click("Setup");
+  await click("Root");
+  await input("sy").fill("0");
+  await click("Apply joint");
+  await click(child.name);
+  await click("Animate");
+  await click("Fit");
+  const singular = await save("singular");
+  await drag(true);
+  assert.deepEqual(await save("singular-blocked"), singular);
   assert.deepEqual(errors, []);
   console.log("rig setup OK");
 } catch (e) {
