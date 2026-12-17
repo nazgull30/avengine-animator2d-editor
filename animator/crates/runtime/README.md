@@ -2229,11 +2229,16 @@ including a joint at full perimeter sampling the start, exact path positions
 under a rotated, translated and scaled parent, preserved local scale and bone
 length, bit-identical repeated sampling, influence blending from the incoming
 pose, a disabled entry leaving the pose untouched, and rejected non-contiguous
-chains, degenerate paths and non-positive spacing. Schema contract tests cover
-the v1 version gate, empty, over-long, unknown, duplicate and non-contiguous
-chains, non-positive or non-finite spacing and start, empty or non-finite
-paths, a path that collapses to one point, a bulging closed cubic that stays
-valid, and `PathSpec` JSON roundtrips.
+chains, degenerate paths and non-positive spacing. Chain-scale checks cover
+tangent identity after a RON reopen with the mode omitted, exact spanning of the
+next sample across a corner, terminal scale and tangent preservation, a doubled
+parent scale divided out of the local factor, a kept mirrored scale sign, a
+coincident-sample fallback without `NaN`, and a changing weighted curve at the
+bind and driven poses. Schema contract tests cover the v1 version gate, empty,
+over-long, unknown, duplicate and non-contiguous chains, non-positive or
+non-finite spacing and start, empty or non-finite paths, a path that collapses
+to one point, a bulging closed cubic that stays valid, default-mode omission
+with chain-scale roundtrips on v2 and v6, and `PathSpec` JSON roundtrips.
 
 `motion_variants` checks cover identical regeneration for the same request,
 preserved base-clip duration and verification grid, zero world-space support

@@ -2666,7 +2666,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
-node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers over real WASM
+node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers and chain-scale placement over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
