@@ -877,9 +877,13 @@ function toolInspect(
     mode !== "snapshot" &&
     mode !== "order" &&
     mode !== "limits" &&
+    mode !== "contact_points" &&
     mode !== "rig"
   ) {
-    return parseArgsFailure(revision, "mode must be summary, snapshot, order, limits or rig");
+    return parseArgsFailure(
+      revision,
+      "mode must be summary, snapshot, order, limits, contact_points or rig",
+    );
   }
   if (mode !== "rig" && args.limit !== undefined) {
     return parseArgsFailure(revision, "unknown field limit");
@@ -961,6 +965,40 @@ function toolInspect(
       ...(limits.time_s === undefined ? {} : { time_s: limits.time_s }),
       ...(limits.rotation_rad === undefined ? {} : { rotation_rad: limits.rotation_rad }),
       limits: limits.limits,
+    };
+  }
+  if (mode === "contact_points") {
+    for (const key of Object.keys(args)) {
+      if (key !== "mode" && key !== "clip" && key !== "time_s") {
+        return parseArgsFailure(revision, `unknown field ${key}`);
+      }
+    }
+    const clip = args.clip === null ? undefined : args.clip;
+    if (clip !== undefined && typeof clip !== "string") {
+      return parseArgsFailure(revision, "clip must be a string or null");
+    }
+    if (
+      args.time_s !== undefined &&
+      (typeof args.time_s !== "number" || !Number.isFinite(args.time_s))
+    ) {
+      return parseArgsFailure(revision, "time_s must be a finite number");
+    }
+    if ((clip === undefined) !== (args.time_s === undefined)) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "clip and time_s must be provided together",
+      );
+    }
+    const points = session.contactPoints(
+      clip === undefined ? {} : { clip, time_s: args.time_s as number },
+    );
+    return {
+      ok: true,
+      revision,
+      ...(points.clip === undefined ? {} : { clip: points.clip }),
+      ...(points.time_s === undefined ? {} : { time_s: points.time_s }),
+      points: points.points,
     };
   }
   const snapshot = session.snapshot();
@@ -1159,23 +1197,38 @@ function toolApply(
   }
 
   let nextRevision: number;
+  let metrics: Record<string, unknown>[] = [];
   try {
     if (command !== undefined) {
       if (!isRecord(command)) {
         return parseArgsFailure(revision, "command must be an object");
       }
-      nextRevision = session.apply(baseRevision, command as unknown as Command);
+      const applied = session.applyWithMetrics(
+        baseRevision,
+        command as unknown as Command,
+      );
+      nextRevision = applied.revision;
+      metrics = applied.metrics;
     } else {
       if (!Array.isArray(commands) || !commands.every((item) => isRecord(item))) {
         return parseArgsFailure(revision, "commands must be an array of objects");
       }
-      nextRevision = session.batch(baseRevision, commands as unknown as Command[]);
+      const applied = session.applyWithMetrics(baseRevision, {
+        type: "batch",
+        commands: commands as unknown as Command[],
+      });
+      nextRevision = applied.revision;
+      metrics = applied.metrics;
     }
   } catch (error) {
     return failureFromError(error, revision);
   }
   notifyChange(env, { type: "apply", revision: nextRevision });
-  return { ok: true, revision: nextRevision };
+  return {
+    ok: true,
+    revision: nextRevision,
+    ...(metrics.length === 0 ? {} : { metrics }),
+  };
 }
 
 function toolHistory(
