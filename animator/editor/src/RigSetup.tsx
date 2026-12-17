@@ -114,6 +114,7 @@ export function deletionBlock(doc: AnimDocument, { id, parent }: Node) {
         case "bone_path": return k.chain.includes(id);
         case "ik": return k.chain.includes(id) || k.target === id;
         case "two_bone_ik": return [k.root, k.mid, k.tip, k.target].includes(id);
+        case "parameter_driver": return k.driver === id || k.target === id;
         case "copy_transform": return k.source === id || k.target === id;
         case "transform": return k.node === id || k.target === id;
         default: return k.node === id;

@@ -172,6 +172,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'locks',
     'offset',
     'optional_locks',
+    'parameter_channel',
     'path',
     'path_segment',
     'transform2d',
@@ -311,8 +312,52 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'two_bone_ik',
     'copy_transform',
     'bone_path',
+    'parameter_driver',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
+
+  // The parameter driver kind reuses one closed channel enum for both sides, so
+  // the nine fields the Rust struct deserializes are the only advertised ones.
+  const parameterDriver = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'parameter_driver',
+  );
+  assert.ok(parameterDriver !== undefined, 'tools.json is missing the parameter_driver kind');
+  assert.equal(parameterDriver.additionalProperties, false);
+  assert.deepEqual(parameterDriver.required, [
+    'kind',
+    'driver',
+    'driver_channel',
+    'driver_from',
+    'driver_to',
+    'target',
+    'target_channel',
+    'target_from',
+    'target_to',
+  ]);
+  assert.deepEqual(Object.keys(parameterDriver.properties).sort(), [
+    'driver',
+    'driver_channel',
+    'driver_from',
+    'driver_to',
+    'kind',
+    'target',
+    'target_channel',
+    'target_from',
+    'target_to',
+  ]);
+  assert.deepEqual(parameterDriver.properties.driver_channel, { $ref: '#/$defs/parameter_channel' });
+  assert.deepEqual(parameterDriver.properties.target_channel, { $ref: '#/$defs/parameter_channel' });
+  assert.deepEqual(defs.parameter_channel, {
+    description: 'One local transform component; no world-space or derived value is addressable.',
+    enum: ['translation_x', 'translation_y', 'rotation', 'scale_x', 'scale_y'],
+    type: 'string',
+  });
+  for (const field of ['driver', 'target']) {
+    assert.deepEqual(parameterDriver.properties[field], { type: 'string' });
+  }
+  for (const field of ['driver_from', 'driver_to', 'target_from', 'target_to']) {
+    assert.deepEqual(parameterDriver.properties[field], { type: 'number' });
+  }
 
   // The bone path constraint is closed and bounded: a contiguous chain, an
   // authored open or closed path, positive spacing and a finite start. The
@@ -663,21 +708,21 @@ test('the advertised list stays inside its size budget', () => {
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
-  // triangle diagnostic, bone path constraint, authored path and pose
-  // corrective shape families together with the optional two-bone IK stretch
-  // and squash limits. That measures 22305 B, 801 B over the 20 KiB ceiling
-  // the two branches had each approached separately. It stays under the
-  // 22 KiB (22528 B) ceiling the combined linked mesh, corrective shape and
-  // authored path documentation needed: rather than drop a closed variant, its
-  // behaviour description or the nested path validation, the ceiling moved to
-  // the smallest measured whole KiB. The additive projection stays inside
-  // 10 KiB and the bridge projection moves to 41 KiB (41984 B) for the same
-  // shapes in the bridge-only tools. The additive patch schema now declares its
+  // triangle diagnostic, bone path constraint, authored path, pose
+  // corrective shape and schema v3 parameter driver families together with the
+  // optional two-bone IK stretch and squash limits. That measures 23366 B. The
+  // parameter driver adds a closed nine-field kind that reuses one channel enum
+  // on both sides; its behaviour description is what makes the mapping and the
+  // dependency order discoverable, so neither it nor a closed variant is
+  // dropped. The surface therefore moves to the smallest whole KiB that holds
+  // it, 23 KiB (23552 B), leaving 186 B of headroom. The additive projection
+  // stays inside 10 KiB (measured 8692 B) and the bridge projection moves to
+  // 42 KiB (43008 B) for the same shapes in the bridge-only tools (measured
+  // 42852 B, 156 B of headroom). The additive patch schema declares its
   // nullable animator ID reference once as `$defs.idOrNull` and reuses it for
-  // the parent, mask and default-attachment fields, which shrank the additive
-  // projection to 8692 B and the bridge projection to 41791 B.
-  const standaloneKiB = 22; // 22528 B, 223 B of headroom
-  const bridgeKiB = 41; // 41984 B, 193 B of headroom
+  // the parent, mask and default-attachment fields.
+  const standaloneKiB = 23; // 23552 B, 186 B of headroom
+  const bridgeKiB = 42; // 43008 B, 156 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

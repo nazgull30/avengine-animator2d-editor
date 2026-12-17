@@ -5,7 +5,14 @@ export type Chain = { root: string; mid: string; tip: string };
 export type Coefficients = {
   translation_x: number; translation_y: number; rotation: number; scale_x: number; scale_y: number;
 };
+export type ParameterChannel = keyof Coefficients;
+export type ParameterDriver = {
+  kind: "parameter_driver";
+  driver: string; driver_channel: ParameterChannel; driver_from: number; driver_to: number;
+  target: string; target_channel: ParameterChannel; target_from: number; target_to: number;
+};
 export type ModifierKind =
+  | ParameterDriver
   | { kind: "look_at"; node: string; target: Point; offset_rad: number; max_angle_rad: number | null }
   | { kind: "rotation_limit"; node: string; min_rad: number; max_rad: number }
   | { kind: "spring_bone"; node: string; stiffness: number; damping: number; mass?: number; gravity: Point;

@@ -165,6 +165,31 @@ export function Parameters({ value: v, nodes, duration, onChange, disabled }: Pa
           {limit("squash_limit", "Squash", "Shortening fraction from 0 to 1 (0.25 allows 25% shorter). Off keeps fixed length.")}
         </>;
       }
+      case "parameter_driver": {
+        const channels: Record<keyof Coefficients, string> = {
+          translation_x: "Move X", translation_y: "Move Y", rotation: "Rotation (°)", scale_x: "Scale X", scale_y: "Scale Y",
+        };
+        const endpoint = (side: "driver" | "target", label: string) => {
+          const channel = `${side}_channel` as const;
+          const degrees = v[channel] === "rotation";
+          return <div>
+            <Choice label={label} nodes={nodes} value={v[side]} change={id => onChange({ ...v, [side]: id })} />
+            <label><span>{label} channel</span>
+              <select aria-label={`${label} channel`} value={v[channel]}
+                onChange={event => onChange({ ...v, [channel]: event.currentTarget.value })}>
+                {Object.entries(channels).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+            <div className="mp-pair">{(["from", "to"] as const).map(bound => {
+              const key = `${side}_${bound}` as const;
+              return <Numeric key={key} label={`${label} ${bound}${degrees ? " (°)" : ""}`} degrees={degrees}
+                value={v[key]} change={value => onChange({ ...v, [key]: value })} />;
+            })}</div>
+          </div>;
+        };
+        return <>{endpoint("driver", "Driver")}{endpoint("target", "Target")}
+          <small>Local values clamp at both ends. Use distinct driver endpoints.</small></>;
+      }
       case "copy_transform": {
         const coefficient = (key: keyof Coefficients, label: string) => {
           return <Numeric label={label} hint="0 leaves the channel unchanged; 1 copies fully" valid={unit}
