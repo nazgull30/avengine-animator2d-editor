@@ -676,6 +676,9 @@ layout.
   explicit pairs with an optional bounded limit plus one optional target's
   explicit/inferred/ambiguous/unpaired resolution; WASM exposes the same
   inspection as `symmetry_json` and the commands through `apply_command_json`.
+  `animator_inspect { mode: "rig" }` and `rig_summary_json` compose existing
+  annotation roles, explicit pairs and kinematic chains into one bounded
+  deterministic rig summary with unannotated skeleton nodes listed as unknown.
   Inferred candidates come from a caller-supplied suffix vocabulary and/or
   explicit references, are filtered to existing objects, and are reported in
   deterministic `ObjectRef` order, with ties marked ambiguous instead of

@@ -695,6 +695,35 @@ export type EffectiveRotationLimits = {
   limits: EffectiveRotationLimit[];
 };
 
+/** One role assignment returned by the bounded rig summary inspection. */
+export type RigRoleAssignment = {
+  role: string;
+  target: ObjectRef;
+};
+
+/**
+ * Compact deterministic rig summary derived from the validated document:
+ * sorted role assignments, document-order explicit symmetric pairs, depth-first
+ * root-to-leaf kinematic chains and skeleton nodes with no annotation role.
+ * Each list is bounded by the request limit and reports its complete total;
+ * `truncated` is true when any list was cut.
+ */
+export type RigSummary = {
+  roles: RigRoleAssignment[];
+  total_roles: number;
+  symmetric_pairs: { left: ObjectRef; right: ObjectRef }[];
+  total_symmetric_pairs: number;
+  chains: string[][];
+  total_chains: number;
+  unknown: ObjectRef[];
+  total_unknown: number;
+  truncated: boolean;
+};
+
+export type RigSummaryRequest = {
+  limit?: number;
+};
+
 export type ExportFormat = "json" | "ron";
 
 export type ExportResult = {
