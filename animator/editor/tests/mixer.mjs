@@ -50,8 +50,8 @@ try {
     page.getByRole(
       {
         Frame: "slider",
-        "Blend weight": "slider",
-        "Second offset (s)": "spinbutton",
+        "Layer 1 weight": "slider",
+        "Layer 1 offset": "spinbutton",
       }[name] ?? "combobox",
       { name, exact: true },
     );
@@ -87,7 +87,7 @@ try {
       .locator(".stage canvas")
       .screenshot({ path: `${dir}/${name}-pose.png` });
   };
-  const weight = (value) => field("Blend weight").fill(String(value));
+  const weight = (value) => field("Layer 1 weight").fill(String(value));
   await page.goto(server.resolvedUrls.local[0]);
   await button("Preview").click();
   await page.getByText(/Mixing needs two clips/).waitFor();
@@ -109,24 +109,26 @@ try {
   const mid = await capture("solo-mid");
   assert(!mid.equals(a) && !mid.equals(b));
   await field("Clip").selectOption("A");
-  await field("Second clip").selectOption("B");
+  await button("Add layer").click();
+  assert.equal(await field("Layer 1 clip").inputValue(), "B");
+  await field("Layer 1 mode").selectOption("crossfade");
   assert(mid.equals(await capture("half")), "crossfade midpoint");
   await weight(0);
   assert(a.equals(await capture("zero")), "crossfade start");
   await weight(1);
   assert(b.equals(await capture("one")), "crossfade end");
-  await field("Second offset (s)").fill("1");
+  await field("Layer 1 offset").fill("1");
   assert(mid.equals(await capture("offset")), "second clock");
-  await field("Second offset (s)").fill("0");
-  await field("Blend mode").selectOption("override");
+  await field("Layer 1 offset").fill("0");
+  await field("Layer 1 mode").selectOption("override");
   assert(b.equals(await capture("override")));
-  await field("Blend mode").selectOption("additive");
+  await field("Layer 1 mode").selectOption("additive");
   const add = await capture("additive");
   assert(!add.equals(a) && !add.equals(b));
-  await field("Blend mask").selectOption("head");
+  await field("Layer 1 mask").selectOption("head");
   assert(a.equals(await capture("masked")), "excluded root retains A");
-  await field("Blend mask").selectOption("");
-  await field("Blend mode").selectOption("crossfade");
+  await field("Layer 1 mask").selectOption("");
+  await field("Layer 1 mode").selectOption("crossfade");
   await page.mouse.click(box.x + box.width / 2, box.y + 8);
   assert(mid.equals(await capture("scrub")));
   await button("First frame").click();
@@ -145,11 +147,11 @@ try {
   assert.match(await page.locator("footer").innerText(), /In memory.*r0/s);
   assert.equal(await exported(), before);
   await button("Preview").click();
-  assert.equal(await field("Second clip").inputValue(), "");
-  await field("Second clip").selectOption("B");
+  assert.equal(await field("Layer 1 clip").inputValue(), "B");
+  assert.equal(await field("Layer 1 mode").inputValue(), "crossfade");
   await open();
   await button("Preview").click();
-  assert.equal(await field("Second clip").inputValue(), "");
+  assert.equal(await field("Layer 1 clip").inputValue(), "B", "reopened project restores the layer");
   assert.deepEqual(errors, []);
   console.log(
     "PASS mixer endpoints, midpoint, offset, modes, mask, scrub/play, clean return, export and reopen",

@@ -76,11 +76,12 @@ try {
   await page.locator(".constraintToggle").click();
   await field("Clip").selectOption(wave.id);
   await click("Preview");
-  const second = page.getByRole("combobox", { name: "Second clip" });
+  const second = page.getByRole("combobox", { name: "Layer 1 clip" });
   const stage = page.locator(".stage canvas");
   const soloFrame = await stage.screenshot();
+  await click("Add layer");
   await second.selectOption("second");
-  await field("Blend weight").fill("0.5");
+  await field("Layer 1 weight").fill("0.5");
   assert.equal(await second.inputValue(), "second");
   assert.ok(soloFrame.equals(await stage.screenshot()), "Mixer changed the baked stage pose");
   await capture("mixer");
