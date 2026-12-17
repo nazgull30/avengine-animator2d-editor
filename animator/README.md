@@ -670,6 +670,15 @@ layout.
   an absent pair succeeds. The Rust document crate also offers
   `find_symmetric_pair`, `symmetric_counterpart`, `set_symmetric_pair` and
   `remove_symmetric_pair` for callers that edit a document directly.
+- Agent and WASM surfaces: `animator_apply` runs the existing pairing commands
+  through the validated store and `animator_inspect { mode: "symmetry" }` reads
+  explicit pairs with an optional bounded limit plus one optional target's
+  explicit/inferred/ambiguous/unpaired resolution; WASM exposes the same
+  inspection as `symmetry_json` and the commands through `apply_command_json`.
+  Inferred candidates come from a caller-supplied suffix vocabulary and/or
+  explicit references, are filtered to existing objects, and are reported in
+  deterministic `ObjectRef` order, with ties marked ambiguous instead of
+  chosen. No new MCP tool, UI surface or document field is added.
 - Limitations: pairs carry no mirror axis, sign, weight or per-role override;
   there is no transitive or group symmetry, no inference from annotations and
   no constraint that mirrored objects share a parent or kind. Mirroring a

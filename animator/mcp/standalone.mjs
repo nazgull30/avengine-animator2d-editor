@@ -678,25 +678,38 @@ export async function createStandalone() {
     let clipProvided = false;
     let timeS;
     let rotationRad;
+    let target;
+    let suffixes;
+    let candidates;
+    let limit;
     try {
-      rejectUnknownFields(requireObject(args, "InspectArgs"), [
-        "mode",
-        "node",
-        "clip",
-        "time_s",
-        "rotation_rad",
-      ]);
-      if (Object.hasOwn(args, "mode")) {
-        mode = expectVariant(args.mode, ["summary", "snapshot", "order", "limits"]);
+      const object = requireObject(args, "InspectArgs");
+      if (Object.hasOwn(object, "mode")) {
+        mode = expectVariant(object.mode, ["summary", "snapshot", "order", "limits", "symmetry"]);
       }
+      // Every mode owns one closed argument set: fields from another mode are
+      // rejected instead of silently ignored.
+      const fields =
+        mode === "limits"
+          ? ["mode", "node", "clip", "time_s", "rotation_rad"]
+          : mode === "symmetry"
+            ? ["mode", "target", "suffixes", "candidates", "limit"]
+            : ["mode"];
+      rejectUnknownFields(object, fields);
       if (mode === "limits") {
-        node = expectString(requireField(args, "node"));
-        if (Object.hasOwn(args, "clip")) {
-          clip = expectOptionalId(args.clip);
+        node = expectString(requireField(object, "node"));
+        if (Object.hasOwn(object, "clip")) {
+          clip = expectOptionalId(object.clip);
           clipProvided = clip !== null;
         }
-        if (Object.hasOwn(args, "time_s")) timeS = expectF64(args.time_s);
-        if (Object.hasOwn(args, "rotation_rad")) rotationRad = expectF64(args.rotation_rad);
+        if (Object.hasOwn(object, "time_s")) timeS = expectF64(object.time_s);
+        if (Object.hasOwn(object, "rotation_rad")) rotationRad = expectF64(object.rotation_rad);
+      }
+      if (mode === "symmetry") {
+        if (Object.hasOwn(object, "target")) target = object.target;
+        if (Object.hasOwn(object, "suffixes")) suffixes = expectArray(object.suffixes);
+        if (Object.hasOwn(object, "candidates")) candidates = expectArray(object.candidates);
+        if (Object.hasOwn(object, "limit")) limit = expectU32(object.limit);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -726,6 +739,28 @@ export async function createStandalone() {
       if (timeS !== undefined) request.time_s = timeS;
       if (rotationRad !== undefined) request.rotation_rad = rotationRad;
       const envelope = parseTree(animator.rotation_limits_json(JSON.stringify(request)));
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "symmetry") {
+      // The adapter owns explicit-pair lookup and inferred-candidate ordering, so
+      // ambiguity reporting cannot drift from deterministic `ObjectRef` order.
+      const request = {};
+      if (target !== undefined) request.target = sortMemberKeys(target);
+      if (suffixes !== undefined) request.suffixes = sortMemberKeys(suffixes);
+      if (candidates !== undefined) request.candidates = sortMemberKeys(candidates);
+      if (limit !== undefined) request.limit = limit;
+      const envelope = parseTree(animator.symmetry_json(JSON.stringify(request)));
+      const errorNode = booleanValue(field(envelope, "ok")) === true ? null : field(envelope, "error");
+      if (
+        errorNode !== null &&
+        stringValue(field(errorNode, "code")) === "parse_error"
+      ) {
+        const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+        return toolText(
+          commandFailure(current, simpleError("parse_error", `parse arguments: ${detail}`)),
+          true,
+        );
+      }
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "snapshot") {

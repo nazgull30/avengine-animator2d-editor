@@ -143,6 +143,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `snapshot_json()` | `{ ok: true, revision, document }` |
 | `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
 | `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
+| `symmetry_json(request)` | `{ ok: true, revision, pairs, total_pairs, truncated, target?, resolution? }` for explicit symmetric pairs and optional deterministic counterpart resolution; read-only |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
 | `sample_json(request)` | `{ ok: true, revision, sample }` |
@@ -178,8 +179,25 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   predicate, so a caller never reimplements the clamp. An unknown node yields
   an empty `limits` list. Read-only: the document, revision and history stay
   unchanged.
+- `symmetry_json` takes `{ target?, suffixes?, candidates?, limit? }` with
+  closed members. `limit` bounds the returned explicit pair list to 1..=256
+  entries (default 64) and reports `total_pairs` plus `truncated`. Each suffix
+  is `{ from, to }`; at most 32 suffix pairs and 256 candidate references are
+  accepted. When `target` is present it must resolve in the document, and
+  `resolution` reports `status`, `source`, `counterpart` and `candidates`: an
+  explicit pair always wins over inference, otherwise `candidates` and
+  suffix-inferred references form one pool filtered to existing objects, sorted
+  and deduplicated by `ObjectRef` order. One survivor is `inferred`, two or
+  more are `ambiguous` with every tied candidate in deterministic order and a
+  null counterpart, and none is `unpaired`; no candidate is silently chosen.
+  Unknown targets return `unknown_id`, malformed requests `parse_error` and
+  oversized requests `invalid_argument` at the unchanged revision. Read-only:
+  the document, revision and history stay unchanged.
 - `apply_command_json` takes the canonical document wire request
-  `{ base_revision, command }` (see `animator/README.md`). Stale revisions
+  `{ base_revision, command }` (see `animator/README.md`). That includes the
+  existing `set_symmetric_pair { left, right }` and
+  `remove_symmetric_pair { left, right }` commands through the same validated
+  store path, singly or inside one atomic `batch`. Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return
   `invalid_document` with `variant`; malformed requests return `parse_error`.
 - `undo` / `redo` take the JS revision number as a `base_revision` check and
@@ -493,7 +511,10 @@ Host tests cover the exact envelopes (`cargo test --manifest-path
 animator/Cargo.toml`), including optional `diagnose_motion_json` issue
 thresholds: exact runtime member names, old requests without `thresholds`, the
 `issues`/`truncated` report fields, unknown threshold members and invalid
-threshold values. The browser module can be exercised in Node after the
+threshold values. They also cover the pairing commands and `symmetry_json`'s
+bounded pair listing, explicit/inferred/ambiguous/unpaired resolutions,
+deterministic candidate order and closed request errors. The browser module can
+be exercised in Node after the
 build above:
 
 ```sh

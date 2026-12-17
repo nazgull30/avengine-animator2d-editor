@@ -131,10 +131,14 @@ Stable error codes match the document store: `stale_revision`,
   explicit `mode: "limits"` with a required `node` returns
   `{ ok, revision, node, clip?, time_s?, rotation_rad?, limits }` for that
   node's authored `rotation_limit` entries, described in
-  [Effective rotation limits over `animator_inspect`](#effective-rotation-limits-over-animator_inspect).
+  [Effective rotation limits over `animator_inspect`](#effective-rotation-limits-over-animator_inspect);
+  explicit `mode: "symmetry"` returns a bounded list of explicit pairs and,
+  when an optional `target` is supplied, its deterministic counterpart
+  resolution, described in [Symmetric pairs](#symmetric-pairs).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
-  `move_keyframe`, `remove_keyframe`, the seven modifier commands in
+  `move_keyframe`, `remove_keyframe`, the two symmetric pair commands in
+  [Symmetric pairs](#symmetric-pairs), the seven modifier commands in
   [Modifier stack commands](#modifier-stack-commands),
   `convert_image_attachment_to_mesh`, the six mesh weight commands in
   [Mesh weight commands](#mesh-weight-commands), the two linked mesh commands
@@ -552,10 +556,10 @@ binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
-lists all twenty-nine `type`-tagged variants, the nested `batch`
+lists all thirty-one `type`-tagged variants, the nested `batch`
 `commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
 `transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
-`parameter_channel` enum, the nested
+`parameter_channel` enum, the closed eleven-kind `objectRef` union, the nested
 `path`/`path_segment` shapes, the closed `corrective_shape` payload and the
 five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
 `vertex_locks`, `bone_influences`) are compact shared definitions too,
@@ -583,25 +587,28 @@ command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas.
+`$defs.blendMode` reference to the slot create and update schemas. The two
+closed symmetric pair commands and the shared `objectRef` definition reused by
+`animator_inspect`'s `symmetry` mode keep that projection complete.
 The merged standalone surface including order inspection, the jerk threshold and
-limit inspection measures 26164 B, past the old 25 KiB ceiling, so that budget
-moves to the smallest whole KiB above it, 26 KiB (26624 B, 460 B of headroom):
-the alternative was dropping the switch command names, the reparent variant, the
-mask fields, the annotation operations, the jerk threshold, the limit reading or
-the blend mode reference from discovery. The additive
+limit inspection now also carries the closed symmetric pair commands and the
+bounded symmetry inspection fields, so it measures 30473 B and moves to the
+smallest whole KiB above it, 30 KiB (30720 B, 247 B of headroom): the
+alternative was dropping the switch command names, the reparent variant, the
+mask fields, the annotation operations, the jerk threshold, the limit reading,
+the pair commands, the symmetry inspection fields or the blend mode reference
+from discovery. The additive
 tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
 `animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
 1857 B alone, 1856 B appended, 191 B of headroom) instead of being folded into
 either mode's ceiling. The bridge projection, which repeats the document,
-switch, mask, annotation, preview, analyze threshold and limit-reading schemas
-for the bridge-only tools, measures 47056 B for its seventeen original names
-inside 46 KiB (47104 B, 48 B of headroom); appending the same checkpoint
-definition makes the eighteen-tool bridge list 48912 B, i.e. those 46 KiB plus
+switch, mask, annotation, preview, analyze threshold, limit-reading and
+symmetry schemas for the bridge-only tools, measures 51365 B for its seventeen
+original names inside 51 KiB (52224 B, 859 B of headroom); appending the same checkpoint
+definition makes the eighteen-tool bridge list 53221 B, i.e. those 51 KiB plus
 the documented 2 KiB incremental listing cap rather than a raised blanket
-ceiling. Both original budgets from the merge are unchanged, every closed
-variant stays discoverable and the jerk threshold stays advertised on both
-surfaces. The
+ceiling. Every closed variant stays discoverable and the jerk threshold stays
+advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -826,6 +833,88 @@ pixels belongs to the renderer.
 `normal` removes the field again. Any other value is refused as
 `invalid_value` before a revision is written, and the schema parser rejects it
 in a whole-document replacement as well.
+
+## Symmetric pairs
+
+Symmetric pairs declare that two existing objects mirror each other. The
+format, typed `ObjectRef` references, validation and resolution order are
+specified in [`../README.md#symmetric-pairs`](../README.md#symmetric-pairs);
+the MCP and WASM surfaces expose the existing document commands and a bounded
+read-only inspection without adding a nineteenth tool or changing any legacy
+envelope.
+
+`animator_apply` accepts the two closed commands with typed references in
+either order. `set_symmetric_pair` declares the pair, stores both ends in
+`ObjectRef` order and keeps the pair list sorted; re-declaring the same pair in
+either order succeeds without adding a second entry. An unknown end is
+`unknown_id`; a self pair or an end already paired with another object is
+`invalid_argument`, so an existing declaration is never silently replaced.
+`remove_symmetric_pair` drops the pair joining the two objects in either order,
+and removing an absent pair succeeds. Both commands are ordinary validated
+store edits: a batch commits or rolls back atomically, undo/redo replay them as
+one step, and writing a new object cannot leave a dangling pair because the
+schema validator rejects it. A legacy document without pairs keeps its exact
+RON and JSON bytes.
+
+```json
+{"base_revision": 2,
+ "command": {"type": "set_symmetric_pair",
+   "left": {"kind": "node", "node": "upper_arm.L"},
+   "right": {"kind": "node", "node": "upper_arm.R"}}}
+```
+
+`animator_inspect { mode: "symmetry" }` reads the explicit pair list bounded by
+an optional `limit` (default `64`, allowed `1..=256`), returning `pairs` in
+document order with `total_pairs` and `truncated`:
+
+```json
+{"mode": "symmetry", "limit": 1}
+```
+
+returns
+
+```json
+{"ok": true, "revision": 2,
+ "pairs": [{"left": {"kind": "node", "node": "upper_arm.L"},
+            "right": {"kind": "node", "node": "upper_arm.R"}}],
+ "total_pairs": 2, "truncated": true}
+```
+
+An optional `target` adds `target` and `resolution` to that envelope. The
+caller may also supply `suffixes` (up to 32 `{ from, to }` objects accepted by
+`infer_name_suffix_candidates`, for example `{"from": ".L", "to": ".R"}`) and
+`candidates` (up to 256 explicit typed references). `resolution` is
+`{ status, source, counterpart, candidates }`: an explicit pair always wins with
+`status: "explicit"`, `source: "explicit"` and the paired `counterpart`;
+otherwise the candidate references and suffix-inferred references form one
+inferred pool filtered to objects that exist in the document and are not the
+target, then sorted and deduplicated by `ObjectRef` order. One survivor is
+`status: "inferred"` with `source: "inferred"` and that `counterpart`; two or
+more are `status: "ambiguous"` with `source` and `counterpart` null and every
+tied candidate in deterministic `candidates` order; none is
+`status: "unpaired"` with empty `candidates` and null `source`/`counterpart`. A
+candidate is never chosen silently. For example, with only `.L`/`.R` suffix
+inference a single target resolves as:
+
+```json
+{"mode": "symmetry", "target": {"kind": "node", "node": "upper_arm.L"},
+ "suffixes": [{"from": ".L", "to": ".R"}]}
+```
+
+returns `resolution: {"status": "inferred", "source": "inferred",
+"counterpart": {"kind": "node", "node": "upper_arm.R"},
+"candidates": []}`.
+
+Supplying both the `.R` suffix result and another existing candidate produces
+`status: "ambiguous"`, `counterpart: null` and candidates sorted by `ObjectRef`
+order, regardless of request order. An unknown `target` fails with `unknown_id`
+at the unchanged revision; malformed or unknown fields, missing suffix members
+and unknown reference kinds are `parse_error`; `limit` outside `1..=256`, more
+than 32 suffixes or more than 256 candidates are `invalid_argument`. Every
+rejection and every read leaves the document, revision and both history stacks
+untouched. In WASM the same inspection is `symmetry_json(request)`, with closed
+request members and the same envelopes; pairing commands run through the
+ordinary `apply_command_json` path.
 
 ## Object annotations
 
@@ -1683,6 +1772,7 @@ node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range m
 node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
+node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -1740,10 +1830,13 @@ to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
 pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
 node, a nullable parent and nothing else, keeps the annotation patch operations
-closed over their exact fields, and keeps the four size budgets — 26 KiB
-legacy standalone, 10 KiB additive, 2 KiB shared checkpoint and 46 KiB bridge
-for its seventeen original names, plus the documented 2 KiB incremental cap
-that covers the shared checkpoint entry in bridge mode. When
+closed over their exact fields, keeps both symmetric pair commands closed over
+their typed `objectRef` references and the closed eleven-kind `objectRef` union
+complete, keeps the `animator_inspect` symmetry fields bounded, and keeps the
+four size budgets — 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared
+checkpoint and 51 KiB bridge for its seventeen original names, plus the
+documented 2 KiB incremental cap that covers the shared checkpoint entry in
+bridge mode. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

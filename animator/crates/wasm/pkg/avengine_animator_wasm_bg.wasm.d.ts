@@ -29,6 +29,7 @@ export const animator_sample_angle_json: (a: number, b: number, c: number) => [n
 export const animator_sample_json: (a: number, b: number, c: number) => [number, number];
 export const animator_snapshot_json: (a: number) => [number, number];
 export const animator_start_events_json: (a: number, b: number, c: number) => [number, number];
+export const animator_symmetry_json: (a: number, b: number, c: number) => [number, number];
 export const animator_undo: (a: number, b: number) => [number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;
