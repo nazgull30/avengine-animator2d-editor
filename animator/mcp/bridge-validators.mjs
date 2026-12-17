@@ -555,23 +555,24 @@ export function validCheckpointToolResult(result) {
   if (!Array.isArray(checkpoints) || checkpoints.length > MAX_CHECKPOINTS) return false;
   let total = 0;
   const names = new Set();
+  function validEntry(entry) {
+    return isObject(entry) && Object.keys(entry).length === 3 &&
+      typeof entry.name === "string" && entry.name !== "" &&
+      entry.name.length <= MAX_CHECKPOINT_NAME_CHARS && isU64(entry.revision) &&
+      isU64(entry.bytes) && entry.bytes <= MAX_CHECKPOINT_BYTES;
+  }
   for (const entry of checkpoints) {
-    if (!isObject(entry) || Object.keys(entry).length !== 3) return false;
-    if (typeof entry.name !== "string" || entry.name === "") return false;
-    if (entry.name.length > MAX_CHECKPOINT_NAME_CHARS) return false;
-    if (names.has(entry.name)) return false;
+    if (!validEntry(entry) || names.has(entry.name)) return false;
     names.add(entry.name);
-    if (!isU64(entry.revision)) return false;
-    if (!isU64(entry.bytes) || entry.bytes > MAX_CHECKPOINT_BYTES) return false;
     total += entry.bytes;
   }
   if (total > MAX_CHECKPOINT_BYTES) return false;
   if (total !== value.total_bytes) return false;
   if (operation === "list") return !("checkpoint" in value);
   const checkpoint = value.checkpoint;
-  if (!isObject(checkpoint) || Object.keys(checkpoint).length !== 3) return false;
-  if (!names.has(checkpoint.name)) return false;
-  return true;
+  if (!validEntry(checkpoint)) return false;
+  // Drop returns the removed entry alongside the post-operation list.
+  return names.has(checkpoint.name) === (operation !== "drop");
 }
 
 /** One `animator_view` state object, exactly as the editor reports it. */

@@ -166,7 +166,9 @@ Stable error codes match the document store: `stale_revision`,
   validated document text at the current revision under `name` (1 to 64
   characters); `operation: "list"` reports `{ ok, revision, operation,
   checkpoints, limit, total_bytes }` with the snapshots sorted by name;
-  `operation: "drop"` removes one; `operation: "restore"` commits one snapshot
+  `operation: "drop"` returns the removed entry as `checkpoint` and reports
+  only the remaining entries in `checkpoints` and `total_bytes`;
+  `operation: "restore"` commits one snapshot
   as a single `replace_document` revision. A save never replaces an existing
   name unless `replace: true`, so nothing is overwritten silently. Storage is
   bounded to 8 checkpoints and 4 MiB of snapshot text, and both limits are

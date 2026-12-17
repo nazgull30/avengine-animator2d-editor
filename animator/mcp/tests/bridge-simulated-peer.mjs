@@ -1456,6 +1456,15 @@ test("checkpoint envelopes carry the bounded snapshot list and refuse malformed 
   assert.equal(failure.isError, true);
   assert.match(failure.content[0].text, /already exists/);
 
+  const dropped = {
+    ok: true, revision: 3, operation: "drop", checkpoint: entry,
+    checkpoints: [], limit: 8, total_bytes: 0,
+  };
+  const removal = await callAndReply(
+    bridge, peer, "animator_checkpoint", { operation: "drop", name: entry.name }, textResult(dropped),
+  );
+  assert.equal((await removal.pending).isError, false);
+
   const tooMany = Array.from({ length: 9 }, (_, index) => ({
     name: `c${index}`,
     revision: 0,
@@ -1465,6 +1474,14 @@ test("checkpoint envelopes carry the bounded snapshot list and refuse malformed 
     [
       "unknown operation",
       { ok: true, revision: 2, operation: "purge", checkpoints: [], limit: 8, total_bytes: 0 },
+    ],
+    [
+      "dropped checkpoint still listed",
+      { ...dropped, checkpoints: [entry], total_bytes: entry.bytes },
+    ],
+    [
+      "invalid dropped checkpoint metadata",
+      { ...dropped, checkpoint: { ...entry, bytes: -1 } },
     ],
     [
       "nine checkpoints",

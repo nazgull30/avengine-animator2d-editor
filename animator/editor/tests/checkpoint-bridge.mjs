@@ -52,7 +52,7 @@ try {
     window.store = store;
     window.fresh = () => new CheckpointStore();
     window.budget = CHECKPOINT_BUDGET_BYTES;
-    window.original = session.exportJson().document;
+    window.original = session.snapshot().document;
     return { revision: session.revision };
   }, orbit);
   const call = (args, fresh = false) =>
@@ -61,9 +61,9 @@ try {
       [args, fresh],
     );
   const revision = () => page.evaluate(() => window.session.revision);
-  const document = () => page.evaluate(() => window.session.exportJson().document);
+  const document = () => page.evaluate(() => window.session.snapshot().document);
 
-  // A fresh store is what the workspace produces for the next document.
+  assert.ok((await document()).clips.some(clip => clip.id === "wave"));
   const saved = await call({ operation: "save", name: "initial" });
   assert.equal(saved.ok, true, JSON.stringify(saved));
   assert.equal(saved.checkpoint.revision, start.revision);
@@ -87,9 +87,13 @@ try {
   }, start.revision);
   assert.ok(edited > start.revision);
 
-  const stale = await call({ operation: "restore", name: "initial", base_revision: start.revision });
-  assert.equal(stale.ok, false);
-  assert.equal(stale.error.code, "stale_revision");
+  const changed = await document();
+  assert.notDeepEqual(changed, await page.evaluate(() => window.original));
+  // The session throws here; the bridge client converts it to a wire error.
+  await assert.rejects(call({ operation: "restore", name: "initial", base_revision: start.revision }),
+    /base_revision 0 does not match current revision 1/);
+  assert.equal(await revision(), edited);
+  assert.deepEqual(await document(), changed);
 
   const restored = await call({ operation: "restore", name: "initial", base_revision: edited });
   assert.equal(restored.ok, true, JSON.stringify(restored));
@@ -99,8 +103,10 @@ try {
   // A restore is one ordinary undo step.
   const undone = await page.evaluate(r => window.session.undo(r), restored.revision);
   assert.equal(undone, edited + 2);
+  assert.deepEqual(await document(), changed);
   const redone = await page.evaluate(r => window.session.redo(r), undone);
   assert.equal(redone, edited + 3);
+  assert.deepEqual(await document(), await page.evaluate(() => window.original));
 
   // The 4 MiB budget refuses an oversized snapshot and a refused replacement
   // preserves the saved bytes, so nothing is silently overwritten.
@@ -140,10 +146,14 @@ try {
   assert.match(crossed.error.message, /unknown checkpoint baseline/);
   assert.equal(await revision(), bulkRevision);
 
+  const recovered = await call({ operation: "restore", name: "baseline", base_revision: bulkRevision });
+  assert.equal(recovered.ok, true, JSON.stringify(recovered));
+  assert.deepEqual(await document(), await page.evaluate(() => window.original));
+
   const dropped = await call({ operation: "drop", name: "initial" });
   assert.equal(dropped.ok, true);
   assert.deepEqual(dropped.checkpoints.map(entry => entry.name), ["baseline"]);
-  assert.equal(dropped.revision, bulkRevision);
+  assert.equal(dropped.revision, bulkRevision + 1);
 } finally {
   await browser?.close();
   await rm(outDir, { recursive: true, force: true });
