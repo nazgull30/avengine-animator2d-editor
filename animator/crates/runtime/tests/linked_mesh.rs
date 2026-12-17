@@ -337,6 +337,7 @@ fn mix_request_for(skin: &str, clip: &str, weight: f64) -> MixRequest {
             time_s: 0.0,
             weight,
             mode: MixLayerMode::Override,
+            enabled: true,
             mask: None,
         }],
         discrete_policy: DiscreteTrackPolicy::TopmostActiveLayer,

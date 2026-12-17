@@ -12,9 +12,11 @@
 //! downgrades a document, and undo restores the previous version byte for byte.
 
 pub mod annotations;
+pub mod authorship;
 pub mod auto_weights;
 mod contact_drift_edit;
 pub mod image_mesh;
+pub mod lock;
 pub mod mass;
 pub mod mesh_corrective_edit;
 pub mod mesh_deform_edit;
@@ -30,10 +32,14 @@ pub use annotations::{
     AnnotationEditError, find_object_annotation, object_roles, object_tags,
     remove_object_annotation, set_object_annotation, targets_with_role, targets_with_tag,
 };
+pub use authorship::EditAuthor;
 pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
+};
+pub use lock::{
+    LockedBoneState, ensure_locked_bones_unchanged, is_locked_bone, snapshot_locked_bones,
 };
 pub use mass::{
     SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
@@ -191,6 +197,26 @@ pub enum Command {
         node: NodeId,
         parent: Option<NodeId>,
     },
+    /// Replace the whole list of authoring-locked bones.
+    ///
+    /// Every id must name an existing node and may appear at most once. The
+    /// list answers one question: which bones are protected from authored
+    /// edits. An empty list unlocks every bone, so locking never traps a
+    /// document; this command is the only path that may change the list and is
+    /// never refused by an existing lock, which keeps explicit unlocking
+    /// possible.
+    ///
+    /// While a bone is listed, any command that changes its authored state is
+    /// rejected atomically as `invalid_argument`: its `Node` record (name,
+    /// parent, `rest`, `local`, inheritance flags, length), its transform track
+    /// in any clip (including creating or removing one) and its transform entry
+    /// in any named pose. The check applies to every kind of edit, so a clip
+    /// correction, a bake, a parent move that compensates ancestor keys or a
+    /// whole `replace_document` cannot bypass it. A batch is checked command by
+    /// command on the same staged clone, so unlocking, editing and re-locking in
+    /// one batch does not survive a rejected step. The list is version-neutral
+    /// and omitted from the document while empty.
+    SetLockedBones { nodes: Vec<NodeId> },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -937,12 +963,19 @@ fn validation_variant(error: &ValidationError) -> &'static str {
     }
 }
 
-/// Request envelope `{ base_revision, command }`.
+/// Request envelope `{ base_revision, command, author? }`.
+///
+/// `author` is optional typed provenance. Legacy requests that omit it are
+/// human edits; unknown values fail parsing instead of becoming free-form
+/// metadata.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyRequest {
     pub base_revision: u64,
     pub command: Command,
+    /// Who produced this edit. Omitted for human edits.
+    #[serde(default, skip_serializing_if = "EditAuthor::is_human")]
+    pub author: EditAuthor,
 }
 
 /// Successful response envelope `{ ok: true, revision }`.
@@ -1008,12 +1041,20 @@ impl Drop for Subscription {
     }
 }
 
+/// One reversible document state and the typed author that produced it.
+#[derive(Clone, Debug)]
+struct HistoryState {
+    document: AnimDocument,
+    author: Option<EditAuthor>,
+}
+
 /// Atomic, revisioned animator document store.
 pub struct DocumentStore {
     document: AnimDocument,
     revision: u64,
-    undo_stack: Vec<AnimDocument>,
-    redo_stack: Vec<AnimDocument>,
+    author: Option<EditAuthor>,
+    undo_stack: Vec<HistoryState>,
+    redo_stack: Vec<HistoryState>,
     history_limit: usize,
     listeners: Rc<RefCell<Vec<(u64, Listener)>>>,
     next_subscription: u64,
@@ -1023,6 +1064,7 @@ impl fmt::Debug for DocumentStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DocumentStore")
             .field("revision", &self.revision)
+            .field("author", &self.author)
             .field("history_limit", &self.history_limit)
             .field("undo_depth", &self.undo_stack.len())
             .field("redo_depth", &self.redo_stack.len())
@@ -1037,6 +1079,7 @@ impl DocumentStore {
         Ok(Self {
             document,
             revision: 0,
+            author: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             history_limit: DEFAULT_HISTORY_LIMIT,
@@ -1076,6 +1119,16 @@ impl DocumentStore {
         }
     }
 
+    /// Typed provenance of the edit that produced the current document state.
+    ///
+    /// `None` at revision `0`, and again after undoing back to it. Undo and
+    /// redo move provenance with the state, so an agent edit re-applied by
+    /// redo is agent authored again.
+    #[must_use]
+    pub fn current_author(&self) -> Option<EditAuthor> {
+        self.author
+    }
+
     /// Subscribe to post-commit notifications. Dropping the handle unsubscribes.
     pub fn subscribe<F>(&mut self, listener: F) -> Subscription
     where
@@ -1097,7 +1150,20 @@ impl DocumentStore {
     /// the v2 modifier-stack extensions upgrades a v1 document to schema v2
     /// inside the same revision.
     pub fn apply(&mut self, base_revision: u64, command: Command) -> Result<u64, CommandError> {
-        self.apply_with_metrics(base_revision, command)
+        self.apply_as(base_revision, command, EditAuthor::Human)
+    }
+
+    /// Apply one command attributed to `author` if `base_revision` matches.
+    ///
+    /// The author is recorded once per accepted revision, so every command in
+    /// a batch shares the batch's attribution and one undo reverts all of them.
+    pub fn apply_as(
+        &mut self,
+        base_revision: u64,
+        command: Command,
+        author: EditAuthor,
+    ) -> Result<u64, CommandError> {
+        self.apply_with_metrics_as(base_revision, command, author)
             .map(|(revision, _)| revision)
     }
 
@@ -1108,6 +1174,16 @@ impl DocumentStore {
         &mut self,
         base_revision: u64,
         command: Command,
+    ) -> Result<(u64, Vec<CommandMetricDetail>), CommandError> {
+        self.apply_with_metrics_as(base_revision, command, EditAuthor::Human)
+    }
+
+    /// Like [`DocumentStore::apply_with_metrics`] with typed attribution.
+    pub fn apply_with_metrics_as(
+        &mut self,
+        base_revision: u64,
+        command: Command,
+        author: EditAuthor,
     ) -> Result<(u64, Vec<CommandMetricDetail>), CommandError> {
         if base_revision != self.revision {
             return Err(CommandError::stale(base_revision, self.revision));
@@ -1120,7 +1196,7 @@ impl DocumentStore {
             staged.schema_version = required_version;
         }
         staged.validate().map_err(CommandError::from_validation)?;
-        self.commit(staged);
+        self.commit(staged, author);
         Ok((self.revision, metrics))
     }
 
@@ -1132,7 +1208,11 @@ impl DocumentStore {
         let Some(previous) = self.undo_stack.pop() else {
             return Err(CommandError::invalid_argument("nothing to undo"));
         };
-        let current = std::mem::replace(&mut self.document, previous);
+        let current = HistoryState {
+            document: std::mem::replace(&mut self.document, previous.document),
+            author: self.author,
+        };
+        self.author = previous.author;
         self.redo_stack.push(current);
         trim_history(&mut self.redo_stack, self.history_limit);
         self.revision += 1;
@@ -1148,7 +1228,11 @@ impl DocumentStore {
         let Some(next) = self.redo_stack.pop() else {
             return Err(CommandError::invalid_argument("nothing to redo"));
         };
-        let current = std::mem::replace(&mut self.document, next);
+        let current = HistoryState {
+            document: std::mem::replace(&mut self.document, next.document),
+            author: self.author,
+        };
+        self.author = next.author;
         self.undo_stack.push(current);
         trim_history(&mut self.undo_stack, self.history_limit);
         self.revision += 1;
@@ -1169,9 +1253,7 @@ impl DocumentStore {
                 });
             }
         };
-        match self
-            .apply_with_metrics(request.base_revision, request.command)
-        {
+        match self.apply_with_metrics_as(request.base_revision, request.command, request.author) {
             Ok((revision, metrics)) => ApplyResponse::Success(SuccessResponse {
                 ok: true,
                 revision,
@@ -1191,8 +1273,12 @@ impl DocumentStore {
         serde_json::to_string(&response).expect("response envelope serializes")
     }
 
-    fn commit(&mut self, staged: AnimDocument) {
-        let previous = std::mem::replace(&mut self.document, staged);
+    fn commit(&mut self, staged: AnimDocument, author: EditAuthor) {
+        let previous = HistoryState {
+            document: std::mem::replace(&mut self.document, staged),
+            author: self.author,
+        };
+        self.author = Some(author);
         self.undo_stack.push(previous);
         trim_history(&mut self.undo_stack, self.history_limit);
         self.redo_stack.clear();
@@ -1232,7 +1318,7 @@ impl DocumentStore {
     }
 }
 
-fn trim_history(stack: &mut Vec<AnimDocument>, limit: usize) {
+fn trim_history(stack: &mut Vec<HistoryState>, limit: usize) {
     if limit == 0 {
         stack.clear();
     } else if stack.len() > limit {
@@ -1252,6 +1338,28 @@ pub(crate) fn check_finite_time(name: &str, value: f64) -> Result<(), CommandErr
 }
 
 fn apply_command(
+    document: &mut AnimDocument,
+    command: Command,
+    metrics: &mut Vec<CommandMetricDetail>,
+) -> Result<(), CommandError> {
+    // The lock list itself and a batch are exempt: a batch guards each of its
+    // commands on the same staged clone, after any earlier command in it has
+    // already applied. Every other command is compared against the protected
+    // state captured before it runs, so no command can change a locked bone by
+    // a side effect or through a whole-document replacement.
+    let guard = !matches!(
+        command,
+        Command::SetLockedBones { .. } | Command::Batch { .. }
+    );
+    let before = guard.then(|| snapshot_locked_bones(document));
+    apply_command_unlocked(document, command, metrics)?;
+    if let Some(before) = before {
+        ensure_locked_bones_unchanged(document, &before)?;
+    }
+    Ok(())
+}
+
+fn apply_command_unlocked(
     document: &mut AnimDocument,
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
@@ -1793,6 +1901,7 @@ fn apply_command(
             });
             Ok(())
         }
+        Command::SetLockedBones { nodes } => crate::lock::set_locked_bones(document, nodes),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;
@@ -3179,7 +3288,7 @@ fn find_or_create_influence_track<'a>(
         .expect("influence track was just pushed")
 }
 
-fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Result<(), CommandError> {
+pub(crate) fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Result<(), CommandError> {
     if document
         .skeleton
         .nodes

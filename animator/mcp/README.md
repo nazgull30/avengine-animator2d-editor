@@ -652,6 +652,119 @@ document, UI and both history stacks stay untouched. Standalone and bridge
 previews therefore share the validation, refusal envelopes and bounded diff
 shape; only the store that runs the proposal differs.
 
+## Inspecting, previewing, committing and rolling back
+
+One edit session on the Orbit fixture, with the requests a client sends and the
+envelopes it gets back. Work on a copy of
+[`animator/editor/demo/orbit.json`](../editor/demo/orbit.json) and pass its text
+to `animator_open`, which replaces the store at revision `0`; the example never
+writes the fixture.
+
+Read the rig with `animator_inspect { mode: "rig" }`. A small `limit` keeps the
+reply short while every total still counts the whole document:
+
+```json
+{"mode": "rig", "limit": 3}
+```
+
+```json
+{"ok": true, "revision": 0,
+ "roles": [], "total_roles": 0,
+ "symmetric_pairs": [], "total_symmetric_pairs": 0,
+ "chains": [["root", "pelvis", "chest", "head"],
+            ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"],
+            ["root", "pelvis", "chest", "upper_arm.R", "forearm.R"]],
+ "total_chains": 5,
+ "unknown": [{"kind": "node", "node": "root"},
+             {"kind": "node", "node": "pelvis"},
+             {"kind": "node", "node": "chest"}],
+ "total_unknown": 12,
+ "truncated": true}
+```
+
+The fixture authors no annotations and no pairs, so `roles` and
+`symmetric_pairs` are empty and all twelve nodes are still `unknown`; the five
+chains come from parent links alone. Reading changes nothing, so the same
+`animator_inspect { mode: "snapshot" }` document text comes back before and
+after it.
+
+Propose the batch with `preview: true`. It retimes one head key and declares one
+explicit arm pair:
+
+```json
+{"base_revision": 0,
+ "commands": [
+   {"type": "set_keyframe", "clip": "wave", "node": "head",
+    "channel": "rotation", "time_s": 0.5, "value": 0.1,
+    "interpolation": {"mode": "linear"}},
+   {"type": "set_symmetric_pair",
+    "left": {"kind": "node", "node": "upper_arm.L"},
+    "right": {"kind": "node", "node": "upper_arm.R"}}],
+ "preview": true}
+```
+
+```json
+{"ok": true, "revision": 0, "next_revision": 1, "preview": true,
+ "change_count": 3, "truncated": false,
+ "changes": [
+   {"path": "/clips/wave/transform_tracks/head/rotation/0.5/interpolation/mode",
+    "change": "changed", "before": "\"stepped\"", "after": "\"linear\""},
+   {"path": "/clips/wave/transform_tracks/head/rotation/0.5/value",
+    "change": "changed", "before": "-0.12217304763960309", "after": "0.1"},
+   {"path": "/symmetric_pairs", "change": "added",
+    "after": "[{\"left\":{\"kind\":\"node\",\"node\":\"upper_arm.L\"},\"right\":{\"kind\":\"node\",\"node\":\"upper_arm.R\"}}]"}]}
+```
+
+The live revision stays `0` and the document text, undo stack and any staged
+redo entry stay exactly as they were, so the proposal is safe to repeat or skip.
+It runs through the real store, so it lists exactly the diff the commit then
+makes; a stale `base_revision` or an invalid late command returns the commit's
+own refusal and still writes nothing.
+
+Send the same payload at the same revision without `preview`. The batch commits
+as one revision and one history step and answers `{"ok": true, "revision": 1}`.
+`animator_undo { base_revision: 1 }` answers `{"ok": true, "revision": 2}`,
+and the snapshot that follows is byte-identical to the text captured before the
+commit, so one history step is the whole rollback.
+
+### Paired pose swap
+
+The committed batch above leaves the explicit pair declared, so the same
+session continues with the [Mirroring a pose](#mirroring-a-pose) swap. `{"mode":
+"symmetry"}` reports the pair at the current revision:
+
+```json
+{"ok": true, "revision": 1,
+ "pairs": [{"left": {"kind": "node", "node": "upper_arm.L"},
+            "right": {"kind": "node", "node": "upper_arm.R"}}],
+ "total_pairs": 1, "truncated": false}
+```
+
+One `animator_select` page reads the two locals — `animator/editor/demo/orbit.json`
+authors `upper_arm.L` as `(-47, 60)` and `upper_arm.R` as `(47, 60)` with their
+own rotations — and one `animator_patch` swaps them:
+
+```json
+{"base_revision": 1,
+ "operations": [
+   {"op": "update", "kind": "node", "id": "upper_arm.L",
+    "fields": {"local": {"translation": {"x": 47, "y": 60},
+      "rotation_rad": 0.8552113334772214, "scale": {"x": 1, "y": 1}}}},
+   {"op": "update", "kind": "node", "id": "upper_arm.R",
+    "fields": {"local": {"translation": {"x": -47, "y": 60},
+      "rotation_rad": -0.47123889803846897, "scale": {"x": 1, "y": 1}}}}]}
+```
+
+It commits as one revision and one history step and answers `{"ok": true,
+"revision": 2}`. `animator_undo { base_revision: 2 }` answers `{"ok": true,
+"revision": 3}`, and reading the two nodes again returns the authored locals.
+The swap is its own inverse: because the pair holds no axis or sign, sending the
+same patch again at the revision it produced restores the original pose without
+an undo.
+
+The whole round trip, including the stale preview and both swap paths, is
+exercised by `tests/standalone-preview-rollback.mjs` (see [Tests](#tests)).
+
 ## Reaching an IK target
 
 `animator_reach { base_revision, chain, target, skin, time_s, clip?, pose?, pole?, iterations?, tolerance? }`
@@ -2294,6 +2407,7 @@ node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter drive
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -2317,7 +2431,11 @@ world propagation to a child that kept its own locals, a node filter, identical
 proposals agreeing at every time, a stale revision and a refused or unparsable
 second batch carrying their own error and `variant`, argument validation, and
 the document, revision, undo, redo and checkpoints staying put on success and on
-every refusal, plus the `VARIANT_LIMITS` bounds. `bridge-simulated-peer.mjs` runs one
+every refusal, plus the `VARIANT_LIMITS` bounds. `standalone-preview-rollback.mjs`
+runs the guide's own round trip on the Orbit fixture: the rig summary, a
+preview whose reported diff the commit then makes, the unchanged revision and
+document text during that preview, the byte-identical document after undo, and
+the paired pose swap with its undo and its own-inverse repeat. `bridge-simulated-peer.mjs` runs one
 ephemeral listener with a simulated browser peer: exact-Origin and secret
 authentication, verbatim `animator_generate` forwarding and result passthrough,
 a batch `animator_apply` forwarded as one request with its refusal echoed back,

@@ -203,8 +203,9 @@ WASM envelope so callers never have to parse a message. Invalid sample budgets (
 before sampling.
 
 `mix(request)` takes the typed layered-mix request (`pose`, `skin`,
-`discrete_policy`, ordered `layers` with `clip`/`time_s`/`weight`/`mode` and
-optional `mask`, plus optional `base_revision`) and returns `{ revision,
+`discrete_policy`, ordered `layers` with `clip`/`time_s`/`weight`/`mode`,
+optional `enabled` (default `true`) and optional `mask`, plus optional
+`base_revision`) and returns `{ revision,
  sample }` where `sample` is the shared runtime `Sample` (compatible with
 `toStageSample`; composite `clip: null`, `time_s: 0.0`). `crossfade(request)`
 takes `{ from_clip, from_time_s, to_clip, to_time_s, blend, mask?, pose, skin,

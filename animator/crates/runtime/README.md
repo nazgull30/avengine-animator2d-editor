@@ -142,7 +142,9 @@ per-slot offsets for both. A detached attachment has its own identity and stops
 following the source's tracks.
 Vertices that no key moves keep their previous result; clips without tracks,
 non-mesh drawables and untracked meshes are unchanged, and `Sample` itself
-carries no deformation field.
+carries no deformation field. A clip mask that excludes a slot also removes
+that clip's deformation for the slot, so single-clip sampling and a full-weight
+layer resolve identical vertices.
 
 **Snapshot cost per track.** Sampling allocates one dense `Vec<Vec2>` of
 `vertices.len()` entries for each resolved track plus a scan of the sparse
@@ -1197,6 +1199,7 @@ let request = MixRequest {
             time_s: 0.4,
             weight: 1.0,
             mode: MixLayerMode::Override,
+            enabled: true,
             mask: None,
         },
         MixLayer {
@@ -1204,6 +1207,7 @@ let request = MixRequest {
             time_s: 0.2,
             weight: 0.5,
             mode: MixLayerMode::Additive,
+            enabled: true,
             mask: Some("upper".into()),
         },
     ],
@@ -1217,6 +1221,13 @@ let result = mix(&document, &request)?;
   Layer `weight` is finite and in `0..=1`. Unknown clips, masks, poses, skins,
   non-finite times and invalid weights fail with serializable `MixError`
   variants before any result is returned.
+- Each layer has an `enabled` flag that defaults to `true`, so a request saved
+  before the flag existed keeps mixing every layer. A disabled layer is
+  skipped by pose channels, constraint influence, discrete attachment and
+  draw-order selection, mesh deformation and the temporal driver alike, and
+  its authored `weight` is kept, so enabling it again restores the exact
+  previous result. Disabling every layer evaluates exactly like an empty
+  layer list: the base pose with constraints applied once.
 - A layer's transform overlay starts from the base pose, is restricted by both
   the clip mask and the optional layer `mask`, and leaves unkeyed or masked-out
   channels unchanged. Only channels actually keyed and allowed by the layer are
@@ -1253,8 +1264,8 @@ let result = mix(&document, &request)?;
   inert and the replay sits at time zero. With one full-weight layer this is the
   ordinary sample of that clip, including timed `foot_lock` and `spring_bone`.
 - Discrete attachment and draw-order tracks are selected independently per
-  slot by the explicit `discrete_policy`: only layers with `weight > 0` that
-  have a key at or before their normalized layer time (allowed by both masks)
+  slot by the explicit `discrete_policy`: only enabled layers with `weight > 0`
+  that have a key at or before their normalized layer time (allowed by both
   participate, and either the topmost (`TopmostActiveLayer`) or bottommost
   (`BottommostActiveLayer`) participating layer wins. A selected attachment
   `None` hides the slot. Slots with no participating track keep their default.

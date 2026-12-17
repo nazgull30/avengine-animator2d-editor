@@ -29,17 +29,29 @@ store.redo(revision + 1)?;                     // revision + 1
 - `apply(base_revision, command)` rejects mismatches with
   `ErrorCode::StaleRevision`; each accepted command increments the revision by
   exactly `1` and pushes one bounded undo state. A new mutation clears redo.
+- `apply_as(base_revision, command, author)` and `apply_with_metrics_as` also
+  record typed provenance, either `EditAuthor::Human` or `EditAuthor::Agent`.
+  `apply` and `apply_with_metrics` remain human. A batch is one revision and
+  therefore one attribution; a failed or stale command leaves the current
+  author and both history stacks untouched.
+- `current_author()` returns the author of the state at the current revision,
+  `None` at revision `0`. Undo and redo move provenance with the document
+  state, so a redone agent edit stays agent authored. `HistoryState` stores
+  the optional author beside each document, so legacy history entries are
+  human without changing the undo/redo contract.
 - `undo(base_revision)` and `redo(base_revision)` also increment the revision
   monotonically and fire change notifications. Empty history returns
   `invalid_argument`.
 - `subscribe` returns a `Subscription`; dropping or calling `unsubscribe`
   removes the listener. Notifications fire after commit with the new revision.
 - `apply_request_json` / `apply_json` implement the wire envelopes
-  `{ base_revision, command }` → `{ ok: true, revision }` or
-  `{ ok: false, revision, error }`. `revision` on a failure is the unchanged
-  authoritative store revision. `CommandError` carries `code`, `message`,
-  optional `expected`/`actual` for stale revisions and `variant` for schema
-  validation failures.
+  `{ base_revision, command, author? }` → `{ ok: true, revision }` or
+  `{ ok: false, revision, error }`. `author` is the typed optional provenance
+  (`human` or `agent`), omitted for human edits; an unknown value fails
+  parsing. A legacy request without `author` is a human edit. `revision` on a
+  failure is the unchanged authoritative store revision. `CommandError`
+  carries `code`, `message`, optional `expected`/`actual` for stale revisions
+  and `variant` for schema validation failures.
 - `snapshot_json` returns `{ ok: true, revision, document }`.
 
 ## Commands
@@ -86,6 +98,22 @@ RON:
   named poses, and clips whose mask excludes the moved node are not re-solved,
   so an animated new parent can still drift between reference frames. Undo and
   redo cover the parent, `local`, `rest` and key writes as one step.
+- `set_locked_bones { nodes }` — replace the whole top-level `locked_bones` list
+  with stable `NodeId` references. Every id must name an existing node and may
+  appear at most once; an empty list unlocks every bone. The list is
+  version-neutral and omitted while empty, so documents without locks keep
+  their exact bytes. Every other command is checked against it: changing a
+  protected bone's `Node` record, its transform track in any clip or its entry
+  in any named pose is rejected atomically as `invalid_argument` naming the
+  bone, with the document, revision and both history stacks unchanged. Because
+  the check compares the staged clone with the state before the command, a
+  clip-wide correction, `bake_modifiers`, `bake_procedural_motion`, a parent
+  move that compensates ancestor keys or a whole `replace_document` cannot
+  bypass it; a bake that rewrites no protected key is accepted because the
+  compared state does not change. `set_locked_bones` is the explicit unlock
+  path and is never refused by an existing lock, and a batch applies its
+  commands in order on one clone, so `set_locked_bones []`, an edit and a
+  re-lock commit as one undo step while an edit before the unlock is rejected.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one

@@ -10,7 +10,7 @@
 //! **Composite influence rule.** Constraints still run once, after every layer
 //! is combined, but each entry's influence is resolved from the layers instead
 //! of the constant `blend`: with the constant `blend` as the base value, every
-//! active layer (`weight > 0`) that keys an
+//! active layer (`enabled` and `weight > 0`) that keys an
 //! [`InfluenceTrack`](avengine_animator_schema::InfluenceTrack) for that entry
 //! contributes its keyed value sampled at its own normalized layer time —
 //! `Override` interpolates from the running value, `Additive` adds the delta
@@ -22,11 +22,20 @@
 //!
 //! **Temporal driver rule.** `foot_lock` windows and the `spring_bone` replay
 //! need a clip-local time, which a composite pose does not have. The driver is
-//! the highest-order active layer (the last layer with `weight > 0`): its
+//! the highest-order active layer (the last enabled layer with `weight > 0`):
 //! normalized layer time and clip are used, and the pre-constraint combined
 //! pose is the spring replay's drive. A mix with no active layer has no clip
-//! time, so `foot_lock` is inert and the spring replay sits at time zero. With
 //! one full-weight layer this is exactly the ordinary sample of that clip.
+//!
+//! **Enablement rule.** A [`MixLayer`] carries an `enabled` flag that defaults
+//! to `true`, so requests saved before the flag existed keep mixing all their
+//! layers. A disabled layer is skipped by every stage at once — pose channels,
+//! constraint influence, discrete attachment and draw-order selection, mesh
+//! deformation and the temporal driver — and its authored `weight` is left
+//! untouched, so a request with only that layer disabled evaluates exactly as
+//! if the layer had never been listed. Enablement is a pure input: it is never
+//! normalized into the weight, so re-enabling a layer restores the exact
+//! previous result.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -73,14 +82,34 @@ pub struct MixLayer {
     /// Independent layer time in seconds. Finite; normalized by the clip's
     /// `looping` flag exactly like [`sample`].
     pub time_s: f64,
-    /// Layer weight in the inclusive range `0..=1`.
+    /// Layer weight in the inclusive range `0..=1`. Validated even when the
+    /// layer is disabled, so toggling `enabled` never changes which requests
+    /// are accepted.
     pub weight: f64,
     /// Override or additive contribution relative to the base pose.
     pub mode: MixLayerMode,
+    /// Whether this layer contributes at all. Defaults to `true`, so requests
+    /// saved before this flag existed keep mixing every layer.
+    #[serde(default = "layer_enabled")]
+    pub enabled: bool,
     /// Optional existing mask intersecting the clip's own mask for node
     /// transform channels and slot discrete tracks of this layer.
     #[serde(default)]
     pub mask: Option<MaskId>,
+}
+
+impl MixLayer {
+    /// Whether this layer participates: it is enabled and carries a non-zero
+    /// weight. A disabled layer is inert without losing its authored weight.
+    fn is_active(&self) -> bool {
+        self.enabled && self.weight > 0.0
+    }
+}
+
+/// Serde default for [`MixLayer::enabled`]: layers are active unless a request
+/// says otherwise, which keeps pre-existing requests mixing every layer.
+fn layer_enabled() -> bool {
+    true
 }
 
 /// Serializable layered mixing request.
@@ -101,10 +130,10 @@ pub struct MixRequest {
 /// Explicit selection policy for discrete attachment and draw-order tracks.
 ///
 /// Attachment and draw-order tracks are selected independently per slot. Only
-/// layers with `weight > 0` that actually contain a key at or before their
-/// normalized layer time, allowed by both the clip mask and the layer mask,
-/// participate. If no layer supplies a track for a slot, the slot default is
-/// kept.
+/// enabled layers with `weight > 0` that actually contain a key at or before
+/// their normalized layer time, allowed by both the clip mask and the layer
+/// mask, participate. If no layer supplies a track for a slot, the slot
+/// default is kept.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscreteTrackPolicy {
@@ -277,7 +306,7 @@ pub fn mix_with_mesh_deform(
     let mut locals = base_locals.clone();
 
     for layer in &validated {
-        if layer.request.weight == 0.0 {
+        if !layer.request.is_active() {
             continue;
         }
         let mut layer_locals = base_locals.clone();
@@ -415,6 +444,7 @@ pub fn crossfade_with_mesh_deform(
                 time_s: request.from_time_s,
                 weight: 1.0 - request.blend,
                 mode: MixLayerMode::Additive,
+                enabled: true,
                 mask: request.mask.clone(),
             },
             MixLayer {
@@ -422,6 +452,7 @@ pub fn crossfade_with_mesh_deform(
                 time_s: request.to_time_s,
                 weight: request.blend,
                 mode: MixLayerMode::Additive,
+                enabled: true,
                 mask: request.mask.clone(),
             },
         ],
@@ -510,7 +541,7 @@ fn mixed_mesh_deform(
         let mut current = vec![Vec2::ZERO; vertex_count];
         let mut contributed = false;
         for layer in layers {
-            if layer.request.weight == 0.0 {
+            if !layer.request.is_active() {
                 continue;
             }
             if !mask_allows_slot(layer.clip_mask, &slot.id)
@@ -556,7 +587,7 @@ fn mixed_discrete_tracks(
     let mut tracks = DiscreteTracks::default();
     let topmost = request.discrete_policy == DiscreteTrackPolicy::TopmostActiveLayer;
     for layer in layers {
-        if layer.request.weight == 0.0 {
+        if !layer.request.is_active() {
             continue;
         }
         for track in &layer.clip.attachment_tracks {
@@ -602,7 +633,7 @@ fn mixed_discrete_tracks(
 /// keys keeps it exactly), each active layer that keys a curve for the entry
 /// folds its sampled value in by layer order and mode, and the final value is
 /// clamped to `0..=1`. Disabled entries are `0.0` regardless of their keys, and
-/// an unkeyed or weight-zero layer contributes nothing.
+/// an unkeyed, disabled or weight-zero layer contributes nothing.
 fn resolve_influences(document: &AnimDocument, layers: &[ValidatedLayer<'_>]) -> Vec<f64> {
     let mut resolved = Vec::with_capacity(document.constraints.len());
     for constraint in &document.constraints {
@@ -613,7 +644,7 @@ fn resolve_influences(document: &AnimDocument, layers: &[ValidatedLayer<'_>]) ->
         let base = clamp_influence(constraint.blend);
         let mut current = base;
         for layer in layers {
-            if layer.request.weight == 0.0 {
+            if !layer.request.is_active() {
                 continue;
             }
             let Some(value) = layer_influence(layer.clip, &constraint.id, layer.time_s) else {
@@ -637,7 +668,7 @@ fn resolve_influences(document: &AnimDocument, layers: &[ValidatedLayer<'_>]) ->
 /// meaningfully report; a full-weight single layer is therefore the ordinary
 /// sample of that clip.
 fn temporal_layer<'a, 'b>(layers: &'b [ValidatedLayer<'a>]) -> Option<&'b ValidatedLayer<'a>> {
-    layers.iter().rev().find(|layer| layer.request.weight > 0.0)
+    layers.iter().rev().find(|layer| layer.request.is_active())
 }
 
 /// One layer's keyed influence for `constraint`, sampled at the layer's
