@@ -23,6 +23,19 @@ export class Animator {
      */
     apply_command_json(request_json: string): string;
     /**
+     * Resolve every user-defined contact and support point to document space.
+     *
+     * The request is `{ clip?, time_s? }`; the pair is optional but must be
+     * supplied together. With both, points are resolved at that clip-local
+     * time through the authored animation path (`sample_skeleton`, so before
+     * the modifier stack and without an active skin); with neither, at the
+     * authored base pose. Success returns `{ ok, revision, clip?, time_s?,
+     * points }` with each point carrying `id`, `node`, `kind`, authored
+     * `local` and evaluated `world` in rig units. Read-only: revision and
+     * history are unchanged.
+     */
+    contact_points_json(request_json: string): string;
+    /**
      * Crossfade two clips with a `{ from_clip, from_time_s, to_clip,
      * to_time_s, blend, mask?, pose?, skin, discrete_policy, base_revision? }`
      * JSON request. Read-only: the store, revision and history are unchanged.
@@ -265,6 +278,7 @@ export interface InitOutput {
     readonly __wbg_animator_free: (a: number, b: number) => void;
     readonly animator_advance_events_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_apply_command_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_contact_points_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_diagnose_mesh_triangles_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];

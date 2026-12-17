@@ -143,6 +143,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `snapshot_json()` | `{ ok: true, revision, document }` |
 | `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
 | `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
+| `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
 | `sample_json(request)` | `{ ok: true, revision, sample }` |
@@ -178,6 +179,15 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   predicate, so a caller never reimplements the clamp. An unknown node yields
   an empty `limits` list. Read-only: the document, revision and history stay
   unchanged.
+- `contact_points_json` takes `{ clip?, time_s? }` and returns every point in
+  `document.contact_points` order as `{ id, node, kind, local, world }`.
+  `world` is `node.world * local` from the shared authored sampler (before the
+  modifier stack, with no active skin), so translation, rotation, scale,
+  inherited flags and clip tracks all apply without a second transform path.
+  `clip` and `time_s` must be supplied together; omitting both resolves the
+  authored base pose. Point edits themselves go through `apply_command_json`
+  with `set_contact_point` and `remove_contact_point`. Read-only query: the
+  document, revision and history stay unchanged.
 - `apply_command_json` takes the canonical document wire request
   `{ base_revision, command }` (see `animator/README.md`). Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return

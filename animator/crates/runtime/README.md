@@ -530,14 +530,28 @@ let report = diagnose_motion(&document, &request)?;
   clips report `loop_gap: None`. Velocity and acceleration are not polluted by
   the artificial wrap discontinuity; the loop gap quantifies a broken loop.
 - **Contact sliding.** Contacts are never inferred from node or slot names.
-  Each `ContactWindow { node, start_s, end_s, max_slide_units }` is explicit.
-  The window must reference an existing node and satisfy finite
+  Each `ContactWindow { node, start_s, end_s, max_slide_units, target }` is
+  explicit; `target` is an optional moving target node and defaults to none.
+  The window must reference existing node and target nodes and satisfy finite
   `0 <= start_s < end_s <= duration_s`; `max_slide_units`, when present, must
-  be finite and non-negative. Sliding is measured as the maximum world-origin
-  distance from the node's origin at `start_s` across the interior grid samples
-  and the exact start/end samples. Reports carry node id, window index, times,
-  anchor, `max_slide_units`, `max_slide_time_s`, tolerance and
-  `exceeds_tolerance`. Ties keep the earliest time.
+  be finite and non-negative. Sliding is measured across the interior grid
+  samples and the exact start/end samples as the maximum distance from the
+  node's origin at `start_s`. Without a target this is the existing world-origin
+  measure. With a target, each sample's node origin is first expressed in the
+  target node's world frame, so a node moving with the target reports zero
+  slide even when both move and rotate in world space. Reports carry node id,
+  window index, times, world anchor, target, `max_slide_units`,
+  `max_slide_time_s`, `displacement_units`, `max_separation_units`,
+  `max_separation_time_s`, `max_tangential_slide_units`,
+  `max_tangential_slide_time_s`, tolerance and `exceeds_tolerance`.
+  `displacement_units` is the distance between the exact start and end samples
+  in the measured frame, so a path that returns to its anchor by the end of the
+  interval reports zero displacement while `max_slide_units` still reports the
+  excursion. For a target window, relative displacement is decomposed along the
+  initial target-to-node normal: `max_separation_units` is the maximum outward
+  radial component and `max_tangential_slide_units` is the maximum component
+  perpendicular to that normal. Both stay zero for world-anchored windows. Ties
+  keep the earliest time.
 - **Local joint limits.** Each optional `JointAngleLimit { node, min_rad,
   max_rad }` is explicit and unique per node. Bounds are inclusive radians
   compared against sampled local `rotation_rad` (raw authored local angles,
@@ -617,7 +631,7 @@ let report = diagnose_motion(&document, &request)?;
 - **Errors.** `MotionDiagnosticsError` is serde-tagged by `kind` with explicit
   variants `unknown_clip`, `unknown_skin`, `unknown_pose`,
   `invalid_sample_count`, `invalid_duration`, `sample_budget_exceeded`,
-  `unknown_contact_node`, `invalid_contact_window`,
+  `unknown_contact_node`, `unknown_contact_target`, `invalid_contact_window`,
   `unknown_joint_limit_node`, `invalid_joint_limit`, `duplicate_joint_limit`,
   `invalid_issue_threshold`, `unknown_ground_node` and `sampling` (wrapping a
   `SampleError`, for example an invalid active constraint). Invalid requests are
@@ -626,6 +640,51 @@ let report = diagnose_motion(&document, &request)?;
   signed world Y floor: Y is up, so a floor below the origin is negative, and a
   finite negative value keeps the same `value` below `threshold` comparison.
   `ground_y_units` is required whenever `ground_nodes` requests a floor test.
+
+## Contact and support points
+
+`AnimDocument::contact_points` stores user-defined local points: an `id`, an
+optional `name`, a stable `NodeId` reference, a `ContactPointKind` (`contact` or
+`support`) and a `local` offset in rig units in the node's local frame. The
+runtime resolves them and nothing else; the schema never stores a world
+position.
+
+- `contact_point_world(node_world, local)` is the single evaluation rule:
+  `node_world.transform_point(local)`. It reuses the shared `Affine2`, so a
+  translated, rotated, uniformly or non-uniformly scaled, mirrored (negative
+  scale) node maps the offset through its full linear part rather than a
+  translation-only shortcut.
+- `contact_points_in(document, nodes)` resolves every point against a slice of
+  already sampled `NodeSample`s, keeping `document.contact_points` order. Passing
+  `sample.nodes` uses the constrained pose; passing `sample_skeleton` output uses
+  the authored pose. A point whose node is not in `nodes` fails with
+  `ContactPointError::UnknownNode { point, node }` instead of being dropped.
+- `contact_points_at(document, clip, time_s)` is the convenience entry point. It
+  reuses `sample_skeleton`, so it applies the base pose, clip transform tracks
+  and forward kinematics (including the independent `inherit_rotation` /
+  `inherit_scale` flags) but stops before the modifier stack, slot and skin
+  resolution. It never needs an active skin. Use `sample` plus
+  `contact_points_in` when the worlds after constraints matter; `foot_lock` in
+  particular can move a node between the two.
+- `ContactPointWorld { id, node, kind, local, world }` is the resolved result:
+  it keeps the authored `local` offset and the authoring `kind` next to the
+  evaluated document-space `world` in rig units, so a consumer can report one
+  without re-reading the document. `is_support()` answers the common filter.
+- Time normalization is the shared `SampleRequest` rule: clamped for a
+  non-looping clip, wrapped into `[0, duration_s)` for a looping one, unchanged
+  without a clip. Sampler failures surface as `ContactPointError::Sample`, whose
+  `Display` prefixes `contact point sampling failed`.
+- Limits: the runtime resolves positions only. Deciding that a world position is
+  planted, sliding or supported, matching points across frames and applying
+  tolerances remain caller concerns; the existing `foot_lock` constraint and
+  `diagnose_motion` contact windows are separate, node-level features. There is
+  no hierarchical point inheritance beyond the node transform, no world-space
+  pin, and no caching between samples.
+- The WASM adapter exposes this entry point as `contact_points_json { clip?,
+  time_s? }` (the pair is supplied together or omitted for the authored base
+  pose) and the standalone MCP server reaches it through `animator_inspect {
+  mode: "contact_points" }`; both return `{ id, node, kind, local, world }`
+  entries without changing the revision.
 
 ## Parent transform inheritance
 

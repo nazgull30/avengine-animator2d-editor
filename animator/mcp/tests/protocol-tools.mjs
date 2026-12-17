@@ -237,6 +237,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'delete_constraint',
     'set_slot_range_mask',
     'remove_slot_range_mask',
+    'set_contact_point',
+    'remove_contact_point',
     'set_influence_key',
     'remove_influence_key',
     'bake_modifiers',
@@ -898,6 +900,42 @@ test('animator_patch advertises closed build_skeleton anchors and links', () => 
     type: 'object',
   });
 });
+
+test('the contact point command variants and inspect mode stay closed and discoverable', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const set = variants.get('set_contact_point');
+  const remove = variants.get('remove_contact_point');
+  assert.ok(set !== undefined, 'tools.json is missing the set_contact_point command variant');
+  assert.ok(remove !== undefined, 'tools.json is missing the remove_contact_point command variant');
+  // `name` defaults to empty in Rust; id, node, kind and local are required.
+  assert.deepEqual(set.required, ['type', 'id', 'node', 'kind', 'local']);
+  assert.equal(set.additionalProperties, false);
+  assert.deepEqual(Object.keys(set.properties).sort(), [
+    'id',
+    'kind',
+    'local',
+    'name',
+    'node',
+    'type',
+  ]);
+  assert.deepEqual(set.properties.name, { default: '', type: 'string' });
+  assert.deepEqual(set.properties.kind, {
+    enum: ['contact', 'support'],
+    type: 'string',
+  });
+  assert.deepEqual(set.properties.local, { $ref: '#/$defs/vec2' });
+  assert.ok(Object.hasOwn(defs, 'vec2'), 'the local point reference needs $defs.vec2');
+  assert.deepEqual(remove.required, ['type', 'id']);
+  assert.equal(remove.additionalProperties, false);
+  assert.deepEqual(Object.keys(remove.properties).sort(), ['id', 'type']);
+  assert.match(apply.description, /set_contact_point/);
+  assert.match(apply.description, /remove_contact_point/);
+  const inspect = tools.find((tool) => tool.name === 'animator_inspect');
+  assert.ok(inspect.inputSchema.properties.mode.enum.includes('contact_points'));
+});
+
 test('the advertised list stays inside its size budget', () => {
   const legacyCount = STANDALONE_TOOL_NAMES.length;
   const additiveCount = TARGET_TOOL_NAMES.length;
@@ -923,14 +961,15 @@ test('the advertised list stays inside its size budget', () => {
   // carries the slot range mask variants, the reparent command, the switch
   // names, the annotation read kind and patch operations, the jerk threshold,
   // the preview switch and the read-only `animator_inspect` `limits` mode, with
-  // each closed definition kept intact, and measures 26588 B inside 26 KiB
-  // (26624 B, 36 B of headroom) rather than dropping any of them from
-  // discovery. The additive projection stayed inside 10 KiB by naming the query
-  // fields, role/tag annotation narrowing, revision-bound next_cursor,
-  // stale_cursor, the byte-capped mesh page, closed build_skeleton anchor and
-  // link shapes once, and removing repeated description text; it measures
-  // 10137 B (103 B of headroom against 10240 B), so the next addition there
-  // must reclaim bytes.
+  // each closed definition kept intact, together with the two closed contact
+  // point commands and the optional two-variant comparison arguments, and
+  // measures 26503 B inside 26 KiB (26624 B, 121 B of headroom) rather than
+  // dropping any of them from discovery. The additive projection stayed inside
+  // 10 KiB by naming the query fields, role/tag annotation narrowing,
+  // revision-bound next_cursor, stale_cursor, the byte-capped mesh page, closed
+  // build_skeleton anchor and link shapes once, and removing repeated
+  // description text; it measures 10137 B (103 B of headroom against 10240 B),
+  // so the next addition there must reclaim bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
@@ -940,18 +979,19 @@ test('the advertised list stays inside its size budget', () => {
   // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, build_skeleton, preview, analyze threshold and limit-reading
-  // schemas for the bridge-only tools, measures 47428 B for the seventeen
-  // original names inside 47 KiB (48128 B, 700 B of headroom). Adding the shared
-  // checkpoint entry appends the same 1856 B, so the bridge list is 49284 B:
-  // 47 KiB plus the documented 2 KiB incremental listing cap, not a raised
-  // blanket ceiling. The bridge ceiling moved from 46 KiB to 47 KiB because
-  // the two-variant comparison arguments live in the shared `animator_apply`
-  // definition that the bridge projection repeats verbatim; the standalone
-  // ceiling is unchanged.
-  const legacyKiB = 26; // 26624 B, 36 B of headroom over 26588 B
+  // annotation, build_skeleton, preview, analyze threshold, limit-reading and
+  // contact point schemas for the bridge-only tools, measures 47343 B for the
+  // seventeen original names inside 47 KiB (48128 B, 785 B of headroom). Adding
+  // the shared checkpoint entry appends the same 1856 B, so the bridge list is
+  // 49199 B: 47 KiB plus the documented 2 KiB incremental listing cap, not a
+  // raised blanket ceiling. The bridge ceiling keeps main's minimal 47 KiB
+  // increase because the two-variant comparison arguments live in the shared
+  // `animator_apply` definition that the bridge projection repeats verbatim,
+  // alongside the closed contact point commands; the standalone ceiling remains
+  // 26 KiB.
+  const legacyKiB = 26; // 26624 B, 121 B of headroom over 26503 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 47; // 48128 B, 700 B of headroom over 47428 B
+  const bridgeKiB = 47; // 48128 B, 785 B of headroom over 47343 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);
