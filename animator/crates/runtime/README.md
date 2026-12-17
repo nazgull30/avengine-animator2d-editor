@@ -593,6 +593,9 @@ moves a solved node, its bind pose or its auto-assigned weights.
 `runtime/tests/inheritance_constraints.rs` pins the shared semantics, the world
 positions solved under independent flags, bind consistency at the bind pose and
 the unchanged default (`parent_world * local`) behaviour.
+`runtime/tests/inheritance_flags_focused.rs` adds the flag-specific cases for
+`spring_bone` document-space equilibrium, a `bone_path` chain, the filtered
+`foot_lock` pin and corrective mesh rest binding.
 
 Layered mixing and retargeting reuse the same forward kinematics and are
 unaffected. World-space directions handed to the solvers (`pole`, spring
@@ -753,7 +756,13 @@ All constraint math is deterministic and platform independent.
   without stretching. With only a parent, that parent rotates so the foot origin
   points at the anchor on its fixed radius. Unreachable anchors extend or fold
   the fixed links as far as they allow, and a root foot, singular parent world,
-  non-uniform joint scale or zero-length link leaves the pose unchanged.
+  non-uniform joint scale or zero-length link leaves the pose unchanged. When
+  the foot's parent opts out of the parent rotation or scale, its local
+  transform lives in a filtered frame and the legacy two-link product no longer
+  describes the document-space foot origin; that pose is then solved directly
+  in the frames the chain actually inherits, so a reachable anchor is still
+  pinned exactly and a filtered chain folds only as far as its real degrees of
+  freedom allow.
 - **Bone path.** `bone_path` pins a contiguous root-to-tip chain to an authored
   open or closed path, with joint `i` at arc length `start + i * spacing` rig
   units. Both channels are written: the joint's world origin becomes the
