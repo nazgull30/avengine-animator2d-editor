@@ -8,6 +8,8 @@
   },
   "scripts": {
     "build:pages": "npm --prefix animator/editor run build -- --mode pages --base ./ && node -e \"require('node:fs').writeFileSync('animator/editor/dist/.nojekyll', '')\"",
+    "pack:web": "node scripts/pack-web.mjs",
+    "sums:release": "node scripts/release-sums.mjs",
     "animator": "node animator/launcher/start.mjs",
     "animator:call": "node animator/launcher/call.mjs",
     "mcp": "node animator/mcp/server.mjs",

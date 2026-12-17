@@ -1,0 +1,199 @@
+// Regression checks for the versioned static web packer.
+//
+//   node --test scripts/pack-web.test.mjs
+//
+// The suite needs no build and no network: it assembles a fixture checkout with
+// a stand-in Pages bundle, the real notices file and the licensed example terms,
+// so it runs before `animator/editor/dist` exists and never touches the shared
+// build output. Everything it writes stays under $TMPDIR and is removed again.
+
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { readZip } from "./portable-zip.mjs";
+import {
+  WEB_FOLDER,
+  WEB_MANIFEST,
+  assertNestedEntry,
+  buildStaticWebArchive,
+  collectStaticWeb,
+} from "./web-layout.mjs";
+import { main as packMain } from "./pack-web.mjs";
+
+const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
+const VERSION = "1.2.3";
+
+async function tempDir(prefix) {
+  return mkdtemp(path.join(TMP_ROOT, prefix));
+}
+
+async function writeAt(root, relativePath, data) {
+  const absPath = path.join(root, relativePath);
+  await mkdir(path.dirname(absPath), { recursive: true });
+  await writeFile(absPath, data);
+}
+
+async function makeFixture(prefix = "web-fixture-") {
+  const root = await tempDir(prefix);
+  const write = (relativePath, data) => writeAt(root, relativePath, data);
+  await write("package.json", `${JSON.stringify({ name: "fixture", version: VERSION }, null, 2)}\n`);
+  await write(
+    "animator/editor/package.json",
+    `${JSON.stringify({ name: "fixture-editor", version: VERSION }, null, 2)}\n`,
+  );
+  await write(
+    "animator/editor/dist/index.html",
+    '<!doctype html><html><head><script type="module" crossorigin src="./assets/index-abc.js"></script>' +
+      '<link rel="stylesheet" href="./assets/index-abc.css"></head><body><div id="root"></div></body></html>\n',
+  );
+  await write("animator/editor/dist/assets/index-abc.js", "console.log('bundle');\n");
+  await write("animator/editor/dist/assets/index-abc.css", "body { margin: 0 }\n");
+  await write("animator/editor/dist/assets/avengine_animator_wasm_bg-fixture.wasm", Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+  await write("animator/editor/dist/help/orbit.png", Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  await write("animator/editor/dist/.nojekyll", "");
+  await write("THIRD_PARTY_NOTICES.md", "# Third-party notices\n\nFixture notices.\n");
+  await write("examples/orbit/animator.ron", "(fixture)\n");
+  // Exact bytes: the upstream terms use CRLF and must never be rewritten.
+  await write("examples/vine/animator.ron", "(fixture)\n");
+  await write("examples/vine/license.txt", "Copyright (c) 2016, Example LLC\r\n\r\nMay not be used for commercial use.\r\n");
+  await write("examples/tank/animator.ron", "(fixture)\n");
+  await write("examples/tank/license.txt", "Copyright (c) 2016, Example LLC\r\n\r\nMay not be used for commercial use.\r\n");
+  return root;
+}
+
+function paths(files) {
+  return files.map((file) => file.path);
+}
+
+test("collects the built bundle, the notices and every licensed pack", async () => {
+  const root = await makeFixture();
+  try {
+    const { files, version } = await collectStaticWeb({ root });
+    assert.equal(version, VERSION);
+    const shipped = paths(files);
+    for (const expected of [
+      "index.html",
+      ".nojekyll",
+      "assets/index-abc.js",
+      "assets/index-abc.css",
+      "assets/avengine_animator_wasm_bg-fixture.wasm",
+      "help/orbit.png",
+      "THIRD_PARTY_NOTICES.md",
+      "README.md",
+      "examples/tank/license.txt",
+      "examples/vine/license.txt",
+    ]) {
+      assert.ok(shipped.includes(expected), `missing ${expected}`);
+    }
+    assert.ok(!shipped.some((name) => name.startsWith("examples/orbit/")), "an unlicensed pack leaked");
+    assert.deepEqual(
+      shipped.filter((name) => name.endsWith("license.txt")),
+      ["examples/tank/license.txt", "examples/vine/license.txt"],
+    );
+    const licence = files.find((file) => file.path === "examples/vine/license.txt");
+    assert.ok(
+      licence.data.equals(await readFile(path.join(root, "examples/vine/license.txt"))),
+      "the pack licence bytes were rewritten",
+    );
+    assert.ok(licence.data.includes(0x0d), "the pack licence lost its CRLF line endings");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses a bundle that is not the Pages build", async () => {
+  const root = await makeFixture();
+  try {
+    await rm(path.join(root, "animator/editor/dist/.nojekyll"));
+    await assert.rejects(() => collectStaticWeb({ root }), /build:pages/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses a root-absolute entry point", async () => {
+  const root = await makeFixture();
+  try {
+    await writeAt(
+      root,
+      "animator/editor/dist/index.html",
+      '<!doctype html><script type="module" src="/assets/index-abc.js"></script>\n',
+    );
+    await assert.rejects(() => collectStaticWeb({ root }), /root-absolute/);
+    assert.throws(() => assertNestedEntry('<script src="/assets/x.js"></script>'), /root-absolute/);
+    assertNestedEntry('<script src="./assets/x.js"></script>');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("excludes source files and source maps from the built tree", async () => {
+  for (const [name, message] of [
+    ["animator/editor/dist/src/main.tsx", /source and development files/],
+    ["animator/editor/dist/assets/index-abc.js.map", /source and development files/],
+    ["animator/editor/dist/.env", /denied file name/],
+  ]) {
+    const root = await makeFixture();
+    try {
+      await writeAt(root, name, "contents\n");
+      await assert.rejects(() => collectStaticWeb({ root }), message);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a new licensed pack enters the catalog without a code change", async () => {
+  const root = await makeFixture();
+  try {
+    await writeAt(root, "examples/sprout/animator.ron", "(fixture)\n");
+    await writeAt(root, "examples/sprout/license.txt", "Copyright (c) 2024, Example LLC\r\n");
+    const { files } = await collectStaticWeb({ root });
+    assert.ok(paths(files).includes("examples/sprout/license.txt"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("repacking unchanged input is byte-identical", async () => {
+  const root = await makeFixture();
+  try {
+    const first = await buildStaticWebArchive({ root, level: 9 });
+    const second = await buildStaticWebArchive({ root, level: 9 });
+    assert.ok(first.buffer.equals(second.buffer), "the archive bytes changed between runs");
+    const entries = readZip(first.buffer);
+    assert.ok(entries.every((entry) => entry.name.startsWith(`${WEB_FOLDER}/`)));
+    const manifest = JSON.parse(
+      entries.find((entry) => entry.name === `${WEB_FOLDER}/${WEB_MANIFEST}`).data.toString("utf8"),
+    );
+    assert.equal(manifest.version, VERSION);
+    assert.equal(manifest.tag, `v${VERSION}`);
+    assert.equal(manifest.serving.base, "relative");
+    assert.deepEqual(manifest.files.map((file) => file.path), paths(first.files).filter((name) => name !== WEB_MANIFEST));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the CLI writes the default versioned name and refuses a mismatched one", async () => {
+  const root = await makeFixture();
+  const output = [];
+  const deps = { stdout: { write: (chunk) => output.push(chunk) }, stderr: { write: (chunk) => output.push(chunk) } };
+  try {
+    assert.equal(await packMain(["--root", root], deps), 0);
+    const zipPath = path.join(root, "runs/release", `avengine-animator-web-v${VERSION}.zip`);
+    const archive = readZip(await readFile(zipPath));
+    assert.ok(archive.some((entry) => entry.name === `${WEB_FOLDER}/index.html`));
+    assert.match(output.join(""), new RegExp(`v${VERSION.replaceAll(".", "\\.")}`));
+
+    const wrong = path.join(root, "runs/release/avengine-animator-web-v9.9.9.zip");
+    const before = output.length;
+    assert.equal(await packMain(["--root", root, wrong], deps), 1);
+    assert.match(output.slice(before).join(""), /must be avengine-animator-web-v1\.2\.3\.zip/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
