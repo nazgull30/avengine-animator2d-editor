@@ -127,7 +127,7 @@ export type SymmetricPair = {
 export type AnimDocument = {
   annotations?: ObjectAnnotation[];
   symmetric_pairs?: SymmetricPair[];
-  schema_version: 1 | 2 | 3 | 4;
+  schema_version: 1 | 2 | 3 | 4 | 5;
   name: string;
   units: Units;
   skeleton: Skeleton;
@@ -433,9 +433,19 @@ export type MeshDeformTrack = {
   keys: MeshDeformKey[];
 };
 
+export type ClipTimePoint = {
+  playback_s: number;
+  source_s: number;
+};
+
+export type ClipTimeMap = {
+  points: ClipTimePoint[];
+};
+
 export type Clip = {
   influence_tracks?: InfluenceTrack[];
   mesh_deform_tracks?: MeshDeformTrack[];
+  time_map?: ClipTimeMap;
   id: ClipId;
   name: string;
   duration_s: number;
