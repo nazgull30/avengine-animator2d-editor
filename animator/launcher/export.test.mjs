@@ -22,10 +22,14 @@ import {
   EXPORT_CHUNK_BYTES,
   EXPORT_MAX_BYTES,
   EXPORT_TOOL,
+  MAX_BATCH_CLIPS,
   PNG_MAX_BASE64_CHARS,
   PNG_TOOLS,
+  batchOutputPaths,
+  exportClipsToFiles,
   exportVideoToFile,
   isPngTool,
+  parseBatchVideoOptions,
   parseVideoOptions,
   pngFromToolResult,
   pngOutPath,
@@ -775,6 +779,301 @@ test("video options are validated before the transfer", () => {
   );
   assert.throws(() => parseVideoOptions(options({ repeat: 2 })), /unknown video option/);
   assert.throws(() => parseVideoOptions([]), /JSON object/);
+});
+
+/** One batch options object: shared settings plus one clip per output file. */
+function batchOptions(overrides = {}) {
+  return {
+    clips: ["orbit", "wave"],
+    skin: null,
+    format: "mp4",
+    preset: "compact",
+    background: "#101418",
+    repeats: 1,
+    ...overrides,
+  };
+}
+
+test("a batch export writes one distinct verified file per clip", async (t) => {
+  const fake = await startFakeExport(t);
+  const out = path.join(fake.root, "reel.mp4");
+  const result = await runCli(
+    [EXPORT_TOOL, JSON.stringify(batchOptions()), "--out", out],
+    { socketPath: fake.socketPath },
+  );
+  assert.equal(result.code, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.failures, undefined);
+  assert.deepEqual(
+    receipt.clips.map((entry) => [entry.clip, entry.path]),
+    [
+      ["orbit", path.join(fake.root, "reel.orbit.mp4")],
+      ["wave", path.join(fake.root, "reel.wave.mp4")],
+    ],
+  );
+  // One settings object is reused; only the clip id differs per transfer.
+  assert.deepEqual(fake.instances, [
+    {
+      clip: "orbit",
+      skin: null,
+      format: "mp4",
+      preset: "compact",
+      background: "#101418",
+      repeats: 1,
+    },
+    {
+      clip: "wave",
+      skin: null,
+      format: "mp4",
+      preset: "compact",
+      background: "#101418",
+      repeats: 1,
+    },
+  ]);
+  for (const entry of receipt.clips) {
+    const bytes = await fsp.readFile(entry.path);
+    assert.equal(entry.mime, "video/mp4");
+    assert.equal(entry.format, "mp4");
+    assert.equal(entry.preset, "compact");
+    assert.equal(sha256(bytes), fake.state.digest);
+    assert.equal(entry.sha256, fake.state.digest);
+    assert.equal(entry.bytes, bytes.length);
+  }
+  assert.deepEqual(await leftovers(fake.root), []);
+  assert.equal(fake.isEnded(), true);
+});
+
+test("a batch keeps going after one clip fails and reports it", async (t) => {
+  const fake = await startFakeExport(t, {
+    overrides: {
+      begin: ({ args }) =>
+        args.options?.clip === "orbit"
+          ? toolResult(
+              JSON.stringify({
+                ok: false,
+                error: { code: "encode_failed", message: "the encoder refused orbit" },
+              }),
+              true,
+            )
+          : undefined,
+    },
+  });
+  const out = path.join(fake.root, "reel.webm");
+  const result = await runCli(
+    [
+      EXPORT_TOOL,
+      JSON.stringify(batchOptions({ format: "webm" })),
+      "--out",
+      out,
+    ],
+    { socketPath: fake.socketPath },
+  );
+  assert.equal(result.code, 1);
+  assert.equal(result.stderr, "");
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.ok, false);
+  assert.deepEqual(receipt.clips.map((entry) => entry.clip), ["wave"]);
+  assert.equal(receipt.failures.length, 1);
+  assert.equal(receipt.failures[0].clip, "orbit");
+  assert.equal(receipt.failures[0].code, "export_failed");
+  assert.match(receipt.failures[0].message, /encode_failed|refused orbit/);
+  await assert.rejects(() => fsp.stat(path.join(fake.root, "reel.orbit.webm")), /ENOENT/);
+  const written = path.join(fake.root, "reel.wave.webm");
+  assert.equal(sha256(await fsp.readFile(written)), fake.state.digest);
+  assert.deepEqual(await leftovers(fake.root), []);
+});
+
+test("the batch helper reports a failed clip and keeps the rest", async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "avengine-batch-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const payload = crypto.randomBytes(1_000);
+  const digest = sha256(payload);
+  const begun = [];
+  const call = async (args) => {
+    if (args.action === "begin") {
+      begun.push(args.options);
+      if (args.options.clip === "broken") {
+        const error = new Error("the encoder refused broken");
+        error.code = "encode_failed";
+        throw error;
+      }
+      return JSON.stringify({
+        id: ID,
+        state: "ready",
+        size: payload.length,
+        sha256: digest,
+        mime: "video/webm",
+      });
+    }
+    if (args.action === "chunk") {
+      const length = Math.min(EXPORT_CHUNK_BYTES, payload.length - args.offset);
+      return JSON.stringify({
+        id: ID,
+        state: "chunk",
+        offset: args.offset,
+        data: payload
+          .subarray(args.offset, args.offset + length)
+          .toString("base64"),
+      });
+    }
+    if (args.action === "end") {
+      return JSON.stringify({ id: ID, state: "ended" });
+    }
+    throw new Error(`unexpected action ${String(args.action)}`);
+  };
+  const summary = await exportClipsToFiles({
+    call,
+    clips: ["orbit", "broken", "wave"],
+    options: {
+      skin: null,
+      format: "webm",
+      preset: "compact",
+      background: "#101418",
+      repeats: 1,
+    },
+    outPath: path.join(root, "reel.webm"),
+  });
+  assert.deepEqual(summary.clips.map((entry) => entry.clip), ["orbit", "wave"]);
+  assert.equal(summary.failures.length, 1);
+  assert.equal(summary.failures[0].clip, "broken");
+  assert.equal(summary.failures[0].code, "encode_failed");
+  assert.match(summary.failures[0].message, /refused broken/);
+  assert.equal(begun.length, 3);
+  assert.deepEqual(
+    summary.clips.map((entry) => entry.sha256),
+    [digest, digest],
+  );
+  await assert.rejects(() => fsp.stat(path.join(root, "reel.broken.webm")), /ENOENT/);
+  assert.deepEqual(await leftovers(root), []);
+});
+
+test("batch output names are distinct and derived from the clip id", () => {
+  const base = path.join(os.tmpdir(), "reel.webm");
+  assert.deepEqual(
+    batchOutputPaths(base, ["walk", "run"]).map((entry) => entry.path),
+    [path.join(os.tmpdir(), "reel.walk.webm"), path.join(os.tmpdir(), "reel.run.webm")],
+  );
+  // Ids that sanitize to the same fragment keep their order with a suffix.
+  const collided = batchOutputPaths(base, ["walk/cycle", "walk_cycle", "walk cycle"]);
+  assert.deepEqual(
+    collided.map((entry) => path.basename(entry.path)),
+    ["reel.walk_cycle.webm", "reel.walk_cycle-2.webm", "reel.walk_cycle-3.webm"],
+  );
+  assert.equal(new Set(collided.map((entry) => entry.path)).size, 3);
+  // A traversal-looking id stays one file name inside the output directory.
+  const traversal = batchOutputPaths(base, ["../../escape"]);
+  assert.equal(path.dirname(traversal[0].path), os.tmpdir());
+  assert.equal(traversal[0].path, path.join(os.tmpdir(), "reel.______escape.webm"));
+});
+
+test("batch video options stay closed, bounded and explicit", () => {
+  const parsed = parseBatchVideoOptions(batchOptions());
+  assert.deepEqual(parsed.clips, ["orbit", "wave"]);
+  assert.deepEqual(Object.keys(parsed.options).sort(), [
+    "background",
+    "format",
+    "preset",
+    "repeats",
+    "skin",
+  ]);
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ clip: "orbit" })), /not both/);
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ clips: [] })), /1\.\.16/);
+  assert.throws(
+    () =>
+      parseBatchVideoOptions(
+        batchOptions({
+          clips: Array.from(
+            { length: MAX_BATCH_CLIPS + 1 },
+            (_, index) => `c${index}`,
+          ),
+        }),
+      ),
+    /1\.\.16/,
+  );
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ clips: ["orbit", "orbit"] })), /repeats/);
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ clips: [""] })), /non-empty/);
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ clips: [null] })), /non-empty/);
+  assert.throws(
+    () => parseBatchVideoOptions(batchOptions({ clips: [`${"a".repeat(257)}`] })),
+    /longer than 256/,
+  );
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ action: "begin" })), /unknown video option/);
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ format: "avi" })), /video format/);
+  assert.throws(() => parseBatchVideoOptions(batchOptions({ maxBytes: 0 })), /maxBytes/);
+  assert.throws(
+    () => parseBatchVideoOptions(batchOptions({ background: "transparent", format: "mp4" })),
+    /transparent/,
+  );
+});
+
+test("batch usage errors never reach the transport", async (t) => {
+  const fake = await startFakeExport(t);
+  const cases = [
+    [batchOptions({ clip: "orbit" }), /not both/],
+    [batchOptions({ clips: [] }), /1\.\.16/],
+    [batchOptions({ action: "begin" }), /unknown video option/],
+    [batchOptions({ background: "transparent" }), /transparent/],
+  ];
+  for (const [args, pattern] of cases) {
+    const result = await runCli(
+      [EXPORT_TOOL, JSON.stringify(args), "--out", path.join(fake.root, "reel.mp4")],
+      { socketPath: fake.socketPath },
+    );
+    assert.equal(result.code, 2, `${JSON.stringify(args)}: ${result.stderr}`);
+    assert.match(result.stderr, pattern);
+    assert.equal(result.stdout, "");
+  }
+  const noOut = await runCli([EXPORT_TOOL, JSON.stringify(batchOptions())], {
+    socketPath: fake.socketPath,
+  });
+  assert.equal(noOut.code, 2);
+  assert.match(noOut.stderr, /--out/);
+  assert.equal(fake.calls.length, 0);
+  assert.equal(fake.isEnded(), false);
+});
+
+test("a batch refuses a pre-existing file before any transfer", async (t) => {
+  const fake = await startFakeExport(t);
+  const out = path.join(fake.root, "reel.mp4");
+  const existing = path.join(fake.root, "reel.wave.mp4");
+  await fsp.writeFile(existing, "previous export\n");
+  const refused = await runCli(
+    [EXPORT_TOOL, JSON.stringify(batchOptions()), "--out", out],
+    { socketPath: fake.socketPath },
+  );
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /already exists/);
+  assert.equal(fake.calls.length, 0);
+  await assert.rejects(() => fsp.stat(path.join(fake.root, "reel.orbit.mp4")), /ENOENT/);
+  assert.equal(await fsp.readFile(existing, "utf8"), "previous export\n");
+  const replaced = await runCli(
+    [EXPORT_TOOL, JSON.stringify(batchOptions()), "--out", out, "--force"],
+    { socketPath: fake.socketPath },
+  );
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.equal(sha256(await fsp.readFile(existing)), fake.state.digest);
+});
+
+test("a single clip export keeps its flat receipt", async (t) => {
+  const fake = await startFakeExport(t);
+  const out = path.join(fake.root, "clip.mp4");
+  const result = await runCli(
+    [EXPORT_TOOL, JSON.stringify(options()), "--out", out],
+    { socketPath: fake.socketPath },
+  );
+  assert.equal(result.code, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(receipt).sort(), [
+    "bytes",
+    "format",
+    "mime",
+    "ok",
+    "path",
+    "preset",
+    "sha256",
+  ]);
+  assert.equal(receipt.path, out);
 });
 
 // ---------------------------------------------------------------------------

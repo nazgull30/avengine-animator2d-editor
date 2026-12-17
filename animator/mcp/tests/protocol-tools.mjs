@@ -136,6 +136,41 @@ test('every tool has a description and a closed object input schema', () => {
   }
 });
 
+test('animator_export_video advertises one closed begin shape per clip set', () => {
+  const tool = tools.find((entry) => entry.name === 'animator_export_video');
+  const branches = tool.inputSchema.oneOf;
+  assert.deepEqual(
+    branches.map((branch) => branch.properties.action.const),
+    ['begin', 'status', 'chunk', 'end'],
+  );
+  for (const branch of branches) {
+    assert.equal(branch.additionalProperties, false, JSON.stringify(branch.properties.action));
+  }
+  const options = branches[0].properties.options;
+  assert.equal(options.additionalProperties, false);
+  assert.deepEqual(options.anyOf, [{ required: ['clip'] }, { required: ['clips'] }]);
+  assert.deepEqual(Object.keys(options.properties), [
+    'background',
+    'clip',
+    'clips',
+    'format',
+    'maxBytes',
+    'preset',
+    'repeats',
+    'skin',
+  ]);
+  const clips = options.properties.clips;
+  assert.equal(clips.type, 'array');
+  assert.equal(clips.minItems, 1);
+  assert.equal(clips.maxItems, 8);
+  assert.equal(clips.uniqueItems, true);
+  assert.equal(clips.items.type, 'string');
+  assert.equal(clips.items.minLength, 1);
+  assert.equal(clips.items.maxLength, 256);
+  // A batch reuses the single-clip settings, so `clip` is never required twice.
+  assert.deepEqual(options.required, ['skin', 'format', 'preset', 'background', 'repeats']);
+});
+
 test('every $ref resolves inside the same tool input schema', () => {
   const visit = (value, defs, toolName, refs) => {
     if (Array.isArray(value)) {

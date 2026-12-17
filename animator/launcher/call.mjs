@@ -4,6 +4,7 @@
 //   node animator/launcher/call.mjs animator_inspect '{}'
 //   echo '{ "mode": "snapshot" }' | node animator/launcher/call.mjs animator_inspect -
 //   node animator/launcher/call.mjs animator_export_video '<options>' --out clip.mp4
+//   node animator/launcher/call.mjs animator_export_video '<batch options>' --out reel.webm
 //   node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 //
 // The CLI talks to the launcher over the private per-install IPC endpoint (a
@@ -23,10 +24,13 @@ import { fileURLToPath } from "node:url";
 
 import {
   EXPORT_TOOL,
+  MAX_BATCH_CLIPS,
   PNG_TOOLS,
+  exportClipsToFiles,
   exportVideoToFile,
   isExportTool,
   isPngTool,
+  parseBatchVideoOptions,
   parseVideoOptions,
   pngOutPath,
   writePngToFile,
@@ -75,6 +79,12 @@ override the lookup; anywhere unrelated is refused instead of guessed.
 ${EXPORT_TOOL} needs --out and takes the video options object, not an MCP
 action: {clip, skin, format, preset, background, repeats, maxBytes?}. It prints
 only a receipt {ok, path, bytes, sha256, mime, format, preset} on stdout.
+
+Batch export replaces "clip" with "clips": 1..${MAX_BATCH_CLIPS} unique clip ids.
+Every other setting is reused for each clip and --out is the base name, so
+--out reel.webm writes reel.<clip>.webm next to it. It prints
+{ok, clips:[{clip, path, bytes, sha256, mime, format, preset}], failures?}
+and exits 1 when any clip failed, even though the other files were written.
 
 ${PNG_TOOLS.join(" and ")} take their normal JSON arguments. With --out
 the PNG goes to that .png file and stdout carries only a compact receipt
@@ -265,6 +275,29 @@ async function main(argv) {
       throw usageError(
         `${EXPORT_TOOL} writes a file: pass --out <path> (stdout never carries video bytes)`,
       );
+    }
+    if (Object.hasOwn(args, "clips")) {
+      const batch = parseBatchVideoOptions(args);
+      let summary;
+      try {
+        summary = await exportClipsToFiles({
+          call: exportCall(socketPath, parsed.timeoutMs),
+          clips: batch.clips,
+          options: batch.options,
+          outPath: parsed.out,
+          force: parsed.force,
+        });
+      } catch (error) {
+        error.exitCode ??= EXPORT_FAILURE_CODES.has(error.code) ? 1 : 2;
+        throw error;
+      }
+      const receipt = {
+        ok: summary.failures.length === 0,
+        clips: summary.clips,
+      };
+      if (summary.failures.length > 0) receipt.failures = summary.failures;
+      process.stdout.write(`${JSON.stringify(receipt)}\n`);
+      return receipt.ok ? 0 : 1;
     }
     const options = parseVideoOptions(args);
     let receipt;

@@ -48,6 +48,9 @@ const OPTION_KEYS = new Set([
   "maxBytes",
 ]);
 
+/** Bounded clip count for one batch export command. */
+export const MAX_BATCH_CLIPS = 16;
+
 const ID_PATTERN = /^[0-9a-f]{32}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -133,6 +136,123 @@ export function parseVideoOptions(raw) {
   const options = { clip, skin, format, preset, background, repeats };
   if (maxBytes !== undefined) options.maxBytes = maxBytes;
   return options;
+}
+
+/** Characters a clip id keeps in a generated file name. */
+const CLIP_SLUG_KEEP = /[^A-Za-z0-9_-]/g;
+
+/** Longest clip-derived part of a generated file name. */
+const CLIP_SLUG_MAX_CHARS = 64;
+
+/**
+ * Validate the batch form of the CLI video options.
+ *
+ * `clips` names one clip per output file; every other field is the same
+ * explicit settings object a single export takes, so one batch reuses one
+ * settings object for all clips. `clip` and `clips` are mutually exclusive,
+ * unknown keys are rejected and the clip count is bounded, so the closed
+ * single-clip schema stays exactly as it is.
+ *
+ * @param {unknown} raw
+ * @returns {{ clips: string[], options: Record<string, unknown> }}
+ */
+export function parseBatchVideoOptions(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw exportError("usage", "video options must be a JSON object");
+  }
+  if (Object.hasOwn(raw, "clip")) {
+    throw exportError(
+      "usage",
+      'video options take either "clip" or "clips", not both',
+    );
+  }
+  if (!Array.isArray(raw.clips)) {
+    throw exportError(
+      "usage",
+      'video option "clips" must be an array of clip ids',
+    );
+  }
+  if (raw.clips.length === 0 || raw.clips.length > MAX_BATCH_CLIPS) {
+    throw exportError(
+      "usage",
+      `video option "clips" takes 1..${MAX_BATCH_CLIPS} clip ids, one file each`,
+    );
+  }
+  const clips = [];
+  const seen = new Set();
+  for (const [index, clip] of raw.clips.entries()) {
+    if (typeof clip !== "string" || clip.length === 0 || clip !== clip.trim()) {
+      throw exportError(
+        "usage",
+        `video option "clips[${index}]" must be one non-empty clip id`,
+      );
+    }
+    if (clip.length > 256) {
+      throw exportError(
+        "usage",
+        `video option "clips[${index}]" is longer than 256 characters`,
+      );
+    }
+    if (seen.has(clip)) {
+      throw exportError(
+        "usage",
+        `video option "clips" repeats the clip id ${clip}`,
+      );
+    }
+    seen.add(clip);
+    clips.push(clip);
+  }
+  const sharedRaw = { ...raw, clip: clips[0] };
+  delete sharedRaw.clips;
+  const shared = parseVideoOptions(sharedRaw);
+  delete shared.clip;
+  return { clips, options: shared };
+}
+
+/** File-name fragment derived from a clip id: bounded, never a path separator. */
+function clipSlug(clip) {
+  const slug = String(clip)
+    .replace(CLIP_SLUG_KEEP, "_")
+    .slice(0, CLIP_SLUG_MAX_CHARS);
+  return slug.length > 0 ? slug : "clip";
+}
+
+/**
+ * One distinct output path per clip, derived from the `--out` name.
+ *
+ * The clip slug goes before the extension, so `--out reel.webm` with clips
+ * `walk` and `run` writes `reel.walk.webm` and `reel.run.webm`. Clip ids that
+ * sanitize to the same fragment keep their order with a numeric suffix, so two
+ * clips can never address the same file.
+ *
+ * @param {string} outPath
+ * @param {string[]} clips
+ * @returns {{ clip: string, path: string }[]}
+ */
+export function batchOutputPaths(outPath, clips) {
+  const target = path.resolve(outPath);
+  const directory = path.dirname(target);
+  const extension = path.extname(target);
+  const stem = path.basename(target, extension);
+  const used = new Set();
+  return clips.map((clip) => {
+    const slug = clipSlug(clip);
+    let name = `${stem}.${slug}`;
+    let counter = 2;
+    while (used.has(name)) {
+      name = `${stem}.${slug}-${counter}`;
+      counter += 1;
+    }
+    used.add(name);
+    const derived = path.join(directory, `${name}${extension}`);
+    if (derived.length > MAX_OUT_PATH_CHARS) {
+      throw exportError(
+        "usage",
+        `the ${clip} output path is longer than ${MAX_OUT_PATH_CHARS} characters`,
+      );
+    }
+    return { clip, path: derived };
+  });
 }
 
 function protocolError(message) {
@@ -425,6 +545,83 @@ export async function exportVideoToFile({
     if (owned) await fsp.rm(temp, { force: true }).catch(() => {});
     await finish();
   }
+}
+
+/**
+ * Export several clips, one verified file each, reusing one settings object.
+ *
+ * Every output path is derived and checked before the first transfer starts, so
+ * a batch never begins with a destination that cannot be written. Clips then
+ * run one after another, each through the same bounded single-export path; a
+ * clip that fails is recorded with its own code and bounded message while the
+ * remaining clips still run.
+ *
+ * @param {{
+ *   call: (args: Record<string, unknown>) => Promise<string>,
+ *   clips: string[],
+ *   options: Record<string, unknown>,
+ *   outPath: string,
+ *   force?: boolean,
+ *   deadlineMs?: number,
+ *   now?: () => number,
+ *   sleep?: (ms: number) => Promise<void>,
+ * }} input
+ * @returns {Promise<{ clips: Record<string, unknown>[],
+ *   failures: { clip: string, code: string, message: string }[] }>}
+ */
+export async function exportClipsToFiles({
+  call,
+  clips,
+  options,
+  outPath,
+  force = false,
+  deadlineMs,
+  now,
+  sleep,
+}) {
+  const targets = batchOutputPaths(outPath, clips);
+  const directory = path.dirname(path.resolve(outPath));
+  const stat = await fsp.stat(directory).catch(() => null);
+  if (!stat || !stat.isDirectory()) {
+    throw exportError(
+      "output_unavailable",
+      `output directory does not exist: ${directory}`,
+    );
+  }
+  if (!force) {
+    for (const target of targets) {
+      if (await pathExists(target.path)) {
+        throw exportError(
+          "output_exists",
+          `${target.path} already exists (use --force to replace it)`,
+        );
+      }
+    }
+  }
+
+  const written = [];
+  const failures = [];
+  for (const target of targets) {
+    try {
+      const receipt = await exportVideoToFile({
+        call,
+        options: { ...options, clip: target.clip },
+        outPath: target.path,
+        force,
+        deadlineMs,
+        now,
+        sleep,
+      });
+      written.push({ clip: target.clip, ...receipt });
+    } catch (error) {
+      failures.push({
+        clip: target.clip,
+        code: error?.code ?? "export_failed",
+        message: boundedText(error?.message ?? "the export failed"),
+      });
+    }
+  }
+  return { clips: written, failures };
 }
 
 async function pathExists(target) {

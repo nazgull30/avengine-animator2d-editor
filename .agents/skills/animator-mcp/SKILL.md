@@ -80,7 +80,7 @@ Diagnostics are read-only: they never change the revision or history, so measure
 ## Export is not saving
 
 - `animator_export` returns the document text in the tool result and writes nothing to disk. Reimporting that text with `animator_open` is the round trip; user-visible saving stays in the editor's project and package commands.
-- `animator_export_video` renders in the browser tab and streams bounded chunks. Even with a CLI, the bytes only reach disk when you pass `--out`.
+- `animator_export_video` renders in the browser tab and streams bounded chunks. Even with a CLI, the bytes only reach disk when you pass `--out`. Its `begin` takes `clip`, or `clips` (one to eight ids) for one separate result per clip in a single tool call with a `failures` list; the CLI writes those as `reel.<clip>.<ext>`.
 - Loose RON and JSON files store image references only, so a document you export and reopen can lose its art bindings. Say so instead of implying a portable project.
 
 ## CLI
@@ -94,6 +94,7 @@ echo '{"mode":"snapshot"}' | node animator/launcher/call.mjs animator_inspect -
 node animator/launcher/call.mjs animator_analyze '{"clip":"idle","skin":"default","sample_count":32}'
 jq -Rs '{content: .}' rig.ron | node animator/launcher/call.mjs animator_open -
 node animator/launcher/call.mjs animator_export_video '{"clip":"wave","skin":"default","format":"webm","preset":"compact","background":"#20242c","repeats":1}' --out clip.webm
+node animator/launcher/call.mjs animator_export_video '{"clips":["idle","wave"],"skin":"default","format":"webm","preset":"compact","background":"#20242c","repeats":1}' --out reel.webm
 node animator/launcher/call.mjs animator_preview '{"clip":"idle","times_s":[0,0.5,1]}' --out sheet.png
 node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 ```
@@ -103,6 +104,7 @@ Pipe a document into `animator_open -` as above. Do not pass a whole document as
 - Arguments are one JSON object; `-` reads them from stdin. A bare document path is rejected.
 - Exit codes: `0` success, `1` tool-level failure (`isError` or `"ok": false`), `2` usage or transport error.
 - Options: `--socket <path>`, `--timeout <ms>`, and `--out <path>` for video, preview and screenshot plus `--force` to replace a file. Video requires `--out`; a capture takes it optionally.
+- For several clips use `clips` instead of `clip`: one call per clip, every other option reused, and one derived file each next to `--out` (`reel.webm` becomes `reel.<clip>.webm`). The batch is bounded at 16 unique clips and prints `{ok, clips:[...], failures?:[{clip, code, message}]}`; a failed clip is reported while the remaining clips still run, and the command exits `1` when any clip failed. Read the receipt instead of re-exporting.
 - A capture with `--out` prints a receipt (`path`, `bytes`, `sha256`, `mime`) instead of image data, must name a `.png` file in an existing directory, and refuses an existing file with `output_exists` unless `--force` is given. Check the saved file rather than re-requesting a capture.
 - The CLI never starts or stops a launcher and never writes files except where `--out` names one. It also needs a launcher with a connected browser peer; when it reports no session, start the launcher as documented with `npm run animator` if the task covers running it, otherwise ask the user to start or connect it.
 - It resolves the install above its own directory before the working directory, so the same command works from an extracted portable folder that has no Git checkout. On Windows the endpoint is a named pipe and the shell passes quotes literally: `node "C:\path\animator\launcher\call.mjs" animator_inspect "{}"`.

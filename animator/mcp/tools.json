@@ -4787,7 +4787,7 @@
   },
   {
     "name": "animator_export_video",
-    "description": "Bridge-only bounded video export. One action-discriminated tool drives one browser-side encoding job: begin starts it from an explicit VideoOptions object, status polls progress or reports the ready size/sha256/mime, chunk returns one bounded standard-base64 slice, and end frees the browser buffer. Content is a single text item holding compact JSON. Available only in bridge mode.",
+    "description": "Bridge-only bounded video export. One action-discriminated tool drives one browser-side encoding job: begin starts it from an explicit VideoOptions object (clip, or clips for one separate result per clip), status polls progress or reports the ready size/sha256/mime, chunk returns one bounded standard-base64 slice, and end frees the browser buffer. Content is a single text item holding compact JSON. Available only in bridge mode.",
     "inputSchema": {
       "oneOf": [
         {
@@ -4799,17 +4799,41 @@
             },
             "options": {
               "additionalProperties": false,
+              "anyOf": [
+                {
+                  "required": [
+                    "clip"
+                  ]
+                },
+                {
+                  "required": [
+                    "clips"
+                  ]
+                }
+              ],
               "properties": {
                 "background": {
                   "description": "#RRGGBB fill, or transparent (rejected for mp4).",
                   "type": "string"
                 },
                 "clip": {
-                  "description": "Clip id, or null for all clips as one reel in document order.",
+                  "description": "Clip id, or null for all clips as one reel; use clips for one result per clip.",
                   "type": [
                     "string",
                     "null"
                   ]
+                },
+                "clips": {
+                  "description": "One to eight unique clip ids, one separate result each instead of clip.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "uniqueItems": true
                 },
                 "format": {
                   "enum": [
@@ -4847,7 +4871,6 @@
                 }
               },
               "required": [
-                "clip",
                 "skin",
                 "format",
                 "preset",

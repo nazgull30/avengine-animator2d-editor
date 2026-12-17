@@ -31,6 +31,12 @@ export const MAX_VIDEO_EXPORT_BYTES = 67_108_864;
 /** Maximum exported-video transfers tracked by one bridge connection. */
 export const MAX_VIDEO_TRANSFERS = 8;
 
+/**
+ * Clips one batch `begin` may start. A batch registers one transfer per clip,
+ * so it can never exceed the tracked-transfer bound above.
+ */
+export const MAX_VIDEO_BATCH_CLIPS = MAX_VIDEO_TRANSFERS;
+
 /** Bridge-only preview tool name; standalone stdio never advertises it. */
 export const PREVIEW_TOOL_NAME = "animator_preview";
 /** Bridge-only video export tool name; standalone stdio never advertises it. */
