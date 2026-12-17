@@ -150,7 +150,29 @@ export type AnimDocument = {
    * URL or an absolute path; the schema stores references only.
    */
   textures?: Record<AssetId, string>;
+  /** Skeleton nodes whose authored state is protected from edits. */
+  locked_bones?: NodeId[];
+  /** Individual clip tracks protected independently of bone locks. */
+  locked_tracks?: LockedTrack[];
+  /** Individual transform keys protected by clip, node, channel and time. */
+  locked_keys?: LockedKey[];
+  /** Inclusive clip time ranges that protect keyframe timing only. */
+  locked_time_ranges?: LockedTimeRange[];
 };
+
+/** One clip track lock, independent of a whole-bone lock. */
+export type LockedTrack = { clip: ClipId; node: NodeId };
+
+/** One transform key lock addressed by its clip, node, channel and time. */
+export type LockedKey = {
+  clip: ClipId;
+  node: NodeId;
+  channel: "translation" | "rotation" | "scale";
+  time_s: number;
+};
+
+/** One inclusive clip range that protects keyframe times, not values. */
+export type LockedTimeRange = { clip: ClipId; start_s: number; end_s: number };
 
 export type Skeleton = {
   nodes: Node[];

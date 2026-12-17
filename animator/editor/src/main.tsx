@@ -69,6 +69,7 @@ import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
 import { ClipLibrary } from "./ClipLibrary";
+import { EditingLocks } from "./EditingLocks";
 import { PoseLibrary } from "./PoseLibrary";
 import { LayerManager } from "./LayerManager";
 import { layerDocumentCommand } from "./layers";
@@ -1281,6 +1282,18 @@ function AnimatorEditor({
                     />
                   </SlotSetup>}
                 </ConstraintSetup>
+              )}
+              {!setup && clip && j && (
+                <EditingLocks
+                  key={`${clip.id}:${selected}`}
+                  doc={doc}
+                  clip={clip}
+                  selected={selected}
+                  time_s={time_s}
+                  apply={(command) =>
+                    mutate(() => session.apply(revision, command))
+                  }
+                />
               )}
               {!clip && <p>No clips · showing base pose</p>}
               {(!clip || !j) && library}
