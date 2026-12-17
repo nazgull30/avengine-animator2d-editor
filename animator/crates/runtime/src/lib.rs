@@ -2255,6 +2255,17 @@ fn resolve_slots(
         .iter()
         .map(|slot_skin| (slot_skin.slot.as_str(), slot_skin))
         .collect();
+    // Attachment ids are unique document-wide but each skin owns its own ids
+    // for the same artwork, so a slot selection that names an id from another
+    // skin would vanish. The attachment name is the identity that stays stable
+    // across outfits, so resolution falls back to it inside the active skin.
+    let attachment_names: HashMap<&str, &str> = document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .map(|attachment| (attachment.id.as_str(), attachment.name.as_str()))
+        .collect();
 
     // Resolve slot range clipping masks first: their transformed outlines are
     // returned alongside the per-slot association below.
@@ -2313,11 +2324,24 @@ fn resolve_slots(
 
         let resolved = effective_attachment.and_then(|id| {
             let slot_skin = slot_skin_by_slot.get(slot.id.as_str())?;
-            slot_skin
+            // The exact id wins, so a track keyed to the active skin keeps its
+            // attachment; otherwise the same artwork is found by name in this
+            // skin, which is how selecting another outfit repaints the slot.
+            let attachment = slot_skin
                 .attachments
                 .iter()
                 .find(|attachment| attachment.id == id)
-                .map(|attachment| (id, attachment))
+                .or_else(|| {
+                    let name = *attachment_names.get(id.as_str())?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    slot_skin
+                        .attachments
+                        .iter()
+                        .find(|attachment| attachment.name == name)
+                })?;
+            Some((attachment.id.clone(), attachment))
         });
 
         let layer_visible = layer.visible;

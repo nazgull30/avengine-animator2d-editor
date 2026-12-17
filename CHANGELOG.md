@@ -28,9 +28,10 @@ and portable folder are all published from one revision.
   production bundle and opens a browser tab on loopback.
 - Reproducible portable ZIP that runs offline on Node 22.12 alone, with no
   `npm install` and no Rust toolchain.
-- Five example packs: the original Orbit, Fabric and Ribbon rigs, plus the
-  licensed Vine and Tank rigs, which keep their upstream terms in `license.txt`
-  beside `animator.ron` and are marked **Noncommercial art** in the picker.
+- Ten example packs: the original Orbit, Fabric and Ribbon rigs, plus the
+  licensed Vine, Tank, Stretchyman, Spineboy, Raptor, Owl and Mix and Match rigs,
+  which keep their upstream terms in `license.txt` beside `animator.ron` and are
+  marked **Noncommercial art** in the picker.
 - Committed reference pose and pixel metrics, and a static GitHub Pages build.
 - Portable project saving that carries a pack's `license.txt` into the written
   folder or ZIP byte for byte, and repository rules that keep
