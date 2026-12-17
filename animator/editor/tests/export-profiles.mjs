@@ -256,6 +256,29 @@ try {
   assert.equal(emptied.selected, null);
   await closeDialog(dialog);
 
+  // A browser that refuses storage access must still open the dialog on the
+  // documented defaults instead of failing while the store initializes.
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    }),
+  );
+  await page.reload();
+  await page.locator(".stage canvas").waitFor();
+  await openOrbit();
+  dialog = await openDialog();
+  assert.equal(
+    await dialog.locator(".videoProfiles select").locator("option").count(),
+    1,
+    "blocked storage leaves only Defaults",
+  );
+  assert.equal(await profileSelect().inputValue(), "", "blocked storage keeps Defaults");
+  assert.equal(await dialog.getByLabel("File limit (KB)", { exact: true }).inputValue(), "300");
+  assert.equal(await dialog.getByLabel("Cell width (px)", { exact: true }).count(), 0);
+  await closeDialog(dialog);
+
   assert.deepEqual(errors, []);
   await writeFile(
     join(dir, "export-profiles.json"),

@@ -247,12 +247,24 @@ export function shortcutConflicts(
 
 let ignoredStoredConflicts: ShortcutId[] = [];
 
+/** Browser storage, or `null` when the page has none (private mode, tests). */
+function browserStorage(): Storage | null {
+  try {
+    const storage = (globalThis as { localStorage?: Storage }).localStorage;
+    return storage && typeof storage.getItem === "function" ? storage : null;
+  } catch {
+    // Accessing `localStorage` throws when storage is blocked by policy.
+    return null;
+  }
+}
+
 function loadBindings(): Record<ShortcutId, ShortcutBinding> {
   const defaults = defaultBindings();
-  if (typeof localStorage === "undefined") return defaults;
+  const storage = browserStorage();
+  if (!storage) return defaults;
   let stored: unknown;
   try {
-    const raw = localStorage.getItem(SHORTCUT_STORAGE_KEY);
+    const raw = storage.getItem(SHORTCUT_STORAGE_KEY);
     if (!raw) return defaults;
     stored = JSON.parse(raw);
   } catch {
@@ -293,11 +305,12 @@ function notify() {
 }
 
 function persist() {
-  if (typeof localStorage === "undefined") return;
+  const storage = browserStorage();
+  if (!storage) return;
   try {
     const encoded: Record<string, string> = {};
     for (const action of ACTIONS) encoded[action.id] = encodeBinding(bindings[action.id]);
-    localStorage.setItem(
+    storage.setItem(
       SHORTCUT_STORAGE_KEY,
       JSON.stringify({ version: 1, bindings: encoded }),
     );

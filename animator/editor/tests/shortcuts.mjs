@@ -112,6 +112,34 @@ try {
   await page.keyboard.press("ArrowRight");
   assert.equal(await frame(), before + 2);
 
+  // A browser that refuses storage access keeps the editor and its defaults
+  // usable, and an in-memory rebind works without a persistence failure.
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    }),
+  );
+  await page.reload();
+  await page.locator(".stage canvas").waitFor();
+  await page.locator(".transport code").waitFor();
+  await page.keyboard.press("Space");
+  await button("Pause").waitFor();
+  await page.keyboard.press("Space");
+  await button("Play").waitFor();
+  await openDialog();
+  assert.equal(await shortcut("Play or pause").innerText(), "Space");
+  await startCapture("Next frame");
+  await page.keyboard.press("n");
+  await shortcut("Next frame").filter({ hasText: "N" }).waitFor();
+  await closeDialog();
+  await page.reload();
+  await page.locator(".stage canvas").waitFor();
+  await openDialog();
+  assert.equal(await shortcut("Next frame").innerText(), "→");
+  await closeDialog();
+
   assert.deepEqual(errors, []);
   console.log("shortcuts: dispatch, text safety, conflicts, persistence and reset verified");
 } finally {
