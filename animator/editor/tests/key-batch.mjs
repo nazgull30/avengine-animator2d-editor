@@ -1183,3 +1183,89 @@ test("WASM store: refused plans, empty plans and stale bases leave history untou
     undoneRevision: undone,
   }));
 });
+
+test("WASM store: a locked bone rolls back the whole group move", async () => {
+  const store = await freshStore();
+  const locked = store.session.batch(store.revision, [
+    { type: "set_locked_bones", nodes: ["head"] },
+  ]);
+  assert.equal(locked, store.revision + 1);
+  const lockedSnapshot = store.session.snapshot();
+  const ids = [
+    kb.keyId({ clip: "wave", node: "chest", channel: "rotation", time_s: 0.25 }),
+    kb.keyId({ clip: "wave", node: "head", channel: "rotation", time_s: 0.5 }),
+  ];
+  const refusedPlan = kb.planMoveKeys(lockedSnapshot.document, {
+    clip: "wave",
+    revision: lockedSnapshot.revision,
+    ids,
+    delta_s: 0.0625,
+  });
+  assert.equal(
+    refusedPlan.commands.length,
+    4,
+    "the plan itself is valid: only the store's bone lock refuses it",
+  );
+  assert.throws(
+    () => kb.applyKeyBatch(store.session, refusedPlan),
+    (error) =>
+      /^invalid_argument: bone "head" is locked/.test(error.message),
+  );
+  const afterRefusal = store.session.snapshot();
+  assert.equal(
+    afterRefusal.revision,
+    lockedSnapshot.revision,
+    "a refused group move opens no revision",
+  );
+  assert.deepEqual(
+    afterRefusal.document,
+    lockedSnapshot.document,
+    "no key of the refused group moved, not even on the unlocked joint",
+  );
+
+  // Unlocking and moving again proves the refusal left a usable history.
+  const unlockedRevision = store.session.batch(afterRefusal.revision, [
+    { type: "set_locked_bones", nodes: [] },
+  ]);
+  const unlocked = store.session.snapshot();
+  const move = kb.planMoveKeys(unlocked.document, {
+    clip: "wave",
+    revision: unlocked.revision,
+    ids,
+    delta_s: 0.0625,
+  });
+  const afterMove = kb.applyKeyBatch(store.session, move);
+  assert.equal(afterMove, unlocked.revision + 1);
+  const moved = store.session.snapshot();
+  const times = (document, node) =>
+    document.clips
+      .find((clip) => clip.id === "wave")
+      .transform_tracks.find((track) => track.node === node)
+      .rotation.map((key) => key.time_s);
+  const movedChest = times(moved.document, "chest");
+  const movedHead = times(moved.document, "head");
+  assert.ok(times(unlocked.document, "chest").includes(0.25));
+  assert.ok(times(unlocked.document, "head").includes(0.5));
+  const chestIndex = movedChest.indexOf(0.3125);
+  const headIndex = movedHead.indexOf(0.5625);
+  assert.ok(chestIndex >= 0 && headIndex >= 0, "both channels of the group moved");
+  assert.equal(
+    movedHead[headIndex] - movedChest[chestIndex],
+    0.5 - 0.25,
+    "the group keeps its exact spacing",
+  );
+
+  const undone = store.session.undo(afterMove);
+  assert.equal(undone, afterMove + 1);
+  assert.deepEqual(
+    store.session.snapshot().document,
+    unlocked.document,
+    "one undo reverts the whole group move",
+  );
+  store.session.redo(undone);
+  assert.deepEqual(
+    store.session.snapshot().document,
+    moved.document,
+    "one redo restores the whole group move",
+  );
+});

@@ -83,6 +83,10 @@ try {
     await button("Undo").click();
     await count(0);
     assert.deepEqual(await save(`${label}-undo`), base);
+    await button("Redo").click();
+    assert.deepEqual(await save(`${label}-redo`), expected);
+    await button("Undo").click();
+    await count(0);
   }
   await verify("paste", t => 1 / 24 + (t - 0.2), true);
   async function pick() {
@@ -108,6 +112,22 @@ try {
   await page.keyboard.press("Shift+ArrowRight");
   await count(4);
   await verify("nudged", t => t + 1 / 24);
+  // A locked bone refuses the whole group: no key moves and no history opens.
+  await joint("Arm");
+  await button("Lock selected bone").click();
+  await button("Unlock selected bone").waitFor();
+  await pick();
+  await page.keyboard.press("Shift+ArrowRight");
+  assert.match(
+    await page.getByRole("alert").first().innerText(),
+    /bone "arm" is locked/,
+  );
+  await count(4);
+  const refusedLock = await save("refused-lock");
+  delete refusedLock.locked_bones;
+  assert.deepEqual(refusedLock, base);
+  await button("Unlock selected bone").click();
+  await button("Lock selected bone").waitFor();
   await pick();
   const box = await key("Rotation", 0.8).boundingBox();
   const lane = await page.getByRole("slider", { name: "Frame" }).boundingBox();
@@ -132,7 +152,7 @@ try {
   await button("Animate").click();
   await count(4);
   assert.deepEqual(errors, []);
-  console.log("Range, cross-joint selection, shortcuts, timing scale, nudge, drag, deletion, fractional keys, interpolation and atomic undo passed");
+  console.log("Range, cross-joint selection, shortcuts, timing scale, nudge, drag, deletion, fractional keys, interpolation, one-step undo and redo, and a locked-group rollback passed");
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));
