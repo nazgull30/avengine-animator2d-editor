@@ -149,9 +149,10 @@ pub use playback::{
     EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,
 };
 pub use procedural::{
-    BindingRole, BreathingRequest, CubicEasing, MAX_DURATION_S, MAX_ROTATION_AMPLITUDE_RAD,
-    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError, WalkCycleBindings,
-    WalkCyclePhases, WalkCycleRequest, generate_breathing_clip, generate_walk_cycle_clip,
+    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, MAX_DURATION_S,
+    MAX_ROTATION_AMPLITUDE_RAD, MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError,
+    WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_anticipation_clip,
+    generate_breathing_clip, generate_walk_cycle_clip,
 };
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
