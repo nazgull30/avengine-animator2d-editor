@@ -323,6 +323,14 @@ export function scene(app: Application) {
       }
       const selected = sampled.overlay.getChildByLabel(p.selected);
       if (selected) sampled.overlay.addChild(selected);
+      // Multiply needs a readable backdrop. Avoid the extra WebGL pass on
+      // legacy scenes. Pixi presents this buffer over the existing canvas, so
+      // clear it even when several samples render within one browser frame.
+      if ("backBuffer" in app.renderer) {
+        const needed = p.sample.slots.some((s) => s.visible && s.blend_mode === "multiply");
+        app.renderer.backBuffer.useBackBuffer = needed;
+        if (needed) app.renderer.clear({ target: app.canvas });
+      }
       app.render();
       return diagnostics;
     }
@@ -343,6 +351,7 @@ export function scene(app: Application) {
       for (const node of [m, b]) bind(node, () => p.select(i));
     });
     if (marks[p.selected]) overlay.addChild(marks[p.selected]);
+    if ("backBuffer" in app.renderer) app.renderer.backBuffer.useBackBuffer = false;
     app.render();
     return [];
   };

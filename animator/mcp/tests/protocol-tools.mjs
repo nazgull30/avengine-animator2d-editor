@@ -788,17 +788,19 @@ test('the advertised list stays inside its size budget', () => {
   // triangle diagnostic, bone path constraint, authored path, pose corrective
   // shape families, the optional two-bone IK stretch and squash limits, the
   // two single-frame two-bone IK/FK switch variants, the schema v3 parameter
-  // driver family and the independent rotation/scale inheritance flags, with
-  // the closed `set_node_inheritance` command, the patch node flags and the
-  // closed `set_node_parent` reparent command. That command pushed the surface
-  // past the old 24 KiB ceiling, so it moves to 25 KiB: the whole standalone
-  // list measures 25074 B (526 B of headroom) with the new variant's
-  // discoverability note. The additive projection stays inside 10 KiB
-  // (8838 B). The bridge projection, which repeats the document commands for
-  // the bridge-only tools, measures 44706 B and stays inside 44 KiB
-  // (45056 B, 350 B of headroom).
+  // driver family, the independent rotation/scale inheritance flags, the slot
+  // blend mode reference, and the closed `set_node_inheritance` and
+  // `set_node_parent` commands with the patch node flags. Two branches grew
+  // the surface: reparenting alone needed 25074 B, so the standalone ceiling
+  // moves from 24 KiB to 25 KiB rather than dropping the reparent variant's
+  // discoverability note. The merged list still measures 25074 B (526 B of
+  // headroom) because the shared blend mode definition costs no extra bytes
+  // there. The additive projection measures 9116 B inside 10 KiB. The bridge
+  // projection, which repeats the document and switch schemas for the
+  // bridge-only tools, measures 44984 B and stays inside 44 KiB (45056 B,
+  // 72 B of headroom), so the 45 KiB escalation was not needed.
   const standaloneKiB = 25; // 25600 B, 526 B of headroom
-  const bridgeKiB = 44; // 45056 B, 350 B of headroom
+  const bridgeKiB = 44; // 45056 B, 72 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

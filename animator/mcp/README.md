@@ -395,12 +395,16 @@ the closed `set_node_inheritance` command with the two inheritance boolean
 fields it shares with `animator_patch`; the closed `set_node_parent` reparent
 command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; and the two single-frame two-bone IK/FK switch variants
-with their bounds. Together they measure 25074 B. The reparent variant pushes
-the standalone surface past the old 24 KiB ceiling, so that budget moves to
-25 KiB (25600 B, 526 B of headroom) instead of dropping its discoverability
-note. The additive tools keep their 10 KiB budget (measured 8838 B). The bridge
-projection measures 44706 B and stays inside 44 KiB (45056 B, 350 B of
-headroom). The
+with their bounds. The slot blend mode adds one shared `$defs.blendMode`
+reference to the slot create and update schemas. The merged standalone
+projection measures 25074 B: two inheriting branches each grew the surface, and
+the reparent variant alone pushed it past the old 24 KiB ceiling, so that budget
+moves to 25 KiB (25600 B, 526 B of headroom) instead of dropping either the
+reparent variant or the driver dependency-order note from discovery. The
+additive tools keep their 10 KiB budget (measured 9116 B after the slot blend
+mode reference). The bridge projection, which repeats the document and switch
+schemas for the bridge-only tools, measures 44984 B and stays inside 44 KiB
+(45056 B, 72 B of headroom), so the 45 KiB escalation was not needed. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -453,6 +457,23 @@ instead of disappearing. `animator_patch` accepts the same two booleans on node
 frame shared by the sampler, constraint solvers, bind and rest hierarchies —
 are specified in
 [`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Slot blend modes
+
+A slot may combine its source pixels with the framebuffer using `normal`
+(legacy source-over, the default), `additive`, `multiply` or `screen`. The mode
+is the schema field `Slot::blend_mode`; the schema omits `normal`, so a legacy
+document keeps its exact RON and JSON bytes. Sampling carries the mode on each
+resolved slot and drawable and omits it while it is `normal`; compositing the
+pixels belongs to the renderer.
+
+`animator_select` slot targets report the resolved mode as `blend_mode`
+(`"normal"` when omitted), and `animator_sample` reports it on `slots` and
+`drawables`. `animator_patch` accepts the same string on slot `create` and
+`update` fields and writes it canonically: a non-default mode is stored,
+`normal` removes the field again. Any other value is refused as
+`invalid_value` before a revision is written, and the schema parser rejects it
+in a whole-document replacement as well.
 
 ## Mesh weight commands
 
@@ -1211,6 +1232,7 @@ node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh comman
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
+node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
@@ -1256,7 +1278,7 @@ complete, keeps the bone path constraint closed over a contiguous chain, an
 authored open or closed path, positive spacing and a finite start, keeps the
 corrective shape variants and their closed `corrective_shape` payload bounded
 to the authored degree range and the `u16` offset ceiling, and keeps the three
-size budgets — 24 KiB standalone, 10 KiB additive, 44 KiB bridge. When
+size budgets — 25 KiB standalone, 10 KiB additive, 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

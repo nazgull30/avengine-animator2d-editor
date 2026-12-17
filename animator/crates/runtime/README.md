@@ -40,7 +40,8 @@ Implemented in this slice:
   ordered stack, influence weighting and local blend (conventions below);
 - slot attachment and draw-order tracks (discrete `<= t` selection), active-skin
   attachment resolution, pivot `bone_world * T(pivot.offset) * R(pivot.rotation)`
-  attachment matrices, layer visibility/mask filtering, and deterministic
+  attachment matrices, layer visibility/mask filtering, per-slot `blend_mode`
+  propagation and deterministic
   drawable sorting by `(layer array index, effective draw_order, slot array
   index)`;
 - serializable request, error, sample and matrix types;
@@ -1609,9 +1610,14 @@ let result: Sample = sample(&document, &request)?;
   - `nodes` follows document `skeleton.nodes` array order and carries each
     node's `id`, `parent`, sampled `local` `Transform2d` and `world` `Affine2`;
   - `slots` follows document `slots` array order and carries effective
-    `attachment_id`, `layer`, `draw_order`, `pivot`, attachment `kind`,
-    `attachment_world` and `visible`;
-  - `drawables` contains only visible slots sorted for drawing.
+    `attachment_id`, `layer`, `draw_order`, `blend_mode`, `pivot`, attachment
+    `kind`, `attachment_world` and `visible`;
+  - `drawables` contains only visible slots sorted for drawing and repeats the
+    slot's `blend_mode`. A sample omits `blend_mode` when it is `normal`, so the
+    legacy wire shape is unchanged; consumers treat an absent mode as
+    source-over. Sampling never composites pixels or inspects the framebuffer;
+    the renderer applies the alpha contract in the
+    [workspace schema guide](../../README.md#slots-skins-attachments-and-pivots).
 - `SampleError` is serde-tagged by `kind`: `non_finite_time`, `unknown_clip`,
   `unknown_skin`, `unknown_pose`, `invalid_constraint` (with `constraint` and
   `reason`) and `unsupported_constraint`. Every schema v2 kind has a solver, so
