@@ -30,7 +30,7 @@
   background: #29423f;
 }
 @media (max-width: 1400px) {
-  header:has(.characterPicker) > nav {
+  header:has(.characterPicker) > .headerModes > nav {
     position: static;
     transform: none;
   }

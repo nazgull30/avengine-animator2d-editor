@@ -111,6 +111,15 @@ header {
   font-weight: 650;
   gap: 5px;
 }
+.headerModes {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+header > .headerModes > nav {
+  display: flex;
+  align-items: center;
+}
 .brand svg {
   color: var(--mint);
   margin-right: 5px;
