@@ -136,7 +136,7 @@ export function Recovery({ recovery, restore, disabled, pause }: {
         <button aria-label="Close recovery" onClick={() => dialog.current?.close()}><X size={15} /></button>
       </div>
       <div role="status">{status}</div>
-      <p>Drafts stay in this browser only. Save a file for a permanent copy. Restore disconnects MCP. Custom images and reference media aren’t stored; rebind them after restoring.</p>
+      <p>Drafts stay in this browser only. Restore opens an unsaved copy and leaves your saved file unchanged; Save writes the copy to a file. Restore disconnects MCP. Custom images and reference media aren’t stored; rebind them after restoring.</p>
       {error && <p role="alert">{error}</p>}
       {list?.skipped.length ? <p>Unreadable drafts: {list.skipped.length}</p> : null}
       {busy && !list && <p>Checking local drafts…</p>}
