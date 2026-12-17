@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { newRig } from "./RigSetup";
+import { Shortcuts } from "./shortcuts/Shortcuts";
 import { Help } from "./help/Help";
 import { CharacterPicker } from "./CharacterPicker";
 import type { ImageAssets } from "./imageAssets";
@@ -425,6 +426,7 @@ export function ProjectFiles({
           hasBundledCharacter("orbit") ? () => void open("orbit") : undefined
         }
       />
+      <Shortcuts pause={pauseForHelp} />
     </div>
   );
 }

@@ -1,0 +1,141 @@
+.shortcutLaunch {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: 8px;
+  color: #9db7ff;
+  background: #9db7ff10;
+  border: 1px solid #9db7ff38;
+  border-radius: 50%;
+}
+.shortcutLaunch:hover {
+  background: #9db7ff25;
+}
+.shortcutGuide {
+  width: min(720px, 94vw);
+  height: min(760px, 92dvh);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid #474e5c;
+  border-radius: 14px;
+  color: #e6e9ef;
+  background: #20232b;
+  box-shadow: 0 22px 84px #0009;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.shortcutGuide[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.shortcutGuide::backdrop {
+  background: #080a10b8;
+}
+.shortcutBar,
+.shortcutActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shortcutBar {
+  padding: 14px 16px 14px 22px;
+  border-bottom: 1px solid var(--line);
+}
+#shortcutsTitle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 650;
+}
+#shortcutsTitle svg {
+  color: #9db7ff;
+}
+.shortcutBar button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.shortcutBar button:hover {
+  background: #ffffff12;
+}
+.shortcutBody {
+  min-height: 0;
+  padding: 12px 22px 18px;
+  overflow: auto;
+}
+.shortcutIntro {
+  margin: 0 0 10px;
+  color: #aab2c2;
+}
+.shortcutNotice {
+  margin: 8px 0;
+  padding: 8px 10px;
+  color: #ffd9a0;
+  background: #ffb04314;
+  border: 1px solid #ffb04344;
+  border-radius: 8px;
+}
+.shortcutList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shortcutList li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, auto) auto 34px;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid #ffffff0e;
+}
+.shortcutText {
+  display: grid;
+}
+.shortcutText small {
+  color: #939cab;
+}
+.shortcutList kbd {
+  justify-self: start;
+  min-width: 74px;
+  padding: 4px 8px;
+  font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+  color: #dfe6f7;
+  background: #ffffff0d;
+  border: 1px solid #ffffff1f;
+  border-radius: 6px;
+}
+.shortcutList button,
+.shortcutActions button {
+  padding: 6px 10px;
+  color: inherit;
+  background: #ffffff0b;
+  border: 1px solid #ffffff1f;
+  border-radius: 7px;
+}
+.shortcutList button:hover:not(:disabled),
+.shortcutActions button:hover {
+  background: #ffffff18;
+}
+.shortcutList button:disabled {
+  opacity: 0.35;
+}
+.shortcutList button[aria-pressed="true"] {
+  color: #ffd9a0;
+  border-color: #ffb04366;
+}
+.shortcutActions {
+  justify-content: flex-end;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+}

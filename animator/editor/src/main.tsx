@@ -7,6 +7,7 @@ import { CheckpointStore } from "./bridge/checkpoint";
 import { installTooltips } from "./tooltips";
 import "./autoKey.css";
 import { KeyToolbar, useMultiKeys } from "./MultiKeys";
+import { resolveShortcut } from "./shortcuts";
 import {
   Activity,
   Bone,
@@ -586,8 +587,8 @@ function AnimatorEditor({
       if (
         eventIndex !== null ||
         noteIndex !== null ||
-        document.querySelector(".helpGuide[open], .videoDialog[open]") ||
-        (e.target instanceof Element && e.target.closest(".helpLaunch, .videoLaunch, .ghostControls")) ||
+        document.querySelector(".helpGuide[open], .shortcutGuide[open], .videoDialog[open]") ||
+        (e.target instanceof Element && e.target.closest(".helpLaunch, .shortcutLaunch, .videoLaunch, .ghostControls")) ||
         (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch")) ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement ||
@@ -595,9 +596,10 @@ function AnimatorEditor({
         (e.target instanceof HTMLElement && e.target.isContentEditable)
       )
         return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      const action = resolveShortcut(e);
+      if (action === "undo" || action === "redo") {
         e.preventDefault();
-        if (e.shiftKey) redo();
+        if (action === "redo") redo();
         else undo();
         return;
       }
@@ -605,7 +607,7 @@ function AnimatorEditor({
         setup ||
         !clip ||
         (e.target instanceof Element && e.target.closest(".modifier-stack, .constraintToggle, .ikSetup")) ||
-        (e.code === "Space" &&
+        (action === "playPause" &&
           e.target instanceof Element &&
           e.target.closest(
             ".multiKeys, .keyLabel, .curves button, .eventLane button, .eventLabel button, .recentEvents, .analyze, .clipLibrary button, .slotKeys button, .poseLaunch, .previewTools button",
@@ -615,12 +617,12 @@ function AnimatorEditor({
       )
         return;
       if ((mode === "Animate" || graph) && multi.shortcut(e)) return;
-      if (e.code === "Space") {
+      if (action === "playPause") {
         e.preventDefault();
         if (!e.repeat) toggle();
       }
-      if (e.key === "ArrowRight") seek(frame + 1);
-      if (e.key === "ArrowLeft") seek(frame - 1);
+      if (action === "frameForward") seek(frame + 1);
+      if (action === "frameBack") seek(frame - 1);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
