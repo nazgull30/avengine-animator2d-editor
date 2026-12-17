@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::ObjectAnnotation;
 use crate::geometry::{Pivot, Transform2d, Units, Vec2};
 use crate::id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
@@ -124,6 +125,18 @@ pub struct AnimDocument {
     /// texture references serialize exactly as before.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub textures: BTreeMap<AssetId, String>,
+    /// Optional custom semantic roles and tags per project object.
+    ///
+    /// Each entry names one object through a typed [`ObjectRef`](crate::ObjectRef)
+    /// and carries caller-owned `roles` and `tags` that the schema stores but
+    /// never interprets. References are validated against the document, so an
+    /// entry can only describe an object that exists; commands that remove an
+    /// object drop its entry in the same revision. The list is optional at
+    /// every supported schema version, omitted while empty, and its order is
+    /// preserved by both encodings, so documents without annotations keep their
+    /// exact RON and JSON bytes. See `animator/README.md` ("Object annotations").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<ObjectAnnotation>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the

@@ -189,7 +189,19 @@ export function composeTargets(owner) {
     // accepts: target filters plus the mesh weight page fields.
     const allowed = patch
       ? ['base_revision', 'operations']
-      : ['attachment', 'base_revision', 'clip', 'cursor', 'ids', 'kinds', 'limit', 'slot', 'vertices'];
+      : [
+          'attachment',
+          'base_revision',
+          'clip',
+          'cursor',
+          'ids',
+          'kinds',
+          'limit',
+          'role',
+          'slot',
+          'tag',
+          'vertices',
+        ];
     for (const key of Object.keys(args)) {
       if (!allowed.includes(key)) {
         return {

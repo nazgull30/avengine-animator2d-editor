@@ -271,6 +271,10 @@ Run `node --experimental-strip-types --test tests/reference-media.mjs` from this
 
 ## Local MCP connection
 
+Use [object annotations](../mcp/README.md#object-annotations) over the connected bridge to assign roles and tags with `animator_patch` (`set_annotation` or `remove_annotation`). For example, `animator_select` with `{"kinds":["annotation"],"role":"contact","tag":"hero"}` returns entries matching both labels. The editor has no dedicated role or tag controls. Annotations share the project's undo history and survive unrelated Setup edits and a Save RON round trip.
+
+The `tests/connect.mjs` check below exercises this workflow on Orbit nodes, slots and clips. It edits Head inheritance, checks Undo and Redo for both local and remote edits, and reopens the downloaded `annotated.ron` through the project file input.
+
 Start the [stdio MCP server in bridge mode](../mcp/README.md#optional-browser-bridge-transport) with the exact editor origin, a loopback port and a fresh random secret; `node animator/mcp/server.mjs` needs only Node 22.12+, because its document store is the prebuilt WebAssembly package. In the editor click **MCP**, enter the same port and secret, then **Connect**. Only grant access to a trusted server: it can read, export and change the active project. The editor connects only to `127.0.0.1`, clears the masked field on submission or dismissal and never saves the secret. The mint dot indicates a connected peer. Click **MCP → Disconnect** to stop sharing without closing the project.
 
 The [bridge](src/bridge/README.md) uses the editor’s current session, revision and undo history. Remote edits pause playback and discard uncommitted inspector drafts. An incoming open asks before discarding unsaved changes; cancelling preserves the project and history. Replacement starts at revision zero with fresh selection and image bindings. Opening a local project while connected shares that project instead. Disconnect before opening private work.
