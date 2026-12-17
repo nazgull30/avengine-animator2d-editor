@@ -567,6 +567,70 @@ pixels belongs to the renderer.
 `invalid_value` before a revision is written, and the schema parser rejects it
 in a whole-document replacement as well.
 
+## Object annotations
+
+An annotation attaches caller-owned `roles` and `tags` to one existing project
+object. The document format, label grammar, canonical ordering and validation
+rules are specified in
+[`../README.md#object-annotations`](../README.md#object-annotations); the MCP
+surface only exposes them through the two existing target tools, so no tool
+name, argument envelope or protocol revision changes.
+
+`animator_patch` accepts two atomic operations next to the structural ones.
+`set_annotation` replaces the target's roles and tags; an empty pair removes the
+entry. `remove_annotation` drops the entry and leaves the object untouched. The
+target is addressed by `kind` and stable `id`, plus `clip` for an event, and
+`kind` is one of the eleven closed object kinds:
+
+```json
+{
+  "base_revision": 4,
+  "operations": [
+    { "op": "set_annotation", "target": { "kind": "node", "id": "chest" },
+      "roles": ["socket"], "tags": ["upper_body"] },
+    { "op": "set_annotation", "target": { "kind": "event", "clip": "walk", "id": "footstep" },
+      "roles": ["contact"] },
+    { "op": "remove_annotation", "target": { "kind": "texture", "id": "atlas" } }
+  ]
+}
+```
+
+A target that does not resolve is `dangling_reference`, an unknown kind is
+`unknown_kind`, an event without `clip` is `invalid_argument`, `clip` on any
+other kind is `unknown_field`, and a label outside the 1..=64 byte grammar or a
+repeated label is `invalid_value`; none of them writes a revision. The whole
+operation list is still one `replace_document`, so a mix of annotation and
+structural edits commits or rolls back together. Deleting an annotated object
+in the same patch drops its annotation, which keeps the resulting document
+valid and matches the store, where deleting an object drops its annotation in
+the same revision. The document stores one entry per target in canonical
+`ObjectRef` order and omits `annotations` while it is empty, so a legacy
+document keeps its exact bytes.
+
+`animator_select` reads annotations as one bounded page. Request
+`kinds: ["annotation"]` and optionally narrow by `role`, `tag`, `ids` or
+`limit`; the reply uses the same `counts`, `returned` and `truncated` fields as
+every other target page, and each entry carries the flat `target` an annotation
+operation accepts plus the stored `roles` and `tags`:
+
+```json
+{ "kinds": ["annotation"], "role": "socket", "limit": 32 }
+```
+
+```json
+{ "ok": true, "kinds": ["annotation"], "counts": { "annotation": 2 },
+  "returned": 2, "truncated": false, "targets": [
+    { "kind": "annotation", "id": "chest",
+      "target": { "kind": "node", "id": "chest", "clip": null },
+      "roles": ["socket"], "tags": ["upper_body"] } ] }
+```
+
+`role` and `tag` are only valid together with the `annotation` kind; a page
+never materializes the whole list beyond `limit`. The same annotations are
+visible in the `animator_inspect` snapshot, which is the canonical whole
+document, and the whole-document parser still rejects a dangling or duplicate
+annotation on `animator_open` and on a raw `replace_document`.
+
 ## Mesh weight commands
 
 Six `Command` variants edit the bone influences and the persistent lock set of

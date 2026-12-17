@@ -2209,19 +2209,19 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
+    "description": "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, and role/tag to narrow the annotation page. Returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A slot, attachment, vertices or cursor query instead returns one bounded mesh weight page in mesh, paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source. Optional base_revision refuses a stale read.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "attachment": {
-          "$ref": "#/$defs/animatorId"
+          "$ref": "#/$defs/id"
         },
         "base_revision": {
           "minimum": 0,
           "type": "integer"
         },
         "clip": {
-          "$ref": "#/$defs/animatorId"
+          "$ref": "#/$defs/id"
         },
         "cursor": {
           "type": "integer",
@@ -2231,7 +2231,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/animatorId"
+            "$ref": "#/$defs/id"
           }
         },
         "kinds": {
@@ -2247,8 +2247,14 @@
           "minimum": 1,
           "maximum": 512
         },
+        "role": {
+          "$ref": "#/$defs/annotationLabel"
+        },
         "slot": {
-          "$ref": "#/$defs/animatorId"
+          "$ref": "#/$defs/id"
+        },
+        "tag": {
+          "$ref": "#/$defs/annotationLabel"
         },
         "vertices": {
           "type": "array",
@@ -2263,7 +2269,13 @@
       },
       "type": "object",
       "$defs": {
-        "animatorId": {
+        "annotationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "1..64 UTF-8 bytes, no edge or control whitespace."
+        },
+        "id": {
           "type": "string",
           "maxLength": 128,
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
@@ -2275,7 +2287,8 @@
             "clip",
             "slot",
             "layer",
-            "event"
+            "event",
+            "annotation"
           ]
         }
       }
@@ -2283,7 +2296,7 @@
   },
   {
     "name": "animator_patch",
-    "description": "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
+    "description": "Apply targeted node, clip, slot, layer, event and annotation operations atomically as one replace_document at base_revision; deleting an annotated object drops its annotation. Returns {ok:true,revision,base_revision,applied,counts} or {ok:false,revision,error}; a refused operation leaves the document untouched.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2394,7 +2407,7 @@
                     "const": "event"
                   },
                   "clip": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "value": {
                     "$ref": "#/$defs/eventCreate"
@@ -2417,7 +2430,7 @@
                     "const": "node"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/nodeFields"
@@ -2440,7 +2453,7 @@
                     "const": "clip"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/clipFields"
@@ -2463,7 +2476,7 @@
                     "const": "slot"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/slotFields"
@@ -2486,7 +2499,7 @@
                     "const": "layer"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/layerFields"
@@ -2510,10 +2523,10 @@
                     "const": "event"
                   },
                   "clip": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/eventFields"
@@ -2536,7 +2549,7 @@
                     "const": "node"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2556,7 +2569,7 @@
                     "const": "clip"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2576,7 +2589,7 @@
                     "const": "slot"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2596,7 +2609,7 @@
                     "const": "layer"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2617,10 +2630,50 @@
                     "const": "event"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "clip": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "set object annotation",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "target"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "set_annotation"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/annotationTarget"
+                  },
+                  "roles": {
+                    "$ref": "#/$defs/annotationLabels"
+                  },
+                  "tags": {
+                    "$ref": "#/$defs/annotationLabels"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "remove object annotation",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "target"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "remove_annotation"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/annotationTarget"
                   }
                 }
               },
@@ -2640,10 +2693,10 @@
                     "const": "clip"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "newId": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "name": {
                     "type": "string"
@@ -2660,10 +2713,39 @@
       ],
       "type": "object",
       "$defs": {
-        "animatorId": {
+        "annotationLabel": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "1..64 UTF-8 bytes, no edge or control whitespace."
+        },
+        "annotationLabels": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/annotationLabel"
+          }
+        },
+        "annotationTarget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "Object addressed by kind and stable id; event also carries clip.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/objectKind"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "clip": {
+              "$ref": "#/$defs/id"
+            }
+          }
         },
         "blendMode": {
           "type": "string",
@@ -2683,7 +2765,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string"
@@ -2729,7 +2811,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "time_s": {
               "type": "number",
@@ -2754,10 +2836,15 @@
             }
           }
         },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+        },
         "idOrNull": {
           "anyOf": [
             {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             {
               "type": "null"
@@ -2773,7 +2860,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string",
@@ -2818,7 +2905,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string"
@@ -2885,6 +2972,22 @@
             }
           }
         },
+        "objectKind": {
+          "type": "string",
+          "enum": [
+            "node",
+            "slot",
+            "skin",
+            "attachment",
+            "layer",
+            "mask",
+            "constraint",
+            "clip",
+            "pose",
+            "event",
+            "texture"
+          ]
+        },
         "payload": {
           "type": "object",
           "propertyNames": {
@@ -2904,16 +3007,16 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string"
             },
             "bone": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "layer": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "default_attachment": {
               "$ref": "#/$defs/idOrNull"
@@ -2935,10 +3038,10 @@
               "type": "string"
             },
             "bone": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "layer": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "default_attachment": {
               "$ref": "#/$defs/idOrNull"

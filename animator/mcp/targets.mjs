@@ -24,7 +24,8 @@
 //   - ids are stable: a rename is refused, create borrows a new id, and
 //     `duplicate` is the only way to add a second clip from an existing one;
 //   - masks, skins, poses and constraints are validated as references but are
-//     not editable here;
+//     not editable here; an annotation may still name any of the eleven object
+//     kinds, because attaching a role or tag does not edit the object itself;
 //   - mesh weight inspection is its own bounded page: one mesh attachment is
 //     named by `slot`/`attachment`, the vertex range is filtered by an
 //     ascending cursor or an explicit index list, and the reply carries the
@@ -42,6 +43,33 @@
 /** Target kinds this module can address by stable id. */
 export const TARGET_KINDS = Object.freeze(["node", "clip", "slot", "layer", "event"]);
 
+/**
+ * Kind of object a role or tag can be attached to.
+ *
+ * This mirrors `ObjectKind` in `crates/schema/src/annotation.rs` and is in the
+ * same order, which is the canonical `ObjectRef` order the document store
+ * writes. It is closed: a new kind is a schema change and must resolve here.
+ */
+export const OBJECT_KINDS = Object.freeze([
+  "node",
+  "slot",
+  "skin",
+  "attachment",
+  "layer",
+  "mask",
+  "constraint",
+  "clip",
+  "pose",
+  "event",
+  "texture",
+]);
+
+/** `kinds` value that reads the annotation list instead of document objects. */
+export const ANNOTATION_KIND = "annotation";
+
+/** Kinds `selectTargets` can return; annotations are read-only here. */
+export const SELECT_KINDS = Object.freeze([...TARGET_KINDS, ANNOTATION_KIND]);
+
 /** Accepted spellings for each kind; anything else is `unknown_kind`. */
 export const TARGET_KIND_ALIASES = Object.freeze({
   node: "node",
@@ -58,6 +86,8 @@ export const TARGET_KIND_ALIASES = Object.freeze({
   layers: "layer",
   event: "event",
   events: "event",
+  annotation: "annotation",
+  annotations: "annotation",
 });
 
 /** Default and maximum number of targets `selectTargets` returns. */
@@ -66,6 +96,12 @@ export const MAX_TARGET_LIMIT = 512;
 
 /** Query fields that turn `selectTargets` into one bounded mesh weight page. */
 export const MESH_QUERY_FIELDS = Object.freeze(["slot", "attachment", "vertices", "cursor"]);
+
+/** Filter fields that narrow the annotation page by one role or tag. */
+export const ANNOTATION_QUERY_FIELDS = Object.freeze(["role", "tag"]);
+
+/** Annotation role/tag grammar, mirroring `is_valid_annotation_label` in Rust. */
+export const MAX_ANNOTATION_LABEL_BYTES = 64;
 
 /**
  * Upper bound on weight cells (vertices times influences) in one mesh page.
@@ -218,6 +254,44 @@ function requireName(value, path, { required = false } = {}) {
   return name;
 }
 
+/** One role or tag: 1..=64 UTF-8 bytes, no edge or control whitespace. */
+function requireAnnotationLabel(value, path) {
+  const label = requireString(value, path);
+  const bytes = utf8ByteLength(label);
+  if (
+    bytes < 1 ||
+    bytes > MAX_ANNOTATION_LABEL_BYTES ||
+    label.trim() !== label ||
+    /[\u0000-\u001f\u007f-\u009f]/.test(label)
+  ) {
+    fail(
+      "invalid_value",
+      `${path} must be 1..=${MAX_ANNOTATION_LABEL_BYTES} UTF-8 bytes with no leading, trailing or control whitespace`,
+      { path },
+    );
+  }
+  return label;
+}
+
+/** A label list in caller order; a repeated label is refused, not deduplicated. */
+function normalizeAnnotationLabels(value, path) {
+  const list = requireArray(value, path);
+  const seen = new Set();
+  const labels = [];
+  for (const [index, entry] of list.entries()) {
+    const label = requireAnnotationLabel(entry, `${path}[${index}]`);
+    if (seen.has(label)) {
+      fail("invalid_value", `${path} repeats the label ${JSON.stringify(label)}`, {
+        path: `${path}[${index}]`,
+        label,
+      });
+    }
+    seen.add(label);
+    labels.push(label);
+  }
+  return labels;
+}
+
 function requireVec2(value, path) {
   const object = requireObject(value, path);
   rejectUnknownKeys(object, ["x", "y"], path);
@@ -309,6 +383,203 @@ const COLLECTIONS = Object.freeze({
   slot: ["slots"],
   layer: ["layers"],
 });
+
+/** Canonical `ObjectRef` id field per object kind (`texture` stores an asset). */
+const OBJECT_ID_FIELDS = Object.freeze({
+  node: "node",
+  slot: "slot",
+  skin: "skin",
+  attachment: "attachment",
+  layer: "layer",
+  mask: "mask",
+  constraint: "constraint",
+  clip: "clip",
+  pose: "pose",
+  event: "event",
+  texture: "asset",
+});
+
+/** Position of each object kind in the canonical `ObjectRef` order. */
+const OBJECT_KIND_RANK = new Map(OBJECT_KINDS.map((kind, index) => [kind, index]));
+
+/** UTF-8 byte length without importing a buffer helper. */
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0);
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * Flat addressing form shared by select replies and patch operations.
+ *
+ * The document stores a typed `ObjectRef` such as `{kind:"node",node:"arm"}`;
+ * this module addresses the same object as `{kind:"node",id:"arm"}` plus
+ * `clip` for an event, because one stable `id` field is far smaller in a
+ * `tools/list` schema than eleven typed variants and stays symmetric with the
+ * `kind`/`id` pair every other target operation already uses.
+ */
+function flatTargetOf(value) {
+  if (!isPlainObject(value) || !OBJECT_KINDS.includes(value.kind)) return null;
+  const kind = value.kind;
+  const id = value[OBJECT_ID_FIELDS[kind]];
+  if (typeof id !== "string") return null;
+  const clip = kind === "event" && typeof value.clip === "string" ? value.clip : null;
+  if (kind === "event" && clip === null) return null;
+  return { kind, id, clip };
+}
+
+function canonicalTarget(target) {
+  const ref = { kind: target.kind };
+  if (target.kind === "event") {
+    ref.clip = target.clip;
+    ref.event = target.id;
+    return ref;
+  }
+  ref[OBJECT_ID_FIELDS[target.kind]] = target.id;
+  return ref;
+}
+
+/** Canonical `ObjectRef` order: kind rank, then owning clip, then id. */
+function compareFlatTargets(left, right) {
+  const rank = OBJECT_KIND_RANK.get(left.kind) - OBJECT_KIND_RANK.get(right.kind);
+  if (rank !== 0) return rank;
+  const leftClip = left.clip ?? "";
+  const rightClip = right.clip ?? "";
+  if (leftClip !== rightClip) return leftClip < rightClip ? -1 : 1;
+  return left.id === right.id ? 0 : left.id < right.id ? -1 : 1;
+}
+
+function sameFlatTarget(left, right) {
+  return left.kind === right.kind && left.id === right.id && left.clip === right.clip;
+}
+
+/** Whether one flat reference names an object that still resolves. */
+function annotationTargetResolves(document, target) {
+  switch (target.kind) {
+    case "node":
+    case "clip":
+    case "slot":
+    case "layer":
+      return entriesOf(document, target.kind).some((entry) => entry.id === target.id);
+    case "event":
+      return eventEntriesOf(document, target.clip).some(({ event }) => event.id === target.id);
+    case "attachment":
+      for (const ids of attachmentsBySlot(document).values()) {
+        if (ids.includes(target.id)) return true;
+      }
+      return false;
+    case "texture": {
+      const textures = readPath(document, ["textures"]);
+      return isPlainObject(textures) && Object.hasOwn(textures, target.id);
+    }
+    default:
+      return readCollection(document, [target.kind === "skin" ? "skins" : `${target.kind}s`]).some(
+        (entry) => isPlainObject(entry) && entry.id === target.id,
+      );
+  }
+}
+
+/** Read-only roles or tags of one stored annotation, ignoring foreign entries. */
+function labelsOf(value) {
+  return isArray(value) ? value.filter((label) => typeof label === "string") : [];
+}
+
+/**
+ * Every stored annotation in canonical order, narrowed by one role or tag.
+ *
+ * A stored `ObjectRef` is converted to the flat addressing form so a reader can
+ * hand it straight back to an annotation patch operation.
+ */
+function annotationEntries(document, role, tag) {
+  const entries = [];
+  for (const raw of readCollection(document, ["annotations"])) {
+    if (!isPlainObject(raw)) continue;
+    const target = flatTargetOf(raw.target);
+    if (target === null) continue;
+    const roles = labelsOf(raw.roles);
+    const tags = labelsOf(raw.tags);
+    if (role !== null && !roles.includes(role)) continue;
+    if (tag !== null && !tags.includes(tag)) continue;
+    entries.push({ id: target.id, target, roles, tags });
+  }
+  return entries.sort((left, right) => compareFlatTargets(left.target, right.target));
+}
+
+/**
+ * Replace one object's annotation in canonical `ObjectRef` order.
+ *
+ * An empty pair of lists removes the entry, because an annotation without a
+ * role or tag carries no information. Roles and tags keep the caller's order.
+ */
+function setObjectAnnotation(document, target, roles, tags) {
+  const list = writableCollection(document, ["annotations"]);
+  const matches = (entry) => {
+    const existing = isPlainObject(entry) ? flatTargetOf(entry.target) : null;
+    return existing !== null && sameFlatTarget(existing, target);
+  };
+  const index = list.findIndex(matches);
+  if (roles.length === 0 && tags.length === 0) {
+    if (index >= 0) list.splice(index, 1);
+    return false;
+  }
+  if (index >= 0) list.splice(index, 1);
+  const entry = { target: canonicalTarget(target) };
+  if (roles.length > 0) entry.roles = roles;
+  if (tags.length > 0) entry.tags = tags;
+  let at = list.length;
+  for (let cursor = 0; cursor < list.length; cursor += 1) {
+    const other = isPlainObject(list[cursor]) ? flatTargetOf(list[cursor].target) : null;
+    if (other !== null && compareFlatTargets(other, target) > 0) {
+      at = cursor;
+      break;
+    }
+  }
+  list.splice(at, 0, entry);
+  return true;
+}
+
+/** Drop the annotation of one object, returning whether one was present. */
+function removeObjectAnnotation(document, target) {
+  const list = readCollection(document, ["annotations"]);
+  for (let index = 0; index < list.length; index += 1) {
+    const entry = list[index];
+    const existing = isPlainObject(entry) ? flatTargetOf(entry.target) : null;
+    if (existing !== null && sameFlatTarget(existing, target)) {
+      list.splice(index, 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Remove annotations whose object this patch deleted or replaced away.
+ *
+ * `replace_document` rejects a dangling annotation, so a patch that deletes an
+ * annotated object would otherwise fail instead of finishing the edit the
+ * caller asked for. Dropping the entry in the same patch keeps the document
+ * valid and mirrors the store, where deleting an object drops its annotation
+ * in the same revision. It never creates the `annotations` key, so a legacy
+ * document keeps its exact shape.
+ */
+function dropDanglingAnnotations(document) {
+  const list = readPath(document, ["annotations"]);
+  if (!isArray(list)) return 0;
+  let dropped = 0;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index];
+    const target = isPlainObject(entry) ? flatTargetOf(entry.target) : null;
+    if (target === null || !annotationTargetResolves(document, target)) {
+      list.splice(index, 1);
+      dropped += 1;
+    }
+  }
+  if (list.length === 0) delete document.annotations;
+  return dropped;
+}
 
 /** All entries of `kind`, skipping non-object entries (reported by the scan). */
 function entriesOf(document, kind) {
@@ -634,11 +905,11 @@ function countsOf(document) {
 
 // --- selectTargets ---------------------------------------------------------
 
-function normalizeKind(value, path) {
+function normalizeKind(value, path, allowed = TARGET_KINDS) {
   const text = requireString(value, path);
   const kind = TARGET_KIND_ALIASES[text];
-  if (!kind) {
-    fail("unknown_kind", `${path} "${text}" is not one of ${TARGET_KINDS.join(", ")}`, {
+  if (!kind || !allowed.includes(kind)) {
+    fail("unknown_kind", `${path} "${text}" is not one of ${allowed.join(", ")}`, {
       path,
       kind: text,
     });
@@ -684,11 +955,17 @@ function normalizeVertexFilter(value) {
 
 function normalizeQuery(query) {
   const object = requireObject(query ?? {}, "query");
-  rejectUnknownKeys(object, ["kinds", "ids", "clip", "limit", ...MESH_QUERY_FIELDS], "query");
+  rejectUnknownKeys(
+    object,
+    ["kinds", "ids", "clip", "limit", ...ANNOTATION_QUERY_FIELDS, ...MESH_QUERY_FIELDS],
+    "query",
+  );
   const normalized = {
     kinds: null,
     ids: null,
     clip: null,
+    role: null,
+    tag: null,
     limit: DEFAULT_TARGET_LIMIT,
     mesh: null,
   };
@@ -697,7 +974,7 @@ function normalizeQuery(query) {
     if (list.length === 0) fail("invalid_argument", "query.kinds must not be empty", { path: "query.kinds" });
     const kinds = [];
     for (const [index, value] of list.entries()) {
-      const kind = normalizeKind(value, `query.kinds[${index}]`);
+      const kind = normalizeKind(value, `query.kinds[${index}]`, SELECT_KINDS);
       if (!kinds.includes(kind)) kinds.push(kind);
     }
     normalized.kinds = kinds;
@@ -721,9 +998,14 @@ function normalizeQuery(query) {
     }
     normalized.limit = limit;
   }
+  for (const field of ANNOTATION_QUERY_FIELDS) {
+    if (Object.hasOwn(object, field)) {
+      normalized[field] = requireAnnotationLabel(object[field], `query.${field}`);
+    }
+  }
   const meshFields = MESH_QUERY_FIELDS.filter((key) => Object.hasOwn(object, key));
   if (meshFields.length > 0) {
-    for (const key of ["kinds", "ids", "clip"]) {
+    for (const key of ["kinds", "ids", "clip", ...ANNOTATION_QUERY_FIELDS]) {
       if (Object.hasOwn(object, key)) {
         fail(
           "invalid_argument",
@@ -747,6 +1029,14 @@ function normalizeQuery(query) {
     return normalized;
   }
   const kinds = normalized.kinds ?? ["node", "clip", "slot", "layer"];
+  const annotationFilters = ANNOTATION_QUERY_FIELDS.filter((key) => normalized[key] !== null);
+  if (annotationFilters.length > 0 && !kinds.includes("annotation")) {
+    fail(
+      "invalid_argument",
+      `query.${annotationFilters[0]} is only meaningful when kind annotation is requested`,
+      { path: `query.${annotationFilters[0]}` },
+    );
+  }
   if (normalized.clip !== null && !kinds.includes("event")) {
     fail("invalid_argument", "query.clip is only meaningful when kind event is requested", {
       path: "query.clip",
@@ -822,12 +1112,25 @@ function targetEntry(kind, entry, extra) {
         time_s: entry.time_s,
         payload: isPlainObject(entry.payload) ? entry.payload : {},
       };
+    case "annotation":
+      return {
+        kind,
+        id: entry.id,
+        target: entry.target,
+        roles: entry.roles,
+        tags: entry.tags,
+      };
     default:
       return fail("unknown_kind", `unknown target kind "${kind}"`, { kind });
   }
 }
 
 function collectKind(document, kind, query, attachments) {
+  if (kind === "annotation") {
+    return annotationEntries(document, query.role, query.tag).map((entry) =>
+      targetEntry("annotation", entry),
+    );
+  }
   if (kind === "event") {
     const clips = entriesOf(document, "clip");
     if (!clips.some((clip) => clip.id === query.clip)) {
@@ -859,9 +1162,9 @@ function collectKind(document, kind, query, attachments) {
 /**
  * Compact addressed read.
  *
- * `query` is `{kinds?, ids?, clip?, limit?}`. Without `ids` the requested kinds
- * are returned in document order; with `ids` each id must resolve to exactly
- * one target, and an id that exists in more than one kind is reported as
+ * `query` is `{kinds?, ids?, clip?, role?, tag?, limit?}`. Without `ids` the
+ * requested kinds are returned in document order; with `ids` each id must
+ * resolve to exactly one target, and an id that exists in more than one kind is
  * `ambiguous_id` instead of being guessed.
  *
  * A query that names any of `slot`, `attachment`, `vertices` or `cursor` is a
@@ -967,27 +1270,53 @@ const OP_FIELDS = Object.freeze({
   duplicate: ["op", "kind", "id", "newId", "name"],
 });
 
+/**
+ * Operation fields for the two annotation edits.
+ *
+ * They address one object through the flat `target` form rather than through
+ * `kind`/`id`, because an annotation can name any of the eleven object kinds,
+ * including the six that are not otherwise editable here.
+ */
+const ANNOTATION_OP_FIELDS = Object.freeze({
+  set_annotation: ["op", "target", "roles", "tags"],
+  remove_annotation: ["op", "target"],
+});
+
 const I32_MIN = -2147483648;
 const I32_MAX = 2147483647;
 
 function normalizeOperation(value, index) {
   const object = requireObject(value, `operations[${index}]`);
   const op = requireString(object.op, `operations[${index}].op`);
-  if (!Object.hasOwn(OP_FIELDS, op)) {
+  const isAnnotation = Object.hasOwn(ANNOTATION_OP_FIELDS, op);
+  if (!isAnnotation && !Object.hasOwn(OP_FIELDS, op)) {
     fail(
       "unsupported_operation",
-      `operations[${index}].op "${op}" is not one of ${ownKeys(OP_FIELDS).join(", ")}`,
+      `operations[${index}].op "${op}" is not one of ${[...ownKeys(OP_FIELDS), ...ownKeys(ANNOTATION_OP_FIELDS)].join(", ")}`,
       { path: `operations[${index}].op`, op },
     );
   }
-  rejectUnknownKeys(object, OP_FIELDS[op], `operations[${index}]`);
+  const path = `operations[${index}]`;
+  rejectUnknownKeys(object, isAnnotation ? ANNOTATION_OP_FIELDS[op] : OP_FIELDS[op], path);
+  if (isAnnotation) {
+    if (!Object.hasOwn(object, "target")) {
+      fail("invalid_argument", `${path}.target is required`, { path: `${path}.target` });
+    }
+    return {
+      op,
+      kind: null,
+      clip: null,
+      object,
+      path,
+      target: normalizeAnnotationTarget(object.target, `${path}.target`),
+    };
+  }
   if (!Object.hasOwn(object, "kind")) {
     fail("invalid_argument", `operations[${index}].kind is required`, {
       path: `operations[${index}].kind`,
     });
   }
   const kind = normalizeKind(object.kind, `operations[${index}].kind`);
-  const path = `operations[${index}]`;
   const clip = Object.hasOwn(object, "clip") ? requireId(object.clip, `${path}.clip`) : null;
   if (kind === "event" && clip === null && op !== "duplicate") {
     fail("invalid_argument", `${path}.clip is required for event operations`, { path: `${path}.clip` });
@@ -1008,6 +1337,34 @@ function assertKindEditable(kind) {
   if (!TARGET_KINDS.includes(kind)) {
     fail("unsupported_operation", `kind "${kind}" is not editable in this slice`, { kind });
   }
+}
+
+/** Shape of one flat annotation target; resolution happens against the patch. */
+function normalizeAnnotationTarget(value, path) {
+  const object = requireObject(value, path);
+  rejectUnknownKeys(object, ["kind", "id", "clip"], path);
+  const kind = requireString(object.kind, `${path}.kind`);
+  if (!OBJECT_KINDS.includes(kind)) {
+    fail("unknown_kind", `${path}.kind "${kind}" is not one of ${OBJECT_KINDS.join(", ")}`, {
+      path: `${path}.kind`,
+      kind,
+    });
+  }
+  const id = requireId(object.id, `${path}.id`);
+  let clip = null;
+  if (kind === "event") {
+    if (!Object.hasOwn(object, "clip")) {
+      fail("invalid_argument", `${path}.clip is required for an event target`, {
+        path: `${path}.clip`,
+      });
+    }
+    clip = requireId(object.clip, `${path}.clip`);
+  } else if (Object.hasOwn(object, "clip")) {
+    fail("unknown_field", `${path}.clip is only valid for kind "event"`, {
+      path: `${path}.clip`,
+    });
+  }
+  return { kind, id, clip };
 }
 
 function currentLayerOfSlot(document, slot) {
@@ -1633,8 +1990,41 @@ function deleteEvent(document, clipId, eventId, path) {
 }
 
 function applyOperation(document, index, operation) {
-  const { op, kind, clip, object, path } = normalizeOperation(operation, index);
+  const normalized = normalizeOperation(operation, index);
+  const { op, kind, clip, object, path } = normalized;
   const idField = Object.hasOwn(object, "id") ? object.id : null;
+
+  if (op === "set_annotation" || op === "remove_annotation") {
+    const target = normalized.target;
+    if (!annotationTargetResolves(document, target)) {
+      fail(
+        "dangling_reference",
+        `${path}.target references unknown ${target.kind} "${target.id}"${
+          target.clip === null ? "" : ` in clip "${target.clip}"`
+        }`,
+        { path: `${path}.target`, kind: target.kind, id: target.id, clip: target.clip },
+      );
+    }
+    if (op === "remove_annotation") {
+      return {
+        index,
+        op,
+        kind: target.kind,
+        id: target.id,
+        target,
+        stored: false,
+        removed: removeObjectAnnotation(document, target),
+      };
+    }
+    const roles = Object.hasOwn(object, "roles")
+      ? normalizeAnnotationLabels(object.roles, `${path}.roles`)
+      : [];
+    const tags = Object.hasOwn(object, "tags")
+      ? normalizeAnnotationLabels(object.tags, `${path}.tags`)
+      : [];
+    const stored = setObjectAnnotation(document, target, roles, tags);
+    return { index, op, kind: target.kind, id: target.id, target, stored };
+  }
 
   if (op === "duplicate") {
     if (idField === null) {
@@ -1792,6 +2182,9 @@ export function patchTargets(document, operations) {
   for (const [index, operation] of list.entries()) {
     applied.push(applyOperation(working, index, operation));
   }
+  // A delete in this patch may have removed an annotated object; drop those
+  // entries before validation so the edit stays atomic instead of failing.
+  dropDanglingAnnotations(working);
 
   const before = collectViolations(doc);
   const after = collectViolations(working);
@@ -2246,8 +2639,35 @@ const TARGETS_DEFS = Object.freeze({
     properties: { x: { type: "number" }, y: { type: "number" } },
   },
   transform: TRANSFORM_SCHEMA,
-  targetKind: { type: "string", enum: ["node", "clip", "slot", "layer", "event"] },
-  animatorId: {
+  targetKind: { type: "string", enum: [...SELECT_KINDS] },
+  objectKind: {
+    type: "string",
+    enum: [...OBJECT_KINDS],
+  },
+  annotationLabel: {
+    type: "string",
+    minLength: 1,
+    maxLength: MAX_ANNOTATION_LABEL_BYTES,
+    description: "1..64 UTF-8 bytes, no edge or control whitespace.",
+  },
+  annotationTarget: {
+    type: "object",
+    additionalProperties: false,
+    required: ["kind", "id"],
+    description: "Object addressed by kind and stable id; event also carries clip.",
+    properties: {
+      kind: { $ref: "#/$defs/objectKind" },
+      id: { $ref: "#/$defs/id" },
+      clip: { $ref: "#/$defs/id" },
+    },
+  },
+  annotationLabels: {
+    type: "array",
+    maxItems: 64,
+    uniqueItems: true,
+    items: { $ref: "#/$defs/annotationLabel" },
+  },
+  id: {
     type: "string",
     maxLength: MAX_ID_LEN,
     pattern: "^[A-Za-z_][A-Za-z0-9_.:-]*$",
@@ -2256,7 +2676,7 @@ const TARGETS_DEFS = Object.freeze({
   // parent, mask or default attachment), so the nullable reference to
   // `animatorId` is declared once and reused instead of repeated inline.
   idOrNull: {
-    anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }],
+    anyOf: [{ $ref: "#/$defs/id" }, { type: "null" }],
   },
   blendMode: {
     type: "string",
@@ -2274,7 +2694,7 @@ const TARGETS_DEFS = Object.freeze({
     additionalProperties: false,
     required: ["id"],
     properties: {
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       name: { type: "string" },
       parent: { $ref: "#/$defs/idOrNull" },
       rest: { $ref: "#/$defs/transform" },
@@ -2303,7 +2723,7 @@ const TARGETS_DEFS = Object.freeze({
     additionalProperties: false,
     required: ["id"],
     properties: {
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       name: { type: "string" },
       duration_s: { type: "number", exclusiveMinimum: 0 },
       looping: { type: "boolean" },
@@ -2326,10 +2746,10 @@ const TARGETS_DEFS = Object.freeze({
     additionalProperties: false,
     required: ["id", "bone", "layer"],
     properties: {
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       name: { type: "string" },
-      bone: { $ref: "#/$defs/animatorId" },
-      layer: { $ref: "#/$defs/animatorId" },
+      bone: { $ref: "#/$defs/id" },
+      layer: { $ref: "#/$defs/id" },
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
@@ -2341,8 +2761,8 @@ const TARGETS_DEFS = Object.freeze({
     minProperties: 1,
     properties: {
       name: { type: "string" },
-      bone: { $ref: "#/$defs/animatorId" },
-      layer: { $ref: "#/$defs/animatorId" },
+      bone: { $ref: "#/$defs/id" },
+      layer: { $ref: "#/$defs/id" },
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
@@ -2353,7 +2773,7 @@ const TARGETS_DEFS = Object.freeze({
     additionalProperties: false,
     required: ["id", "name"],
     properties: {
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       name: { type: "string", minLength: 1 },
       visible: { type: "boolean" },
       locked: { type: "boolean" },
@@ -2376,7 +2796,7 @@ const TARGETS_DEFS = Object.freeze({
     additionalProperties: false,
     required: ["id", "time_s"],
     properties: {
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       time_s: { type: "number", minimum: 0 },
       payload: { $ref: "#/$defs/payload" },
     },
@@ -2431,7 +2851,7 @@ const CREATE_CASES = [
     properties: {
       op: { const: "create" },
       kind: { const: "event" },
-      clip: { $ref: "#/$defs/animatorId" },
+      clip: { $ref: "#/$defs/id" },
       value: { $ref: "#/$defs/eventCreate" },
     },
   },
@@ -2443,7 +2863,7 @@ const UPDATE_CASES = [
     properties: {
       op: { const: "update" },
       kind: { const: "node" },
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       fields: { $ref: "#/$defs/nodeFields" },
     },
   },
@@ -2452,7 +2872,7 @@ const UPDATE_CASES = [
     properties: {
       op: { const: "update" },
       kind: { const: "clip" },
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       fields: { $ref: "#/$defs/clipFields" },
     },
   },
@@ -2461,7 +2881,7 @@ const UPDATE_CASES = [
     properties: {
       op: { const: "update" },
       kind: { const: "slot" },
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       fields: { $ref: "#/$defs/slotFields" },
     },
   },
@@ -2470,7 +2890,7 @@ const UPDATE_CASES = [
     properties: {
       op: { const: "update" },
       kind: { const: "layer" },
-      id: { $ref: "#/$defs/animatorId" },
+      id: { $ref: "#/$defs/id" },
       fields: { $ref: "#/$defs/layerFields" },
     },
   },
@@ -2480,8 +2900,8 @@ const UPDATE_CASES = [
     properties: {
       op: { const: "update" },
       kind: { const: "event" },
-      clip: { $ref: "#/$defs/animatorId" },
-      id: { $ref: "#/$defs/animatorId" },
+      clip: { $ref: "#/$defs/id" },
+      id: { $ref: "#/$defs/id" },
       fields: { $ref: "#/$defs/eventFields" },
     },
   },
@@ -2493,16 +2913,41 @@ const DELETE_CASES = ["node", "clip", "slot", "layer", "event"].map((kind) => ({
   properties: {
     op: { const: "delete" },
     kind: { const: kind },
-    id: { $ref: "#/$defs/animatorId" },
-    ...(kind === "event" ? { clip: { $ref: "#/$defs/animatorId" } } : {}),
+    id: { $ref: "#/$defs/id" },
+    ...(kind === "event" ? { clip: { $ref: "#/$defs/id" } } : {}),
   },
 }));
+
+const ANNOTATION_CASES = [
+  {
+    title: "set object annotation",
+    required: ["target"],
+    properties: {
+      op: { const: "set_annotation" },
+      target: { $ref: "#/$defs/annotationTarget" },
+      roles: { $ref: "#/$defs/annotationLabels" },
+      tags: { $ref: "#/$defs/annotationLabels" },
+    },
+  },
+  {
+    title: "remove object annotation",
+    required: ["target"],
+    properties: {
+      op: { const: "remove_annotation" },
+      target: { $ref: "#/$defs/annotationTarget" },
+    },
+  },
+];
 
 const toOperation = (entry) => ({
   type: "object",
   title: entry.title,
   additionalProperties: false,
-  required: ["op", "kind", ...(entry.required ?? [])],
+  required: [
+    "op",
+    ...(entry.properties.kind === undefined ? [] : ["kind"]),
+    ...(entry.required ?? []),
+  ],
   properties: entry.properties,
 });
 
@@ -2518,11 +2963,13 @@ export const SELECT_TARGETS_INPUT_SCHEMA = Object.freeze({
       uniqueItems: true,
       items: { $ref: "#/$defs/targetKind" },
     },
-    ids: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/animatorId" } },
-    clip: { $ref: "#/$defs/animatorId" },
+    ids: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/id" } },
+    clip: { $ref: "#/$defs/id" },
     limit: { type: "integer", minimum: 1, maximum: MAX_TARGET_LIMIT },
-    slot: { $ref: "#/$defs/animatorId" },
-    attachment: { $ref: "#/$defs/animatorId" },
+    role: { $ref: "#/$defs/annotationLabel" },
+    tag: { $ref: "#/$defs/annotationLabel" },
+    slot: { $ref: "#/$defs/id" },
+    attachment: { $ref: "#/$defs/id" },
     vertices: {
       type: "array",
       minItems: 1,
@@ -2551,13 +2998,14 @@ export const PATCH_TARGETS_INPUT_SCHEMA = Object.freeze({
           ...CREATE_CASES.map(toOperation),
           ...UPDATE_CASES.map(toOperation),
           ...DELETE_CASES.map(toOperation),
+          ...ANNOTATION_CASES.map(toOperation),
           toOperation({
             title: "duplicate clip",
             properties: {
               op: { const: "duplicate" },
               kind: { const: "clip" },
-              id: { $ref: "#/$defs/animatorId" },
-              newId: { $ref: "#/$defs/animatorId" },
+              id: { $ref: "#/$defs/id" },
+              newId: { $ref: "#/$defs/id" },
               name: { type: "string" },
             },
           }),
@@ -2571,7 +3019,8 @@ export const PATCH_TARGETS_INPUT_SCHEMA = Object.freeze({
 
 /** Shared `$defs` for a server that hoists fragments into one block. */
 export const TARGETS_SCHEMA_FRAGMENTS = Object.freeze({
-  kinds: TARGET_KINDS,
+  kinds: SELECT_KINDS,
+  objectKinds: OBJECT_KINDS,
   kindsAliases: TARGET_KIND_ALIASES,
   defaults: Object.freeze({ limit: DEFAULT_TARGET_LIMIT, maxLimit: MAX_TARGET_LIMIT }),
   errors: Object.freeze([
@@ -2705,13 +3154,13 @@ export const TARGET_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: "animator_select",
     description:
-      "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
+      "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, and role/tag to narrow the annotation page. Returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A slot, attachment, vertices or cursor query instead returns one bounded mesh weight page in mesh, paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source. Optional base_revision refuses a stale read.",
     inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
   }),
   Object.freeze({
     name: "animator_patch",
     description:
-      "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
+      "Apply targeted node, clip, slot, layer, event and annotation operations atomically as one replace_document at base_revision; deleting an annotated object drops its annotation. Returns {ok:true,revision,base_revision,applied,counts} or {ok:false,revision,error}; a refused operation leaves the document untouched.",
     inputSchema: PATCH_TARGETS_TOOL_INPUT_SCHEMA,
   }),
 ]);

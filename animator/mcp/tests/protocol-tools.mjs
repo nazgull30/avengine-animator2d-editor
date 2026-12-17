@@ -794,14 +794,17 @@ test('the advertised list stays inside its size budget', () => {
   // the surface: each met at 25074 B on its own, and the merged list measures
   // 25133 B (467 B of headroom), so the standalone ceiling moves from 24 KiB to
   // 25 KiB rather than dropping the reparent variant's discoverability note.
-  // The additive projection measures 9116 B inside 10 KiB. The bridge
+  // Object annotations add one bounded read kind and two closed patch
+  // operations: the additive projection measures 10172 B inside 10 KiB (68 B
+  // of headroom, so the next addition there must reclaim bytes). The bridge
   // projection, which repeats the document and switch schemas for the
-  // bridge-only tools, measures 45043 B and still fits 44 KiB (45056 B, 13 B
-  // of headroom), so the 45 KiB escalation was not needed; that margin is
-  // nearly spent, so the next addition should reclaim bytes before the ceiling
-  // moves.
+  // bridge-only tools, measures 46099 B, 1005 B inside 46 KiB (47104 B). The
+  // annotation grammar and target schema are reference-only and reuse the
+  // shared `$defs`, so that 1 KiB escalation was the smallest move that kept
+  // every tool description and operation title instead of spending
+  // discoverability to stay under 45 KiB.
   const standaloneKiB = 25; // 25600 B, 467 B of headroom
-  const bridgeKiB = 44; // 45056 B, 13 B of headroom
+  const bridgeKiB = 46; // 47104 B, 1005 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

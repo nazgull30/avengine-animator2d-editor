@@ -390,7 +390,7 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
   // parent, mask and default-attachment fields, and only the tool that
   // references it ships it.
   assert.deepEqual(patch.inputSchema.$defs.idOrNull, {
-    anyOf: [{ $ref: '#/$defs/animatorId' }, { type: 'null' }],
+    anyOf: [{ $ref: '#/$defs/id' }, { type: 'null' }],
   });
   assert.equal(
     JSON.stringify(patch.inputSchema).split('"$ref":"#/$defs/idOrNull"').length - 1,

@@ -18,6 +18,7 @@ import { after, before, describe, test } from "node:test";
 
 import {
   MAX_TARGET_LIMIT,
+  SELECT_KINDS,
   TARGET_KINDS,
   TargetsError,
   patchTargets,
@@ -765,13 +766,15 @@ describe("patchTargets", () => {
   });
 
   test("exported tool schemas describe the same operations", () => {
-    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.$defs.targetKind.enum.length, TARGET_KINDS.length);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.$defs.targetKind.enum.length, SELECT_KINDS.length);
     assert.equal(SELECT_TARGETS_INPUT_SCHEMA.additionalProperties, false);
     assert.deepEqual(Object.keys(SELECT_TARGETS_INPUT_SCHEMA.properties), [
       "kinds",
       "ids",
       "clip",
       "limit",
+      "role",
+      "tag",
       "slot",
       "attachment",
       "vertices",
@@ -800,14 +803,22 @@ describe("patchTargets", () => {
       "delete slot",
       "delete layer",
       "delete event",
+      "set object annotation",
+      "remove object annotation",
       "duplicate clip",
     ]);
     for (const entry of cases) {
       assert.equal(entry.additionalProperties, false);
       assert.ok(entry.required.includes("op"));
-      assert.ok(entry.required.includes("kind"));
+      if (entry.properties.op.const.endsWith("_annotation")) {
+        assert.ok(entry.required.includes("target"));
+        assert.equal(Object.hasOwn(entry.properties, "kind"), false);
+      } else {
+        assert.ok(entry.required.includes("kind"));
+      }
     }
     assert.ok(TARGETS_SCHEMA_FRAGMENTS.errors.includes("id_rename"));
+    assert.deepEqual(TARGETS_SCHEMA_FRAGMENTS.objectKinds, TARGETS_SCHEMA_FRAGMENTS.$defs.objectKind.enum);
     assert.deepEqual(TARGETS_SCHEMA_FRAGMENTS.$defs, PATCH_TARGETS_INPUT_SCHEMA.$defs);
   });
 });
