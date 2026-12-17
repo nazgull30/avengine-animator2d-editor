@@ -196,6 +196,27 @@ test("a generic tool request is forwarded and correlated", async (t) => {
     },
   });
   assert.equal((await second).isError, true);
+
+  // The read-only inspect order mode is a plain argument and result passthrough:
+  // the bridge neither rewrites the mode nor the dependency-ordered envelope.
+  const orderEnvelope = {
+    ok: true,
+    revision: 2,
+    order: {
+      driver_prepass: [{ id: "rootToMid", document_index: 1, driver_depth: 0 }],
+      constraint_stack: [{ id: "pin", document_index: 0 }],
+    },
+  };
+  const third = bridge.call("animator_inspect", { mode: "order" });
+  const thirdRequest = await peer.nextJson();
+  assert.equal(thirdRequest.id, "3");
+  assert.deepEqual(thirdRequest.arguments, { mode: "order" });
+  const orderResult = {
+    content: [{ type: "text", text: JSON.stringify(orderEnvelope) }],
+    isError: false,
+  };
+  peer.sendText({ type: "tool_result", id: "3", result: orderResult });
+  assert.deepEqual(await third, orderResult);
 });
 
 test("no peer and lost peers are errors, never a local fallback", async (t) => {

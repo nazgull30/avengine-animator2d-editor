@@ -203,6 +203,14 @@ export type SnapshotEnvelope =
   | { ok: true; revision: number; document: AnimDocument }
   | FailureEnvelope;
 
+export type EvaluationOrderEnvelope =
+  | {
+      ok: true;
+      revision: number;
+      order: import("./types").ConstraintEvaluationOrder;
+    }
+  | FailureEnvelope;
+
 export type SampleEnvelope =
   | { ok: true; revision: number; sample: import("./types").Sample }
   | FailureEnvelope;

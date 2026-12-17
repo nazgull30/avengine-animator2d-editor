@@ -141,6 +141,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `new Animator()` | unloaded handle, `is_loaded() === false`, `revision() === 0` |
 | `load_json(text)` / `load_ron(text)` | `{ ok: true, revision: 0 }` |
 | `snapshot_json()` | `{ ok: true, revision, document }` |
+| `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
 | `sample_json(request)` | `{ ok: true, revision, sample }` |

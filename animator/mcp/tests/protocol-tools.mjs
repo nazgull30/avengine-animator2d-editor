@@ -791,16 +791,17 @@ test('the advertised list stays inside its size budget', () => {
   // driver family, the independent rotation/scale inheritance flags, the slot
   // blend mode reference, and the closed `set_node_inheritance` and
   // `set_node_parent` commands with the patch node flags. Two branches grew
-  // the surface: reparenting alone needed 25074 B, so the standalone ceiling
-  // moves from 24 KiB to 25 KiB rather than dropping the reparent variant's
-  // discoverability note. The merged list still measures 25074 B (526 B of
-  // headroom) because the shared blend mode definition costs no extra bytes
-  // there. The additive projection measures 9116 B inside 10 KiB. The bridge
+  // the surface: each met at 25074 B on its own, and the merged list measures
+  // 25133 B (467 B of headroom), so the standalone ceiling moves from 24 KiB to
+  // 25 KiB rather than dropping the reparent variant's discoverability note.
+  // The additive projection measures 9116 B inside 10 KiB. The bridge
   // projection, which repeats the document and switch schemas for the
-  // bridge-only tools, measures 44984 B and stays inside 44 KiB (45056 B,
-  // 72 B of headroom), so the 45 KiB escalation was not needed.
-  const standaloneKiB = 25; // 25600 B, 526 B of headroom
-  const bridgeKiB = 44; // 45056 B, 72 B of headroom
+  // bridge-only tools, measures 45043 B and still fits 44 KiB (45056 B, 13 B
+  // of headroom), so the 45 KiB escalation was not needed; that margin is
+  // nearly spent, so the next addition should reclaim bytes before the ceiling
+  // moves.
+  const standaloneKiB = 25; // 25600 B, 467 B of headroom
+  const bridgeKiB = 44; // 45056 B, 13 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

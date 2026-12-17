@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts and ids, or a snapshot.",
+    "description": "Inspect: summary counts and ids, a snapshot, or the effective constraint evaluation order with the driver pre-pass first.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -25,7 +25,8 @@
           "default": "summary",
           "enum": [
             "summary",
-            "snapshot"
+            "snapshot",
+            "order"
           ],
           "type": "string"
         }
@@ -260,7 +261,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Move a node (and its subtree) under another node or under null while preserving its sampled world pose at the base, bind and clip reference frames. The edit is atomic: a cycle, self-parent, missing parent or a new local that cannot be represented without shear is rejected with no revision change.",
+              "description": "Move a node and its subtree under another node or null while preserving its sampled world pose at the base, bind and clip reference frames. The edit is atomic: a cycle, self-parent, missing parent or a local unrepresentable without shear is rejected with no revision change.",
               "properties": {
                 "node": {
                   "type": "string"

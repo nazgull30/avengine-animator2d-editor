@@ -133,7 +133,7 @@ describe("standalone surface", () => {
 
     const bad = await tools.call("animator_inspect", { mode: "nope" });
     assert.equal(bad.isError, true);
-    assert.match(envelope(bad).error.message, /parse arguments: unknown variant `nope`, expected `summary` or `snapshot`/);
+    assert.match(envelope(bad).error.message, /parse arguments: unknown variant `nope`, expected `summary`, `snapshot` or `order`/);
   });
 
   test("apply is atomic, revisioned and undoable", async () => {
@@ -851,7 +851,7 @@ describe("standalone surface", () => {
     // Unknown variants keep the enumerated wording.
     assert.equal(
       await message("animator_inspect", { mode: "bogus" }),
-      "parse arguments: unknown variant `bogus`, expected `summary` or `snapshot`",
+      "parse arguments: unknown variant `bogus`, expected `summary`, `snapshot` or `order`",
     );
   });
 
