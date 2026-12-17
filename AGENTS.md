@@ -11,6 +11,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [wasm](animator/crates/wasm/README.md), [cli](animator/crates/cli/README.md), [mcp](animator/mcp/README.md) | Browser bindings, batch commands, the Node stdio MCP server and its loopback bridge |
 | [animator/editor/](animator/editor/README.md) | React, TypeScript and PixiJS editor, in-app Help and browser tests |
 | [animator/launcher/](animator/launcher/) | Node build steps, loopback server and browser bridge |
+| [animator/bench/](animator/bench/README.md) | Bounded large-project benchmark: open, frame sampling, edit latency, serialization and memory |
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
 | [.agents/skills/codegraph/](.agents/skills/codegraph/SKILL.md) | Skill for navigating the Rust and Node source with the optional CodeGraph CLI |
 | [examples/](examples/README.md) | Orbit project folder and matching ZIP |
@@ -52,6 +53,8 @@ Choose checks for the affected components. The launcher suite covers startup, th
 
 ```sh
 npm run test:launcher
+npm run test:animator-bench
+npm run bench:animator-project
 node --test animator/mcp/tests/protocol.test.mjs
 node --test animator/mcp/tests/standalone.mjs
 node --test animator/mcp/tests/standalone-checkpoint.mjs
