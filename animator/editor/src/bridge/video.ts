@@ -381,7 +381,10 @@ export class VideoJobTable {
     }
     this.discard();
     const revision = revisionOf(session);
-    const mime = VIDEO_MIME[options.format];
+    if (!Object.hasOwn(VIDEO_MIME, options.format)) {
+      return fail("invalid_argument", "format must be mp4, webm or gif");
+    }
+    const mime = VIDEO_MIME[options.format as VideoFormat];
     const job: VideoJob = {
       id: randomId(),
       options,

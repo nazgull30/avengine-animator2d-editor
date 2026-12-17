@@ -24,7 +24,7 @@ const presets = {
   standard: "Standard · 512 × 512 · 30 fps",
   high: "High · 720 × 720 · 60 fps",
 };
-const formats = { mp4: "MP4", webm: "WebM", gif: "GIF" };
+const formats = { mp4: "MP4", webm: "WebM", gif: "GIF", png: "PNG sequence" };
 const maxBytes = 64 * 1024 * 1024;
 
 export function VideoExport(props: Props) {
@@ -79,6 +79,7 @@ function VideoDialog({
     url: string;
     bytes: number;
     gif?: GifTimeline;
+    png?: { frames: number };
   }>();
   const url = useRef<string | null>(null);
   const busy = progress !== null;
@@ -144,9 +145,10 @@ function VideoDialog({
           skin: skin || null,
           format,
           preset,
+          stem: name,
           repeats: Number(repeats),
           background: transparent ? "transparent" : color,
-          maxBytes: bytes,
+          maxBytes: format === "png" ? undefined : bytes,
         },
         signal,
         (fraction) => {
@@ -156,13 +158,14 @@ function VideoDialog({
         usePreview ? matchingPreview : undefined,
       );
       if (signal.aborted) return;
-      if (!blob.size || blob.size > (bytes ?? maxBytes)) {
+      const cap = format === "png" ? maxBytes : (bytes ?? maxBytes);
+      if (!blob.size || blob.size > cap) {
         throw Error(
           "No file fits this limit. Raise the limit or shorten the animation.",
         );
       }
       url.current = URL.createObjectURL(blob);
-      setResult({ url: url.current, bytes: blob.size, gif: blob.gif });
+      setResult({ url: url.current, bytes: blob.size, gif: blob.gif, png: blob.png });
     } catch (reason) {
       if (!signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -262,7 +265,12 @@ function VideoDialog({
                     name="format"
                     value={id}
                     checked={format === id}
-                    onChange={() => setFormat(id as VideoOptions["format"])}
+                    onChange={() => {
+                      const next = id as VideoOptions["format"];
+                      setFormat(next);
+                      // A PNG sequence keeps RGBA unless the caller opts out.
+                      if (next === "png") setAlpha(true);
+                    }}
                   />
                   {label}
                 </label>
@@ -285,29 +293,38 @@ function VideoDialog({
                 ))}
               </select>
             </label>
-            <label>
-              File limit (KB)
-              <input
-                type="number"
-                min="0.001"
-                max={maxBytes / 1000}
-                step="0.001"
-                value={limit}
-                placeholder="Optional"
-                aria-describedby="limitHint"
-                onChange={(event) => setLimit(event.target.value)}
-              />
-            </label>
-            <small id="limitHint">
-              1 KB = 1,000 bytes. Leave blank for the 64 MiB ceiling.
-              {format === "gif" && limit !== "" && (
-                <>
-                  <br />
-                  To fit the limit, GIF may use fewer colours and a lower frame
-                  rate without changing the duration.
-                </>
-              )}
-            </small>
+            {format === "png" ? (
+              <small id="limitHint">
+                PNG frames are lossless and stored at the preset size. The ZIP is
+                not size-limited but must stay under the 64 MiB ceiling.
+              </small>
+            ) : (
+              <>
+                <label>
+                  File limit (KB)
+                  <input
+                    type="number"
+                    min="0.001"
+                    max={maxBytes / 1000}
+                    step="0.001"
+                    value={limit}
+                    placeholder="Optional"
+                    aria-describedby="limitHint"
+                    onChange={(event) => setLimit(event.target.value)}
+                  />
+                </label>
+                <small id="limitHint">
+                  1 KB = 1,000 bytes. Leave blank for the 64 MiB ceiling.
+                  {format === "gif" && limit !== "" && (
+                    <>
+                      <br />
+                      To fit the limit, GIF may use fewer colours and a lower frame
+                      rate without changing the duration.
+                    </>
+                  )}
+                </small>
+              </>
+            )}
             <div className="videoBackground">
               <label>
                 Background{" "}
@@ -329,7 +346,7 @@ function VideoDialog({
               </label>
             </div>
             {format === "mp4" && (
-              <small>For transparency, choose WebM or GIF.</small>
+              <small>For transparency, choose WebM, GIF or PNG sequence.</small>
             )}
           </fieldset>
           <div className="videoOutput">
@@ -340,6 +357,8 @@ function VideoDialog({
               {result ? (
                 error ? (
                   <span>Preview unavailable</span>
+                ) : format === "png" ? (
+                  <span>{result.png?.frames ?? 0} PNG frames in a ZIP</span>
                 ) : format === "gif" ? (
                   <img src={result.url} alt="Exported GIF preview" />
                 ) : (
@@ -385,6 +404,13 @@ function VideoDialog({
                       {((result.gif.frames * 100) / result.gif.centiseconds).toFixed(2)} fps avg
                     </>
                   )}
+                  {result.png && (
+                    <>
+                      <br />
+                      PNG sequence: {result.png.frames}{" "}
+                      {result.png.frames === 1 ? "frame" : "frames"}
+                    </>
+                  )}
                 </b>
               ) : (
                 `${clip ? "1 clip" : `${clips.length} clips in project order`} · ${seconds.toFixed(2)} s`
@@ -406,7 +432,10 @@ function VideoDialog({
                 Close
               </button>
               {result ? (
-                <a download={`${name}.${format}`} href={result.url}>
+                <a
+                  download={format === "png" ? `${name}.zip` : `${name}.${format}`}
+                  href={result.url}
+                >
                   <Download size={15} /> Download {formats[format]}
                 </a>
               ) : (

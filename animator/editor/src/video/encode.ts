@@ -7,7 +7,9 @@ import type { CodecRequest } from "./codec/types";
 export { VideoEncodeError } from "./codec/errors";
 export type { VideoEncodeErrorCode } from "./codec/errors";
 
-export type EncodedVideo = Blob & { gif?: GifTimeline };
+export type PngTimeline = { frames: number; names: readonly string[] };
+
+export type EncodedVideo = Blob & { gif?: GifTimeline; png?: PngTimeline };
 export type VideoFormat = "mp4" | "webm" | "gif";
 
 export interface EncodeVideoRequest {

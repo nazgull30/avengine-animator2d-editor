@@ -36,14 +36,16 @@ export type VideoOptions = {
   clip: string | null;
   /** Skin id, or `null` for the document default. */
   skin: string | null;
-  format: "mp4" | "webm" | "gif";
+  format: "mp4" | "webm" | "gif" | "png";
   preset: "compact" | "standard" | "high";
-  /** `#RRGGBB` fill, or `transparent` (webm and gif only). */
+  /** `#RRGGBB` fill, or `transparent` (webm, gif and png only). */
   background: string;
   /** Whole passes over each clip, 1..10. */
   repeats: number;
   /** Optional hard cap on the produced file, at most 64 MiB. */
   maxBytes?: number;
+  /** Editor-only ZIP entry stem for a PNG sequence; never a wire option. */
+  stem?: string;
 };
 
 /** Share of the reported progress spent measuring frames before encoding. */
@@ -154,61 +156,80 @@ export async function exportVideo(
     const fit = fitCamera(union, size);
     stage.setCamera({ x: 0, y: 0, zoom: fit.zoom, center: fit.center });
 
-    const { encodeVideo } = await import("./encode");
-    const blob = await encodeVideo({
-      format,
-      size,
-      fps,
-      frameCount: reel.frameCount,
-      transparent,
-      maxBytes,
-      signal,
-      progress: (fraction) =>
-        report(MEASURE_SHARE + (1 - MEASURE_SHARE) * fraction),
-      // The encoder hands us its own canvas: the whole frame is repainted here
-      // through Canvas 2D, so nothing from a previous frame survives.
-      draw: (canvas, index) => {
-        if (session.revision !== revision) {
-          failure ??= new VideoExportError(
-            "stale_session",
-            "The document changed during the export",
-          );
-          throw failure;
-        }
-        const frame = frameAt(reel, index);
-        if (!frame) {
-          failure ??= new VideoExportError(
-            "invalid_input",
-            `No reel frame for output index ${index}`,
-          );
-          throw failure;
-        }
-        const diagnostics = stage.paint(sampleOf(frame.clip, frame.time_s));
-        if (diagnostics.length > 0) {
-          failure ??= new VideoExportError(
-            "missing_asset",
-            `Cannot export: ${diagnostics.join("; ")}`,
-          );
-          throw failure;
-        }
-        const context = canvas.getContext("2d");
-        if (!context) {
-          failure ??= new VideoExportError("render_failed", "Canvas 2D is unavailable");
-          throw failure;
-        }
-        context.clearRect(0, 0, size, size);
-        if (!transparent) {
-          context.fillStyle = background;
-          context.fillRect(0, 0, size, size);
-        }
-        // Reflect the fitted frame once about its centre, just like Preview.
-        // The unreflected camera union thus needs no second transform.
-        context.save();
-        if (mirrored) context.transform(-1, 0, 0, 1, size, 0);
-        context.drawImage(stage.canvas, 0, 0, size, size);
-        context.restore();
-      },
-    });
+    const draw = (canvas: HTMLCanvasElement, index: number) => {
+      if (session.revision !== revision) {
+        failure ??= new VideoExportError(
+          "stale_session",
+          "The document changed during the export",
+        );
+        throw failure;
+      }
+      const frame = frameAt(reel, index);
+      if (!frame) {
+        failure ??= new VideoExportError(
+          "invalid_input",
+          `No reel frame for output index ${index}`,
+        );
+        throw failure;
+      }
+      const diagnostics = stage.paint(sampleOf(frame.clip, frame.time_s));
+      if (diagnostics.length > 0) {
+        failure ??= new VideoExportError(
+          "missing_asset",
+          `Cannot export: ${diagnostics.join("; ")}`,
+        );
+        throw failure;
+      }
+      const context = canvas.getContext("2d");
+      if (!context) {
+        failure ??= new VideoExportError("render_failed", "Canvas 2D is unavailable");
+        throw failure;
+      }
+      context.clearRect(0, 0, size, size);
+      if (!transparent) {
+        context.fillStyle = background;
+        context.fillRect(0, 0, size, size);
+      }
+      // Reflect the fitted frame once about its centre, just like Preview.
+      // The unreflected camera union thus needs no second transform.
+      context.save();
+      if (mirrored) context.transform(-1, 0, 0, 1, size, 0);
+      context.drawImage(stage.canvas, 0, 0, size, size);
+      context.restore();
+    };
+
+    // One encoder stack is imported only when an export actually needs it.
+    const progress = (fraction: number) =>
+      report(MEASURE_SHARE + (1 - MEASURE_SHARE) * fraction);
+    let blob: EncodedVideo;
+    if (format === "png") {
+      const { encodePngSequence } = await import("./codec/png");
+      blob = await encodePngSequence({
+        size,
+        fps,
+        frameCount: reel.frameCount,
+        transparent,
+        stem: options.stem,
+        signal,
+        progress,
+        draw,
+      });
+    } else {
+      const { encodeVideo } = await import("./encode");
+      blob = await encodeVideo({
+        format,
+        size,
+        fps,
+        frameCount: reel.frameCount,
+        transparent,
+        maxBytes,
+        signal,
+        progress,
+        // The encoder hands us its own canvas: the whole frame is repainted
+        // here through Canvas 2D, so nothing from a previous frame survives.
+        draw,
+      });
+    }
     if (failure) throw failure;
     report(1);
     return blob;
