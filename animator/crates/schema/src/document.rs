@@ -10,6 +10,7 @@ use crate::id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
+use crate::mass::SegmentMass;
 use crate::path::PathSpec;
 
 /// Current schema version accepted by this crate for existing documents.
@@ -137,6 +138,15 @@ pub struct AnimDocument {
     /// exact RON and JSON bytes. See `animator/README.md` ("Object annotations").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<ObjectAnnotation>,
+    /// Optional per-segment mass assignments (one positive finite mass per
+    /// existing skeleton node).
+    ///
+    /// The list is version-neutral and omitted while empty, so documents
+    /// without masses keep their exact RON and JSON bytes. Validation rejects
+    /// unknown or duplicate nodes and non-positive or non-finite masses. See
+    /// `animator/README.md` ("Segment masses").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segment_masses: Vec<SegmentMass>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the
