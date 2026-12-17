@@ -27,6 +27,7 @@ pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 pub mod points;
+pub mod proposal;
 pub mod symmetry;
 mod time_range_lock;
 
@@ -63,6 +64,7 @@ pub use points::{
     PointEditError, contact_points_of_node, drop_contact_points_of_node, find_contact_point,
     remove_contact_point, set_contact_point,
 };
+pub use proposal::{ProposedEditSelection, ProposedKeyEdit, apply_proposed_edits};
 pub use symmetry::{
     find_symmetric_pair, remove_symmetric_pair, set_symmetric_pair, symmetric_counterpart,
 };
@@ -293,6 +295,20 @@ pub enum Command {
         node: NodeId,
         channel: TransformChannel,
         time_s: f64,
+    },
+    /// Accept only the selected channels and inclusive time intervals of an
+    /// explicit list of proposed key changes.
+    ///
+    /// An edit applies only when one `selection` names its clip, node and
+    /// channel and its source time lies inside that selection's inclusive
+    /// `start_s..=end_s`. Omitted keys are never deleted, unselected edits are
+    /// ignored, and a selected `move` whose destination leaves its selection
+    /// is `invalid_argument`. Selected edits commit as one revision and one
+    /// undo step, and every bone, track, key and time-range lock is enforced
+    /// across the whole command.
+    ApplyProposedEdits {
+        edits: Vec<ProposedKeyEdit>,
+        selections: Vec<ProposedEditSelection>,
     },
     /// Append one modifier-stack constraint with a host-supplied stable id.
     ///
@@ -1412,7 +1428,7 @@ fn apply_command(
     Ok(())
 }
 
-fn apply_command_unlocked(
+pub(crate) fn apply_command_unlocked(
     document: &mut AnimDocument,
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
@@ -1511,6 +1527,9 @@ fn apply_command_unlocked(
                 TransformChannel::Translation => remove_vec2_key(&mut track.translation, time_s),
                 TransformChannel::Scale => remove_vec2_key(&mut track.scale, time_s),
             }
+        }
+        Command::ApplyProposedEdits { edits, selections } => {
+            proposal::apply_proposed_edits(document, &edits, &selections).map(|_| ())
         }
         Command::SetNodeInheritance {
             node,

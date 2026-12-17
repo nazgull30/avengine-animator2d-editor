@@ -71,6 +71,9 @@ RON:
   key, preserving value and interpolation; moving onto another key is
   `invalid_argument`.
 - `remove_keyframe { clip, node, channel, time_s }`.
+- `apply_proposed_edits { edits, selections }` — take only the selected
+  channels and inclusive intervals from an explicit list of proposed key
+  changes. See [Selective acceptance of proposed edits](#selective-acceptance-of-proposed-edits).
 - `set_node_inheritance { node, inherit_rotation, inherit_scale }` — set both
   independent transform inheritance flags of one skeleton node in a single
   atomic revision. `false` stops the node composing that part of its parent's
@@ -892,6 +895,48 @@ Wire examples:
 Each command is document-only here: the editor, WebAssembly and MCP surfaces
 reach it through the same atomic command and revision contract, and runtime
 sampling of the offsets is described in the runtime guide.
+
+### Selective acceptance of proposed edits
+
+`apply_proposed_edits` turns a comparison into a reviewable edit: the caller
+sends an explicit `edits` list of proposed key changes and a `selections` list
+of the channel intervals it accepts. Nothing else is read, copied or inferred.
+
+Each edit is internally tagged by `kind`:
+
+- `{"kind": "set", "clip", "node", "channel", "time_s", "value", "interpolation?"}`
+  inserts or replaces one key at its own time.
+- `{"kind": "move", "clip", "node", "channel", "from_time_s", "to_time_s"}`
+  retimes one existing key.
+- `{"kind": "remove", "clip", "node", "channel", "time_s"}` removes one key.
+
+Each selection is `{ clip, node, channels, start_s, end_s }`, where
+`channels` names the accepted transform channels and `start_s..=end_s` is the
+inclusive time selection. The interval must be finite, start at or after `0`,
+end at or before the clip duration and satisfy `start_s <= end_s`; an unknown
+clip or node is `unknown_id` and an invalid interval is `invalid_argument`.
+Each selection is validated even when it selects nothing.
+
+An edit is applied only when one selection names its clip, node and channel and
+its source time (the key time, or a move's `from_time_s`) lies inside the
+inclusive interval. Unselected edits are ignored, and omission never deletes a
+key: a key survives unless a selected `remove` names it. A selected `move` must
+land inside the same selection it came from; a destination outside it is
+`invalid_argument`, and a destination outside the clip duration is refused for
+the same reason. A selected `set` upserts exactly its key, so other channels,
+keys outside every selected interval, clip metadata and document metadata stay
+untouched. Repeated selected edits for one key address are `invalid_argument`
+rather than order-dependent.
+
+The store applies all selected edits to one staged clone, so a rejected edit
+rolls back every earlier one and one bad selection cannot leave a partial
+review. The whole command is compared with the lock state captured before it
+runs, so a locked bone, track, key or time range that a selected edit would
+change refuses the command as `invalid_argument` with the document, revision and
+both history stacks unchanged. A value edit at an already keyed time inside a
+locked time range is accepted because the protected key-time set does not
+change. On success the selected edits commit as one revision and one undo step,
+and `redo` restores them as one step.
 
 ### Version policy
 
