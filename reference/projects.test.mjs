@@ -1,0 +1,212 @@
+// Reference projects for downstream visual regression.
+//
+//   node --test reference/projects.test.mjs
+//
+// The three projects cover a simple chain, a complex rig and a mechanical
+// object. Each document is loaded through the committed WASM package in Node,
+// so no browser, Cargo build or capture is involved. The snapshots below are
+// text metrics taken from the shared sampler: world translations for every
+// node and every visible attachment, plus the silhouette bounds. A downstream
+// visual test can compare a rendered frame against these anchors even when it
+// cannot run this sampler.
+//
+// Regenerate the committed snapshot after an intended pose change with:
+//
+//   UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
+
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { describe, test } from "node:test";
+
+const referenceRoot = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(referenceRoot, "..");
+const pkgDir = join(repoRoot, "animator/crates/wasm/pkg");
+const metricsPath = join(referenceRoot, "metrics.json");
+const updateMetrics = process.env.UPDATE_REFERENCE_METRICS === "1";
+
+/** Documented sampling points. Poses use `time_s: 0` because the sampler
+ * requires the field even when a named pose replaces the clip. */
+const PROJECTS = [
+  {
+    id: "orbit",
+    role: "mechanical object",
+    dir: "examples/orbit",
+    skin: "orbit",
+    samples: [
+      { id: "wave@0.0", clip: "wave", time_s: 0 },
+      { id: "wave@0.5", clip: "wave", time_s: 0.5 },
+      { id: "wave@1.0", clip: "wave", time_s: 1 },
+    ],
+    anchors: {
+      // The wave clip lifts and lowers the right chain; these document it.
+      "wave@0.0": { nodes: { pelvis: [0, 117], head: [0, 199] } },
+      "wave@0.5": { nodes: { pelvis: [0, 117] } },
+    },
+  },
+  {
+    id: "chain",
+    role: "simple chain",
+    dir: "reference/chain",
+    skin: "chain",
+    samples: [
+      { id: "hang", pose: "hang", time_s: 0 },
+      { id: "coil", pose: "coil", time_s: 0 },
+      { id: "reach", pose: "reach", time_s: 0 },
+      { id: "swing@0.5", clip: "swing", time_s: 0.5 },
+      { id: "swing@1.0", clip: "swing", time_s: 1 },
+    ],
+    anchors: {
+      hang: { nodes: { tip: [150, 0] } },
+      coil: { nodes: { tip: [76.022, 16.638] } },
+      reach: { nodes: { tip: [141.067, 53.047] } },
+    },
+  },
+  {
+    id: "marionette",
+    role: "complex rig",
+    dir: "reference/marionette",
+    skin: "marionette",
+    samples: [
+      { id: "rest", pose: "rest", time_s: 0 },
+      { id: "salute", pose: "salute", time_s: 0 },
+      { id: "crouch", pose: "crouch", time_s: 0 },
+      { id: "wave@0.75", clip: "wave", time_s: 0.75 },
+      { id: "stride@0.5", clip: "stride", time_s: 0.5 },
+    ],
+    anchors: {
+      rest: { nodes: { hand_l: [-80, 150], hand_r: [80, 150] } },
+      salute: { nodes: { hand_r: [55, 195] } },
+      crouch: { nodes: { hips: [0, 60], foot_l: [-30, 15], foot_r: [30, 15] } },
+    },
+  },
+];
+
+const round = (value) => {
+  const rounded = Math.round(value * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+let wasm = null;
+async function loadWasm() {
+  if (wasm) return wasm;
+  const glue = join(pkgDir, "avengine_animator_wasm.js");
+  const bytes = await readFile(join(pkgDir, "avengine_animator_wasm_bg.wasm"));
+  const module = await import(pathToFileURL(glue).href);
+  module.initSync({ module: bytes });
+  wasm = module;
+  return module;
+}
+
+async function openProject(project) {
+  const module = await loadWasm();
+  const animator = new module.Animator();
+  const text = await readFile(join(repoRoot, project.dir, "animator.ron"), "utf8");
+  const loaded = JSON.parse(animator.load_ron(text));
+  assert.equal(loaded.ok, true, `${project.id}: ${JSON.stringify(loaded.error)}`);
+  assert.equal(loaded.revision, 0);
+  return { animator, text };
+}
+
+function sampleProject(animator, project, sample) {
+  const request = { skin: project.skin, time_s: sample.time_s };
+  if (sample.clip) request.clip = sample.clip;
+  if (sample.pose) request.pose = sample.pose;
+  const envelope = JSON.parse(animator.sample_json(JSON.stringify(request)));
+  assert.equal(envelope.ok, true, `${project.id}/${sample.id}: ${JSON.stringify(envelope.error)}`);
+  return envelope.sample;
+}
+
+/** Text metrics for one sampled pose, rounded for stable snapshots. */
+function metricsOf(sample, project, spec) {
+  const nodes = {};
+  for (const node of sample.nodes) nodes[node.id] = [round(node.world.tx), round(node.world.ty)];
+  const slots = sample.slots.map((slot) => ({
+    id: slot.id,
+    attachment: slot.attachment_id,
+    draw_order: slot.draw_order,
+    visible: slot.visible,
+    pivot: [round(slot.attachment_world.tx), round(slot.attachment_world.ty)],
+  }));
+  const xs = slots.map((slot) => slot.pivot[0]);
+  const ys = slots.map((slot) => slot.pivot[1]);
+  const bounds = [
+    round(Math.min(...xs)),
+    round(Math.min(...ys)),
+    round(Math.max(...xs)),
+    round(Math.max(...ys)),
+  ];
+  return {
+    project: project.id,
+    role: project.role,
+    skin: project.skin,
+    clip: spec.clip ?? null,
+    pose: spec.pose ?? null,
+    time_s: spec.time_s,
+    nodes,
+    slots,
+    bounds,
+    drawables: sample.drawables.length,
+  };
+}
+
+function assertAnchors(project, sample, spec) {
+  const anchors = project.anchors[spec.id]?.nodes ?? {};
+  for (const [id, [tx, ty]] of Object.entries(anchors)) {
+    const node = sample.nodes.find((entry) => entry.id === id);
+    assert.ok(node, `${project.id}/${spec.id}: node ${id} is missing`);
+    assert.ok(Math.abs(node.world.tx - tx) <= 0.01, `${project.id}/${spec.id}: ${id}.tx ${node.world.tx} != ${tx}`);
+    assert.ok(Math.abs(node.world.ty - ty) <= 0.01, `${project.id}/${spec.id}: ${id}.ty ${node.world.ty} != ${ty}`);
+  }
+  for (const node of sample.nodes) {
+    for (const value of [node.world.m11, node.world.m12, node.world.m21, node.world.m22, node.world.tx, node.world.ty]) {
+      assert.ok(Number.isFinite(value), `${project.id}/${spec.id}: ${node.id} has a non-finite transform`);
+    }
+  }
+  assert.ok(sample.slots.every((slot) => Number.isFinite(slot.attachment_world.tx)), `${project.id}/${spec.id}: slot pivot is not finite`);
+}
+
+const expected = JSON.parse(await readFile(metricsPath, "utf8"));
+const actual = { format: 1, samples: {} };
+
+for (const project of PROJECTS) {
+  describe(`${project.id} (${project.role})`, () => {
+    test("loads the committed RON and round-trips it unchanged", async () => {
+      const { animator, text } = await openProject(project);
+      const exported = JSON.parse(animator.export_ron());
+      assert.equal(exported.ok, true);
+      const reloaded = JSON.parse(new wasm.Animator().load_ron(exported.document));
+      assert.equal(reloaded.ok, true);
+      assert.equal(exported.document, text, `${project.id}: committed RON is not canonical`);
+    });
+
+    test("keeps its rig structure", async () => {
+      const { animator } = await openProject(project);
+      const summary = JSON.parse(animator.rig_summary_json("{}"));
+      assert.equal(summary.ok, true);
+      const expectedChains = { orbit: 6, chain: 1, marionette: 9 }[project.id];
+      assert.equal(summary.total_chains, expectedChains);
+    });
+
+    for (const spec of project.samples) {
+      test(`reference pose ${spec.id}`, async () => {
+        const { animator } = await openProject(project);
+        const first = sampleProject(animator, project, spec);
+        const second = sampleProject(animator, project, spec);
+        assert.deepEqual(first, second, `${project.id}/${spec.id}: sampling is not deterministic`);
+        assertAnchors(project, first, spec);
+        actual.samples[`${project.id}/${spec.id}`] = metricsOf(first, project, spec);
+      });
+    }
+  });
+}
+
+test("committed metrics match the sampled reference poses", async (t) => {
+  if (updateMetrics) {
+    await writeFile(metricsPath, `${JSON.stringify(actual, null, 2)}\n`);
+    t.diagnostic(`updated ${metricsPath}`);
+    return;
+  }
+  assert.deepEqual(actual, expected);
+});
