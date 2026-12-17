@@ -102,11 +102,14 @@ passes a normalized request with defaults resolved:
 type BridgePreviewRequest = {
   clip?: string;
   skin?: string;
-  times_s: number[]; // 1..12 finite nonnegative numbers
+  times_s: number[]; // 1..12 finite nonnegative numbers, derived from frames when given
+  frames?: number[]; // original 1..12 integer frames 0..1000000 at 24 fps
   cell_width: number; // integer 64..512, default 256
   cell_height: number; // integer 64..512, default 256
-  columns: number; // integer 1..6, default min(4, times_s.length)
+  columns: number; // integer 1..6, default min(4, sample count)
   bones: boolean; // default false
+  overlays?: string[]; // 1..4 unique diagnostic overlay names
+  node?: string; // 1..128 character joint id for motion_path
 };
 ```
 
@@ -261,11 +264,17 @@ the undo step:
 CHROMIUM_PATH=<chromium-headless-shell> node --test tests/checkpoint-bridge.mjs
 ```
 
-The bridge additionally accepts `animator_preview { clip?, skin?, times_s,
-cell_width?, cell_height?, columns?, bones? }`. Invalid arguments return a
-`parse_error` envelope with the unchanged revision; success returns the compact
-`{ ok, revision, times_s }` text item plus one standard MCP image item carrying
-the callback's base64 PNG. A missing `onPreview` callback, a thrown callback or
+The bridge additionally accepts `animator_preview { clip?, skin?, times_s |
+frames, cell_width?, cell_height?, columns?, bones?, overlays?, node? }`.
+`times_s` and `frames` are alternatives: each holds 1–12 samples, frames are
+integers `0..1000000` converted at 24 fps, and the success text echoes the
+resolved `times_s`. `overlays` is a closed, unique list of up to four names
+from `bones`, `motion_path`, `speed_path`, `speed`, `silhouette_balance`, `silhouette`
+and `balance`; omitting it preserves the clean preview. `node` is an optional
+1–128 character joint id used by a motion-path overlay. Invalid arguments
+return a `parse_error` envelope with the unchanged revision; success returns
+the compact `{ ok, revision, times_s }` text item plus one standard MCP image
+item carrying the callback's base64 PNG. A missing `onPreview` callback, a thrown callback or
 an invalid/oversized PNG result returns an `invalid_argument` envelope and never
 mutates the session. The browser result is still bounded by the bridge's 8 MiB
 message cap.

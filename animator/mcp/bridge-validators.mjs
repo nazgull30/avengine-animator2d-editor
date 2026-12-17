@@ -29,6 +29,17 @@ export function validToolResult(result) {
   );
 }
 
+/** Timeline frames per second shared with the editor preview conversion. */
+const PREVIEW_FPS = 24;
+const PREVIEW_OVERLAYS = new Set([
+  "bones",
+  "motion_path",
+  "speed_path",
+  "speed",
+  "silhouette_balance",
+  "silhouette",
+  "balance",
+]);
 /**
  * Validated `animator_preview` call facts.
  * @param {unknown} arguments_
@@ -40,22 +51,49 @@ export function previewTimesIfValid(arguments_) {
     "clip",
     "skin",
     "times_s",
+    "frames",
     "cell_width",
     "cell_height",
     "columns",
     "bones",
+    "overlays",
+    "node",
   ]);
   for (const key of Object.keys(arguments_)) {
     if (!allowed.has(key)) return null;
   }
   if (arguments_.clip !== undefined && typeof arguments_.clip !== "string") return null;
   if (arguments_.skin !== undefined && typeof arguments_.skin !== "string") return null;
-  const times = arguments_.times_s;
-  if (!Array.isArray(times) || times.length === 0 || times.length > 12) return null;
-  const parsed = [];
-  for (const value of times) {
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
-    parsed.push(value);
+  if (arguments_.times_s !== undefined && arguments_.frames !== undefined) return null;
+  let parsed = [];
+  if (arguments_.frames !== undefined) {
+    const frames = arguments_.frames;
+    if (!Array.isArray(frames) || frames.length === 0 || frames.length > 12) return null;
+    for (const value of frames) {
+      if (typeof value !== "number" || !Number.isInteger(value)) return null;
+      if (value < 0 || value > 1000000) return null;
+      parsed.push(value / PREVIEW_FPS);
+    }
+  } else {
+    const times = arguments_.times_s;
+    if (!Array.isArray(times) || times.length === 0 || times.length > 12) return null;
+    for (const value of times) {
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+      parsed.push(value);
+    }
+  }
+  if (arguments_.overlays !== undefined) {
+    const overlays = arguments_.overlays;
+    if (!Array.isArray(overlays) || overlays.length === 0 || overlays.length > 4) return null;
+    const seen = new Set();
+    for (const name of overlays) {
+      if (typeof name !== "string" || !PREVIEW_OVERLAYS.has(name) || seen.has(name)) return null;
+      seen.add(name);
+    }
+  }
+  if (arguments_.node !== undefined) {
+    const node = arguments_.node;
+    if (typeof node !== "string" || node.length < 1 || node.length > 128) return null;
   }
   for (const key of ["cell_width", "cell_height"]) {
     const value = arguments_[key];

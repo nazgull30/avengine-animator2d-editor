@@ -24,6 +24,7 @@ import {
   type WalkCycleRequest,
   type WireError,
 } from "../session";
+import { fps as timelineFps } from "../model";
 import type { VideoOptions } from "../video/exportVideo";
 import {
   VideoJobTable,
@@ -75,10 +76,16 @@ export type BridgePreviewRequest = {
   clip?: string;
   skin?: string;
   times_s: number[];
+  /** Original frame indices when the caller used frames instead of times_s. */
+  frames?: number[];
   cell_width: number;
   cell_height: number;
   columns: number;
   bones: boolean;
+  /** Requested diagnostic overlays; absent keeps the clean default preview. */
+  overlays?: string[];
+  /** Document node for a requested motion path overlay. */
+  node?: string;
 };
 
 /**
@@ -594,16 +601,28 @@ type PreviewArgsResult =
   | { ok: true; request: BridgePreviewRequest }
   | { ok: false; message: string };
 
+const PREVIEW_OVERLAYS = new Set([
+  "bones",
+  "motion_path",
+  "speed_path",
+  "speed",
+  "silhouette_balance",
+  "silhouette",
+  "balance",
+]);
 function parsePreviewArgs(args: Record<string, unknown>): PreviewArgsResult {
   for (const key of Object.keys(args)) {
     if (
       key !== "clip" &&
       key !== "skin" &&
       key !== "times_s" &&
+      key !== "frames" &&
       key !== "cell_width" &&
       key !== "cell_height" &&
       key !== "columns" &&
-      key !== "bones"
+      key !== "bones" &&
+      key !== "overlays" &&
+      key !== "node"
     ) {
       return { ok: false, message: `unknown field ${key}` };
     }
@@ -614,26 +633,83 @@ function parsePreviewArgs(args: Record<string, unknown>): PreviewArgsResult {
   if (args.skin !== undefined && typeof args.skin !== "string") {
     return { ok: false, message: "skin must be a string" };
   }
-  if (
-    !Array.isArray(args.times_s) ||
-    args.times_s.length < 1 ||
-    args.times_s.length > 12
-  ) {
-    return { ok: false, message: "times_s must contain 1 to 12 times" };
+  if (args.times_s !== undefined && args.frames !== undefined) {
+    return { ok: false, message: "pass either times_s or frames, not both" };
   }
-  const times: number[] = [];
-  for (const time of args.times_s) {
+  let frames: number[] | undefined;
+  let times: number[] = [];
+  if (args.frames !== undefined) {
     if (
-      typeof time !== "number" ||
-      !Number.isFinite(time) ||
-      time < 0
+      !Array.isArray(args.frames) ||
+      args.frames.length < 1 ||
+      args.frames.length > 12
     ) {
-      return {
-        ok: false,
-        message: "times_s must contain finite nonnegative numbers",
-      };
+      return { ok: false, message: "frames must contain 1 to 12 frames" };
     }
-    times.push(time);
+    frames = [];
+    for (const frame of args.frames) {
+      if (
+        typeof frame !== "number" ||
+        !Number.isInteger(frame) ||
+        frame < 0 ||
+        frame > 1000000
+      ) {
+        return {
+          ok: false,
+          message: "frames must contain integers 0..1000000",
+        };
+      }
+      frames.push(frame);
+      times.push(frame / timelineFps);
+    }
+  } else {
+    if (
+      !Array.isArray(args.times_s) ||
+      args.times_s.length < 1 ||
+      args.times_s.length > 12
+    ) {
+      return { ok: false, message: "times_s must contain 1 to 12 times" };
+    }
+    for (const time of args.times_s) {
+      if (
+        typeof time !== "number" ||
+        !Number.isFinite(time) ||
+        time < 0
+      ) {
+        return {
+          ok: false,
+          message: "times_s must contain finite nonnegative numbers",
+        };
+      }
+      times.push(time);
+    }
+  }
+  let overlays: string[] | undefined;
+  if (args.overlays !== undefined) {
+    if (!Array.isArray(args.overlays) || args.overlays.length < 1 || args.overlays.length > 4) {
+      return { ok: false, message: "overlays must contain 1 to 4 overlay names" };
+    }
+    const seen = new Set<string>();
+    overlays = [];
+    for (const name of args.overlays) {
+      if (typeof name !== "string" || !PREVIEW_OVERLAYS.has(name)) {
+        return { ok: false, message: `unknown preview overlay ${String(name)}` };
+      }
+      if (seen.has(name)) {
+        return { ok: false, message: `duplicate preview overlay ${name}` };
+      }
+      seen.add(name);
+      overlays.push(name);
+    }
+  }
+  if (args.node !== undefined) {
+    if (
+      typeof args.node !== "string" ||
+      args.node.length < 1 ||
+      args.node.length > 128
+    ) {
+      return { ok: false, message: "node must be a nonempty string of at most 128 characters" };
+    }
   }
   const readCell = (key: "cell_width" | "cell_height"): number | string => {
     const value = args[key];
@@ -674,10 +750,13 @@ function parsePreviewArgs(args: Record<string, unknown>): PreviewArgsResult {
     ...(clip !== undefined ? { clip } : {}),
     ...(skin !== undefined ? { skin } : {}),
     times_s: times,
+    ...(frames !== undefined ? { frames } : {}),
     cell_width: cellWidth,
     cell_height: cellHeight,
     columns,
     bones,
+    ...(overlays !== undefined ? { overlays } : {}),
+    ...(args.node !== undefined ? { node: args.node as string } : {}),
   };
   return { ok: true, request };
 }
