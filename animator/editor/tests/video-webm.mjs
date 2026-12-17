@@ -358,7 +358,70 @@ try {
     assert.equal(playback.width, 360, "transparent playback width");
     assert.equal(playback.height, 360, "transparent playback height");
     assert(Math.abs(playback.duration - 2) < 0.05, "transparent playback duration");
-    console.log(path, `${data.length} B 360×360 48 frames alphaMode=1 duration=2000ms`);
+    // Chromium must present the download's alpha channel, not only store an
+    // alpha track: the canvas edge stays clear and the rig stays opaque.
+    const decodedAlpha = await page.evaluate(async (base64) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: "video/webm" }));
+      const video = document.createElement("video");
+      video.muted = true;
+      video.preload = "auto";
+      await new Promise((resolve, reject) => {
+        video.onloadeddata = resolve;
+        video.onerror = () =>
+          reject(Error(String(video.error?.message ?? "video load failed")));
+        video.src = url;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+      const read = (background) => {
+        ctx.fillStyle = `rgb(${background}, ${background}, ${background})`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      const black = read(0);
+      const white = read(255);
+      // c_black = fg*a and c_white = fg*a + 255*(1-a), so two backgrounds
+      // solve alpha without knowing the foreground colour.
+      const solved = (offset) => {
+        let sum = 0;
+        for (let channel = 0; channel < 3; channel += 1) {
+          sum += (255 - (white[offset + channel] - black[offset + channel])) / 255;
+        }
+        return (sum / 3) * 255;
+      };
+      let clear = 0;
+      let opaque = 0;
+      for (let offset = 0; offset < black.length; offset += 4) {
+        const alpha = solved(offset);
+        if (alpha <= 8) clear += 1;
+        else if (alpha >= 247) opaque += 1;
+      }
+      video.pause();
+      URL.revokeObjectURL(url);
+      return {
+        width: canvas.width,
+        height: canvas.height,
+        clear,
+        opaque,
+        cornerAlpha: solved(0),
+      };
+    }, data.toString("base64"));
+    assert.deepEqual([decodedAlpha.width, decodedAlpha.height], [360, 360]);
+    assert(
+      decodedAlpha.cornerAlpha <= 8,
+      `transparent corner alpha ${decodedAlpha.cornerAlpha.toFixed(1)}`
+    );
+    assert(decodedAlpha.clear > 0, "some presented pixels stay clear");
+    assert(decodedAlpha.opaque > 0, "the rig keeps fully opaque pixels");
+    console.log(
+      path,
+      `${data.length} B 360×360 48 frames alphaMode=1 duration=2000ms` +
+        ` decoded clear=${decodedAlpha.clear} opaque=${decodedAlpha.opaque}`
+    );
   }
 
   assert.deepEqual(errors, []);
