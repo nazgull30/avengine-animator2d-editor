@@ -197,6 +197,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'move_keyframe',
     'remove_keyframe',
     'set_node_inheritance',
+    'set_node_parent',
     'add_constraint',
     'update_constraint',
     'move_constraint',
@@ -257,6 +258,18 @@ test('animator_apply advertises the document command and constraint shapes', () 
     assert.deepEqual(patchDefs[name].properties.inherit_rotation, { type: 'boolean' }, name);
     assert.deepEqual(patchDefs[name].properties.inherit_scale, { type: 'boolean' }, name);
   }
+
+  // Reparenting is a closed command: both fields are required so a client
+  // cannot omit the new parent and silently mean "keep the current one".
+  const reparent = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_node_parent',
+  );
+  assert.ok(reparent !== undefined, 'tools.json is missing set_node_parent');
+  assert.deepEqual(reparent.required, ['type', 'node', 'parent']);
+  assert.deepEqual(Object.keys(reparent.properties).sort(), ['node', 'parent', 'type']);
+  assert.deepEqual(reparent.properties.parent, { type: ['string', 'null'] });
+  assert.equal(reparent.additionalProperties, false);
+  assert.ok(reparent.description.length > 20);
 
   // The alpha command is discoverable: its description names the explicit
   // coverage and the alpha shape proves it is required, not a bound file.
@@ -773,21 +786,22 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
   // triangle diagnostic, bone path constraint, authored path, pose corrective
-  // shape families, the schema v3 parameter driver family, the independent
-  // rotation/scale inheritance flags and the slot blend mode reference, together
-  // with the optional two-bone IK stretch and squash limits. After the merge of
-  // both branches the closed `set_node_inheritance` command, the patch node
-  // flags, the driver's nine-field kind and the shared blend mode definition
-  // measure 24388 B, inside the 24 KiB ceiling (24576 B, 188 B of headroom), so
-  // no compaction was needed to keep the switch variants, the blend modes or the
-  // driver's dependency-order note in discovery. The additive projection stays
-  // inside 10 KiB (9116 B after the slot blend mode reference). The bridge
-  // projection, which repeats the switch schema for the bridge-only tools,
-  // measures 44298 B inside 44 KiB (45056 B, 758 B of headroom): the alternative
-  // was dropping the switch command names or the driver's dependency-order note
-  // from discovery.
-  const standaloneKiB = 24; // 24576 B, 188 B of headroom
-  const bridgeKiB = 44; // 45056 B, 758 B of headroom
+  // shape families, the optional two-bone IK stretch and squash limits, the
+  // two single-frame two-bone IK/FK switch variants, the schema v3 parameter
+  // driver family, the independent rotation/scale inheritance flags, the slot
+  // blend mode reference, and the closed `set_node_inheritance` and
+  // `set_node_parent` commands with the patch node flags. Two branches grew
+  // the surface: each met at 25074 B on its own, and the merged list measures
+  // 25133 B (467 B of headroom), so the standalone ceiling moves from 24 KiB to
+  // 25 KiB rather than dropping the reparent variant's discoverability note.
+  // The additive projection measures 9116 B inside 10 KiB. The bridge
+  // projection, which repeats the document and switch schemas for the
+  // bridge-only tools, measures 45043 B and still fits 44 KiB (45056 B, 13 B
+  // of headroom), so the 45 KiB escalation was not needed; that margin is
+  // nearly spent, so the next addition should reclaim bytes before the ceiling
+  // moves.
+  const standaloneKiB = 25; // 25600 B, 467 B of headroom
+  const bridgeKiB = 44; // 45056 B, 13 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

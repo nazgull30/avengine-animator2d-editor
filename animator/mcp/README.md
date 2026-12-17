@@ -133,7 +133,10 @@ Stable error codes match the document store: `stale_revision`,
   revision and history untouched. Because the alpha arrives in the command, the
   standalone server needs no bound texture. A mismatch returns
   `stale_revision` with `expected` and `actual`; any failed batch rolls back
-  completely and keeps the revision.
+  completely, keeps the revision, and leaves both history stacks untouched, so a
+  redo staged before the failed batch still applies. A committed batch is one
+  history step: one `animator_undo` reverts every command it contained and one
+  `animator_redo` restores them all.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — pure runtime
@@ -395,20 +398,25 @@ The merged surface carries both branches: the schema v3 parameter driver kind,
 which reuses one channel enum on both sides and keeps its behaviour description
 because that is what makes the mapping and the dependency order discoverable;
 the closed `set_node_inheritance` command with the two inheritance boolean
-fields it shares with `animator_patch`; and the two single-frame two-bone IK/FK
-switch variants with their bounds. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. Together the
-merged standalone surface measures 24388 B, inside the 24 KiB ceiling (24576 B,
-188 B of headroom), so no compaction was needed to keep the switch variants,
-the blend modes or the driver's dependency-order note in discovery. The
+fields it shares with `animator_patch`; the closed `set_node_parent` reparent
+command that preserves sampled worlds and creates compensated keys when only
+ancestors were animated; and the two single-frame two-bone IK/FK switch variants
+with their bounds. The slot blend mode adds one shared `$defs.blendMode`
+reference to the slot create and update schemas. The merged standalone
+projection measures 25133 B after the merge of both branches: each one met
+at 25074 B on its own, and the reparent variant pushed the surface past the old
+24 KiB ceiling, so that budget moves to 25 KiB (25600 B, 467 B of headroom)
+instead of dropping either the reparent variant or the driver dependency-order
+note from discovery. The
 additive tools keep their 10 KiB budget (measured 9116 B after the slot blend
-mode reference). The bridge projection, which repeats the switch schema for
-the bridge-only tools, measures 44298 B and stays inside 44 KiB (45056 B, 758 B
-of headroom): the alternative was dropping the switch command names or the
-driver's dependency-order note from discovery. The additive patch schema
-declares the nullable animator ID reference once as `$defs.idOrNull` and reuses
-it for the parent, mask and default-attachment fields instead of repeating that
-`anyOf` eight times.
+mode reference). The bridge projection, which repeats the document and switch
+schemas for the bridge-only tools, measures 45043 B and still stays inside
+44 KiB (45056 B, 13 B of headroom), so the 45 KiB escalation was not needed;
+that margin is nearly spent, and the next schema addition should reclaim bytes
+before raising the ceiling. The
+additive patch schema declares the nullable animator ID reference once as
+`$defs.idOrNull` and reuses it for the parent, mask and default-attachment
+fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -1328,9 +1336,12 @@ covers `initialize` negotiation, the full JSON-RPC error set, notification and
 blank-line silence, framing across chunk boundaries, the opt-in request bound
 and a clean EOF exit with stdout carrying JSON-RPC only. `standalone.mjs`
 exercises the factory directly, asserting on the rendered `CallToolResult` text,
-envelope shape and revision behaviour. `bridge-simulated-peer.mjs` runs one
+envelope shape and revision behaviour, including a batch that fails on its last
+command: the document and revision stay put, a redo staged before the failure
+still applies, and a committed batch is one undo step. `bridge-simulated-peer.mjs` runs one
 ephemeral listener with a simulated browser peer: exact-Origin and secret
 authentication, verbatim `animator_generate` forwarding and result passthrough,
+a batch `animator_apply` forwarded as one request with its refusal echoed back,
 correlated success and `isError` proxying, preview text-plus-image results,
 invalid and oversized results, the full `animator_export_video`
 begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
@@ -1363,7 +1374,7 @@ complete, keeps the bone path constraint closed over a contiguous chain, an
 authored open or closed path, positive spacing and a finite start, keeps the
 corrective shape variants and their closed `corrective_shape` payload bounded
 to the authored degree range and the `u16` offset ceiling, and keeps the three
-size budgets — 24 KiB standalone, 10 KiB additive, 44 KiB bridge. When
+size budgets — 25 KiB standalone, 10 KiB additive, 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

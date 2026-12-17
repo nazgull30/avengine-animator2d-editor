@@ -359,6 +359,59 @@ fn atomic_batch_rolls_back_everything_on_failure() {
 }
 
 #[test]
+fn failed_batch_keeps_the_redo_stack_and_a_commit_is_one_history_step() {
+    let mut store = DocumentStore::new(orbit_document()).expect("valid store");
+
+    // Build a nonempty redo stack: commit one keyframe, then undo it.
+    assert_eq!(store.apply(0, set_rotation(0.25, 0.5)).unwrap(), 1);
+    let applied = store.snapshot();
+    assert_eq!(store.undo(1).unwrap(), 2);
+    let undone = store.snapshot();
+    assert_ne!(undone.document, applied.document);
+
+    // Two writes that would succeed, then a last command that fails.
+    let failing = Command::Batch {
+        commands: vec![
+            set_rotation(0.5, 0.25),
+            Command::SetKeyframe {
+                clip: ClipId::from("wave"),
+                node: NodeId::from("head"),
+                channel: TransformChannel::Translation,
+                time_s: 0.5,
+                value: KeyValue::Vec2(Vec2::new(1.0, 2.0)),
+                interpolation: Interpolation::Linear,
+            },
+            Command::RemoveKeyframe {
+                clip: ClipId::from("wave"),
+                node: NodeId::from("forearm.R"),
+                channel: TransformChannel::Rotation,
+                time_s: 9.99,
+            },
+        ],
+    };
+    let error = store
+        .apply(2, failing)
+        .expect_err("batch fails on its last command");
+    assert_eq!(error.code, ErrorCode::UnknownId);
+    // Document, revision and both history stacks are untouched.
+    assert_eq!(store.snapshot(), undone);
+    assert_eq!(store.revision(), 2);
+    assert_eq!(store.redo(2).unwrap(), 3);
+    assert_eq!(store.snapshot().document, applied.document);
+
+    // A committed batch is one history step: one undo reverts both writes.
+    let batch = Command::Batch {
+        commands: vec![set_rotation(0.5, 0.25), set_rotation(0.75, -0.5)],
+    };
+    assert_eq!(store.apply(3, batch).unwrap(), 4);
+    let committed = store.snapshot();
+    assert_eq!(store.undo(4).unwrap(), 5);
+    assert_eq!(store.snapshot().document, applied.document);
+    assert_eq!(store.redo(5).unwrap(), 6);
+    assert_eq!(store.snapshot().document, committed.document);
+}
+
+#[test]
 fn failed_command_leaves_all_state_and_history_unchanged() {
     let mut store = DocumentStore::new(orbit_document()).expect("valid store");
     store.apply(0, set_rotation(0.25, 0.25)).unwrap();
