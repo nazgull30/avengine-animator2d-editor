@@ -54,6 +54,9 @@ Implemented in this slice:
 - read-only clip retargeting (`retarget_clip`) between compatible skeletons
   with an explicit one-to-one node map and explicit translation scaling (see
   below);
+- projected weight-shift authoring (`generate_weight_shift_clip`) moving the
+  center of mass between two support points with one body translation track
+  (see below);
 - pure procedural clip authoring (`generate_breathing_clip` and
   `generate_walk_cycle_clip`) producing editable looping schema v1 clips from
   explicit joint bindings and finite parameters (see below);
@@ -1578,6 +1581,36 @@ requests produce no partial clip and leave the document unchanged.
 - The walk cycle has one harmonic per cycle for every limb and one bob
   oscillation per cycle; adjust duration, amplitudes, phases and easing to tune
   proportions and overlap.
+
+## Weight-shift clips
+
+`generate_weight_shift_clip(&AnimDocument, &WeightShiftRequest) -> Result<Clip,
+WeightShiftError>` authors a one-shot schema v1 clip that moves the horizontal
+center of mass from one support point's world X to another's. It reuses the
+shared evaluation: `evaluate_balance` supplies the baseline center of mass and
+support worlds, and `contact_points_in` distinguishes unknown, contact and
+support points. The request names the new clip, an explicit `body` node and the
+`from_support`/`to_support` contact point ids.
+
+Only segment masses inside the body subtree move with the body, so the required
+world translation is `(support_x - center_x) / subtree_mass_fraction`. The
+translation is mapped into the body's local frame through the sampled parent
+world matrix, preserving the target for rotated or scaled parents. Three linear
+translation keys are authored at `0`, `duration_s / 2` and `duration_s`; sampling
+the generated clip therefore reproduces both endpoint targets and their midpoint
+in actual world poses. The track keys only the body's translation: rotation,
+scale, every unbound node and every other document channel keep their authored
+values, and the input document is never mutated.
+
+A support point inside the body subtree is rejected with
+`SupportMovesWithBody` because it would not stay fixed. Other errors are
+`invalid_document`, `invalid_clip_id`, `duplicate_clip`, `unknown_body`,
+`unknown_support`, `not_support_point`, `same_support`, `no_affected_mass`,
+`non_finite_parameter`, `invalid_duration`, `invalid_parent_transform`,
+`invalid_result`, and wrapped `balance`/`contact_point` failures. The duration
+uses the same `MIN_DURATION_S..=MAX_DURATION_S` range as the procedural
+generators. The returned clip is validated in a clone of the document before it
+is returned.
 
 ## Additive angle modifier presets
 

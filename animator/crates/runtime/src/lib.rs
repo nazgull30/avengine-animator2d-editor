@@ -68,6 +68,7 @@ mod procedural;
 mod retarget;
 mod rotation_limit;
 mod secondary_motion;
+mod weight_shift;
 
 pub use alpha_contours::{
     AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
@@ -174,6 +175,7 @@ pub use secondary_motion::{
     MAX_AMPLITUDE_GAIN, SecondaryChannel, SecondaryMotionError, SecondaryMotionRequest,
     generate_secondary_motion_clip,
 };
+pub use weight_shift::{WeightShiftError, WeightShiftRequest, generate_weight_shift_clip};
 
 /// Deterministic bisection tolerance on the Bezier parameter `s`.
 pub const BEZIER_BISECTION_TOLERANCE: f64 = 1e-12;
