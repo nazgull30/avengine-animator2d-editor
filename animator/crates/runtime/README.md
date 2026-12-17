@@ -632,7 +632,10 @@ All constraint math is deterministic and platform independent.
   dispatched, so a zero-influence `spring_bone` costs no replay work. Each entry
   recomputes forward kinematics before it runs, so a later entry sees every
   earlier entry's result in document order, and each candidate local is blended
-  from the pre-entry local by that entry's influence.
+  from the pre-entry local by that entry's influence. A looping clip wraps a
+  sample at exactly `duration_s` to `0` before the curve is evaluated, so a key
+  authored at the clip end is reached only by a non-looping clip (or sampled
+  just below the end).
 - **Look-at.** The `target` point is transformed into the node's parent space
   (`inverse(parent_world)`), the aim direction is that point minus the node's
   local translation, and the candidate local rotation is `atan2(direction) +
@@ -1511,8 +1514,10 @@ skin/layer hiding, fixture `upper_ik` target tolerance and both bend sides,
 reachable/unreachable/disabled/degenerate/singular IK, analytic offset
 geometry, three-link CCD fallback, partial blend, parent transforms, world
 transform copy with offset, ordered constraints, invalid-chain rejection,
-ordered influence curves (full/partial/zero, keyed override of a zero legacy
-`blend`, Bezier overshoot clamping and looping-time normalization), the three
+ordered influence curves (full/partial/zero at keys and between them, stepped
+and linear interpolation, keyed override of a zero legacy `blend`, Bezier
+overshoot clamping and looping-time normalization, and the resulting visible
+node, slot and drawable pose), the three
 modifier solvers (look-at with transformed parents, offset and magnitude clamp,
 rotation-limit wrap/in-range/multi-turn cases, channel-weighted
 `copy_transform` through a transformed parent), sequential document order with
