@@ -385,6 +385,22 @@ try {
   );
   assert.notDeepEqual(await previewPng("wave-ui-edited", 3, single), wave);
   assert.equal((await checkpoint("save", "manual")).checkpoint.revision, 3);
+  const agentComparison = await tool("checkpoint", { operation: "compare", name: "agent" });
+  assert.equal(agentComparison.ok, true);
+  assert.equal(agentComparison.revision, 3);
+  assert.deepEqual(agentComparison.target, { kind: "document", revision: 3 });
+  assert.deepEqual(agentComparison.changed_node_ids, ["root"]);
+  assert.deepEqual(agentComparison.clips[0].node_ids, ["root"]);
+  assert.equal(agentComparison.clips[0].clip, "wave");
+  assert.equal(Object.hasOwn(agentComparison, "document"), false);
+  const pairComparison = await tool("checkpoint", {
+    operation: "compare", name: "agent", against: "manual",
+  });
+  assert.deepEqual(pairComparison.target, {
+    kind: "checkpoint", revision: 3, name: "manual",
+  });
+  assert.deepEqual(pairComparison.changed_node_ids, ["root"]);
+  assert.equal(pairComparison.revision, 3);
   assert.match((await checkpoint("save", "agent")).error.message, /already exists/);
   const staleRestore = await checkpoint("restore", "agent", 1);
   assert.equal(staleRestore.error.code, "stale_revision");
