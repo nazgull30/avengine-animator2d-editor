@@ -20,6 +20,7 @@ import {
   type MotionDiagnosticsReport,
   type Sample,
   type SampleRequest,
+  type VariantRequest,
   type WalkCycleRequest,
   type WireError,
 } from "../session";
@@ -859,17 +860,68 @@ function toolInspect(
   }
   const revision = currentRevision(session);
   for (const key of Object.keys(args)) {
-    if (key !== "mode") return parseArgsFailure(revision, `unknown field ${key}`);
+    if (
+      key !== "mode" &&
+      key !== "node" &&
+      key !== "clip" &&
+      key !== "time_s" &&
+      key !== "rotation_rad"
+    ) {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
   }
   const mode = args.mode === undefined ? "summary" : args.mode;
-  if (mode !== "summary" && mode !== "snapshot" && mode !== "order") {
-    return parseArgsFailure(revision, "mode must be summary, snapshot or order");
+  if (mode !== "summary" && mode !== "snapshot" && mode !== "order" && mode !== "limits") {
+    return parseArgsFailure(revision, "mode must be summary, snapshot, order or limits");
   }
   if (mode === "order") {
     return {
       ok: true,
       revision,
       order: session.evaluationOrder(),
+    };
+  }
+  if (mode === "limits") {
+    if (typeof args.node !== "string") {
+      return parseArgsFailure(revision, "node must be a string");
+    }
+    const clip = args.clip === null ? undefined : args.clip;
+    if (clip !== undefined && typeof clip !== "string") {
+      return parseArgsFailure(revision, "clip must be a string or null");
+    }
+    if (
+      args.time_s !== undefined &&
+      (typeof args.time_s !== "number" || !Number.isFinite(args.time_s))
+    ) {
+      return parseArgsFailure(revision, "time_s must be a finite number");
+    }
+    if (
+      args.rotation_rad !== undefined &&
+      (typeof args.rotation_rad !== "number" || !Number.isFinite(args.rotation_rad))
+    ) {
+      return parseArgsFailure(revision, "rotation_rad must be a finite number");
+    }
+    if ((clip === undefined) !== (args.time_s === undefined)) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "clip and time_s must be provided together",
+      );
+    }
+    const limits = session.effectiveRotationLimits({
+      node: args.node,
+      ...(clip === undefined ? {} : { clip }),
+      ...(args.time_s === undefined ? {} : { time_s: args.time_s }),
+      ...(args.rotation_rad === undefined ? {} : { rotation_rad: args.rotation_rad }),
+    });
+    return {
+      ok: true,
+      revision,
+      node: limits.node,
+      ...(limits.clip === undefined ? {} : { clip: limits.clip }),
+      ...(limits.time_s === undefined ? {} : { time_s: limits.time_s }),
+      ...(limits.rotation_rad === undefined ? {} : { rotation_rad: limits.rotation_rad }),
+      limits: limits.limits,
     };
   }
   const snapshot = session.snapshot();
@@ -887,6 +939,86 @@ function toolInspect(
   };
 }
 
+const VARIANT_SAMPLE_FIELDS = ["clip", "nodes", "pose", "skin", "times_s"] as const;
+const VARIANT_MAX_TIMES = 16;
+const VARIANT_MAX_NODES = 32;
+
+class VariantArgumentError extends Error {}
+
+function expectVariantArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  throw new VariantArgumentError("invalid type: expected a sequence");
+}
+
+function expectVariantString(value: unknown): string {
+  if (typeof value === "string") return value;
+  throw new VariantArgumentError("invalid type: expected a string");
+}
+
+function expectVariantOptionalId(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  return expectVariantString(value);
+}
+
+function parseVariantBatches(value: unknown): unknown[][] {
+  const batches = expectVariantArray(value);
+  if (batches.length !== 2) {
+    throw new VariantArgumentError(
+      `invalid length ${batches.length}, expected a sequence of two batches`,
+    );
+  }
+  return batches.map((batch) => {
+    const commands = expectVariantArray(batch);
+    if (commands.length === 0) {
+      throw new VariantArgumentError("a variant batch needs at least one command");
+    }
+    return commands;
+  });
+}
+
+function parseVariantSample(value: unknown): VariantRequest["sample"] {
+  if (!isRecord(value)) throw new VariantArgumentError("invalid type: expected a map");
+  for (const key of Object.keys(value)) {
+    if (!(VARIANT_SAMPLE_FIELDS as readonly string[]).includes(key)) {
+      throw new VariantArgumentError(`unknown field \`${key}\``);
+    }
+  }
+  if (!Object.hasOwn(value, "times_s")) {
+    throw new VariantArgumentError("missing field `times_s`");
+  }
+  const rawTimes = expectVariantArray(value.times_s);
+  if (rawTimes.length === 0) throw new VariantArgumentError("times_s must not be empty");
+  if (rawTimes.length > VARIANT_MAX_TIMES) {
+    throw new VariantArgumentError(
+      `times_s must have at most ${VARIANT_MAX_TIMES} entries`,
+    );
+  }
+  const times_s = rawTimes.map((time) => {
+    if (typeof time !== "number") {
+      throw new VariantArgumentError("invalid type: expected f64");
+    }
+    if (!Number.isFinite(time)) {
+      throw new VariantArgumentError(`invalid value: ${time}, expected a finite time_s`);
+    }
+    return time;
+  });
+  let nodes: string[] | null = null;
+  if (Object.hasOwn(value, "nodes") && value.nodes !== null) {
+    const listed = expectVariantArray(value.nodes).map(expectVariantString);
+    if (listed.length > VARIANT_MAX_NODES) {
+      throw new VariantArgumentError(`nodes must have at most ${VARIANT_MAX_NODES} entries`);
+    }
+    nodes = listed;
+  }
+  const clip = Object.hasOwn(value, "clip") ? expectVariantOptionalId(value.clip) : null;
+  const pose = Object.hasOwn(value, "pose") ? expectVariantOptionalId(value.pose) : null;
+  if (!Object.hasOwn(value, "skin")) {
+    throw new VariantArgumentError("missing field `skin`");
+  }
+  const skin = expectVariantString(value.skin);
+  return { clip, pose, skin, times_s, nodes };
+}
+
 function toolApply(
   env: ToolEnvironment,
   session: AnimatorSession,
@@ -901,7 +1033,9 @@ function toolApply(
       key !== "base_revision" &&
       key !== "command" &&
       key !== "commands" &&
-      key !== "preview"
+      key !== "preview" &&
+      key !== "sample" &&
+      key !== "variants"
     ) {
       return parseArgsFailure(revision, `unknown field ${key}`);
     }
@@ -916,6 +1050,21 @@ function toolApply(
   const command = args.command === null ? undefined : args.command;
   const commands = args.commands === null ? undefined : args.commands;
   const preview = args.preview === true;
+  let variants: unknown[][] | undefined;
+  let sample: VariantRequest["sample"] | undefined;
+  try {
+    variants =
+      Object.hasOwn(args, "variants") && args.variants !== null
+        ? parseVariantBatches(args.variants)
+        : undefined;
+    sample =
+      Object.hasOwn(args, "sample") && args.sample !== null
+        ? parseVariantSample(args.sample)
+        : undefined;
+  } catch (error) {
+    if (!(error instanceof VariantArgumentError)) throw error;
+    return parseArgsFailure(revision, error.message);
+  }
 
   if (command !== undefined && commands !== undefined) {
     return failure(
@@ -924,8 +1073,32 @@ function toolApply(
       "provide either command or commands, not both",
     );
   }
-  if (command === undefined && commands === undefined) {
-    return failure(revision, "invalid_argument", "command or commands is required");
+  if (command === undefined && commands === undefined && variants === undefined) {
+    // A stray `sample` reports its own reason before the missing batch.
+    return failure(
+      revision,
+      "invalid_argument",
+      sample === undefined ? "command or commands is required" : "sample is only valid with variants",
+    );
+  }
+  if (variants !== undefined) {
+    if (command !== undefined || commands !== undefined) {
+      return failure(
+        revision,
+        "invalid_argument",
+        "provide either command, commands or variants, not both",
+      );
+    }
+    if (!preview) {
+      return failure(revision, "invalid_argument", "variants requires preview: true");
+    }
+    if (sample === undefined) {
+      return failure(revision, "invalid_argument", "variants requires a sample request");
+    }
+    return session.previewVariants(baseRevision, variants, sample);
+  }
+  if (sample !== undefined) {
+    return failure(revision, "invalid_argument", "sample is only valid with variants");
   }
 
   if (preview) {

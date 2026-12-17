@@ -1,7 +1,7 @@
 use avengine_animator_runtime::{
     ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit, MAX_MOTION_ISSUES,
     MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES, MotionDiagnosticsError, MotionDiagnosticsRequest,
-    MotionIssueKind, MotionIssueThresholds, diagnose_motion,
+    MotionIssueKind, MotionIssueThresholds, diagnose_motion, rotation_limit_accepts,
 };
 use avengine_animator_schema::{
     AnimDocument, Interpolation, NodeTransformTrack, ScalarKey, Vec2, Vec2Key,
@@ -63,6 +63,24 @@ fn doc_with_tracks(looping: bool, tracks: Vec<NodeTransformTrack>) -> AnimDocume
     doc.clips[0].duration_s = 1.0;
     doc.clips[0].transform_tracks = tracks;
     doc.validate().expect("modified document validates");
+    doc
+}
+
+fn doc_with_constant_arm_rotation(value: f64) -> AnimDocument {
+    let mut doc = base_document();
+    doc.clips[0].looping = false;
+    doc.clips[0].duration_s = 1.0;
+    doc.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: vec![ScalarKey {
+            time_s: 0.0,
+            value,
+            interpolation: Interpolation::Linear,
+        }],
+        scale: vec![],
+    }];
+    doc.validate().expect("constant rotation document validates");
     doc
 }
 
@@ -442,6 +460,73 @@ fn joint_angle_limit_violations_report_node_time_angle_and_deviation() {
     assert!(!body.violated);
     approx(body.max_deviation_rad, 0.0, 1e-12);
     approx(body.worst_angle_rad, 0.0, 1e-12);
+}
+
+#[test]
+fn joint_angle_limits_include_their_exact_endpoints() {
+    let doc = doc_with_constant_arm_rotation(0.5);
+    for (min_rad, max_rad) in [(0.5, 1.0), (-1.0, 0.5), (0.5, 0.5)] {
+        let mut request = base_request(false);
+        request.joint_limits = vec![JointAngleLimit {
+            node: "arm".into(),
+            min_rad,
+            max_rad,
+        }];
+        let report = diagnose_motion(&doc, &request).expect("joint limit diagnoses");
+        let arm = &report.joint_limits[0];
+        assert!(
+            !arm.violated,
+            "0.5 inside the inclusive {min_rad}..={max_rad} must not violate"
+        );
+        approx(arm.max_deviation_rad, 0.0, 0.0);
+        approx(arm.worst_angle_rad, 0.5, 1e-12);
+        approx(arm.worst_time_s, 0.0, 0.0);
+        assert!(rotation_limit_accepts(min_rad, max_rad, 0.5));
+    }
+}
+
+#[test]
+fn joint_angle_limits_report_the_deviation_just_outside_each_endpoint() {
+    let doc = doc_with_constant_arm_rotation(0.5);
+    for (min_rad, max_rad, expected) in [
+        (0.5 + 1e-9, 1.0, 1e-9),
+        (-1.0, 0.5 - 1e-9, 1e-9),
+        (0.0, 0.0, 0.5),
+    ] {
+        let mut request = base_request(false);
+        request.joint_limits = vec![JointAngleLimit {
+            node: "arm".into(),
+            min_rad,
+            max_rad,
+        }];
+        let report = diagnose_motion(&doc, &request).expect("joint limit diagnoses");
+        let arm = &report.joint_limits[0];
+        assert!(arm.violated, "0.5 outside {min_rad}..={max_rad} must violate");
+        approx(arm.max_deviation_rad, expected, 1e-15);
+        approx(arm.worst_angle_rad, 0.5, 1e-12);
+        approx(arm.worst_time_s, 0.0, 0.0);
+    }
+}
+
+/// Motion diagnostics deliberately compare raw authored local radians, while the
+/// sampler clamp accepts any `2*pi`-equivalent inside the interval. A raw 6.2
+/// is therefore reported as a violation even though the documented sampler
+/// semantics treat it as `-0.083` inside `-0.1..=0.1`.
+#[test]
+fn joint_angle_limit_diagnostics_compare_raw_authored_angles() {
+    let doc = doc_with_constant_arm_rotation(6.2);
+    let mut request = base_request(false);
+    request.joint_limits = vec![JointAngleLimit {
+        node: "arm".into(),
+        min_rad: -0.1,
+        max_rad: 0.1,
+    }];
+    let report = diagnose_motion(&doc, &request).expect("joint limit diagnoses");
+    let arm = &report.joint_limits[0];
+    assert!(arm.violated);
+    approx(arm.max_deviation_rad, 6.1, 1e-12);
+    approx(arm.worst_angle_rad, 6.2, 0.0);
+    assert!(rotation_limit_accepts(-0.1, 0.1, 6.2));
 }
 
 #[test]

@@ -223,6 +223,18 @@ export type EvaluationOrderEnvelope =
     }
   | FailureEnvelope;
 
+export type EffectiveRotationLimitsEnvelope =
+  | {
+      ok: true;
+      revision: number;
+      node: string;
+      clip?: string;
+      time_s?: number;
+      rotation_rad?: number;
+      limits: import("./types").EffectiveRotationLimit[];
+    }
+  | FailureEnvelope;
+
 export type SampleEnvelope =
   | { ok: true; revision: number; sample: import("./types").Sample }
   | FailureEnvelope;

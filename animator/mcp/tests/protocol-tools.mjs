@@ -878,14 +878,15 @@ test('the advertised list stays inside its size budget', () => {
   // threshold, and the `animator_apply` preview switch that proposes a batch
   // without writing it. Each branch met the ceiling on its own; the merged list
   // carries the slot range mask variants, the reparent command, the switch
-  // names, the annotation read kind and patch operations, the jerk threshold
-  // and the preview switch, with each closed definition kept intact, and
-  // measures 26535 B inside 26 KiB (26624 B, 89 B of headroom) rather than
-  // dropping any of them from discovery. The additive projection stayed inside
-  // 10 KiB by naming the query fields, role/tag annotation narrowing,
-  // revision-bound next_cursor, stale_cursor and the byte-capped mesh page
-  // once, and measures 10189 B (51 B of headroom), so the next addition there
-  // must reclaim bytes.
+  // names, the annotation read kind and patch operations, the jerk threshold,
+  // the preview switch and the read-only `animator_inspect` `limits` mode, with
+  // each closed definition kept intact, and measures 26588 B inside 26 KiB
+  // (26624 B, 36 B of headroom) rather than dropping any of them from
+  // discovery. The additive projection stayed inside 10 KiB by naming the query
+  // fields, role/tag annotation narrowing, revision-bound next_cursor,
+  // stale_cursor and the byte-capped mesh page once, and measures 10189 B
+  // (51 B of headroom against 10240 B), so the next addition there must reclaim
+  // bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
@@ -895,17 +896,17 @@ test('the advertised list stays inside its size budget', () => {
   // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, preview and analyze threshold schemas for the bridge-only
-  // tools, measures 47427 B for the seventeen original names inside 47 KiB
-  // (48128 B, 701 B of headroom). Adding the shared checkpoint entry appends
-  // the same 1856 B, so the bridge list is 49283 B: 47 KiB plus the documented
-  // 2 KiB incremental listing cap, not a raised blanket ceiling. The bridge
-  // ceiling moved from 46 KiB to 47 KiB because the two-variant comparison
-  // arguments live in the shared `animator_apply` definition that the bridge
-  // projection repeats verbatim; the standalone ceiling is unchanged.
-  const legacyKiB = 26; // 26624 B, 89 B of headroom over 26535 B
+  // annotation, preview, analyze threshold and limit-reading schemas for the
+  // bridge-only tools, measures 47480 B for the seventeen original names inside
+  // 47 KiB (48128 B, 648 B of headroom). Adding the shared checkpoint entry
+  // appends the same 1856 B, so the bridge list is 49336 B: 47 KiB plus the
+  // documented 2 KiB incremental listing cap, not a raised blanket ceiling.
+  // The bridge ceiling moved from 46 KiB to 47 KiB because the two-variant
+  // comparison arguments live in the shared `animator_apply` definition that
+  // the bridge projection repeats verbatim; the standalone ceiling is unchanged.
+  const legacyKiB = 26; // 26624 B, 36 B of headroom over 26588 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 47; // 48128 B, 701 B of headroom over 47427 B
+  const bridgeKiB = 47; // 48128 B, 648 B of headroom over 47480 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

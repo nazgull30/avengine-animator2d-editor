@@ -20,6 +20,7 @@ import type {
   MotionDiagnosticsEnvelope,
   MotionDiagnosticsRequest,
   MotionDiagnosticsResult,
+  EffectiveRotationLimitsEnvelope,
   MoveKeyframeCommand,
   MoveKeyframeTarget,
   MutationEnvelope,
@@ -43,9 +44,17 @@ import {
   type BackendAnimator,
   type InitInput,
 } from "./runtime";
-import { previewCommand, type PreviewEnvelope } from "./preview";
+import {
+  previewCommand,
+  previewVariants,
+  type PreviewEnvelope,
+  type VariantPreviewEnvelope,
+  type VariantRequest,
+} from "./preview";
 import type {
   AnimDocument,
+  EffectiveRotationLimits,
+  EffectiveRotationLimitsRequest,
   ExportFormat,
   ExportResult,
   MeshDraw,
@@ -370,6 +379,33 @@ export class AnimatorSession {
     return response.order;
   }
 
+  /**
+   * Effective `rotation_limit` entries for one node, in document order.
+   *
+   * Reuses the sampler's own intervals, influence resolution and full-turn
+   * acceptance predicate; never mutates the store, revision or history. With a
+   * `clip` and `time_s` the keyed influence of that clip-local time applies;
+   * without them the reading is static. An optional `rotation_rad` reports the
+   * sampler's `accepts` verdict for that raw authored angle on every entry.
+   */
+  effectiveRotationLimits(
+    request: EffectiveRotationLimitsRequest,
+  ): EffectiveRotationLimits {
+    const backend = this.alive();
+    const response = parseEnvelope<EffectiveRotationLimitsEnvelope>(
+      backend.rotation_limits_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      node: response.node,
+      clip: response.clip,
+      time_s: response.time_s,
+      rotation_rad: response.rotation_rad,
+      limits: response.limits,
+    };
+  }
+
   /** Sample the current document; never mutates the store or revision. */
   sample(request: SampleRequest): Sample {
     const backend = this.alive();
@@ -591,6 +627,28 @@ export class AnimatorSession {
       live: this.alive(),
       base_revision: baseRevision,
       command,
+    });
+  }
+
+  /**
+   * Compare two proposed batches against one throwaway baseline and one
+   * throwaway store per proposal, without writing this session.
+   *
+   * Each copy runs through the same WASM deserializer, revision check, atomic
+   * batch commit and sampler as a real write, while the live document, revision,
+   * undo/redo stacks and staged entries stay untouched on every path.
+   */
+  previewVariants(
+    baseRevision: number,
+    variants: unknown[][],
+    sample: VariantRequest["sample"],
+  ): VariantPreviewEnvelope {
+    return previewVariants({
+      create: createBackendAnimator,
+      live: this.alive(),
+      base_revision: baseRevision,
+      variants,
+      sample,
     });
   }
 

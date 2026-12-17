@@ -129,7 +129,11 @@ Stable error codes match the document store: `stale_revision`,
   `{ ok, revision, document }`; explicit `mode: "order"` returns
   `{ ok, revision, order }` with the effective constraint evaluation order
   described in
-  [Evaluation order and inspection](#evaluation-order-and-inspection).
+  [Evaluation order and inspection](#evaluation-order-and-inspection);
+  explicit `mode: "limits"` with a required `node` returns
+  `{ ok, revision, node, clip?, time_s?, rotation_rad?, limits }` for that
+  node's authored `rotation_limit` entries, described in
+  [Effective rotation limits over `animator_inspect`](#effective-rotation-limits-over-animator_inspect).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
@@ -517,9 +521,13 @@ by `VARIANT_LIMITS` in `preview.mjs`: 16 times, 32 nodes, 16 slots and 64 listed
 fields, every time entry reports its own `truncated`, and `difference_count`
 keeps counting what a bound cut.
 
-Bridge mode forwards the same arguments, but the browser editor's document store
-still refuses them with its own `parse_error` (`unknown field variants`) until it
-grows the same comparison, so standalone is the owner that serves it today.
+Bridge mode forwards the same arguments to the editor, which runs the same
+three-throwaway-store comparison through its WASM session and returns the same
+envelopes, including `variant` on a refused batch and the indexed parse-error
+message. The live document, revision, UI, undo/redo stacks and staged redo entry
+stay untouched; `tests/preview-apply.mjs` covers the editor module over the
+committed WASM package and `bridge-simulated-peer.mjs` checks verbatim
+forwarding with its comparison and refusal envelopes echoed.
 
 ## Comparing a checkpoint
 
@@ -689,23 +697,24 @@ ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
 `$defs.blendMode` reference to the slot create and update schemas.
-The merged
-standalone surface including order inspection and the jerk threshold measures
-25975 B, past the old 25 KiB ceiling, so that budget moves to the smallest
-whole KiB above it, 26 KiB (26624 B, 649 B of headroom): the alternative was
-dropping the switch command names, the reparent variant, the mask fields, the
-annotation operations or the blend mode reference from discovery. The additive
+The merged standalone surface including order inspection, the jerk threshold and
+limit inspection measures 26164 B, past the old 25 KiB ceiling, so that budget
+moves to the smallest whole KiB above it, 26 KiB (26624 B, 460 B of headroom):
+the alternative was dropping the switch command names, the reparent variant, the
+mask fields, the annotation operations, the jerk threshold, the limit reading or
+the blend mode reference from discovery. The additive
 tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
 `animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
 1857 B alone, 1856 B appended, 191 B of headroom) instead of being folded into
 either mode's ceiling. The bridge projection, which repeats the document,
-switch, mask, annotation, preview and analyze threshold schemas for the
-bridge-only tools, measures 46867 B for its seventeen original names inside
-46 KiB (47104 B, 237 B of headroom); appending the same checkpoint definition
-makes the eighteen-tool list 48723 B, i.e. those 46 KiB plus the documented
-2 KiB incremental listing cap rather than a raised blanket ceiling. Both
-original budgets from the merge are unchanged, every closed variant stays
-discoverable and the jerk threshold stays advertised on both surfaces. The
+switch, mask, annotation, preview, analyze threshold and limit-reading schemas
+for the bridge-only tools, measures 47056 B for its seventeen original names
+inside 46 KiB (47104 B, 48 B of headroom); appending the same checkpoint
+definition makes the eighteen-tool bridge list 48912 B, i.e. those 46 KiB plus
+the documented 2 KiB incremental listing cap rather than a raised blanket
+ceiling. Both original budgets from the merge are unchanged, every closed
+variant stays discoverable and the jerk threshold stays advertised on both
+surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -816,6 +825,53 @@ listed, because resolved influence depends on the clip and time, not on the
 document. A document the sampler would reject for a duplicate writer or a
 driver cycle fails with `code: "sample_error"` and the unchanged revision, so an
 agent never reads an order the sampler cannot apply.
+
+#### Effective rotation limits over `animator_inspect`
+
+`rotation_limit` entries are authored intervals, and schema validation accepts
+one that the solver then skips as nonrestricting, so an agent reads the
+effective reading instead of the raw fields:
+
+```json
+{"mode": "limits", "node": "arm", "clip": "aim_cycle", "time_s": 0.5,
+ "rotation_rad": 0.5}
+```
+
+returns the node's entries in `document.constraints` order:
+
+```json
+{"ok": true, "revision": 2, "node": "arm", "clip": "aim_cycle",
+ "time_s": 0.5, "rotation_rad": 0.5, "limits": [{
+   "constraint": "arm_limit",
+   "document_index": 3,
+   "min_rad": -1.5,
+   "max_rad": 1.5,
+   "enabled": true,
+   "influence": 1.0,
+   "keyed": true,
+   "span_inside_one_turn": true,
+   "enforced": true,
+   "accepts": true
+ }]}
+```
+
+`clip` and `time_s` must be supplied together: with both, a keyed influence
+curve is resolved at that clip-local time; with neither, the reading is the
+static one a sample without a clip resolves, and `keyed` is `false`. The fields
+keep the four cases apart: `enabled` separates a disabled entry from a key that
+resolves to zero, `span_inside_one_turn` marks a valid full-turn entry the
+solver skips, `influence` separates a partial blend from a fully applied entry,
+and `keyed` marks a clip curve instead of the constant `blend`. `enforced` is
+true only at influence exactly `1.0` inside one full turn, and `accepts` appears
+only when `rotation_rad` was supplied. `min_rad`, `max_rad` and `rotation_rad`
+are raw authored radians, so a positive angle turns counter-clockwise; the
+acceptance test is the sampler's own, so any `2*pi`-equivalent inside the
+inclusive interval is accepted and a full-turn span accepts everything. An
+unknown node returns an empty `limits` list rather than a failure. The reply is
+read-only: the revision, document and history never change, and a `clip` or
+`time_s` supplied alone fails with `invalid_argument` at the unchanged revision.
+The manual **Local rotation limits** check in the editor is still typed by hand
+and does not consume this reading yet.
 
 ## Independent inheritance flags
 
@@ -1768,7 +1824,9 @@ every refusal, plus the `VARIANT_LIMITS` bounds. `bridge-simulated-peer.mjs` run
 ephemeral listener with a simulated browser peer: exact-Origin and secret
 authentication, verbatim `animator_generate` forwarding and result passthrough,
 a batch `animator_apply` forwarded as one request with its refusal echoed back,
-a `preview` request refused instead of forwarded as a write, correlated success
+a `preview` request refused instead of forwarded as a write, a two-variant
+comparison forwarded verbatim with its comparison and variant refusal envelopes
+echoed, correlated success
 and `isError` proxying, preview text-plus-image results,
 checkpoint comparison envelopes accepted and malformed ones refused,
 invalid and oversized results, the full `animator_export_video`
