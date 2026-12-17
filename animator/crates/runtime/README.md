@@ -1576,6 +1576,30 @@ radians; translation/bob amplitudes are rig units per component. Duration must
 be finite and in range; phases must be finite; every numeric field is checked
 before any clip is built.
 
+### Baking procedural clips
+
+`bake_procedural_motion(&Clip, &ProceduralBakeOptions) ->
+Result<BakedProceduralMotion, ProceduralBakeError>` re-authors one selected
+clip interval as ordinary editable keys. `ProceduralBakeOptions` carries
+`start_s`, `end_s`, `tolerance` and `samples_per_span`
+(`1..=MAX_PROCEDURAL_BAKE_SAMPLES_PER_SPAN`). `whole_clip` builds the whole
+interval at the default tolerance `DEFAULT_PROCEDURAL_BAKE_TOLERANCE`.
+
+Cubic-Bezier segments overlapping the interval are subdivided adaptively until
+every probe inside each resulting segment is within `tolerance`; inserted keys
+use `linear` interpolation. Stepped holds and linear segments keep their
+authored interpolation exactly, keys strictly outside the interval keep their
+time, value and interpolation, and boundary keys are sampled from the original
+clip. Rotation error is the shortest wrapped angle in radians; translation and
+scale use Euclidean distance, as in `simplify_clip_motion`.
+
+`BakedProceduralMotion` reports the baked `clip`, `keys_before`, `keys_after`
+and the worst sampled `max_error` inside the interval. Validation rejects a
+non-finite or inverted interval outside `0..=duration_s`, a non-positive or
+non-finite tolerance, an invalid probe count, an exceeded
+`MAX_PROCEDURAL_BAKE_KEYS` budget and a segment that cannot reach tolerance
+within the depth budget. The function never mutates its input.
+
 ### Errors
 
 `ProceduralError` is serde-tagged by `kind` with variants `invalid_document`,

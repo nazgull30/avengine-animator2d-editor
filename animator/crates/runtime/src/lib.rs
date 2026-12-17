@@ -67,6 +67,7 @@ mod periodic_motion;
 mod path_smoothing;
 mod playback;
 mod procedural;
+mod procedural_bake;
 mod retarget;
 mod rotation_limit;
 mod secondary_motion;
@@ -168,6 +169,12 @@ pub use procedural::{
     ProceduralError, SquashStretchRequest, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest,
     generate_anticipation_clip, generate_breathing_clip, generate_follow_through_clip,
     generate_motion_arc_clip, generate_squash_stretch_clip, generate_walk_cycle_clip,
+};
+pub use procedural_bake::{
+    BakedProceduralMotion, DEFAULT_PROCEDURAL_BAKE_SAMPLES_PER_SPAN,
+    DEFAULT_PROCEDURAL_BAKE_TOLERANCE, MAX_PROCEDURAL_BAKE_KEYS,
+    MAX_PROCEDURAL_BAKE_SAMPLES_PER_SPAN, ProceduralBakeError, ProceduralBakeOptions,
+    bake_procedural_motion,
 };
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
