@@ -33,6 +33,13 @@ try {
   Object.assign(frames, await page.evaluate(async () =>
     (await import("/tests/mesh.browser.js")).testMesh(),
   ));
+  page.on("console", message => {
+    if (message.text().startsWith("overlap-")) console.log(message.text());
+  });
+  Object.assign(frames, await page.evaluate(async video =>
+    (await import("/tests/slot-overlap.browser.js")).testOverlap(video),
+    process.argv.includes("--video"),
+  ));
   if (errors.length) throw Error(errors.join("; "));
   for (const [name, url] of Object.entries(frames)) {
     await writeFile(

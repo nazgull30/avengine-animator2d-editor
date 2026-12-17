@@ -304,6 +304,121 @@ Because the bake writes per-clip influence tracks, it upgrades a v1 document to
 `schema_version: 2` in the same revision; undo restores the previous v1
 document byte for byte.
 
+### Switching a two-bone chain between IK and FK
+
+`switch_two_bone_ik_to_fk { clip, constraint, time_s }` and
+`switch_two_bone_fk_to_ik { clip, constraint, time_s }` change one `two_bone_ik`
+entry's mode at one exact clip-local frame without moving the chain's world
+joints. Both are one atomic, undoable revision. Both require the entry to name
+a contiguous `root -> mid -> tip` chain, and both write per-clip influence keys,
+which are a schema v2 construct: a v1 document upgrades to `schema_version: 2`
+in the same revision, and undo restores the previous version byte for byte.
+
+What they do:
+
+1. The clip and frame are validated. `time_s` is finite and in
+   `0.0..duration_s` (endpoint excluded) for a looping clip and
+   `0.0..=duration_s` for a non-looping clip, because those are the times
+   sampling resolves to themselves. An unknown clip or constraint is
+   `unknown_id`; an entry whose kind is not `two_bone_ik` is
+   `invalid_argument`.
+2. The current frame is sampled through `avengine_animator_runtime::sample`
+   with the document's own mask, stack and keyed influence curves, so the
+   switch observes exactly the pose playback shows.
+3. **IK -> FK** requires the entry to be enabled with non-zero influence at the
+   frame. The solved `root` and `mid` local translations, rotations and scales
+   are written as ordinary `linear` keys at exactly `time_s`; `tip` is not
+   keyed because the two-bone solver never rotates it. The influence then steps
+   to `0` at that frame, so the chain is FK-driven from then on.
+4. **FK -> IK** requires the entry to be enabled, inert (`0` influence) at the
+   frame and to have a positive constant `blend`. The FK pose's tip bone end
+   (`world(tip) * (length.unwrap_or(0), 0)`) becomes the target: the `target`
+   node gets a `linear` translation key at `time_s` that puts its world origin
+   exactly there. The influence then steps to the entry's `blend` at that
+   frame. An existing target translation key exactly at `time_s` is accepted
+   when it already maps to that world point and otherwise rejected as
+   `invalid_argument`, so a switch never silently overwrites authored target
+   animation.
+5. In both directions the influence is a hard step at `time_s`: the key at the
+   frame is `stepped`, and the segment that ends there must already be stepped
+   or flat. A curve still easing into `time_s` is rejected, because rewriting
+   its endpoint would change samples before the switch. Every key before the
+   switch keeps its exact time, value and interpolation.
+6. The chain's world `root`, `mid` and `tip` origins plus the tip bone end are
+   measured before and after the edit. The command fails with
+   `invalid_argument`, naming the joint and the measured distance, when any of
+   them moves more than `TWO_BONE_SWITCH_TOLERANCE` (`1e-9` rig units), and
+   commits nothing. An unreachable target is therefore captured in its exact
+   best-effort extended or folded pose, a pose baked at exactly full extension
+   re-solves onto itself and round trips, and a degenerate or singular chain
+   that the solver leaves unchanged is captured unchanged.
+7. The clip mask must let every key the switch writes apply (`root` and `mid`
+   for IK -> FK, `target` for FK -> IK). A mask that excludes one of those
+   nodes is `invalid_argument` instead of a key the transform overlay silently
+   ignores. `clip.mask` itself is never modified, and no other clip, node or
+   constraint entry is touched.
+
+Because the frame is sampled through the whole stack, independent rotation and
+scale inheritance and `parameter_driver` entries feed both the measured pose
+and the bake. A driver whose source is one of the nodes the switch bakes, or
+whose target channel is the pin the FK -> IK direction writes, cannot keep both
+the driven pose and the switch; the measured-move check refuses it atomically
+instead of committing a chain that moved. A driver sourced outside the baked
+nodes keeps its exact output across both directions.
+
+A bounded `two_bone_ik` entry keeps working through the switch: the sampled
+`root` and `mid` scales are baked exactly as the bounded solver produced them,
+so a stretched or squashed chain does not snap back to the rest scale at the
+switch frame or on the FK -> IK round trip. Both commands write only the
+requested frame; every other frame keeps its authored keys and its sampled
+value, and only frames after the switch follow the new mode.
+
+Neither command re-solves a neighbouring frame, which bounds what each mode
+change means between keys. A sample strictly before `time_s` keeps its exact
+previous value, and the chain stays continuous across the switch: in the
+`aim_cycle` fixture, whose `arm` rotation is keyed only at `0.0` and `1.0`, the
+frames at `0.1`, `0.2`, `0.3` and `0.35` s move `0` rig units, and a sample
+`1e-6` s past the switch frame moves `8.2e-6` rig units. After IK -> FK the
+chain follows its baked keys and interpolates toward the next authored key
+instead of tracking the target, so the later samples leave the IK solve by
+1.59 rig units at `0.6` s and 3.47 rig units at `0.9` s. After FK -> IK the
+target holds the one pinned point, so every later frame keeps the tip bone end
+on it (measured within `1.3e-15` rig units) while the clip's authored rotation
+keeps advancing, leaving the FK pose the clip would have taken by 0.21 rig
+units at `0.6` s and 0.52 rig units at `0.9` s. Author a key on the following
+frame, or bake the range, when that gap matters.
+
+A chain at exact full extension round trips through both switches. The
+analytic two-link solve has a singular triangle there, but the runtime treats a
+target within a few ulps of the rest reach as extension, so re-solving the
+baked straight pose reproduces it exactly (`0` rig units in the regressions)
+instead of sweeping the elbow by `2.6e-8`. The `1e-9` joint tolerance is
+unchanged and every other refusal still applies: a bent FK pose whose pole asks
+for the other elbow branch is still refused with the measured `mid origin`
+move. A target one nanometre inside the reach is still a real bend, and a folded
+chain whose pole sits exactly on the root-to-target line still round trips.
+
+A target a nanometre inside the reach is also where the round trip is least
+well conditioned. The return switch pins the target onto the baked tip end, and
+that world/parent round trip can move the pinned point about one ulp; the
+near-singular solve amplifies it to `4.1e-12` rig units at the switch frame,
+far below the `1e-9` tolerance, while `1e-6` inside the reach measures `3.2e-13`.
+The same holds for earlier frames of a clip that is still IK-active before the
+switch: FK -> IK keys the target at `time_s`, and a key with no earlier key of
+its own is held backwards, so those samples respond to the keyed value instead
+of the node local by the same sub-nanometre amount. The plain
+FK-before-the-switch case is unaffected because the entry is inert there.
+
+Measured preservation (see `tests/two_bone_switch.rs`): an IK -> FK bake
+reproduces the switched frame bit for bit (`0` rig units) for straight, bent,
+unreachable and degenerate poses, including rotated and scaled parents, and for
+a bounded stretch pose. An FK -> IK switch reproduces the FK pose within
+`~1.2e-14` rig units for straight and bent poses under a transformed parent, the
+bounded squash round trip preserves the sampled scale within `2e-9`, and the
+IK -> FK -> IK round trip is exact at the switched frame. Each of those tests
+also checks that the switch added keys to the switched frame alone, so a
+neighbouring frame is never authored by the edit.
+
 ### Image attachment to mesh conversion
 
 - `convert_image_attachment_to_mesh { slot, attachment, alpha }` — replace one

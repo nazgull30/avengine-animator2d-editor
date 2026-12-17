@@ -363,7 +363,7 @@ function SlotForm({
                 : (num("degrees") * Math.PI) / 180,
           },
           kind:
-            original?.kind === "polygon"
+            original?.kind === "polygon" || original?.kind === "mesh" || original?.kind === "linked_mesh"
               ? original
               : kind === "circle"
                 ? { kind, radius: num("radius") }
@@ -384,6 +384,7 @@ function SlotForm({
             bone,
             layer: text("layer"),
             draw_order: num("order"),
+            blend_mode: text("blend") as Slot["blend_mode"],
             default_attachment: slot ? slot.default_attachment : art.id,
           },
           art,
@@ -449,7 +450,7 @@ function SlotForm({
             original?.kind === "circle" ? original.radius : unit / 2,
             true,
           )
-        : kind !== "polygon" && (
+        : (kind === "rect" || kind === "image") && (
             <>
               {field("Width", "width", size?.x ?? unit, true)}
               {field("Height", "height", size?.y ?? unit, true)}
@@ -468,6 +469,15 @@ function SlotForm({
           max={2147483647}
           defaultValue={slot?.draw_order ?? 0}
         />
+      </label>
+      <label>
+        Blend mode
+        <select name="blend" defaultValue={slot?.blend_mode ?? "normal"}>
+          <option value="normal">Normal</option>
+          <option value="additive">Additive</option>
+          <option value="multiply">Multiply</option>
+          <option value="screen">Screen</option>
+        </select>
       </label>
       <label className="wide">
         Layer

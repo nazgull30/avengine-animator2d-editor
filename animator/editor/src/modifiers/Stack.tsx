@@ -13,6 +13,7 @@ export type StackClip = Pick<Clip, "id" | "name" | "duration_s"> & {
   influence_tracks?: readonly { constraint: string; keys: readonly ScalarKey[] }[];
 };
 export type StackIntent =
+  | { type: "matchPose"; to: "ik" | "fk"; id: string; clipId: string; time_s: number }
   | { type: "add"; kind: ModifierKind }
   | { type: "addChain"; links: Constraint[] }
   | { type: "move"; id: string; direction: -1 | 1 }
@@ -78,6 +79,17 @@ function Keys({ entry, clip, playhead, onIntent }: Pick<StackProps, "playhead" |
   const initial = current?.value ?? entry.blend;
   return <div className="ms-keys">
     <strong>Influence · {clip.name || clipId}</strong>
+    {entry.kind.kind === "two_bone_ik" && <>
+      <strong>Match pose · {displayTime(playhead)} s</strong>
+      <div className="ms-row">
+        {(["fk", "ik"] as const).map(to => <button key={to} type="button" className="ms-grow"
+          disabled={!valid || !entry.enabled}
+          onClick={() => onIntent({ type: "matchPose", to, id, clipId, time_s: playhead })}>
+          {to === "fk" ? "IK → FK" : "FK → IK"}
+        </button>)}
+      </div>
+      <small>{entry.enabled ? "Use IK → FK at positive influence, FK → IK at zero." : "Enable this modifier to match poses."}</small>
+    </>}
     {!keys.length && <small>No keys. Uses base influence.</small>}
     {keys.map(k => <div className="ms-row" key={k.time_s}>
       <button type="button" className="ms-grow" aria-current={current === k}

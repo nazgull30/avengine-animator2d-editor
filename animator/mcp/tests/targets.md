@@ -119,13 +119,15 @@ Flat field sets (no deep paths):
 - `node`: `name`, `parent` (id or `null`), `rest`, `local` (complete `Transform2d`),
   `length` (number or `null`).
 - `clip`: `name`, `duration_s`, `looping`, `mask` (id or `null`).
-- `slot`: `name`, `bone`, `layer`, `default_attachment` (id or `null`), `draw_order` (i32).
+- `slot`: `name`, `bone`, `layer`, `default_attachment` (id or `null`), `draw_order` (i32),
+  `blend_mode` (`normal`, `additive`, `multiply` or `screen`).
 - `layer`: `name`, `visible`, `locked`, `mask` (id or `null`).
 - `event`: `time_s`, `payload` (string→string map).
 
 `create` defaults follow the schema and the editor: identity `rest`/`local`,
 `name ""` (layers require a non-empty name), `duration_s 1`, `looping true`,
-`visible true`, `locked false`, `draw_order 0`, empty track and event lists.
+`visible true`, `locked false`, `draw_order 0`, `blend_mode normal` (stored by
+omission), empty track and event lists.
 Missing optional collections are created on first write; a missing collection
 reads as empty.
 

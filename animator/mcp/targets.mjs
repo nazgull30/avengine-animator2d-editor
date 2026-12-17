@@ -800,6 +800,7 @@ function targetEntry(kind, entry, extra) {
         layer: entry.layer,
         default_attachment: entry.default_attachment ?? null,
         draw_order: entry.draw_order,
+        blend_mode: typeof entry.blend_mode === "string" ? entry.blend_mode : "normal",
         attachments: extra?.attachments ?? [],
       };
     case "layer":
@@ -942,7 +943,7 @@ export function selectTargets(document, query) {
 const CREATE_FIELDS = Object.freeze({
   node: ["id", "name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["id", "name", "duration_s", "looping", "mask"],
-  slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order"],
+  slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order", "blend_mode"],
   layer: ["id", "name", "visible", "locked", "mask"],
   event: ["id", "time_s", "payload"],
 });
@@ -950,10 +951,14 @@ const CREATE_FIELDS = Object.freeze({
 const UPDATE_FIELDS = Object.freeze({
   node: ["name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["name", "duration_s", "looping", "mask"],
-  slot: ["name", "bone", "layer", "default_attachment", "draw_order"],
+  slot: ["name", "bone", "layer", "default_attachment", "draw_order", "blend_mode"],
   layer: ["name", "visible", "locked", "mask"],
   event: ["time_s", "payload"],
 });
+
+/// Slot source-compositing modes in schema order. `normal` is the documented
+/// default and is stored by omission, so authoring it clears the field.
+const BLEND_MODES = Object.freeze(["normal", "additive", "multiply", "screen"]);
 
 const OP_FIELDS = Object.freeze({
   create: ["op", "kind", "clip", "value"],
@@ -1311,6 +1316,27 @@ function duplicateClip(document, id, object, path) {
   return copy;
 }
 
+const BLEND_MODE_SET = new Set(BLEND_MODES);
+
+/// Validate an authored slot blend mode. `normal` is accepted but stored by
+/// omission so a default slot keeps the legacy document shape.
+function applyBlendMode(fields, slot, path) {
+  if (!Object.hasOwn(fields, "blend_mode")) return;
+  const value = fields.blend_mode;
+  if (typeof value !== "string" || !BLEND_MODE_SET.has(value)) {
+    fail(
+      "invalid_value",
+      `${path}.blend_mode "${String(value)}" is not one of ${BLEND_MODES.join(", ")}`,
+      { path: `${path}.blend_mode` },
+    );
+  }
+  if (value === "normal") {
+    delete slot.blend_mode;
+  } else {
+    slot.blend_mode = value;
+  }
+}
+
 function createSlot(document, value, path) {
   const fields = requireObject(value, `${path}.value`);
   rejectUnknownKeys(fields, CREATE_FIELDS.slot, `${path}.value`);
@@ -1344,6 +1370,7 @@ function createSlot(document, value, path) {
     }
     slot.draw_order = order;
   }
+  applyBlendMode(fields, slot, `${path}.value`);
   writableCollection(document, COLLECTIONS.slot).push(slot);
   if (Object.hasOwn(fields, "default_attachment")) {
     const attachment = requireOptionalId(fields.default_attachment, `${path}.value.default_attachment`);
@@ -1381,6 +1408,7 @@ function updateSlot(document, id, value, path) {
     }
     slot.draw_order = order;
   }
+  applyBlendMode(fields, slot, `${path}.fields`);
   if (Object.hasOwn(fields, "default_attachment")) {
     const attachment = requireOptionalId(fields.default_attachment, `${path}.fields.default_attachment`);
     if (attachment !== null) {
@@ -1895,6 +1923,17 @@ function collectViolations(document) {
         `slot "${slot.id}" uses unknown layer "${slot.layer}"`,
       );
     }
+    if (
+      Object.hasOwn(slot, "blend_mode") &&
+      (typeof slot.blend_mode !== "string" || !BLEND_MODE_SET.has(slot.blend_mode))
+    ) {
+      push(
+        "invalid_value",
+        `slot:${slot.id}:blend_mode`,
+        "slots",
+        `slot "${slot.id}" blend_mode must be one of ${BLEND_MODES.join(", ")}`,
+      );
+    }
   }
 
   const attachments = attachmentsBySlot(document);
@@ -2219,6 +2258,12 @@ const TARGETS_DEFS = Object.freeze({
   idOrNull: {
     anyOf: [{ $ref: "#/$defs/animatorId" }, { type: "null" }],
   },
+  blendMode: {
+    type: "string",
+    enum: [...BLEND_MODES],
+    description:
+      "Source compositing for the slot: normal is the default source-over mode and is stored by omission.",
+  },
   payload: {
     type: "object",
     propertyNames: { minLength: 1 },
@@ -2287,6 +2332,7 @@ const TARGETS_DEFS = Object.freeze({
       layer: { $ref: "#/$defs/animatorId" },
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
+      blend_mode: { $ref: "#/$defs/blendMode" },
     },
   },
   slotFields: {
@@ -2299,6 +2345,7 @@ const TARGETS_DEFS = Object.freeze({
       layer: { $ref: "#/$defs/animatorId" },
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
+      blend_mode: { $ref: "#/$defs/blendMode" },
     },
   },
   layerCreate: {

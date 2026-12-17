@@ -266,19 +266,22 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. The one deliberate exception is `textures` (see
-  [Texture references](#texture-references)): it is an optional top-level map
-  accepted at every supported version, skipped when empty, and added without a
-  version bump because it declares data no consumer must sample or draw.
+  versions they do not know. There are two deliberate exceptions: `textures`
+  (see [Texture references](#texture-references)) and `Slot::blend_mode` (see
+  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)).
+  Both are optional fields accepted at every supported version and skipped at
+  their default, so older documents keep their exact bytes and a version bump
+  would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
   Serialization helpers (`to_ron`, `to_json`) do not mutate the document.
   Validation is also available separately via `AnimDocument::validate`.
 - Defaults exist only where marked in the types (`name = ""`, optional vectors
   and maps empty, `Interpolation::Linear`, `Constraint::blend = 1.0`,
-  `CopyCoefficients` channels = `1.0`). Omitted optional/default fields
-  deserialize to those values; emitted output includes every field except
-  `clip.influence_tracks`, `clip.mesh_deform_tracks` and `textures`, which are
-  skipped when empty so v1 and v2 output are unchanged.
+  `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
+  optional/default fields deserialize to those values; emitted output includes
+  every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
+  `textures` and a normal `Slot::blend_mode`, which are skipped when empty or
+  at their default so v1 and v2 output are unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -339,8 +342,21 @@ fields.
 
 ### Slots, skins, attachments and pivots
 
-- `Slot` binds `bone: NodeId`, `layer: LayerId`, `draw_order: i32` and optional
-  `default_attachment`.
+- `Slot` binds `bone: NodeId`, `layer: LayerId`, `draw_order: i32`, optional
+  `default_attachment` and an optional `blend_mode`.
+- `blend_mode` is `normal` (legacy source-over, default and omitted from RON and
+  JSON), `additive`, `multiply` or `screen`. An unknown mode fails parsing.
+  Sampling carries the mode on each `SlotSample` and `Drawable`; it never
+  composites pixels. The renderer pass applies this alpha contract to straight
+  (non-premultiplied) RGBA source color `src` with alpha `a` over destination
+  `dst` with alpha `da`, channel-wise and clamped to `0..=1`:
+  - `normal`: `out = src*a + dst*(1-a)`, `out_a = a + da*(1-a)`;
+  - `additive`: `out = src*a + dst`, `out_a = a + da`;
+  - `multiply`: `out = dst*(src*a + (1-a))`, `out_a` as `normal`;
+  - `screen`: `out = 1 - (1-dst)*(1-src*a)`, `out_a` as `normal`.
+
+  The mode applies to the slot's whole attachment, not to a sub-region, and it
+  does not change draw order or layer masks.
 - `Skin { id, name, slots: Vec<SlotSkin> }` groups `Attachment`s by slot.
   `default_skin` must resolve; `slot.default_attachment`, when present, must be
   an attachment of that slot in the default skin.

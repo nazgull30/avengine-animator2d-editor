@@ -224,6 +224,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'flip_mesh_diagonal',
     'set_mesh_corrective_shape',
     'remove_mesh_corrective_shape',
+    'switch_two_bone_ik_to_fk',
+    'switch_two_bone_fk_to_ik',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -698,6 +700,41 @@ test('the corrective shape command variants stay closed, bounded and complete', 
   assert.match(shape.description, /corrective shape/i);
 });
 
+test('the two-bone switch command variants stay closed and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(
+    defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]),
+  );
+
+  // Both switches address one clip frame and one named two-bone constraint:
+  // the chain and target come from the constraint, never from the request.
+  for (const tag of ['switch_two_bone_ik_to_fk', 'switch_two_bone_fk_to_ik']) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, ['type', 'clip', 'constraint', 'time_s']);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [
+      'clip',
+      'constraint',
+      'time_s',
+      'type',
+    ]);
+    // Every field is required in Rust: the frame, clip and constraint have no
+    // defaults, so the advertisement must not offer to omit them.
+    assert.deepEqual(variant.properties.clip, { type: 'string' });
+    assert.deepEqual(variant.properties.constraint, { type: 'string' });
+    assert.deepEqual(variant.properties.time_s, { type: 'number' });
+  }
+
+  // The apply description names both switches and the state refusals the
+  // document crate enforces, so discovery can choose the direction without
+  // reading the full guide.
+  assert.match(apply.description, /switch_two_bone_ik_to_fk/);
+  assert.match(apply.description, /switch_two_bone_fk_to_ik/);
+  assert.match(apply.description, /refuse/i);
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -780,16 +817,21 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
   // triangle diagnostic, bone path constraint, authored path, pose corrective
-  // shape families, the schema v3 parameter driver family and the independent
-  // rotation/scale inheritance flags, together with the optional two-bone IK
-  // stretch and squash limits. The two closed slot range mask command variants
-  // add the v4 authoring surface, so the nine legacy tools now measure 24341 B
-  // (235 B of headroom under the unchanged 24 KiB ceiling) and the bridge list
-  // measures 43973 B (59 B of headroom under the unchanged 43 KiB ceiling).
-  // Both still fit the current limits, so no ceiling moves; the additive
-  // projection is untouched at 8838 B and keeps its 10 KiB budget.
-  const standaloneKiB = 24; // 24576 B, 235 B of headroom
-  const bridgeKiB = 43; // 44032 B, 59 B of headroom
+  // shape families, the schema v3 parameter driver family, the independent
+  // rotation/scale inheritance flags and the slot blend mode reference, together
+  // with the optional two-bone IK stretch and squash limits. The two closed slot
+  // range mask command variants add the v4 authoring surface. The merged surface
+  // carries both branches: the two switch variants, the blend mode reference and
+  // the range mask variants. It measures 25097 B, past the 24 KiB ceiling, so the
+  // standalone ceiling moves to the next whole KiB, 25 KiB (25600 B, 503 B of
+  // headroom): the alternative was dropping the switch command names, the mask
+  // fields or the blend mode reference from discovery. The additive projection
+  // is untouched at 9116 B and keeps its 10 KiB budget. The bridge list, which
+  // repeats the switch schema for the bridge-only tools, measures 45007 B and
+  // still fits its current 44 KiB ceiling (45056 B, 49 B of headroom), so that
+  // ceiling does not move.
+  const standaloneKiB = 25; // 25600 B, 503 B of headroom
+  const bridgeKiB = 44; // 45056 B, 49 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

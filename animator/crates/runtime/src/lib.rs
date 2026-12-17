@@ -36,7 +36,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId, Constraint, ConstraintId,
+    AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
+    ConstraintId,
     ConstraintKind, Interpolation, LayerId, Mask, Node, NodeId, Pivot, PoseId, ScalarKey, SkinId,
     SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
@@ -335,6 +336,9 @@ pub struct SlotSample {
     pub bone: NodeId,
     pub layer: LayerId,
     pub draw_order: i32,
+    /// Effective per-slot compositing mode; omitted when `normal` source-over.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend_mode: BlendMode,
     /// Resolved attachment id in the active skin, `None` when hidden.
     pub attachment_id: Option<AttachmentId>,
     pub pivot: Option<Pivot>,
@@ -358,6 +362,9 @@ pub struct Drawable {
     pub attachment_id: AttachmentId,
     pub layer: LayerId,
     pub draw_order: i32,
+    /// Effective per-slot compositing mode; omitted when `normal` source-over.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend_mode: BlendMode,
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
@@ -621,6 +628,41 @@ fn constraint_influence(
     } else {
         0.0
     }
+}
+
+/// Effective influence of one modifier-stack entry at a clip-local `time_s`.
+///
+/// This is the same resolution the sampler applies: `enabled ?
+/// influence_track(t) ?? blend : 0`, with a keyed track replacing the constant
+/// `blend` and the sampled value clamped to `0..=1`. The `clip` is optional
+/// because a sample without a clip never resolves a keyed curve. Returns
+/// `None` when `constraint` is not in the document's stack.
+///
+/// `time_s` is the clip-local sample time. It must already be normalized the
+/// way [`SampleRequest`] normalizes it (clamped for a non-looping clip, wrapped
+/// into `0..duration_s` for a looping one); this helper does not normalize.
+#[must_use]
+pub fn constraint_influence_at(
+    document: &AnimDocument,
+    clip: Option<&ClipId>,
+    time_s: f64,
+    constraint: &ConstraintId,
+) -> Option<f64> {
+    let index = document
+        .constraints
+        .iter()
+        .position(|entry| &entry.id == constraint)?;
+    let clip = clip.and_then(|id| document.clips.iter().find(|entry| &entry.id == id));
+    Some(constraint_influence(
+        index,
+        &document.constraints[index],
+        Some(InfluenceContext {
+            clip,
+            time_s,
+            base: None,
+            resolved: None,
+        }),
+    ))
 }
 
 /// Structural `spring_bone` chain of one constraint pass.
@@ -1620,6 +1662,20 @@ fn mask_allows_node(mask: Option<&Mask>, node: &NodeId) -> bool {
     }
 }
 
+/// Whether a clip's mask lets one node's transform keys apply during sampling.
+///
+/// A clip without a mask allows every node. This is the same rule the sampler
+/// uses for its transform overlay, exposed so authoring code can check a key
+/// it is about to write instead of discovering the mask later.
+#[must_use]
+pub fn clip_mask_allows_node(document: &AnimDocument, clip: &Clip, node: &NodeId) -> bool {
+    let mask = clip
+        .mask
+        .as_ref()
+        .and_then(|id| document.masks.iter().find(|mask| &mask.id == id));
+    mask_allows_node(mask, node)
+}
+
 fn mask_allows_slot(mask: Option<&Mask>, slot: &SlotId) -> bool {
     match mask {
         None => true,
@@ -1912,6 +1968,7 @@ fn resolve_slots(
                         .expect("visible slot has resolved attachment"),
                     layer: slot.layer.clone(),
                     draw_order,
+                    blend_mode: slot.blend_mode,
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
@@ -1925,6 +1982,7 @@ fn resolve_slots(
             bone: slot.bone.clone(),
             layer: slot.layer.clone(),
             draw_order,
+            blend_mode: slot.blend_mode,
             attachment_id,
             pivot,
             kind,

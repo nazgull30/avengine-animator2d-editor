@@ -87,6 +87,7 @@ export type BatchCommand = {
 };
 
 export type StackCommand =
+  | { type: "switch_two_bone_ik_to_fk" | "switch_two_bone_fk_to_ik"; clip: ClipId; constraint: ConstraintId; time_s: number }
   | { type: "bake_modifiers"; clip: ClipId; fps: number }
   | ({ type: "add_constraint" } & Constraint)
   | ({ type: "update_constraint"; id: ConstraintId } & Partial<Omit<Constraint, "id">>)

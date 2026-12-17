@@ -366,13 +366,13 @@ function AnimatorEditor({
   const editableMesh = visibleMesh && !doc.layers.some(l => l.id === visibleMesh.layer && l.locked) && !playing
     ? visibleMesh : undefined;
   const local = sample?.nodes.find((n) => n.id === selected)?.local;
-  function mutate(action: () => void) {
+  function mutate(action: () => void, refusalHint = "") {
     play(false);
     try {
       action();
       report("");
     } catch (e) {
-      report(e instanceof Error ? e.message : String(e));
+      report(refusalHint + (e instanceof Error ? e.message : String(e)));
     }
     refresh(session.snapshot());
   }
@@ -1048,7 +1048,9 @@ function AnimatorEditor({
                     if (setup) setMode("Animate");
                     choose(active, time);
                   }}
-                  commit={(command) => mutate(() => session.apply(revision, command))}
+                  commit={(command) => mutate(() => session.apply(revision, command),
+                    command.type === "switch_two_bone_fk_to_ik" ? "Check the pole, target keys and clip mask. " :
+                    command.type === "switch_two_bone_ik_to_fk" ? "Check influence keys and the clip mask. " : "")}
                 >
                   {setup && <SlotSetup
                     key={selected}

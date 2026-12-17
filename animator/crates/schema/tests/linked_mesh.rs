@@ -263,6 +263,7 @@ fn cross_slot_link_is_rejected() {
         layer: "base".into(),
         default_attachment: None,
         draw_order: 1,
+        blend_mode: avengine_animator_schema::BlendMode::Normal,
     });
     doc.skins[1].slots.push(SlotSkin {
         slot: SlotId::from("cape"),
