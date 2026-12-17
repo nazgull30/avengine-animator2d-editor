@@ -1233,7 +1233,10 @@ without notes serializes exactly as before and legacy projects parse
 unchanged. Validation rejects a clip id that does not resolve, a time outside
 that clip's `0..=duration_s`, empty or overlong text and control characters.
 The editor reads and writes notes through `replace_document` and keeps every
-other clip's entries untouched; no typed document command is required.
+other clip's entries untouched; no typed document command is required. The
+MCP surface reads them only through one bounded
+`animator_inspect { mode: "clip_notes" }` page per clip, as described in
+[the MCP guide](mcp/README.md#clip-note-pages-and-the-authorized-layer-scope).
 
 ## Validation guarantees
 
