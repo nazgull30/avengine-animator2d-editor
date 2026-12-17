@@ -233,6 +233,8 @@ With **Preview** on, a **Use Preview** checkbox appears once the dialog’s clip
 
 Run `node tests/video-preview.mjs <capture-dir>` from this directory with `CHROMIUM_PATH` (and `NODE_PATH` for an external Playwright install). It starts its own Vite dev server, so no build is needed, and compares the encoder input for raw and Preview frames, including GIF and WebM first frames, an Angle rotation, the mixer and the mirror, without claiming decoded pixel equality; MP4 is not exercised.
 
+Run `NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels` from this directory to compare the stage canvas, the PNG sequence and the decoded WebM reel against [`reference/pixels.json`](../../reference/pixels.json). The run needs no build: it serves the editor with Vite, opens the `gate` and `chain` [reference projects](../../reference/README.md#pixel-regression), turns the grid and skeleton overlays off, and reduces every capture inside the browser to coverage, a painted bounding box, a mean painted colour and a 16x16 painted-cell grid, so no image enters a report. Per-product tolerances are documented beside the constants and in the reference guide; a neighbouring frame must fail the same bounds, and `UPDATE_REFERENCE_PIXELS=1` regenerates the snapshot after an intended change.
+
 ## Generate a clip
 
 In **Animate**, choose **Generate clip** (wand) beside the clip selector or in the empty library. Choose **Breathing** and bind a torso, or **Walk cycle** and bind four distinct limb joints. Each menu shows joint names and IDs. On Orbit try `chest` for breathing, or `thigh.L`, `thigh.R`, `upper_arm.L`, `upper_arm.R` and optionally `pelvis` for walk bob. No joint is inferred.
