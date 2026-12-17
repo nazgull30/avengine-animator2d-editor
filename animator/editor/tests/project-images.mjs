@@ -17,17 +17,22 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 const editorRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+// A valid PNG header: signature, IHDR length, type, 8x4 dimensions, then a
+// four-byte payload marker that keeps the two fixtures byte-distinct.
 const PNG_A = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
-  0x44, 0x52, 0x61, 0x61, 0x61, 0x61,
+  0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x04, 0x61, 0x61, 0x61, 0x61,
 ]);
 const PNG_B = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
-  0x44, 0x52, 0x62, 0x62, 0x62, 0x62,
+  0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x04, 0x62, 0x62, 0x62, 0x62,
 ]);
+// A valid WebP lossless header: RIFF/WEBP, a 5-byte VP8L chunk, the 0x2f
+// signature and an 8x4 packed dimension word, padded past the 30-byte minimum.
 const WEBP_A = new Uint8Array([
   0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
-  0x38, 0x4c, 0x63, 0x63, 0x63, 0x63,
+  0x38, 0x4c, 0x05, 0x00, 0x00, 0x00, 0x2f, 0x07, 0xc0, 0x00, 0x00, 0x63, 0x63, 0x63,
+  0x63, 0x00,
 ]);
 const NOT_IMAGE = new Uint8Array(16).map((_, index) => 0x41 + (index % 3));
 
@@ -69,14 +74,16 @@ function transpile(source, fileName, pixiUrl) {
       moduleResolution: ts.ModuleResolutionKind.Bundler,
     },
   }).outputText;
-  return output.replace(/from "pixi\.js"/g, `from "${pixiUrl}"`);
+  return output
+    .replace(/from "\.\/([a-zA-Z]+)"/g, 'from "./$1.mjs"')
+    .replace(/from "pixi\.js"/g, `from "${pixiUrl}"`);
 }
 
 const outDir = await mkdtemp(join(tmpdir(), "project-images-"));
 await mkdir(outDir, { recursive: true });
 await writeFile(join(outDir, "pixi-stub.mjs"), PIXI_STUB, "utf8");
 const pixiUrl = pathToFileURL(join(outDir, "pixi-stub.mjs")).href;
-for (const name of ["imageAssets", "projectImages"]) {
+for (const name of ["imageAssets", "projectImages", "imageHeader"]) {
   const source = await readFile(join(editorRoot, "src", `${name}.ts`), "utf8");
   await writeFile(
     join(outDir, `${name}.mjs`),
