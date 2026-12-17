@@ -511,6 +511,12 @@ commit as a single revision and a single undo step. `preview: true` proposes a
 lock change with the same rules and writes nothing. A malformed list is refused
 before any write: a missing clip or node is `unknown_id`, and a repeated entry,
 non-finite or out-of-duration range bounds are `invalid_argument`.
+[`tests/standalone-locks-regeneration.mjs`](tests/standalone-locks-regeneration.mjs)
+exercises these guards against a manual value correction made during an agent
+regeneration: a time-range lock keeps the corrected value and every protected
+key time while refusing an interval bake, a key lock refuses the same value, a
+track lock refuses the whole track, and the scoped selected edit, atomic batch
+rollback and undo follow the same store rules.
 
 ## Previewing a batch
 
