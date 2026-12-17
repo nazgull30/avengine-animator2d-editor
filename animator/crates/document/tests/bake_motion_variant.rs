@@ -62,6 +62,7 @@ fn document_with_periodic_clip() -> AnimDocument {
         slot_range_masks: Vec::new(),
         clips: Vec::new(),
         poses: Vec::new(),
+        clip_notes: Vec::new(),
         locked_bones: Vec::new(),
         locked_tracks: Vec::new(),
         locked_keys: Vec::new(),
