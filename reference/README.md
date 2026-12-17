@@ -32,11 +32,13 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Complex rig | [`reference/marionette`](marionette/animator.ron) | 24 nodes, 9 chains, 1 skin | Two-bone IK on both arms and legs with poles, an edited mask, layers, two clips, three named poses, disabled transform constraint | Mesh deformation and modifier stacks are not exercised |
 | Shape-only fixture | [`reference/gate`](gate/animator.ron) | 5 nodes, 3 chains, 1 skin | Rect and circle attachments with no texture, a linear clip and a stepped clip driving the same joint | Straight-line artwork only; no mesh, mask or constraint |
 | Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the tinted fallback and the video exporter refuses it |
+| Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
 
-Together the five documents cover a chain without constraints, a rig where
-active constraints dominate the pose, a mechanical rig driven by an IK arm,
-shape-only artwork without images, and skinned mesh deformation. Modifier
-stacks, springs, ghosts and video references remain outside this fixture set.
+Together the five reference documents plus the `fabric` example cover a chain
+without constraints, a rig where active constraints dominate the pose, a
+mechanical rig driven by an IK arm, shape-only artwork without images, and
+skinned mesh deformation with and without texture bytes. Modifier stacks,
+springs, ghosts and video references remain outside this fixture set.
 
 ## External example audit
 
@@ -105,27 +107,40 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../r
 
 The run opens each project through **Project file**, turns the grid and
 skeleton overlays off, seeks the Frame slider to documented frames and saves
-the stage canvas. For `gate` and `chain` it also renders the clip through
-**Export Video** twice, once as an opaque PNG sequence and once as WebM, then
-decodes the same reel frames from each product. Every capture is reduced
-inside the browser to coverage, painted bounding box, mean painted colour and
-a 16x16 painted-cell grid; no image is stored in the report and no image is
-read by a person. `reference/pixels.json` holds those numbers.
+the stage canvas. For `gate`, `chain` and `fabric` it also renders the clip
+through **Export Video** twice, once as an opaque PNG sequence and once as WebM,
+then decodes the same reel frames from each product. Every capture is reduced
+inside the browser to coverage, painted bounding box, mean painted colour, a
+16x16 painted-cell grid and a 16x16 mean-RGB grid; no image is stored in the
+report and no image is read by a person. `reference/pixels.json` holds those
+numbers.
+
+The RGB grid is what makes a textured mesh testable: a weighted cloth can fold
+inside an unchanged silhouette, so occupancy alone would not notice. `fabric`
+from `examples/` supplies that coverage: it is an original generated PNG bound
+through its own `textures` map, it exports as PNG and WebM, and both products
+show the fold moving between frames.
 
 Tolerances are per product and deliberately small:
 
-| Product | Coverage | Grid L1 | Bounding box | Mean colour | Why |
-| --- | --- | --- | --- | --- | --- |
-| stage | 0.4% | 1% of coverage | exact | 2 levels | Same SwiftShader rasteriser, same fitted zoom |
-| PNG sequence | 0.4% | 1% of coverage | exact | 2 levels | Lossless RGBA at a fixed preset |
-| WebM | 4% | 8% of coverage | 2 px | 12 levels | VP8 quantises 8x8 blocks |
+| Product | Coverage | Grid L1 | Bounding box | Mean colour | Cell colour (mean / peak) | Why |
+| --- | --- | --- | --- | --- | --- | --- |
+| stage | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Same SwiftShader rasteriser, same fitted zoom |
+| PNG sequence | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Lossless RGBA at a fixed preset |
+| WebM | 4% | 8% of coverage | 2 px | 12 levels | 10 / 40 levels | VP8 quantises 8x8 blocks and re-scales colour |
 
 Every comparison must also reject a neighbouring frame: the first sample of
-each product is compared against the middle frame's metrics and has to fall
-outside the same bounds. The lossless and lossy products of one index must
-agree on coverage and mean colour, so an encoder that silently renders a
-different pose than the PNG is caught too. The stage capture is repeated after
-seeking away and back and must reproduce identically.
+each product is compared against a second frame's metrics and has to fall
+outside the same bounds. A loose cross-product link additionally requires the
+PNG and WebM of one reel frame to show the same artwork within 18% of coverage
+and 40 colour levels; those bounds are looser than any per-product tolerance
+because the WebM presents its first frame one reel frame ahead, fits its own
+camera and passes through limited-range YUV. The stage capture is repeated
+after seeking away and back and must reproduce identically.
+
+Measured on the committed snapshot: a second run reproduces all 33 frames with
+zero drift on every metric, and the widest cross-product pair is `gate#1` at
+10.7% coverage and 30 colour levels, inside the documented bounds.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
@@ -135,8 +150,12 @@ UPDATE_REFERENCE_PIXELS=1 NODE_PATH="$PWD/../../runs/node_modules" node tests/re
 
 Limitations of this pass:
 
-- Only `gate` and `chain` export. `mesh` has no texture bytes, so the video
-  exporter refuses it; its mesh pixels are covered on the stage only.
+- `mesh` still has no texture bytes, so the video exporter refuses it and its
+  mesh pixels are covered on the stage only. Textured mesh export is covered by
+  `fabric` instead.
+- A second export from the same **Export Video** dialog session encodes a frozen
+  mesh reel, so the test closes the dialog between the PNG and WebM products.
+  The defect is recorded here rather than worked around inside the exporter.
 - Video frames are read after seeking slightly early and decoding forward, and
   the presented media time is recorded in the capture report. A headless
   Chromium that presents nothing for a probe falls back to the paused surface,

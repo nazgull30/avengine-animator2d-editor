@@ -21,6 +21,12 @@ export type PixelMetrics = {
   mean: [number, number, number];
   /** Painted counts per 16x16 cell, row-major. */
   grid: number[];
+  /**
+   * Mean RGB over *every* pixel of each 16x16 cell, row-major, three values per
+   * cell. Occupancy alone cannot see a textured mesh whose folds move inside an
+   * unchanged silhouette; this can.
+   */
+  colors: number[];
 };
 
 export const GRID_COLUMNS = 16;
@@ -55,7 +61,10 @@ export function metricsOf(
   height: number,
 ): PixelMetrics {
   const base = backdrop(pixels, width, height);
-  const grid = new Array<number>(GRID_COLUMNS * GRID_ROWS).fill(0);
+  const cells = GRID_COLUMNS * GRID_ROWS;
+  const grid = new Array<number>(cells).fill(0);
+  const counts = new Array<number>(cells).fill(0);
+  const colors = new Array<number>(cells * 3).fill(0);
   let coverage = 0;
   let minX = width;
   let minY = height;
@@ -68,6 +77,12 @@ export function metricsOf(
     const row = Math.min(GRID_ROWS - 1, Math.floor((y * GRID_ROWS) / height));
     for (let x = 0; x < width; x += 1) {
       const offset = (y * width + x) * 4;
+      const column = Math.min(GRID_COLUMNS - 1, Math.floor((x * GRID_COLUMNS) / width));
+      const cell = row * GRID_COLUMNS + column;
+      counts[cell] += 1;
+      colors[cell * 3] += pixels[offset];
+      colors[cell * 3 + 1] += pixels[offset + 1];
+      colors[cell * 3 + 2] += pixels[offset + 2];
       const distance =
         Math.abs(pixels[offset] - base[0]) +
         Math.abs(pixels[offset + 1] - base[1]) +
@@ -75,8 +90,7 @@ export function metricsOf(
         Math.abs(pixels[offset + 3] - base[3]);
       if (distance <= PAINT) continue;
       coverage += 1;
-      const column = Math.min(GRID_COLUMNS - 1, Math.floor((x * GRID_COLUMNS) / width));
-      grid[row * GRID_COLUMNS + column] += 1;
+      grid[cell] += 1;
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
@@ -99,6 +113,9 @@ export function metricsOf(
         ]
       : [0, 0, 0],
     grid,
+    colors: colors.map((total, index) =>
+      Math.round(total / Math.max(1, counts[Math.floor(index / 3)])),
+    ),
   };
 }
 

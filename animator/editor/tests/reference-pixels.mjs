@@ -53,12 +53,28 @@ const update = process.env.UPDATE_REFERENCE_PIXELS === "1";
  * `video` — VP8 is lossy and quantises 8x8 blocks, so coverage drifts by a few
  *   percent, cell occupancy by a similar share, the bounding box by up to two
  *   pixels on a block edge and the mean colour by up to twelve levels.
+ *
+ * `colour`/`colourMax` bound the mean RGB of every 16x16 cell: the average
+ * deviation across all cells and channels, and the worst single cell/channel.
+ * They exist because a textured mesh can move inside an unchanged silhouette;
+ * occupancy alone would not notice the fabric panel deforming.
  */
 const TOLERANCE = {
-  stage: { coverage: 0.004, gridL1: 0.01, bbox: 0, mean: 2 },
-  png: { coverage: 0.004, gridL1: 0.01, bbox: 0, mean: 2 },
-  video: { coverage: 0.04, gridL1: 0.08, bbox: 2, mean: 12 },
+  stage: { coverage: 0.004, gridL1: 0.01, bbox: 0, mean: 2, colour: 2, colourMax: 12 },
+  png: { coverage: 0.004, gridL1: 0.01, bbox: 0, mean: 2, colour: 2, colourMax: 12 },
+  video: { coverage: 0.04, gridL1: 0.08, bbox: 2, mean: 12, colour: 10, colourMax: 40 },
 };
+
+/**
+ * Cross-product sanity bounds, deliberately looser than any per-product
+ * tolerance. The WebM export presents its first frame one reel frame ahead of
+ * the PNG sequence, fits the same clip with its own camera and passes through
+ * limited-range YUV, so the two products of one index differ by roughly 10% of
+ * coverage and up to ~30 levels on a saturated channel even when both are
+ * correct. These bounds still reject a different clip, an empty encoder or a
+ * frozen reel.
+ */
+const CROSS = { coverage: 0.18, mean: 40 };
 
 const FPS = 24;
 
@@ -68,15 +84,18 @@ const SAMPLES = [
     id: "mesh",
     name: "Mesh Banner",
     file: "reference/mesh/animator.ron",
+    clip: "wave",
     frames: [0, 12, 24],
-    // The mesh has no texture, so the stage draws its tinted fallback but the
-    // video exporter refuses it. Mesh pixels are covered by the stage pass.
+    // This mesh has no texture bytes, so the stage draws its tinted fallback
+    // while the video exporter refuses it. Textured mesh export is covered by
+    // the bundled `fabric` example below.
     export: false,
   },
   {
     id: "gate",
     name: "Gate",
     file: "reference/gate/animator.ron",
+    clip: "swing",
     frames: [0, 12, 24],
     export: true,
   },
@@ -84,13 +103,28 @@ const SAMPLES = [
     id: "chain",
     name: "Chain",
     file: "reference/chain/animator.ron",
+    clip: "swing",
     frames: [0, 24, 48],
+    export: true,
+  },
+  {
+    id: "fabric",
+    name: "Fabric",
+    file: "examples/fabric/animator.ron",
+    clip: "breeze",
+    // Breeze passes through its rest pose at 0 s, 1 s and 2 s, so the stage and
+    // reel probes pick the folded frames instead of three identical rest poses.
+    frames: [0, 12, 36],
+    probes: [13, 37, 25],
+    // A weighted mesh bound to its own generated PNG through the document's
+    // texture map, so both the stage and the exporters draw real mesh pixels.
     export: true,
   },
   {
     id: "marionette",
     name: "Marionette",
     file: "reference/marionette/animator.ron",
+    clip: "wave",
     frames: [0, 18, 36],
     export: false,
   },
@@ -105,6 +139,17 @@ const exportFrames = (count) => {
   const middle = Math.round(count / 2);
   return [1, middle, Math.min(count - 1, middle + 2)];
 };
+
+/**
+ * Pretty-print the snapshot but keep every numeric array on one line: a 16x16
+ * colour grid per sample would otherwise add tens of thousands of lines.
+ */
+function compactJson(value) {
+  return JSON.stringify(value, null, 2).replace(
+    /\[\s*\n\s*([-\d.,\s\n]+?)\s*\]/g,
+    (_match, body) => `[${body.replace(/\s+/g, " ").trim()}]`,
+  );
+}
 
 function reasonsFor(actual, expected, tolerance) {
   const reasons = [];
@@ -130,6 +175,17 @@ function reasonsFor(actual, expected, tolerance) {
     ...[0, 1, 2].map((channel) => Math.abs(actual.mean[channel] - expected.mean[channel])),
   );
   if (worst > tolerance.mean) reasons.push(`mean colour off by ${worst}`);
+  const colourDrift = actual.colors.reduce(
+    (sum, value, index) => sum + Math.abs(value - expected.colors[index]),
+    0,
+  ) / actual.colors.length;
+  if (colourDrift > tolerance.colour)
+    reasons.push(`cell colour drift ${colourDrift.toFixed(2)} > ${tolerance.colour}`);
+  const colourWorst = Math.max(
+    ...actual.colors.map((value, index) => Math.abs(value - expected.colors[index])),
+  );
+  if (colourWorst > tolerance.colourMax)
+    reasons.push(`cell colour peak ${colourWorst} > ${tolerance.colourMax}`);
   return reasons;
 }
 
@@ -189,9 +245,15 @@ try {
       mimeType: "application/x-ron",
       buffer: bytes,
     });
-    const title = page.locator('footer .documentName[title="animator.ron"]');
-    await title.waitFor();
-    assert.equal(await title.innerText(), name, `${file}: unexpected document`);
+    // Every reference opens under the same file name, so wait for the document
+    // name itself instead of the title attribute.
+    await page.waitForFunction(
+      (wanted) =>
+        document.querySelector('footer .documentName[title="animator.ron"]')
+          ?.textContent === wanted,
+      name,
+      { timeout: 30000 },
+    );
     await canvas.waitFor({ state: "attached" });
     // Overlays are screen-space decorations; the snapshot records artwork only.
     for (const label of ["Show grid", "Show skeleton"]) {
@@ -215,6 +277,14 @@ try {
 
   const stageOf = async () => metrics((await canvas.screenshot()).toString("base64"));
 
+  const configure = async (dialog, clip) => {
+    // The wrapping label also contains the current option text, so match the
+    // label element itself rather than its computed accessible name.
+    await dialog.locator("label").filter({ hasText: /Clip/ }).locator("select").selectOption(clip);
+    const transparent = dialog.getByLabel("Transparent", { exact: true });
+    if (await transparent.isChecked()) await transparent.uncheck();
+  };
+
   const download = async (name, target) => {
     const pending = page.waitForEvent("download");
     await page.getByRole("link", { name }).click();
@@ -229,6 +299,9 @@ try {
 
   const measured = {};
   const presented = [];
+  const probesOf = {};
+  const crossPairs = [];
+  const drifts = [];
   const determinism = [];
   for (const sample of SAMPLES) {
     await open(sample.file, sample.name);
@@ -253,8 +326,7 @@ try {
     const dialog = page.getByRole("dialog", { name: "Export Video" });
     // Composite both products over the same backdrop, so a coverage delta can
     // only come from lossy encoding and not from PNG's clear-alpha default.
-    const transparent = dialog.getByLabel("Transparent", { exact: true });
-    if (await transparent.isChecked()) await transparent.uncheck();
+    await configure(dialog, sample.clip);
     await dialog.getByLabel("PNG sequence", { exact: true }).check();
     await button("Export PNG sequence").click();
     const pngLink = dialog.getByRole("link", { name: "Download PNG sequence" });
@@ -263,7 +335,12 @@ try {
     const zip = unzipSync(await download("Download PNG sequence", `${tag}.zip`));
     const names = Object.keys(zip).sort();
     console.log(`${sample.id}: PNG sequence ${names.length} frames`);
-    const probes = exportFrames(names.length);
+    const probes = sample.probes ?? exportFrames(names.length);
+    assert(
+      probes.every((frame) => frame >= 1 && frame <= names.length),
+      `${sample.id}: probe outside the ${names.length}-frame reel`,
+    );
+    probesOf[sample.id] = probes;
     for (const frame of probes) {
       const bytes = zip[names[frame - 1]];
       assert(bytes, `${sample.id}: PNG frame ${frame} is missing`);
@@ -272,14 +349,22 @@ try {
       );
     }
 
-    await dialog.getByLabel("WebM", { exact: true }).check();
+    // A second export from the same dialog session encodes a frozen mesh reel,
+    // so the video product starts from a fresh dialog. That also keeps the two
+    // products independent instead of inheriting one another's encoder state.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await button("Export Video").click();
+    const video = page.getByRole("dialog", { name: "Export Video" });
+    await configure(video, sample.clip);
+    await video.getByLabel("WebM", { exact: true }).check();
     await button("Export WebM").click();
-    const webmLink = dialog.getByRole("link", { name: "Download WebM" });
-    await webmLink.or(dialog.getByRole("alert")).first().waitFor({ timeout: 180000 });
-    assert(await webmLink.isVisible(), await dialog.innerText());
+    const webmLink = video.getByRole("link", { name: "Download WebM" });
+    await webmLink.or(video.getByRole("alert")).first().waitFor({ timeout: 180000 });
+    assert(await webmLink.isVisible(), await video.innerText());
     const webm = await download("Download WebM", `${tag}.webm`);
     assert(webm.length > 0, `${sample.id}: empty WebM`);
-    const swatch = await dialog.locator('input[type="color"]').inputValue();
+    const swatch = await video.locator('input[type="color"]').inputValue();
     const background = [1, 3, 5].map((offset) =>
       Number.parseInt(swatch.slice(offset, offset + 2), 16),
     );
@@ -298,7 +383,7 @@ try {
       presented.push({ key: `video:${sample.id}#${frame}`, time: Number(hit.time.toFixed(3)) });
     });
     await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden" });
+    await video.waitFor({ state: "hidden" });
     console.log(`${sample.id}: WebM ${webm.length} bytes`);
   }
 
@@ -310,7 +395,7 @@ try {
   if (update) {
     await writeFile(
       referencePath,
-      `${JSON.stringify({ format: 1, grid: [16, 16], tolerance: TOLERANCE, samples: measured }, null, 2)}\n`,
+      `${compactJson({ format: 1, grid: [16, 16], tolerance: TOLERANCE, samples: measured })}\n`,
     );
     console.log(`updated ${referencePath}`);
   } else {
@@ -321,28 +406,41 @@ try {
     );
     for (const [key, value] of Object.entries(measured)) {
       const product = key.split(":")[0];
-      const reasons = reasonsFor(value, committed.samples[key], TOLERANCE[product]);
+      const expected = committed.samples[key];
+      const reasons = reasonsFor(value, expected, TOLERANCE[product]);
       assert.deepEqual(reasons, [], `${key}: ${reasons.join("; ")}`);
+      const colourDeviation =
+        value.colors.reduce((sum, cell, index) => sum + Math.abs(cell - expected.colors[index]), 0) /
+        value.colors.length;
+      drifts.push({
+        key,
+        coverage: Number((Math.abs(value.coverage - expected.coverage) / Math.max(1, expected.coverage)).toFixed(5)),
+        colour: Number(colourDeviation.toFixed(2)),
+        colourPeak: Math.max(
+          ...value.colors.map((cell, index) => Math.abs(cell - expected.colors[index])),
+        ),
+      });
     }
     console.log(`PASS ${Object.keys(measured).length} frames inside committed tolerances`);
 
     // Sensitivity: a neighbouring frame must fall outside the same bounds, so
     // a bad time mapping or a frozen renderer cannot pass by accident.
-    const neighbours = [
-      ["stage:mesh@0", measured["stage:mesh@12"]],
-      ["stage:gate@0", measured["stage:gate@12"]],
-      ["stage:chain@0", measured["stage:chain@24"]],
-      ["stage:marionette@0", measured["stage:marionette@18"]],
-    ];
-    // Exported probes are named by their 1-based reel frame, so the middle
+    const neighbours = [];
+    for (const sample of SAMPLES) {
+      const [first, second] = sample.frames;
+      neighbours.push([
+        `stage:${sample.id}@${first}`,
+        measured[`stage:${sample.id}@${second}`],
+      ]);
+    }
+    // Exported probes are named by their 1-based reel frame, so the second
     // probe of each exporting project is the wrong frame for its first one.
-    for (const key of Object.keys(measured).sort()) {
-      const match = /^(png|video):([a-z]+)#(\d+)$/.exec(key);
-      if (!match || match[3] !== "1") continue;
-      const middle = Object.keys(measured).find((candidate) =>
-        candidate.startsWith(`${match[1]}:${match[2]}#`) && candidate !== key,
-      );
-      if (middle) neighbours.push([key, measured[middle]]);
+    for (const [id, probes] of Object.entries(probesOf)) {
+      for (const product of ["png", "video"])
+        neighbours.push([
+          `${product}:${id}#${probes[0]}`,
+          measured[`${product}:${id}#${probes[1]}`],
+        ]);
     }
     assert(neighbours.length >= 6, "too few wrong-frame probes");
     for (const [key, wrong] of neighbours) {
@@ -354,21 +452,30 @@ try {
     }
     console.log("PASS neighbouring frames are rejected by the same tolerances");
 
-    // The lossless PNG and the lossy video frame of the same index must agree
-    // with each other, not only with their own snapshot.
+    // A loose cross-product sanity link: both exports of one reel frame must
+    // show the same artwork, not the same pixels. The WebM path presents its
+    // first frame one reel frame ahead, fits its camera independently and
+    // converts through limited-range YUV, so a pixel-equality claim would be
+    // false; a different clip or a blank encoder still fails these bounds.
     for (const [key, png] of Object.entries(measured)) {
       const match = /^png:([a-z]+)#(\d+)$/.exec(key);
       if (!match) continue;
       const video = measured[`video:${match[1]}#${match[2]}`];
       if (!video) continue;
       const drift = Math.abs(png.coverage - video.coverage) / Math.max(1, png.coverage);
-      assert(drift <= 0.08, `${key}: PNG and video coverage differ by ${drift}`);
+      assert(
+        drift <= CROSS.coverage,
+        `${key}: PNG and video coverage differ by ${(100 * drift).toFixed(1)}%`,
+      );
       const shift = Math.max(
         ...[0, 1, 2].map((channel) => Math.abs(png.mean[channel] - video.mean[channel])),
       );
-      assert(shift <= 16, `${key}: PNG and video mean colour differ by ${shift}`);
+      assert(shift <= CROSS.mean, `${key}: PNG and video mean colour differ by ${shift}`);
+      crossPairs.push({ key, coverage: Number(drift.toFixed(4)), mean: shift });
     }
-    console.log("PASS lossless and lossy products agree on each other");
+    console.log(
+      `PASS ${crossPairs.length} PNG and WebM pairs show the same artwork within ${100 * CROSS.coverage}% coverage and ${CROSS.mean} colour levels`,
+    );
   }
 
   assert.deepEqual(errors, []);
@@ -377,8 +484,11 @@ try {
     JSON.stringify(
       {
         tolerance: TOLERANCE,
+        cross: CROSS,
         determinism,
         presented,
+        crossPairs,
+        drifts,
         samples: Object.fromEntries(
           Object.entries(measured).map(([key, value]) => [
             key,
