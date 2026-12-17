@@ -38,7 +38,10 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use avengine_animator_runtime::{SampleError, SampleRequest};
+use avengine_animator_runtime::{
+    Affine2, NodeSample, SampleError, SampleRequest, compose_world, reparent_local, rest_skeleton,
+    sample_skeleton,
+};
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, Constraint,
     ConstraintId, ConstraintKind, DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId,
@@ -121,6 +124,35 @@ pub enum Command {
         node: NodeId,
         inherit_rotation: bool,
         inherit_scale: bool,
+    },
+    /// Move one node under a new parent while preserving its sampled world
+    /// pose at every reference frame of the document.
+    ///
+    /// `parent: None` makes the node a root, which schema validation accepts
+    /// only when no other root would remain. The command composes the moved
+    /// node through the new parent's existing inheritance flags, so an
+    /// independent rotation or scale keeps the exact world it had before.
+    ///
+    /// Reference frames are the base pose (`local`), the bind pose (`rest`) and
+    /// every transform-key time of the moved node in every clip. At those times
+    /// the node's world is preserved to within
+    /// [`avengine_animator_runtime::AFFINE_TRS_TOLERANCE`]; missing channels of
+    /// an existing track get a key at that time so the whole local transform,
+    /// not only the channel that had a key, is compensated. A clip without a
+    /// transform track for the moved node keeps the base-pose compensation and
+    /// can therefore drift while its new parent animates, and interpolation
+    /// between reference frames is not re-solved. Constraints run after the
+    /// compensated locals and are not inverted, and a named pose is not a
+    /// reference frame.
+    ///
+    /// The whole edit is atomic: a self-parent, a missing parent, a cycle, a
+    /// singular new parent frame or a local that would need shear is rejected
+    /// as `invalid_argument` (a missing parent id is `unknown_id`) and the
+    /// document, revision and history stay untouched. Undo and redo reverse
+    /// and replay the parent, `local`, `rest` and key writes in one revision.
+    SetNodeParent {
+        node: NodeId,
+        parent: Option<NodeId>,
     },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
@@ -991,6 +1023,7 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
             entry.inherit_scale = inherit_scale;
             Ok(())
         }
+        Command::SetNodeParent { node, parent } => reparent_node(document, &node, parent),
         Command::AddConstraint {
             id,
             name,
@@ -1268,6 +1301,208 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         } => flip_mesh_diagonal(document, &slot, &attachment, edge)
             .map(|_| ())
             .map_err(mesh_diagonal_command_error),
+    }
+}
+
+/// Move one node under `parent` while keeping its sampled world poses.
+///
+/// Every reference frame is solved against the unedited document first. Only
+/// when all frames are representable is the clone mutated, so a failure cannot
+/// leave a half-compensated hierarchy behind.
+fn reparent_node(
+    document: &mut AnimDocument,
+    node_id: &NodeId,
+    parent: Option<NodeId>,
+) -> Result<(), CommandError> {
+    let node_index = document
+        .skeleton
+        .nodes
+        .iter()
+        .position(|entry| &entry.id == node_id)
+        .ok_or_else(|| CommandError::unknown_id("node", node_id.as_str()))?;
+    if parent.as_ref() == Some(node_id) {
+        return Err(CommandError::invalid_argument(format!(
+            "node {node_id:?} cannot parent itself"
+        )));
+    }
+    if let Some(parent_id) = &parent {
+        let parent_index = document
+            .skeleton
+            .nodes
+            .iter()
+            .position(|entry| &entry.id == parent_id)
+            .ok_or_else(|| CommandError::unknown_id("node", parent_id.as_str()))?;
+        let mut cursor = Some(parent_index);
+        while let Some(index) = cursor {
+            if index == node_index {
+                return Err(CommandError::invalid_argument(format!(
+                    "moving {node_id:?} under {parent_id:?} would create a hierarchy cycle"
+                )));
+            }
+            let ancestor = document.skeleton.nodes[index].parent.clone();
+            cursor = ancestor.and_then(|id| {
+                document
+                    .skeleton
+                    .nodes
+                    .iter()
+                    .position(|entry| entry.id == id)
+            });
+        }
+    }
+    if document.skeleton.nodes[node_index].parent == parent {
+        return Ok(());
+    }
+    let node = document.skeleton.nodes[node_index].clone();
+
+    let base_nodes = sample_skeleton(document, None, 0.0).map_err(reparent_sample_error)?;
+    let local = compensated_local(&base_nodes, node_id, parent.as_ref(), &node, "base pose")?;
+    let rest_nodes = rest_skeleton(document);
+    let rest = compensated_local(&rest_nodes, node_id, parent.as_ref(), &node, "bind pose")?;
+
+    let mut clip_references: Vec<(usize, Vec<f64>)> = Vec::new();
+    for (index, clip) in document.clips.iter().enumerate() {
+        let Some(track) = clip
+            .transform_tracks
+            .iter()
+            .find(|track| &track.node == node_id)
+        else {
+            continue;
+        };
+        let mut times: Vec<f64> = Vec::new();
+        times.extend(track.translation.iter().map(|key| key.time_s));
+        times.extend(track.rotation.iter().map(|key| key.time_s));
+        times.extend(track.scale.iter().map(|key| key.time_s));
+        if times.is_empty() {
+            continue;
+        }
+        times.sort_by(f64::total_cmp);
+        times.dedup_by(|a, b| a == b);
+        clip_references.push((index, times));
+    }
+
+    let mut clip_locals: Vec<(usize, Vec<(f64, Transform2d)>)> = Vec::new();
+    for (index, times) in &clip_references {
+        let clip_id = document.clips[*index].id.clone();
+        let mut frames = Vec::with_capacity(times.len());
+        for &time_s in times {
+            let nodes =
+                sample_skeleton(document, Some(&clip_id), time_s).map_err(reparent_sample_error)?;
+            let frame = format!("clip {clip_id:?} at {time_s}");
+            let solved = compensated_local(&nodes, node_id, parent.as_ref(), &node, &frame)?;
+            frames.push((time_s, solved));
+        }
+        clip_locals.push((*index, frames));
+    }
+
+    let entry = &mut document.skeleton.nodes[node_index];
+    entry.parent = parent;
+    entry.local = local;
+    entry.rest = rest;
+
+    for (clip_index, frames) in clip_locals {
+        let track = find_or_create_track(&mut document.clips[clip_index], node_id);
+        for (time_s, transform) in frames {
+            let interpolation = track
+                .translation
+                .iter()
+                .find(|key| key.time_s == time_s)
+                .map(|key| key.interpolation)
+                .unwrap_or_default();
+            upsert_vec2_key(
+                &mut track.translation,
+                Vec2Key {
+                    time_s,
+                    value: transform.translation,
+                    interpolation,
+                },
+            );
+            let interpolation = track
+                .rotation
+                .iter()
+                .find(|key| key.time_s == time_s)
+                .map(|key| key.interpolation)
+                .unwrap_or_default();
+            upsert_scalar_key(
+                &mut track.rotation,
+                ScalarKey {
+                    time_s,
+                    value: transform.rotation_rad,
+                    interpolation,
+                },
+            );
+            let interpolation = track
+                .scale
+                .iter()
+                .find(|key| key.time_s == time_s)
+                .map(|key| key.interpolation)
+                .unwrap_or_default();
+            upsert_vec2_key(
+                &mut track.scale,
+                Vec2Key {
+                    time_s,
+                    value: transform.scale,
+                    interpolation,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Solve the moved node's new local at one frame and prove the composition
+/// reproduces the recorded world before accepting it.
+fn compensated_local(
+    nodes: &[NodeSample],
+    node_id: &NodeId,
+    parent: Option<&NodeId>,
+    node: &avengine_animator_schema::Node,
+    frame: &str,
+) -> Result<Transform2d, CommandError> {
+    let world = nodes
+        .iter()
+        .find(|sample| &sample.id == node_id)
+        .map(|sample| sample.world)
+        .ok_or_else(|| CommandError::unknown_id("node", node_id.as_str()))?;
+    let parent_world = parent
+        .map(|id| {
+            nodes
+                .iter()
+                .find(|sample| &sample.id == id)
+                .map(|sample| sample.world)
+                .ok_or_else(|| CommandError::unknown_id("node", id.as_str()))
+        })
+        .transpose()?;
+    let local = reparent_local(world, parent_world, node).ok_or_else(|| {
+        CommandError::invalid_argument(format!(
+            "reparenting {node_id:?} needs an unrepresentable local transform at the {frame}: \
+             the new parent frame is singular or the required local would contain shear"
+        ))
+    })?;
+    let composed = compose_world(parent_world, node, local);
+    if !affine_close(composed, world) {
+        return Err(CommandError::invalid_argument(format!(
+            "reparenting {node_id:?} cannot reproduce its world at the {frame} within \
+             tolerance"
+        )));
+    }
+    Ok(local)
+}
+
+fn affine_close(actual: Affine2, expected: Affine2) -> bool {
+    let tolerance = avengine_animator_runtime::AFFINE_TRS_TOLERANCE;
+    let close = |a: f64, b: f64| (a - b).abs() <= tolerance * (1.0 + a.abs().max(b.abs()));
+    close(actual.m11, expected.m11)
+        && close(actual.m12, expected.m12)
+        && close(actual.m21, expected.m21)
+        && close(actual.m22, expected.m22)
+        && close(actual.tx, expected.tx)
+        && close(actual.ty, expected.ty)
+}
+
+fn reparent_sample_error(error: SampleError) -> CommandError {
+    match &error {
+        SampleError::UnknownClip { clip } => CommandError::unknown_id("clip", clip.as_str()),
+        _ => CommandError::invalid_argument(error.to_string()),
     }
 }
 
