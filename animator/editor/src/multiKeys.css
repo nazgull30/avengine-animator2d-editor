@@ -16,6 +16,7 @@
 .multiKeys button { height: 24px; padding: 0 7px; gap: 5px; font-size: 12px; }
 .multiKeys button:disabled { opacity: .42; cursor: default; }
 .multiKeys input { width: 58px; background: #14171c; color: white; border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; }
+.multiKeys select { height: 24px; background: #14171c; color: white; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
 .multiKeys span { margin-left: auto; }
 .trackNames .pickedCount { margin-left: auto; font-size: 11px; color: var(--mint); }
 .lane .pickedTime { outline: 1px solid white; outline-offset: 2px; }

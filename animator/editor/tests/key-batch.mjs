@@ -772,6 +772,45 @@ test("default rescale anchor keeps fractional times exact across channels", () =
   );
 });
 
+test("rescale around a frame with no key keeps the frame fixed across channels", () => {
+  const document = syntheticDocument();
+  const ids = [
+    idOf(document, "arm.R", "rotation", 0.1),
+    idOf(document, "arm.R", "rotation", 0.7),
+    idOf(document, "head", "rotation", 0.25),
+  ];
+  const anchor = 0.35;
+  const plan = kb.planRescaleKeys(document, {
+    clip: "clip",
+    revision: 2,
+    ids,
+    factor: 0.5,
+    anchor_s: anchor,
+  });
+  assert.deepEqual(
+    timesOf(plan.written),
+    [
+      ["arm.R", "rotation", anchor + (0.1 - anchor) * 0.5],
+      ["arm.R", "rotation", anchor + (0.7 - anchor) * 0.5],
+      ["head", "rotation", anchor + (0.25 - anchor) * 0.5],
+    ],
+    "keys before and after the frame move toward it on every channel",
+  );
+  assert.deepEqual(
+    timesOf(plan.removed),
+    [
+      ["arm.R", "rotation", 0.1],
+      ["arm.R", "rotation", 0.7],
+      ["head", "rotation", 0.25],
+    ],
+  );
+  assert.equal(
+    plan.written.some((ref) => ref.time_s === anchor),
+    false,
+    "the frame itself is not a key and is never written",
+  );
+});
+
 test("delete removes only the selected keys", () => {
   const document = syntheticDocument();
   const plan = kb.planDeleteKeys(document, {
