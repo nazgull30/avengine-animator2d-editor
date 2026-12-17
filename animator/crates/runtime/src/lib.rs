@@ -47,6 +47,7 @@ mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod balance;
+mod loop_seam;
 mod contact;
 mod mass;
 mod mesh;
@@ -87,6 +88,9 @@ pub use balance::{
 };
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
+};
+pub use loop_seam::{
+    LOOP_SEAM_TOLERANCE, MIN_LOOP_SEAM_KEYS, RepairedLoopSeam, repair_clip_loop_seam,
 };
 pub use mass::{CenterOfMass, CenterOfMassError, SegmentCenterOfMass, evaluate_center_of_mass};
 pub use mesh::{
