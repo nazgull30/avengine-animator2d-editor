@@ -2520,13 +2520,17 @@ result per clip in a single text item:
 single-clip `begin` request internally, once per clip and in order, so the
 editor contract, the closed option schema and every per-transfer check stay as
 they were; a clip the browser refuses is reported in `failures` while the
-remaining clips still start. Each started clip keeps its own `id` for the usual
-`status`, `chunk` and `end` steps, so one clip's bytes never travel in another
-clip's transfer. A batch counts against the same bound of `8` unfinished
-transfers per connection: it is refused locally with `invalid_argument` when it
-would not fit, and invalid batch arguments (an empty list, a duplicate id,
-`clip` together with `clips`, an unknown option) are refused the same way
-without reaching the browser.
+remaining clips still start. A clip or skin id the document does not have is
+refused by `begin` itself (`unknown_clip`, `unknown_skin`), so that clip is one
+`failures` entry instead of a job that dies later. Each started clip keeps its
+own `id` for the usual `status`, `chunk` and `end` steps, so one clip's bytes
+never travel in another clip's transfer. The browser holds at most `8`
+unfinished jobs per connection and encodes them one at a time in order: a
+queued clip answers `status` with `running` and progress 0 until its turn. A
+batch counts against the same bound of `8` unfinished transfers per connection:
+it is refused locally with `invalid_argument` when it would not fit, and invalid
+batch arguments (an empty list, a duplicate id, `clip` together with `clips`,
+an unknown option) are refused the same way without reaching the browser.
 The agent CLI writes the same batch as one derived file per clip (`--out
 reel.webm` gives `reel.<clip>.webm`), so `clips` is how one MCP caller asks for
 separate results and the path names stay a CLI concern (see

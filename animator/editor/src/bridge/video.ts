@@ -41,6 +41,13 @@ export const VIDEO_MAX_BYTES = 67108864;
 /** A job with no tool call for this long is cancelled and its bytes dropped. */
 export const VIDEO_IDLE_TIMEOUT_MS = 60000;
 export const VIDEO_MAX_REPEATS = 10;
+/**
+ * Unfinished export jobs one connection may hold. The MCP bridge tracks the
+ * same number of transfers, so a `clips` batch of eight starts here and the
+ * ninth job is refused. Only one encoder runs at a time; the rest wait in
+ * order, so a tab never runs several exports at once.
+ */
+export const VIDEO_MAX_JOBS = 8;
 
 const VIDEO_FORMATS = ["mp4", "webm", "gif", "webp"] as const;
 const VIDEO_PRESETS = ["compact", "standard", "high"] as const;
@@ -86,6 +93,8 @@ type VideoJob = {
   controller: AbortController;
   timer: ReturnType<typeof setTimeout> | null;
   armedAt: number;
+  /** Set when the job reached the encoder; queued jobs keep their slot instead. */
+  started: boolean;
 };
 
 type VideoToolRequest =
@@ -349,15 +358,19 @@ function parseArgs(args: Record<string, unknown>): VideoParseResult {
 }
 
 /**
- * One job at a time per connection. Progress is monotonic and only ever moves
- * forward while the job runs; the finished file is held once, and every chunk
- * reads a bounded slice of it.
+ * Up to `VIDEO_MAX_JOBS` jobs per connection, each addressed by its own id.
+ * One encoder runs at a time and the next job starts when the running one
+ * settles, so begin/status/chunk/end stay per-job while a batch of clips can
+ * start in one call. Progress is monotonic and only ever moves forward while a
+ * job runs; the finished file is held once, and every chunk reads a bounded
+ * slice of it.
  */
 export class VideoJobTable {
   private readonly run: VideoExportRun;
   private readonly live: () => AnimatorSession | null;
   private readonly idleTimeoutMs: number;
-  private job: VideoJob | null = null;
+  private readonly jobs = new Map<string, VideoJob>();
+  private running: VideoJob | null = null;
 
   constructor(options: VideoJobTableOptions) {
     this.run = options.run;
@@ -368,24 +381,26 @@ export class VideoJobTable {
     }
   }
 
-  /** Id of the job currently occupying the connection, if any. */
+  /** Id of the job the encoder is working on, if any. */
   get activeId(): string | null {
-    return this.job?.id ?? null;
+    return this.running?.id ?? null;
   }
 
   begin(session: AnimatorSession, options: VideoOptions): VideoSuccess | VideoFailure {
-    if (this.job && this.job.state !== "failed") {
+    this.pruneFailed();
+    if (this.jobs.size >= VIDEO_MAX_JOBS) {
       return fail(
         "invalid_argument",
-        "a video export is already running on this connection",
+        `at most ${VIDEO_MAX_JOBS} unfinished video exports on one connection`,
       );
     }
-    this.discard();
     const revision = revisionOf(session);
     if (!Object.hasOwn(VIDEO_MIME, options.format)) {
       return fail("invalid_argument", "format must be mp4, webm, gif or webp");
     }
     const mime = VIDEO_MIME[options.format as VideoFormat];
+    const missing = missingSelection(session, options);
+    if (missing !== null) return fail(missing.code, missing.message);
     const job: VideoJob = {
       id: randomId(),
       options,
@@ -401,10 +416,10 @@ export class VideoJobTable {
       controller: new AbortController(),
       timer: null,
       armedAt: 0,
+      started: false,
     };
-    this.job = job;
-    this.arm(job);
-    void this.export(job);
+    this.jobs.set(job.id, job);
+    this.pump();
     return { id: job.id, state: "running", progress: 0 };
   }
 
@@ -457,21 +472,25 @@ export class VideoJobTable {
     if (!found.ok) return found.envelope;
     const job = found.job;
     const endedId = job.id;
+    this.jobs.delete(endedId);
+    if (this.running === job) this.running = null;
     this.clear(job);
-    this.job = null;
+    this.pump();
     return { id: endedId, state: "ended" };
   }
 
-  /** Abort the current job and drop its bytes; used on disconnect and unmount. */
+  /** Abort every job and drop its bytes; used on disconnect and unmount. */
   dispose(): void {
-    this.discard();
+    for (const job of this.jobs.values()) this.clear(job);
+    this.jobs.clear();
+    this.running = null;
   }
 
   private current(
     id: string,
   ): { ok: true; job: VideoJob } | { ok: false; envelope: VideoFailure } {
-    const job = this.job;
-    if (!job || job.id !== id) {
+    const job = this.jobs.get(id);
+    if (!job) {
       return {
         ok: false,
         envelope: fail("unknown_id", "no such video export"),
@@ -493,7 +512,10 @@ export class VideoJobTable {
       const blob = await this.run(job.options, job.controller.signal, (value) =>
         this.progress(job, value),
       );
-      if (this.job !== job || job.state !== "running") return;
+      if (!this.started(job) || job.state !== "running") {
+        this.settle(job);
+        return;
+      }
       if (!(blob instanceof Blob)) {
         throw Error("video export did not return a Blob");
       }
@@ -514,7 +536,10 @@ export class VideoJobTable {
         );
       }
       const sha256 = await sha256Hex(blob);
-      if (this.job !== job || job.state !== "running") return;
+      if (!this.started(job) || job.state !== "running") {
+        this.settle(job);
+        return;
+      }
       job.blob = blob;
       job.size = blob.size;
       job.sha256 = sha256;
@@ -524,10 +549,11 @@ export class VideoJobTable {
     } catch (error) {
       this.setFailure(job, error);
     }
+    this.settle(job);
   }
 
   private progress(job: VideoJob, value: number): void {
-    if (this.job !== job || job.state !== "running") return;
+    if (!this.started(job) || job.state !== "running") return;
     const fraction =
       typeof value === "number" && Number.isFinite(value)
         ? Math.min(1, Math.max(0, value))
@@ -602,13 +628,14 @@ export class VideoJobTable {
 
   private expire(job: VideoJob): void {
     job.timer = null;
-    if (this.job !== job) return;
+    if (this.running !== job) return;
     this.setFailure(
       job,
       Object.assign(Error("video export expired after inactivity"), {
         code: "timeout",
       }),
     );
+    this.settle(job);
   }
 
   private clearTimer(job: VideoJob): void {
@@ -630,11 +657,79 @@ export class VideoJobTable {
     job.sha256 = "";
   }
 
-  private discard(): void {
-    const job = this.job;
-    this.job = null;
-    if (job) this.clear(job);
+  /** True while this job owns the encoder slot. */
+  private started(job: VideoJob): boolean {
+    return this.running === job;
   }
+
+  /** Hand the encoder slot to the next queued job, or release it. */
+  private settle(job: VideoJob): void {
+    if (this.running !== job) return;
+    this.running = null;
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.running !== null) return;
+    for (const job of this.jobs.values()) {
+      if (job.started || job.state !== "running") continue;
+      job.started = true;
+      this.running = job;
+      this.arm(job);
+      void this.export(job);
+      return;
+    }
+  }
+
+  /** Drop jobs that already failed so their slots are free for a begin. */
+  private pruneFailed(): void {
+    for (const [id, job] of this.jobs) {
+      if (job.state !== "failed") continue;
+      this.jobs.delete(id);
+      if (this.running === job) this.running = null;
+      this.clear(job);
+    }
+  }
+}
+
+/**
+ * Refuse a clip or skin id the loaded document does not have before a job is
+ * created, so one clip in a batch reports its own failure immediately instead
+ * of starting a job that can only die later.
+ */
+function missingSelection(
+  session: AnimatorSession,
+  options: VideoOptions,
+): { code: string; message: string } | null {
+  if (options.clip === null && options.skin === null) return null;
+  let document: {
+    clips?: Array<{ id: string }>;
+    skins?: Array<{ id: string }>;
+  };
+  try {
+    document = session.snapshot().document as typeof document;
+  } catch {
+    return null;
+  }
+  if (
+    options.clip !== null &&
+    !(document.clips ?? []).some((clip) => clip.id === options.clip)
+  ) {
+    return {
+      code: "unknown_clip",
+      message: `no clip named ${JSON.stringify(options.clip)}`,
+    };
+  }
+  if (
+    options.skin !== null &&
+    !(document.skins ?? []).some((skin) => skin.id === options.skin)
+  ) {
+    return {
+      code: "unknown_skin",
+      message: `no skin named ${JSON.stringify(options.skin)}`,
+    };
+  }
+  return null;
 }
 
 /**

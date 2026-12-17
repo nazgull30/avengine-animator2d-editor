@@ -302,6 +302,22 @@ with code `1002` for malformed or unsolicited server messages and never falls
 back to a private store. `close()` sends close `1000`; a server EOF close is
 reported as `disconnected` with its close code.
 
+### Video export jobs
+`animator_export_video` owns one job table per connection. `begin` starts a job
+and answers its own random 32-hex id; `status`, `chunk` and `end` address that
+id, so several clips can be live at once. The table holds at most
+`VIDEO_MAX_JOBS = 8` unfinished jobs, the same number of transfers the MCP
+bridge tracks: the ninth `begin` is refused with `invalid_argument` and
+"at most 8 unfinished video exports on one connection", and `end` frees one
+slot. Only one encode runs at a time; the remaining jobs wait in declaration
+order and report `running` with progress 0 until their turn, so a batch of
+clips never runs several encoders in one tab. A job whose document changes, or
+that is not touched for 60 s, fails and drops its bytes. `begin` refuses a clip
+or skin id the loaded document does not have before any job exists
+(`unknown_clip`, `unknown_skin`), so one batch clip reports its own failure
+instead of starting a job that can only die later. The per-file 64 MiB
+ceiling, the 393216-byte chunk and the namespace rules are unchanged.
+
 ## Browser check
 
 The nonvisual harness drives the real stdio MCP server and real Chromium WASM
