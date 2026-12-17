@@ -240,6 +240,40 @@ function firstDifference(actual, expected) {
   return `first difference at ${index}\n  rust: ...${expected.slice(from, index + 120)}\n  node: ...${actual.slice(from, index + 120)}`;
 }
 
+/// The Node tool layer adds `feedback` to a `walk_cycle` generate reply; the
+/// Rust oracle predates that additive field. Remove exactly that property from
+/// the Node text so the rest of the envelope still compares byte for byte.
+function comparableText(name, args, text) {
+  if (name !== "animator_generate" || args.kind !== "walk_cycle") return text;
+  const key = '"feedback":';
+  const start = text.indexOf(key);
+  if (start === -1) return text;
+  let index = start + key.length;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "[" || char === "{") depth += 1;
+    else if (char === "]" || char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        index += 1;
+        break;
+      }
+    }
+  }
+  const end = text[index] === "," ? index + 1 : index;
+  return text.slice(0, start) + text.slice(end);
+}
+
 const NUMBER_LITERAL = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
 
 /// Relative distance between two number literals, in double precision units.
@@ -291,7 +325,10 @@ test("standalone tools match the Rust MCP server", { skip: oracleAvailable ? fal
     for (const [index, [name, args]] of sequence.entries()) {
       const expected = oracleResults[index];
       const actual = await tools.call(name, args);
-      const comparison = compareText(actual.content[0].text, expected.content[0].text);
+      const comparison = compareText(
+        comparableText(name, args, actual.content[0].text),
+        expected.content[0].text,
+      );
       assert.ok(
         comparison.equal,
         `${name} #${index} differs for ${JSON.stringify(args).slice(0, 300)}: ${comparison.reason ?? firstDifference(actual.content[0].text, expected.content[0].text)}`,
@@ -317,7 +354,11 @@ test("standalone envelopes reproduce the documented wasm float deviation only", 
     const drifted = [];
     for (const [index, [name, args]] of sequence.entries()) {
       const expected = oracleResults[index].content[0].text;
-      const actual = (await tools.call(name, args)).content[0].text;
+      const actual = comparableText(
+        name,
+        args,
+        (await tools.call(name, args)).content[0].text,
+      );
       if (actual === expected) {
         exact += 1;
         continue;

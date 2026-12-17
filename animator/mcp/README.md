@@ -2392,8 +2392,10 @@ and apply one `replace_document` command to the shared store at the same
 `base_revision`; then reply with the compact generated envelope (never the
 document). On any runtime `ProceduralError` or parse failure, reply with the
 canonical failure envelope and leave revision and history untouched.
-The browser path returns its own envelope, so the `walk_cycle` `feedback` array
-documented above is produced by the standalone tool layer only.
+The browser bridge applies the same shared rule in `client.ts`, so a walk-cycle
+reply carries the identical `feedback` array in both modes;
+`animator/editor/tests/generate-feedback-bridge.mjs` compares the whole
+envelope over the real loopback bridge in Chromium.
 
 Successful `tool_result` text for the breathing example:
 

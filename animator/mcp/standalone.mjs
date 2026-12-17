@@ -24,6 +24,7 @@
 import { readFile } from "node:fs/promises";
 
 import { compareVariantSamples, diffDocuments, summarizeDocumentDiff, VARIANT_LIMITS } from "./preview.mjs";
+import { walkCycleFeedback } from "./generate-feedback.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -2025,75 +2026,6 @@ export async function createStandalone() {
     return detailedFailure(current, sortedTree(errorNode));
   }
 
-  /// Binding roles in the order `generate_walk_cycle_clip` authors them.
-  const WALK_BINDING_ROLES = ["left_leg", "right_leg", "left_arm", "right_arm", "torso"];
-
-  /// Advisory feedback for a generated walk clip whose authored channels an
-  /// enabled IK constraint re-solves. One entry per binding whose generated
-  /// track lies on an IK chain while the constraint target keeps its document
-  /// pose, naming the binding, the authored node, the constraint and the target
-  /// to key instead. Disabled constraints, zero-blend constraints, chains the
-  /// clip does not key and targets the clip moves (itself or through an
-  /// ancestor) are ignored, so an ordinary walk or unrelated IK stays silent.
-  /// The clip is still generated: this is feedback, not a rejection.
-  function generateFeedback(kind, request, clip, document) {
-    if (kind !== "walk_cycle") return [];
-    if (!isPlainObject(request) || !isPlainObject(request.bindings)) return [];
-    const nodes = Array.isArray(document?.skeleton?.nodes) ? document.skeleton.nodes : [];
-    const parentOf = new Map(
-      nodes.filter(isPlainObject).map((node) => [node.id, node.parent ?? null]),
-    );
-    const authored = new Map();
-    for (const track of Array.isArray(clip.transform_tracks) ? clip.transform_tracks : []) {
-      if (!isPlainObject(track) || typeof track.node !== "string") continue;
-      const channels = ["translation", "rotation", "scale"].filter(
-        (channel) => Array.isArray(track[channel]) && track[channel].length > 0,
-      );
-      if (channels.length > 0) authored.set(track.node, channels);
-    }
-    const movedByClip = (node) => {
-      for (let id = node; typeof id === "string"; id = parentOf.get(id) ?? null) {
-        if (authored.has(id)) return true;
-      }
-      return false;
-    };
-    const constraints = Array.isArray(document?.constraints) ? document.constraints : [];
-    const feedback = [];
-    for (const role of WALK_BINDING_ROLES) {
-      const node = request.bindings[role];
-      if (typeof node !== "string" || !authored.has(node)) continue;
-      for (const constraint of constraints) {
-        if (!isPlainObject(constraint) || constraint.enabled !== true) continue;
-        if (!(typeof constraint.blend === "number" && constraint.blend > 0)) continue;
-        const solved = constraint.kind;
-        if (!isPlainObject(solved)) continue;
-        const chain =
-          solved.kind === "ik" && Array.isArray(solved.chain)
-            ? solved.chain
-            : solved.kind === "two_bone_ik"
-              ? [solved.root, solved.mid, solved.tip]
-              : [];
-        const target = solved.target;
-        if (typeof target !== "string" || !chain.includes(node)) continue;
-        if (movedByClip(target)) continue;
-        const channels = authored.get(node);
-        feedback.push({
-          severity: "warning",
-          code: "ik_overrides_generated_binding",
-          binding: role,
-          node,
-          channels,
-          constraint: constraint.id ?? "",
-          target,
-          message:
-            `${kind} binding ${role} keys ${node} ${channels.join("/")}, but enabled IK constraint ` +
-            `${constraint.id} re-solves that chain onto ${target}; key ${target} instead.`,
-        });
-      }
-    }
-    return feedback;
-  }
-
   function generateSummary(kind, request, clip, document, appliedRevision) {
     const tracks = itemsOf(field(clip, "transform_tracks"));
     const keyCount = tracks.reduce(
@@ -2117,7 +2049,7 @@ export async function createStandalone() {
       ["key_count", num(keyCount)],
       // Only the walk generator takes bindings, so only it can report one.
       ...(kind === "walk_cycle"
-        ? [["feedback", array(generateFeedback(kind, request, plainValue(clip), document).map(plainTree))]]
+        ? [["feedback", array(walkCycleFeedback(kind, request, plainValue(clip), document).map(plainTree))]]
         : []),
     ];
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };

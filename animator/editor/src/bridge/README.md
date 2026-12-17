@@ -230,7 +230,16 @@ ever sees these legacy calls:
   `session.apply` `replace_document` command at the same base revision, then
   `onChange` fires with `{ type: "apply", revision }`. Success returns the
   compact `{ ok, revision, clip, kind, name, duration_s, looping, node_ids,
-  track_count, key_count }` envelope and never the document body. Malformed
+  track_count, key_count }` envelope and never the document body. A
+  `walk_cycle` reply also carries `feedback`, computed from the pre-insert
+  document by the shared rule in [`../../../mcp/generate-feedback.mjs`](../../../mcp/generate-feedback.mjs).
+  It lists advisory `{ severity, code, binding, node, channels, constraint,
+  target, message }` entries when an enabled IK constraint re-solves a bound
+  chain onto a target that keeps its document pose, so the caller should key
+  that target; disabled, zero-blend and unrelated entries stay silent and an
+  ordinary walk reports an empty array. The standalone tool layer applies the
+  same rule, and `tests/generate-feedback-bridge.mjs` proves the envelopes are
+  identical. Malformed
   arguments are `parse_error`; runtime failures keep `error.code =
   "procedural_error"` with the runtime `kind` and structured fields (`clip`,
   `role`, `node`, `first`, `second`, `parameter`, `value`, `min`, `max`,

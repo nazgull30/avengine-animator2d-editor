@@ -36,6 +36,7 @@ import { createAssets, type AssetHost } from "./assets";
 import { executeCheckpoint, type CheckpointStore } from "./checkpoint";
 import { executeLibrary } from "./library";
 import { toolScreenshot } from "./screenshot";
+import { walkCycleFeedback } from "../../../mcp/generate-feedback.mjs";
 
 export const BRIDGE_PROTOCOL = "avengine-animator-mcp-bridge-v1";
 
@@ -1560,7 +1561,9 @@ type GenerateKind = "breathing" | "walk_cycle";
 
 function generateSummary(
   kind: GenerateKind,
+  request: Record<string, unknown>,
   clip: GeneratedClipResult["clip"],
+  document: AnimDocument | undefined,
   revision: number,
 ): BridgeEnvelope {
   const nodeIds = clip.transform_tracks.map((track) => track.node);
@@ -1582,6 +1585,11 @@ function generateSummary(
         track.scale.length,
       0,
     ),
+    // The standalone tool layer applies the same shared rule, so both
+    // surfaces report identical entries for the same document and request.
+    ...(kind === "walk_cycle"
+      ? { feedback: walkCycleFeedback(kind, request, clip, document) }
+      : {}),
   };
 }
 
@@ -1637,8 +1645,10 @@ function toolGenerate(
   }
 
   let nextRevision: number;
+  let document: AnimDocument | undefined;
   try {
     const snapshot = session.snapshot();
+    document = snapshot.document;
     const next: AnimDocument = {
       ...snapshot.document,
       clips: [...snapshot.document.clips, generated.clip],
@@ -1651,7 +1661,7 @@ function toolGenerate(
     return failureFromError(error, revision);
   }
   notifyChange(env, { type: "apply", revision: nextRevision });
-  return generateSummary(kind, generated.clip, nextRevision);
+  return generateSummary(kind, request, generated.clip, document, nextRevision);
 }
 
 function toolVariants(
