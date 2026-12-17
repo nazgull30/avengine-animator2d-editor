@@ -841,13 +841,17 @@ test('the advertised list stays inside its size budget', () => {
   // list carries slot range masks, the reparent command, the switch names and
   // the annotation surface and measures 25842 B, so the standalone ceiling
   // moves from 24 KiB to 26 KiB (26624 B, 782 B of headroom) rather than
-  // dropping any of them from discovery. The additive projection measures
-  // 10172 B inside 10 KiB (164 B of headroom), so the next addition there must
-  // reclaim bytes. The bridge projection, which repeats the document, switch,
-  // mask and annotation schemas for the bridge-only tools, measures 46717 B,
-  // past 45 KiB by 637 B; reclaiming that from the closed variants was not
-  // possible without dropping one, so the bridge ceiling moves to the smallest
-  // whole KiB that fits, 46 KiB (47104 B, 387 B of headroom).
+  // dropping any of them from discovery. The additive projection measured
+  // 10659 B when both branches' select descriptions were concatenated, past
+  // 10 KiB by 419 B; the merged description was compacted to name the query
+  // fields, role/tag annotation narrowing, revision-bound next_cursor,
+  // stale_cursor and the byte-capped mesh page once, which brings the additive
+  // projection to 10189 B inside 10 KiB (51 B of headroom), so the next
+  // addition there must reclaim bytes. The bridge projection, which repeats
+  // the document, switch, mask and annotation schemas for the bridge-only
+  // tools, measures 46734 B inside 46 KiB (370 B of headroom); 45 KiB was
+  // exceeded by the annotation surface before compaction, so that ceiling had
+  // already moved to the smallest whole KiB that fits.
   const standaloneKiB = 26;
   const bridgeKiB = 46;
   assert.ok(

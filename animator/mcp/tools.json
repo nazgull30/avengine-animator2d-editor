@@ -2269,7 +2269,7 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, and role/tag to narrow the annotation page. Returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A slot, attachment, vertices or cursor query instead returns one bounded mesh weight page in mesh, paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source. Optional base_revision refuses a stale read.",
+    "description": "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, cursor and role/tag to narrow the annotation page. next_cursor resumes a target-list page after its last target at the same revision; a cursor from another revision or for a removed target is stale_cursor. A slot, attachment, vertices or integer cursor query returns one byte-capped mesh page. Optional base_revision refuses a stale read.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2284,8 +2284,17 @@
           "$ref": "#/$defs/id"
         },
         "cursor": {
-          "type": "integer",
-          "minimum": 0
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          ]
         },
         "ids": {
           "type": "array",

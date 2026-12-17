@@ -104,6 +104,18 @@ export const ANNOTATION_QUERY_FIELDS = Object.freeze(["role", "tag"]);
 export const MAX_ANNOTATION_LABEL_BYTES = 64;
 
 /**
+ * Upper bound on one target-list page, in serialized target bytes.
+ *
+ * `limit` bounds the target count, but a name, payload or transform is
+ * document-sized, so a page is additionally narrowed until the serialized
+ * `targets` array fits this budget. The page still reports `truncated` and a
+ * `next_cursor`, so a client reads the same targets in more pages instead of
+ * one unbounded reply. One target is never split: a single target larger than
+ * the budget is returned alone rather than dropped.
+ */
+export const MAX_TARGET_PAGE_BYTES = 64 * 1024;
+
+/**
  * Upper bound on weight cells (vertices times influences) in one mesh page.
  *
  * `limit` bounds the vertices, but the influence count comes from the document,
@@ -925,6 +937,49 @@ function requireVertexIndex(value, path) {
   return number;
 }
 
+const CURSOR_VERSION = 1;
+
+/**
+ * An opaque, deterministic continuation token for a target-list page.
+ *
+ * It names the last target returned (kind and stable id) plus the revision the
+ * page was read at, so the next page resumes after that identity without an
+ * offset that could shift, and a changed store is reported as `stale_cursor`
+ * instead of silently repeating or skipping targets.
+ */
+function encodeTargetCursor(kind, id, revision) {
+  const payload = [CURSOR_VERSION, Number.isSafeInteger(revision) ? revision : null, kind, id];
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeTargetCursor(value, path) {
+  if (typeof value !== "string" || value.length === 0 || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    fail("invalid_cursor", `${path} is not a target cursor`, { path });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+  } catch {
+    fail("invalid_cursor", `${path} is not a target cursor`, { path });
+  }
+  const version = isArray(parsed) && parsed.length === 4 ? parsed[0] : null;
+  const revision = isArray(parsed) ? parsed[1] : null;
+  const kind = isArray(parsed) ? parsed[2] : null;
+  const id = isArray(parsed) ? parsed[3] : null;
+  if (
+    version !== CURSOR_VERSION ||
+    (revision !== null && !Number.isSafeInteger(revision)) ||
+    typeof kind !== "string" ||
+    !SELECT_KINDS.includes(kind) ||
+    typeof id !== "string" ||
+    id.length > MAX_ID_LEN ||
+    !ID_PATTERN.test(id)
+  ) {
+    fail("invalid_cursor", `${path} is not a target cursor`, { path });
+  }
+  return { id, kind, revision };
+}
+
 /** Ascending, deduplicated vertex filter of at most one page worth of indices. */
 function normalizeVertexFilter(value) {
   const list = requireArray(value, "query.vertices");
@@ -967,6 +1022,7 @@ function normalizeQuery(query) {
     role: null,
     tag: null,
     limit: DEFAULT_TARGET_LIMIT,
+    cursor: null,
     mesh: null,
   };
   if (Object.hasOwn(object, "kinds")) {
@@ -1003,7 +1059,21 @@ function normalizeQuery(query) {
       normalized[field] = requireAnnotationLabel(object[field], `query.${field}`);
     }
   }
-  const meshFields = MESH_QUERY_FIELDS.filter((key) => Object.hasOwn(object, key));
+  const meshFields = MESH_QUERY_FIELDS.filter(
+    (key) => Object.hasOwn(object, key) && !(key === "cursor" && typeof object.cursor === "string"),
+  );
+  if (typeof object.cursor === "string") {
+    for (const key of ["slot", "attachment", "vertices"]) {
+      if (Object.hasOwn(object, key)) {
+        fail(
+          "invalid_argument",
+          `query.${key} can not be combined with a target-list cursor`,
+          { path: `query.${key}` },
+        );
+      }
+    }
+    normalized.cursor = decodeTargetCursor(object.cursor, "query.cursor");
+  }
   if (meshFields.length > 0) {
     for (const key of ["kinds", "ids", "clip", ...ANNOTATION_QUERY_FIELDS]) {
       if (Object.hasOwn(object, key)) {
@@ -1162,22 +1232,37 @@ function collectKind(document, kind, query, attachments) {
 /**
  * Compact addressed read.
  *
- * `query` is `{kinds?, ids?, clip?, role?, tag?, limit?}`. Without `ids` the
- * requested kinds are returned in document order; with `ids` each id must
- * resolve to exactly one target, and an id that exists in more than one kind is
- * `ambiguous_id` instead of being guessed.
+ * `query` is `{kinds?, ids?, clip?, role?, tag?, limit?, cursor?}`. Without
+ * `ids` the requested kinds are returned in document order; with `ids` each id
+ * must resolve to exactly one target, and an id that exists in more than one
+ * kind is `ambiguous_id` instead of being guessed. `role` and `tag` narrow the
+ * annotation kind before the page is cut, so a filtered traversal resumes from
+ * the same filtered order.
  *
- * A query that names any of `slot`, `attachment`, `vertices` or `cursor` is a
- * mesh weight page instead: `attachment` is required, `slot` narrows it to the
- * owning slot group, `vertices` filters to explicit ascending indices, `cursor`
- * is the inclusive lower bound of a continuation page, and `limit` bounds the
- * number of vertices. The reply is `{kinds: [], counts: {}, returned,
- * truncated, targets: [], mesh}` where `mesh` carries the vertex rows, each
- * cell's weight and persistent lock flag, `linked`/`source` for a linked mesh
- * and `next_cursor` for the next page.
+ * A target-list page returns `next_cursor` when more targets remain. The cursor
+ * is an opaque string naming the last returned target and the revision it was
+ * read at: passing it back continues after that identity, a cursor for another
+ * kind or a malformed token is `invalid_cursor`, and a cursor whose target or
+ * revision no longer matches the document is `stale_cursor`. Pass the same
+ * `base_revision` to every page for a stable traversal. A page is narrowed to
+ * `MAX_TARGET_PAGE_BYTES` serialized target bytes as well as `limit` targets.
+ *
+ * A query that names `slot`, `attachment`, `vertices` or an integer `cursor` is
+ * a mesh weight page instead: `attachment` is required, `slot` narrows it to
+ * the owning slot group, `vertices` filters to explicit ascending indices,
+ * `cursor` is the inclusive lower bound of a continuation page, and `limit`
+ * bounds the number of vertices. The reply is `{kinds: [], counts: {},
+ * returned, truncated, targets: [], mesh}` where `mesh` carries the vertex
+ * rows, each cell's weight and persistent lock flag, `linked`/`source` for a
+ * linked mesh and `next_cursor` for the next page.
+ *
+ * @param {object} document Parsed document.
+ * @param {object} [query] Target or mesh page query.
+ * @param {{revision?: number|null}} [options] Revision the document was read at.
  */
-export function selectTargets(document, query) {
+export function selectTargets(document, query, options = {}) {
   const doc = requireDocument(document);
+  const revision = Number.isSafeInteger(options?.revision) ? options.revision : null;
   const normalized = normalizeQuery(query);
   if (normalized.mesh !== null) {
     const page = meshWeightSelection(doc, normalized);
@@ -1228,16 +1313,61 @@ export function selectTargets(document, query) {
     targets = normalized.kinds.flatMap((kind) => grouped.get(kind));
   }
 
-  const truncated = targets.length > normalized.limit;
-  if (truncated) targets = targets.slice(0, normalized.limit);
+  let start = 0;
+  if (normalized.cursor !== null) {
+    const cursor = normalized.cursor;
+    if (!normalized.kinds.includes(cursor.kind)) {
+      fail(
+        "invalid_cursor",
+        `query.cursor names kind ${cursor.kind}, which is not in query.kinds`,
+        { path: "query.cursor", kind: cursor.kind },
+      );
+    }
+    if (cursor.revision !== null && revision !== null && cursor.revision !== revision) {
+      fail("stale_cursor", `query.cursor was read at revision ${cursor.revision}, not ${revision}`, {
+        path: "query.cursor",
+        expected: revision,
+        actual: cursor.revision,
+      });
+    }
+    const index = targets.findIndex(
+      (target) => target.kind === cursor.kind && target.id === cursor.id,
+    );
+    if (index < 0) {
+      fail(
+        "stale_cursor",
+        `query.cursor target ${cursor.kind} ${cursor.id} is no longer present; restart the traversal`,
+        { path: "query.cursor", kind: cursor.kind, id: cursor.id },
+      );
+    }
+    start = index + 1;
+  }
+
+  const page = [];
+  let pageBytes = 2; // the serialized "[]" around the target list
+  for (let index = start; index < targets.length; index += 1) {
+    if (page.length >= normalized.limit) break;
+    const target = targets[index];
+    const size = Buffer.byteLength(JSON.stringify(target), "utf8") + (page.length === 0 ? 0 : 1);
+    if (page.length > 0 && pageBytes + size > MAX_TARGET_PAGE_BYTES) break;
+    page.push(target);
+    pageBytes += size;
+  }
+
+  const truncated = start + page.length < targets.length;
+  const nextCursor =
+    truncated && page.length > 0
+      ? encodeTargetCursor(page[page.length - 1].kind, page[page.length - 1].id, revision)
+      : null;
 
   return {
     ok: true,
     kinds: [...normalized.kinds],
     counts: counted,
-    returned: targets.length,
+    returned: page.length,
     truncated,
-    targets,
+    next_cursor: nextCursor,
+    targets: page,
   };
 }
 
@@ -2977,7 +3107,12 @@ export const SELECT_TARGETS_INPUT_SCHEMA = Object.freeze({
       uniqueItems: true,
       items: { type: "integer", minimum: 0 },
     },
-    cursor: { type: "integer", minimum: 0 },
+    cursor: {
+      oneOf: [
+        { type: "integer", minimum: 0 },
+        { type: "string", minLength: 1, maxLength: 512 },
+      ],
+    },
   },
   $defs: TARGETS_DEFS,
 });
@@ -3154,7 +3289,7 @@ export const TARGET_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: "animator_select",
     description:
-      "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, and role/tag to narrow the annotation page. Returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A slot, attachment, vertices or cursor query instead returns one bounded mesh weight page in mesh, paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source. Optional base_revision refuses a stale read.",
+      "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, cursor and role/tag to narrow the annotation page. next_cursor resumes a target-list page after its last target at the same revision; a cursor from another revision or for a removed target is stale_cursor. A slot, attachment, vertices or integer cursor query returns one byte-capped mesh page. Optional base_revision refuses a stale read.",
     inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
   }),
   Object.freeze({

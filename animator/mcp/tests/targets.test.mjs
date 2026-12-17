@@ -18,6 +18,7 @@ import { after, before, describe, test } from "node:test";
 
 import {
   MAX_TARGET_LIMIT,
+  MAX_TARGET_PAGE_BYTES,
   SELECT_KINDS,
   TARGET_KINDS,
   TargetsError,
@@ -128,6 +129,27 @@ const tinyDocument = () => ({
   ],
   poses: [],
 });
+
+const largeDocument = (nodeCount) => {
+  const doc = tinyDocument();
+  const transform = () => ({
+    translation: { x: 1, y: 0 },
+    rotation_rad: 0,
+    scale: { x: 1, y: 1 },
+  });
+  const nodes = doc.skeleton.nodes;
+  for (let index = 0; index < nodeCount; index += 1) {
+    nodes.push({
+      id: `page_node_${index}`,
+      name: `Page Node ${index}`,
+      parent: index === 0 ? "root" : `page_node_${index - 1}`,
+      rest: transform(),
+      local: transform(),
+      length: 4,
+    });
+  }
+  return doc;
+};
 
 const MESH_SLOT = "slot.thigh";
 const MESH_ATTACHMENT = "thigh.mesh";
@@ -265,6 +287,213 @@ describe("selectTargets", () => {
     assert.equal(result.targets.length, 2);
     assert.equal(result.truncated, true);
     assert.equal(result.counts.node, orbit.skeleton.nodes.length);
+    assert.equal(typeof result.next_cursor, "string");
+  });
+
+  test("a large rig pages completely without duplicates or omissions", () => {
+    const doc = largeDocument(1200);
+    const expected = doc.skeleton.nodes.map((node) => node.id);
+    const revision = 11;
+    const readAll = () => {
+      const ids = [];
+      const pages = [];
+      let cursor = null;
+      for (;;) {
+        const query = { kinds: ["node"], limit: 50 };
+        if (cursor !== null) query.cursor = cursor;
+        const page = selectTargets(doc, query, { revision });
+        pages.push(page);
+        assert.ok(page.returned <= 50);
+        assert.equal(page.counts.node, expected.length);
+        ids.push(...page.targets.map((target) => target.id));
+        if (page.next_cursor === null) {
+          assert.equal(page.truncated, false);
+          break;
+        }
+        assert.equal(page.truncated, true);
+        cursor = page.next_cursor;
+      }
+      return { ids, pages };
+    };
+
+    const first = readAll();
+    const second = readAll();
+    assert.deepEqual(first.ids, expected);
+    assert.equal(new Set(first.ids).size, expected.length);
+    assert.deepEqual(
+      first.pages.map((page) => page.targets.map((target) => target.id)),
+      second.pages.map((page) => page.targets.map((target) => target.id)),
+    );
+    for (const page of first.pages) {
+      assert.ok(JSON.stringify(page.targets).length <= MAX_TARGET_PAGE_BYTES);
+    }
+  });
+
+  test("the serialized page budget narrows a page of long targets", () => {
+    const doc = largeDocument(40);
+    for (const node of doc.skeleton.nodes) node.name = `${node.id}.${"x".repeat(2000)}`;
+    const ids = [];
+    let cursor = null;
+    let pages = 0;
+    for (;;) {
+      const query = { kinds: ["node"], limit: MAX_TARGET_LIMIT };
+      if (cursor !== null) query.cursor = cursor;
+      const page = selectTargets(doc, query, { revision: 3 });
+      pages += 1;
+      assert.ok(page.returned < MAX_TARGET_LIMIT, "the byte budget must narrow this page");
+      assert.ok(JSON.stringify(page.targets).length <= MAX_TARGET_PAGE_BYTES);
+      ids.push(...page.targets.map((target) => target.id));
+      if (page.next_cursor === null) break;
+      cursor = page.next_cursor;
+    }
+    assert.ok(pages > 1);
+    assert.deepEqual(ids, doc.skeleton.nodes.map((node) => node.id));
+  });
+
+  test("invalid, stale and revision-bound cursors are refused", () => {
+    const doc = largeDocument(30);
+    const first = selectTargets(doc, { kinds: ["node"], limit: 10 }, { revision: 4 });
+    assert.equal(typeof first.next_cursor, "string");
+
+    assert.equal(
+      codeOf(() => selectTargets(doc, { kinds: ["node"], cursor: "not a cursor" }, { revision: 4 })),
+      "invalid_cursor",
+    );
+    assert.equal(
+      codeOf(() => selectTargets(doc, { kinds: ["node"], cursor: "bm90LWEtY3Vyc29y" }, { revision: 4 })),
+      "invalid_cursor",
+    );
+    assert.equal(
+      codeOf(() =>
+        selectTargets(doc, { kinds: ["node"], cursor: first.next_cursor }, { revision: 5 }),
+      ),
+      "stale_cursor",
+    );
+
+    const changed = clone(doc);
+    const last = first.targets[first.targets.length - 1].id;
+    changed.skeleton.nodes = changed.skeleton.nodes.filter((node) => node.id !== last);
+    assert.equal(
+      codeOf(() =>
+        selectTargets(changed, { kinds: ["node"], cursor: first.next_cursor }, { revision: 4 }),
+      ),
+      "stale_cursor",
+    );
+
+    const clipPage = selectTargets(doc, { kinds: ["node"], limit: 1 }, { revision: 4 });
+    assert.equal(
+      codeOf(() =>
+        selectTargets(doc, { kinds: ["clip"], cursor: clipPage.next_cursor }, { revision: 4 }),
+      ),
+      "invalid_cursor",
+    );
+    const addressedIds = doc.skeleton.nodes.slice(0, 5).map((node) => node.id);
+    const addressed = selectTargets(
+      doc,
+      { kinds: ["node"], ids: addressedIds, limit: 2 },
+      { revision: 4 },
+    );
+    assert.deepEqual(addressed.targets.map((target) => target.id), addressedIds.slice(0, 2));
+    assert.equal(typeof addressed.next_cursor, "string");
+    const addressedRest = selectTargets(
+      doc,
+      { kinds: ["node"], ids: addressedIds, limit: 2, cursor: addressed.next_cursor },
+      { revision: 4 },
+    );
+    assert.deepEqual(addressedRest.targets.map((target) => target.id), addressedIds.slice(2, 4));
+    assert.equal(typeof addressedRest.next_cursor, "string");
+    assert.equal(
+      codeOf(() => selectTargets(doc, { attachment: MESH_ATTACHMENT, cursor: first.next_cursor })),
+      "invalid_argument",
+    );
+  });
+
+  test("a filtered annotation read pages without gaps and refuses stale cursors", () => {
+    assert.equal(MAX_TARGET_PAGE_BYTES, 64 * 1024);
+    const doc = largeDocument(1200);
+    const longRole = `socket_${"r".repeat(57)}`;
+    const longTag = `rig_${"t".repeat(60)}`;
+    doc.annotations = doc.skeleton.nodes.map((node, index) => ({
+      target: { kind: "node", node: node.id },
+      roles: [index % 4 === 0 ? "socket" : "prop", longRole],
+      tags: [longTag],
+    }));
+    const expected = doc.skeleton.nodes
+      .filter((_node, index) => index % 4 === 0)
+      .map((node) => node.id)
+      .sort();
+    const propCount = doc.skeleton.nodes.length - expected.length;
+    const revision = 7;
+
+    const readAll = () => {
+      const ids = [];
+      let cursor = null;
+      let pages = 0;
+      for (;;) {
+        const query = { kinds: ["annotation"], role: "socket", tag: longTag, limit: MAX_TARGET_LIMIT };
+        if (cursor !== null) query.cursor = cursor;
+        const page = selectTargets(doc, query, { revision });
+        pages += 1;
+        assert.equal(page.counts.annotation, expected.length);
+        assert.ok(JSON.stringify(page.targets).length <= MAX_TARGET_PAGE_BYTES);
+        ids.push(...page.targets.map((target) => target.id));
+        if (page.next_cursor === null) {
+          assert.equal(page.truncated, false);
+          break;
+        }
+        assert.equal(page.truncated, true);
+        cursor = page.next_cursor;
+      }
+      return { ids, pages };
+    };
+
+    const first = readAll();
+    assert.ok(first.pages > 1, "the annotation page must be narrowed by bytes or limit");
+    assert.deepEqual(first.ids, expected);
+    assert.equal(new Set(first.ids).size, expected.length);
+    assert.deepEqual(readAll().ids, first.ids);
+
+    const broad = selectTargets(doc, { kinds: ["annotation"], limit: MAX_TARGET_LIMIT }, { revision });
+    assert.equal(broad.counts.annotation, doc.annotations.length);
+    assert.equal(
+      selectTargets(doc, { kinds: ["annotation"], role: "prop" }, { revision }).counts.annotation,
+      propCount,
+    );
+
+    const page = selectTargets(
+      doc,
+      { kinds: ["annotation"], role: "socket", tag: longTag, limit: 10 },
+      { revision },
+    );
+    const last = page.targets[page.targets.length - 1].id;
+    assert.equal(
+      codeOf(() =>
+        selectTargets(
+          doc,
+          { kinds: ["annotation"], role: "socket", tag: longTag, cursor: page.next_cursor },
+          { revision: revision + 1 },
+        ),
+      ),
+      "stale_cursor",
+    );
+    const edited = clone(doc);
+    edited.annotations = edited.annotations.filter((entry) => entry.target.node !== last);
+    assert.equal(
+      codeOf(() =>
+        selectTargets(
+          edited,
+          { kinds: ["annotation"], role: "socket", tag: longTag, cursor: page.next_cursor },
+          { revision },
+        ),
+      ),
+      "stale_cursor",
+    );
+    const refiltered = selectTargets(
+      edited,
+      { kinds: ["annotation"], role: "socket", tag: longTag, limit: 10 },
+      { revision },
+    );
+    assert.equal(refiltered.counts.annotation, expected.length - 1);
   });
 
   test("prototype keys are refused instead of ignored", () => {
@@ -782,7 +1011,9 @@ describe("patchTargets", () => {
     ]);
     assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.vertices.maxItems, MAX_TARGET_LIMIT);
     assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.vertices.items.minimum, 0);
-    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.cursor.minimum, 0);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.cursor.oneOf[0].minimum, 0);
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.cursor.oneOf[0].type, "integer");
+    assert.equal(SELECT_TARGETS_INPUT_SCHEMA.properties.cursor.oneOf[1].type, "string");
     assert.equal(PATCH_TARGETS_INPUT_SCHEMA.required[0], "operations");
     assert.equal(PATCH_TARGETS_INPUT_SCHEMA.properties.operations.maxItems, 256);
     const cases = PATCH_TARGETS_INPUT_SCHEMA.properties.operations.items.oneOf;
@@ -828,7 +1059,8 @@ describe("targeted editing through the real document store", () => {
 
   before(async () => {
     const { createStandalone } = await import("../standalone.mjs");
-    server = await createStandalone();
+    const { composeTargets } = await import("../server.mjs");
+    server = composeTargets(await createStandalone());
     const opened = await server.call("animator_open", { content: orbitRon });
     assert.equal(JSON.parse(opened.content[0].text).ok, true);
   });
@@ -966,5 +1198,103 @@ describe("targeted editing through the real document store", () => {
 
     const whole = JSON.stringify(current.document);
     assert.ok(whole.length > text.length * 20, "compact read should be far smaller than the document");
+  });
+
+  test("a large rig pages through the real store without duplicates or omissions", async () => {
+    const original = await snapshot();
+    const large = clone(original.document);
+    const nodes = large.skeleton.nodes;
+    const anchor = nodes[nodes.length - 1].id;
+    for (let index = 0; index < 900; index += 1) {
+      nodes.push({
+        id: `page_store_node_${index}`,
+        name: `Page Store Node ${index}`,
+        parent: index === 0 ? anchor : `page_store_node_${index - 1}`,
+        rest: { translation: { x: 1, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+        local: { translation: { x: 1, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+        length: 4,
+      });
+    }
+
+    const applied = JSON.parse(
+      (
+        await server.call("animator_apply", {
+          base_revision: original.revision,
+          command: { type: "replace_document", document: large },
+        })
+      ).content[0].text,
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const revision = applied.revision;
+
+    try {
+      const expected = nodes.map((node) => node.id);
+      const ids = [];
+      let cursor = null;
+      let pages = 0;
+      for (;;) {
+        const args = { kinds: ["node"], limit: 64, base_revision: revision };
+        if (cursor !== null) args.cursor = cursor;
+        const result = await server.call("animator_select", args);
+        const text = result.content[0].text;
+        assert.ok(
+          Buffer.byteLength(text, "utf8") < MAX_TARGET_PAGE_BYTES + 2048,
+          `page was ${Buffer.byteLength(text, "utf8")} bytes`,
+        );
+        const body = JSON.parse(text);
+        assert.equal(body.ok, true, text);
+        assert.equal(body.revision, revision);
+        assert.ok(body.returned <= 64);
+        ids.push(...body.targets.map((target) => target.id));
+        pages += 1;
+        if (body.next_cursor === null) {
+          assert.equal(body.truncated, false);
+          break;
+        }
+        assert.equal(body.truncated, true);
+        cursor = body.next_cursor;
+      }
+      assert.deepEqual(ids, expected);
+      assert.equal(new Set(ids).size, expected.length);
+      assert.ok(pages > 2);
+
+      const first = await server.call("animator_select", {
+        kinds: ["node"],
+        limit: 5,
+        base_revision: revision,
+      });
+      const firstBody = JSON.parse(first.content[0].text);
+      const touchedId = firstBody.targets[firstBody.targets.length - 1].id;
+      const changed = clone(large);
+      changed.skeleton.nodes.find((node) => node.id === touchedId).name = "Renamed Page Node";
+      const reapplied = JSON.parse(
+        (
+          await server.call("animator_apply", {
+            base_revision: revision,
+            command: { type: "replace_document", document: changed },
+          })
+        ).content[0].text,
+      );
+      assert.equal(reapplied.ok, true, JSON.stringify(reapplied));
+      const stale = await server.call("animator_select", {
+        kinds: ["node"],
+        base_revision: reapplied.revision,
+        cursor: firstBody.next_cursor,
+      });
+      const staleBody = JSON.parse(stale.content[0].text);
+      assert.equal(staleBody.ok, false);
+      assert.equal(staleBody.error.code, "stale_cursor");
+    } finally {
+      const current = await snapshot();
+      const restored = JSON.parse(
+        (
+          await server.call("animator_apply", {
+            base_revision: current.revision,
+            command: { type: "replace_document", document: original.document },
+          })
+        ).content[0].text,
+      );
+      assert.equal(restored.ok, true, JSON.stringify(restored));
+    }
   });
 });

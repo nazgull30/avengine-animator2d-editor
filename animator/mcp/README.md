@@ -651,7 +651,10 @@ operation accepts plus the stored `roles` and `tags`:
 ```
 
 `role` and `tag` are only valid together with the `annotation` kind; a page
-never materializes the whole list beyond `limit`. The same annotations are
+never materializes the whole list beyond `limit`. Filtering happens before the
+page is cut, so a filtered traversal uses the same `next_cursor` and
+`stale_cursor` rules as every other target page: pass the cursor back with the
+same `role`, `tag` and revision to read the rest. The same annotations are
 visible in the `animator_inspect` snapshot, which is the canonical whole
 document, and the whole-document parser still rejects a dangling or duplicate
 annotation on `animator_open` and on a raw `replace_document`.
@@ -715,11 +718,37 @@ needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
 
 
+## Reading targets in pages
+
+`animator_select` lists targets in the requested kind order and each kind's
+document order. When `limit` (`1..=512`, default `64`) or the serialized page
+budget (`MAX_TARGET_PAGE_BYTES`, 64 KiB of `targets`) cuts the list, the reply
+sets `truncated: true` and returns an opaque string `next_cursor`; pass it back
+with the same `kinds` and the same `base_revision` to continue. Do not construct
+or edit a cursor. A malformed token, or one for a kind that was not requested,
+is `invalid_cursor`; a cursor read at another revision, or one naming a target
+that no longer exists, is `stale_cursor` — restart from the first page instead
+of trusting a shifted offset. A page never splits a target: one target larger
+than the byte budget is returned alone.
+
+```json
+{"kinds": ["node"], "limit": 64, "base_revision": 4}
+-> {"ok": true, "revision": 4, "returned": 64, "truncated": true,
+    "next_cursor": "WyIxIiw0LCJub2RlIiwiYm9uZV82MyJd", "targets": [...]}
+
+{"kinds": ["node"], "limit": 64, "base_revision": 4,
+ "cursor": "WyIxIiw0LCJub2RlIiwiYm9uZV82MyJd"}
+```
+
+Measured on a synthetic 6000-node rig at `limit: 512`: 27 pages, 65061 average
+reply bytes, every node returned once. A 1200-node rig takes 6 pages at 57825
+average reply bytes; a full page carries 229 node targets.
+
 ## Reading weights and locks
 
 `animator_select` doubles as the bounded reader for both command families. Any
-query naming `slot`, `attachment`, `vertices` or `cursor` is a mesh weight page
-instead of a target list, and the store is only read:
+query naming `slot`, `attachment`, `vertices` or an integer `cursor` is a mesh
+weight page instead of a target list, and the store is only read:
 
 | field | meaning |
 | --- | --- |
