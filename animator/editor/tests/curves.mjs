@@ -122,6 +122,123 @@ try {
       assert.deepEqual(await save("undo"), before);
       await button("Redo").click();
       assert.deepEqual(await save("redo"), after);
+      // Asymmetric handles stay independent and follow the runtime curve.
+      const near = (actual, expected, what) =>
+        assert.ok(
+          Math.abs(actual - expected) < 5e-3,
+          `${what}: ${actual} != ${expected}`,
+        );
+      await set("Control 1 X", 0.1);
+      await set("Control 1 Y", 0.2);
+      await set("Control 2 X", 0.8);
+      await set("Control 2 Y", 0.9);
+      const asymmetric = await save("asymmetric");
+      assert.deepEqual(track(asymmetric).rotation[0].interpolation, {
+        mode: "cubic_bezier",
+        control1: { x: 0.1, y: 0.2 },
+        control2: { x: 0.8, y: 0.9 },
+      });
+      const style = (index) =>
+        page.locator(".easeHandle").nth(index).evaluate((node) => ({
+          left: parseFloat(node.style.left),
+          top: parseFloat(node.style.top),
+        }));
+      const easeTop = (y) => (100 * (1.3 - y)) / 1.6;
+      const first = await style(0);
+      near(first.left, 10, "control 1 x position");
+      near(first.top, easeTop(0.2), "control 1 y position");
+      const second = await style(1);
+      near(second.left, 80, "control 2 x position");
+      near(second.top, easeTop(0.9), "control 2 y position");
+      const drawn = (
+        await page.locator(".easePlot svg path").nth(2).getAttribute("d")
+      )
+        .split(/[MC ]+/)
+        .filter(Boolean)
+        .map(Number);
+      near(drawn[2], 10, "drawn control 1 x");
+      near(drawn[3], easeTop(0.2), "drawn control 1 y");
+      near(drawn[4], 80, "drawn control 2 x");
+      near(drawn[5], easeTop(0.9), "drawn control 2 y");
+      // Sampling at a frame between keys must use the solved asymmetric curve.
+      const plot = await page.locator(".curvePlot").boundingBox();
+      const duration = asymmetric.clips[0].duration_s;
+      await page.mouse.click(
+        plot.x + (plot.width * (2 / 24)) / duration,
+        plot.y + plot.height / 2,
+      );
+      const clock = await page
+        .locator('output[title="Seconds : frames"]')
+        .innerText();
+      const [minutes, frames] = clock.split(":").map(Number);
+      const seconds = (minutes * 24 + frames) / 24;
+      assert.ok(seconds > 0 && seconds < 0.25, `seeked to ${seconds}s`);
+      const rotationKeys = track(asymmetric).rotation;
+      const u = seconds / (rotationKeys[1].time_s - rotationKeys[0].time_s);
+      const component = (s, a, b) =>
+        3 * (1 - s) ** 2 * s * a + 3 * (1 - s) * s * s * b + s ** 3;
+      let low = 0;
+      let high = 1;
+      for (let step = 0; step < 128; step += 1) {
+        const mid = (low + high) / 2;
+        if (component(mid, 0.1, 0.8) < u) low = mid;
+        else high = mid;
+      }
+      const eased = component((low + high) / 2, 0.2, 0.9);
+      const sampled =
+        rotationKeys[0].value +
+        (rotationKeys[1].value - rotationKeys[0].value) * eased;
+      assert.equal(
+        await input("Rotation").inputValue(),
+        String(Number(((sampled * 180) / Math.PI).toFixed(4))),
+      );
+      const easePlot = await page.locator(".easePlot").boundingBox();
+      const draggedHandle = await page
+        .locator(".easeHandle")
+        .nth(1)
+        .boundingBox();
+      await page.mouse.move(
+        draggedHandle.x + draggedHandle.width / 2,
+        draggedHandle.y + draggedHandle.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        draggedHandle.x + draggedHandle.width / 2 + 8,
+        draggedHandle.y + draggedHandle.height / 2 - 12,
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      const moved = await save("asymmetric-drag");
+      const movedCurve = track(moved).rotation[0].interpolation;
+      near(movedCurve.control2.x, 0.8 + 8 / easePlot.width, "dragged x");
+      near(
+        movedCurve.control2.y,
+        0.9 + (12 / easePlot.height) * 1.6,
+        "dragged y",
+      );
+      assert.deepEqual(movedCurve.control1, { x: 0.1, y: 0.2 });
+      const snapped = await style(1);
+      near(snapped.left, 100 * movedCurve.control2.x, "snapped x");
+      near(snapped.top, easeTop(movedCurve.control2.y), "snapped y");
+      await button("Undo").click();
+      assert.deepEqual(await save("asymmetric-undo"), asymmetric);
+      await button("Redo").click();
+      assert.deepEqual(await save("asymmetric-redo"), moved);
+      await page.reload();
+      await page.locator(".stage canvas").waitFor();
+      const reopen = page.waitForEvent("filechooser");
+      await button("Open").click();
+      await (await reopen).setFiles(`${prefix}-asymmetric-redo.json`);
+      await page
+        .locator(".tree")
+        .getByText("Upper arm.R", { exact: true })
+        .click();
+      await button("Graph").click();
+      await button("Rotation key at 0s").click();
+      assert.deepEqual(await save("asymmetric-reopened"), moved);
+      const reopened = await style(1);
+      near(reopened.left, snapped.left, "reopened x");
+      near(reopened.top, snapped.top, "reopened y");
       await button("Rotation key at 2s").click();
       assert.equal(await mode.count(), 0);
       await button("Animate").click();

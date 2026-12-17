@@ -49,6 +49,7 @@ export const TOOL_NAMES = [
   "animator_analyze",
   "animator_export",
   "animator_generate",
+  "animator_variants",
   "animator_checkpoint",
   "animator_preview",
   "animator_export_video",
@@ -574,6 +575,8 @@ async function executeTool(
         return toolExport(session, args);
       case "animator_generate":
         return toolGenerate(env, session, args);
+      case "animator_variants":
+        return toolVariants(session, args);
       case "animator_checkpoint": {
         const store = env.getCheckpoints?.() ?? null;
         if (store === null) {
@@ -1649,6 +1652,74 @@ function toolGenerate(
   }
   notifyChange(env, { type: "apply", revision: nextRevision });
   return generateSummary(kind, generated.clip, nextRevision);
+}
+
+function toolVariants(
+  session: AnimatorSession,
+  args: Record<string, unknown>,
+): BridgeEnvelope {
+  if (!isLoaded(session)) {
+    return failure(0, "not_loaded", "no document is loaded");
+  }
+  const revision = currentRevision(session);
+  for (const key of Object.keys(args)) {
+    if (key !== "request" && key !== "times_s" && key !== "nodes") {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
+  }
+  if (!isRecord(args.request)) {
+    return parseArgsFailure(revision, "request must be an object");
+  }
+  if (
+    args.times_s !== undefined &&
+    (!Array.isArray(args.times_s) ||
+      args.times_s.length > 16 ||
+      !args.times_s.every((time) => typeof time === "number" && Number.isFinite(time)))
+  ) {
+    return parseArgsFailure(revision, "times_s must be at most 16 finite numbers");
+  }
+  if (
+    args.nodes !== undefined &&
+    (!Array.isArray(args.nodes) ||
+      args.nodes.length > 32 ||
+      !args.nodes.every((node) => typeof node === "string"))
+  ) {
+    return parseArgsFailure(revision, "nodes must be at most 32 strings");
+  }
+  let preview: {
+    ok: boolean;
+    revision: number;
+    variants?: unknown;
+    error?: unknown;
+  };
+  try {
+    preview = session.previewMotionVariants({
+      request: args.request,
+      ...(args.times_s !== undefined ? { times_s: args.times_s as number[] } : {}),
+      ...(args.nodes !== undefined ? { nodes: args.nodes as string[] } : {}),
+    });
+  } catch (error) {
+    return failureFromError(error, revision);
+  }
+  if (!preview.ok) {
+    const error = preview.error;
+    return {
+      ok: false,
+      revision:
+        typeof preview.revision === "number" ? preview.revision : revision,
+      error: isRecord(error)
+        ? (error as unknown as WireError)
+        : {
+            code: "motion_variant_error",
+            message: "motion variant preview failed",
+          },
+    };
+  }
+  return {
+    ok: true,
+    revision: preview.revision,
+    variants: preview.variants,
+  };
 }
 
 /** Browser-side peer for the opt-in `avengine-animator-mcp-bridge-v1` wire. */

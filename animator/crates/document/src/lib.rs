@@ -27,6 +27,7 @@ pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 pub mod points;
+pub mod proposal;
 pub mod symmetry;
 mod time_range_lock;
 
@@ -63,6 +64,7 @@ pub use points::{
     PointEditError, contact_points_of_node, drop_contact_points_of_node, find_contact_point,
     remove_contact_point, set_contact_point,
 };
+pub use proposal::{ProposedEditSelection, ProposedKeyEdit, apply_proposed_edits};
 pub use symmetry::{
     find_symmetric_pair, remove_symmetric_pair, set_symmetric_pair, symmetric_counterpart,
 };
@@ -79,8 +81,9 @@ use avengine_animator_runtime::{
     Affine2, DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH,
     DEFAULT_MOTION_FILTER_TOLERANCE, DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN,
     DEFAULT_MOTION_SIMPLIFY_TOLERANCE, DEFAULT_PROCEDURAL_BAKE_SAMPLES_PER_SPAN,
-    DEFAULT_PROCEDURAL_BAKE_TOLERANCE, MotionFilterOptions, MotionSimplifyOptions, NodeSample,
-    ProceduralBakeOptions, Sample, SampleError, SampleRequest, bake_procedural_motion,
+    DEFAULT_PROCEDURAL_BAKE_TOLERANCE, MotionFilterOptions, MotionSimplifyOptions,
+    MotionVariantsRequest, NodeSample, ProceduralBakeOptions, Sample, SampleError, SampleRequest,
+    bake_motion_variant_interval, bake_procedural_motion,
     clip_mask_allows_node, compose_world, filter_clip_motion, repair_clip_loop_seam,
     reparent_local, rest_skeleton, sample_skeleton, simplify_clip_motion,
 };
@@ -294,6 +297,20 @@ pub enum Command {
         channel: TransformChannel,
         time_s: f64,
     },
+    /// Accept only the selected channels and inclusive time intervals of an
+    /// explicit list of proposed key changes.
+    ///
+    /// An edit applies only when one `selection` names its clip, node and
+    /// channel and its source time lies inside that selection's inclusive
+    /// `start_s..=end_s`. Omitted keys are never deleted, unselected edits are
+    /// ignored, and a selected `move` whose destination leaves its selection
+    /// is `invalid_argument`. Selected edits commit as one revision and one
+    /// undo step, and every bone, track, key and time-range lock is enforced
+    /// across the whole command.
+    ApplyProposedEdits {
+        edits: Vec<ProposedKeyEdit>,
+        selections: Vec<ProposedEditSelection>,
+    },
     /// Append one modifier-stack constraint with a host-supplied stable id.
     ///
     /// Evaluation order is the `constraints` array order. A v2 `kind` upgrades
@@ -441,6 +458,24 @@ pub enum Command {
         tolerance: f64,
         #[serde(default = "procedural_bake_default_samples_per_span")]
         samples_per_span: u32,
+    },
+    /// Re-author one selected interval of a deterministic motion variant as
+    /// ordinary editable transform keys with one revision.
+    ///
+    /// `request` is the same closed motion-variants request a preview uses, so
+    /// the baked overlay is regenerated deterministically and matches that
+    /// preview. The interval is sampled on integer `1 / fps` frames; the
+    /// offset nodes and, when the rigid support correction is non-zero, the
+    /// root nodes get `linear` local keys. Keys strictly outside the interval
+    /// keep their authored time, value and interpolation. The command is
+    /// atomic, version-neutral and rejects a clip whose enabled constraints
+    /// still change it, because baked locals already contain their effect.
+    BakeMotionVariant {
+        request: MotionVariantsRequest,
+        variant: usize,
+        start_s: f64,
+        end_s: f64,
+        fps: u32,
     },
     /// Switch a two-bone IK chain to FK at one frame, preserving world joints.
     ///
@@ -863,6 +898,14 @@ pub enum CommandMetricDetail {
         keys_before: usize,
         keys_after: usize,
         max_error: f64,
+    },
+    /// Variant index, frames sampled and transform keys before and after a
+    /// motion-variant bake.
+    BakeMotionVariant {
+        variant: usize,
+        frames: usize,
+        keys_before: usize,
+        keys_after: usize,
     },
     /// Contact drift measured at the interval endpoints before and after the
     /// persistent translation-key bake, with the number of interval keys
@@ -1412,7 +1455,7 @@ fn apply_command(
     Ok(())
 }
 
-fn apply_command_unlocked(
+pub(crate) fn apply_command_unlocked(
     document: &mut AnimDocument,
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
@@ -1511,6 +1554,9 @@ fn apply_command_unlocked(
                 TransformChannel::Translation => remove_vec2_key(&mut track.translation, time_s),
                 TransformChannel::Scale => remove_vec2_key(&mut track.scale, time_s),
             }
+        }
+        Command::ApplyProposedEdits { edits, selections } => {
+            proposal::apply_proposed_edits(document, &edits, &selections).map(|_| ())
         }
         Command::SetNodeInheritance {
             node,
@@ -1993,6 +2039,32 @@ fn apply_command_unlocked(
                 keys_before: baked.keys_before,
                 keys_after: baked.keys_after,
                 max_error: baked.max_error,
+            });
+            document.clips[index] = baked.clip;
+            Ok(())
+        }
+        Command::BakeMotionVariant {
+            request,
+            variant,
+            start_s,
+            end_s,
+            fps,
+        } => {
+            let index = document
+                .clips
+                .iter()
+                .position(|entry| entry.id == request.clip)
+                .ok_or_else(|| {
+                    CommandError::unknown_id("clip", request.clip.as_str())
+                })?;
+            let baked =
+                bake_motion_variant_interval(document, &request, variant, start_s, end_s, fps)
+                    .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+            metrics.push(CommandMetricDetail::BakeMotionVariant {
+                variant: baked.variant,
+                frames: baked.frames,
+                keys_before: baked.keys_before,
+                keys_after: baked.keys_after,
             });
             document.clips[index] = baked.clip;
             Ok(())

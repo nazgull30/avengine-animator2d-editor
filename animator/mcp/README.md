@@ -41,7 +41,7 @@ unbounded, which is the parity default.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the nineteen `tools/list` definitions, bridge-only tools last |
+| `tools.json` | The single copy of the twenty `tools/list` definitions, bridge-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -58,13 +58,13 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all nineteen definitions. Standalone mode filters the
-six bridge-only names, so it advertises the thirteen tools it can actually
-serve; bridge mode advertises all nineteen and also accepts `animator_preview`,
+`tools/list` advertises all twenty definitions. Standalone mode filters the
+six bridge-only names, so it advertises the fourteen tools it can actually
+serve; bridge mode advertises all twenty and also accepts `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
-results and error codes, and the additive names and `animator_checkpoint` are the
-only additions — no protocol revision changes. The one additive argument is
+results and error codes, and the additive names, `animator_checkpoint` and
+`animator_variants` are the only additions — no protocol revision changes. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
 `sample` members that compare two proposals; each changes nothing when it is
 omitted. See [Previewing a batch](#previewing-a-batch) and
@@ -406,6 +406,54 @@ Stable error codes match the document store: `stale_revision`,
   Optional/defaulted fields match the runtime serde types: `name` is optional
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
+
+## Previewing and baking motion variants
+
+`animator_variants { request, times_s?, nodes? }` previews the shared Rust
+runtime's deterministic motion variants without mutating anything. `request` is
+the closed `MotionVariantsRequest` from
+[`../crates/runtime/README.md`](../crates/runtime/README.md#motion-variants):
+`clip`, optional `pose`, `skin`, `seed`, `count` (1..=16), `key_interval_s`,
+explicit `channels`, the planted `support` point and `sample_count`. `times_s`
+accepts at most 16 finite clip-local times and `nodes` at most 32 existing node
+ids; without `nodes` the response samples the offset channels and the support
+node. The envelope is `{ ok, revision, variants }`, where each variant reports
+its index, derived seed, duration, offset key times, channels, offsets, measured
+`support_drift` and the local transforms a bake writes at every requested time.
+The revision and document are unchanged; identical requests reproduce identical
+variants.
+
+Baking a preview into editable keys is the `bake_motion_variant` command, not a
+second tool:
+
+```json
+{
+  "type": "bake_motion_variant",
+  "request": { "clip": "wave", "skin": "orbit", "seed": 5, "count": 2,
+               "key_interval_s": 0.5,
+               "channels": [{ "node": "forearm.R",
+                              "translation_units": { "x": 0.15, "y": 0 },
+                              "rotation_rad": 0.1 }],
+               "support": { "node": "forearm.R" }, "sample_count": 21 },
+  "variant": 0,
+  "start_s": 0.5,
+  "end_s": 1.5,
+  "fps": 20
+}
+```
+
+The command regenerates the same variant from the same request, so a preview and
+a bake always describe one overlay. It re-authors `start_s..=end_s` as `linear`
+local translation, rotation and scale keys on `1 / fps` frames for every offset
+node and, when the rigid support correction is non-zero, for every root node;
+keys strictly outside the interval keep their authored time, value and
+interpolation. Applying it through `animator_apply` is one revision and one
+undo. An unknown `request.clip` is `unknown_id`; an inverted or out-of-clip
+interval, `fps` outside `1..=120`, an unknown `variant` index, an exceeded key
+budget and a clip whose enabled constraint still changes it are
+`invalid_argument` with no write. `bake_procedural_motion { clip, start_s,
+end_s, tolerance?, samples_per_span? }` remains the tolerance-driven curve bake
+for clips the procedural generators authored.
 
 ## Authoring locks over MCP
 
@@ -969,21 +1017,27 @@ from discovery. The additive tools keep their 10 KiB budget (measured 10137 B,
 2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
 instead of being folded into either mode's ceiling, and the shared
 `animator_reach` tool is likewise budgeted on its own 2 KiB increment (measured
-1095 B alone, 1094 B appended, 953 B of headroom) rather than growing the
-legacy, additive or bridge ceilings. The bridge projection, which repeats the
+1095 B alone, 1094 B appended, 953 B of headroom) and the shared
+`animator_variants` tool on a third 2 KiB increment (measured 1667 B alone,
+1666 B appended, 381 B of headroom) rather than growing the legacy, additive or
+bridge ceilings. The closed motion-variant request, its channel and support
+shapes and the `bake_motion_variant`/`bake_procedural_motion` commands add
+1690 B to the shared apply schema, moving the legacy list to 32776 B, so the
+legacy ceiling took one 1 KiB step from 31 to 33 KiB (33792 B, 1016 B of
+headroom). The bridge projection, which repeats the
 document, switch, mask, annotation, build_skeleton, preview, analyze threshold,
 limit-reading, symmetry, contact point and variant schemas for the bridge-only
-tools, measures 52622 B for its seventeen original names inside 52 KiB (53248 B,
-626 B of headroom); appending the same checkpoint definition makes the
-eighteen-tool bridge list 54478 B and appending reach makes the full
-nineteen-tool list 55572 B, i.e. those 52 KiB plus the documented 2 KiB
-checkpoint and 2 KiB reach incremental listing caps rather than a raised blanket
-ceiling. The additive and checkpoint limits are unchanged from main and reach
-keeps the same 2 KiB limit; the legacy
+tools, measures 54312 B for its seventeen original names inside 55 KiB (56320 B,
+2008 B of headroom); appending the same checkpoint definition makes the
+eighteen-tool bridge list 56168 B and appending reach and the variant tool
+makes the full twenty-tool list 58928 B, i.e. those 55 KiB plus the documented
+2 KiB checkpoint, 2 KiB reach and 2 KiB variant incremental listing caps rather
+than a raised blanket ceiling. The additive and checkpoint limits are unchanged
+from main and reach keeps the same 2 KiB limit; the legacy
 and bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required
 by the +4188 B symmetry surface; the later contact point and preview overlay
-merges added 402 B and 696 B, so the bridge ceiling took one more 1 KiB step to
-52 KiB while every closed variant stays discoverable and
+merges added 402 B and 696 B, so the bridge ceiling took further 1 KiB steps to
+55 KiB while every closed variant stays discoverable and
 the jerk threshold stays advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
@@ -2476,15 +2530,15 @@ complete, keeps the `animator_inspect` symmetry fields bounded, keeps the
 point and two-variant comparison arguments covered, exercises the documented
 mirror-pose swap as one symmetry read plus one atomic patch in both standalone
 and bridge modes, and keeps the size budgets
-— 31 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
-shared reach and 52 KiB bridge for its seventeen original names, plus the
-documented 2 KiB incremental caps that cover the shared checkpoint and reach
-entries in bridge mode.
+— 33 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
+shared reach, 2 KiB shared variants and 55 KiB bridge for its seventeen
+original names, plus the documented 2 KiB incremental caps that cover the
+shared checkpoint, reach and variants entries in bridge mode.
 Against main's 26/47 KiB standalone and bridge ceilings, the identical additive
 and checkpoint groups are unchanged and the +4188 B from the symmetry surface
 makes 30/51 KiB the minimal no-slack increases; the later contact point and
 preview overlay merges add 402 B and 696 B, so the current 31/52 KiB ceilings
-carry the merged lists with 658 B and 626 B of headroom. When
+carry the merged lists with 1016 B and 2008 B of headroom. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

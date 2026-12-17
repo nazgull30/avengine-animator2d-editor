@@ -42,7 +42,7 @@ describe("standalone surface", () => {
     await tools.close();
   });
 
-  test("advertises the nine standalone tool names in server order", () => {
+  test("advertises the standalone tool names in server order", () => {
     assert.deepEqual(STANDALONE_TOOL_NAMES, [
       "animator_open",
       "animator_inspect",
@@ -53,6 +53,7 @@ describe("standalone surface", () => {
       "animator_analyze",
       "animator_export",
       "animator_generate",
+      "animator_variants",
     ]);
   });
 

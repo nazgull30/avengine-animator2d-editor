@@ -97,6 +97,39 @@ try {
     assert.deepEqual(await save(`reload-${closed}`), after);
     await page.screenshot({ path: `${evidence}/path-${closed}.png` });
   }
+  // Both cubic tangent handles are independent and the committed pose
+  // matches the curve evaluated during the drag.
+  await open(fixture(false));
+  const tangentBefore = await save("tangent-before");
+  const anchorPoint = await position(page.locator(".poseHandle.anchor").first());
+  const firstControl = await position(page.locator(".poseHandle.control").first());
+  const unit = firstControl.x - anchorPoint.x;
+  const tangent = page.locator(".poseHandle.control").nth(1);
+  const grip = await position(tangent);
+  await page.mouse.move(Math.round(grip.x), Math.round(grip.y));
+  await page.mouse.down();
+  await page.mouse.move(Math.round(grip.x) + 24, Math.round(grip.y) - 30, { steps: 4 });
+  const live = await position(elbow);
+  await page.mouse.up();
+  const settled = await position(elbow);
+  assert(Math.hypot(settled.x - live.x, settled.y - live.y) < 0.01, "commit matches preview");
+  const tangentAfter = await save("tangent-after");
+  const segment = tangentAfter.constraints[0].kind.path.segments[0];
+  assert.deepEqual(segment.control1, tangentBefore.constraints[0].kind.path.segments[0].control1);
+  assert(Math.abs(segment.control2.x - 24 / unit) < 0.0001 && Math.abs(segment.control2.y - 2 - 30 / unit) < 0.0001);
+  await button("Undo").click();
+  assert.deepEqual(await save("tangent-undo"), tangentBefore);
+  await button("Redo").click();
+  assert.deepEqual(await save("tangent-redo"), tangentAfter);
+  await open(tangentAfter);
+  assert.deepEqual(await save("tangent-reload"), tangentAfter);
+  const restored = await position(elbow);
+  const offset = (p, a, s) => ({ x: (p.x - a.x) / s, y: (a.y - p.y) / s });
+  const expected = offset(settled, anchorPoint, unit);
+  const reloadedAnchor = await position(page.locator(".poseHandle.anchor").first());
+  const reloadedUnit = (await position(page.locator(".poseHandle.control").first())).x - reloadedAnchor.x;
+  const actual = offset(restored, reloadedAnchor, reloadedUnit);
+  assert(Math.hypot(actual.x - expected.x, actual.y - expected.y) < 0.01, "reload keeps the posed curve");
   // Edit a disposable Orbit copy in Animate without keying the active clip.
   const orbit = JSON.parse(await readFile("demo/orbit.json", "utf8"));
   orbit.schema_version = 2;
