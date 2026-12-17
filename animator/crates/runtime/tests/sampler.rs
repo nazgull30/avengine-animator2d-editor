@@ -422,6 +422,62 @@ fn layer_mask_and_skin_resolution_hide_slots() {
 }
 
 #[test]
+fn active_skin_resolves_the_same_artwork_by_attachment_name() {
+    // Every skin owns its own attachment ids, so a slot whose selection names
+    // the default skin's id must still repaint when another outfit carries the
+    // same named part. An unnamed or missing match stays hidden, and an
+    // explicit track key keeps its own attachment.
+    let mut doc = fixture_without_constraints();
+    let alt = doc
+        .skins
+        .iter_mut()
+        .find(|skin| skin.id.as_str() == "alt")
+        .expect("the fixture carries an alt skin");
+    let alt_body = alt
+        .slots
+        .iter_mut()
+        .find(|slot_skin| slot_skin.slot.as_str() == "body_slot")
+        .expect("alt carries body_slot");
+    alt_body.attachments[0].name = "Body Rect".into();
+    doc.validate().unwrap();
+
+    let mut request = req("idle", None, 0.0);
+    request.skin = "alt".into();
+    let by_name = sample(&doc, &request).unwrap();
+    let body_slot = slot(&by_name, "body_slot");
+    assert_eq!(body_slot.attachment_id, Some("body_triangle".into()));
+    assert!(body_slot.visible);
+    // The alt skin contributes no arm_slot group, so that slot stays hidden.
+    assert!(!slot(&by_name, "arm_slot").visible);
+
+    // An exact track key still selects the active skin's own attachment.
+    let mut keyed = doc.clone();
+    keyed.clips[0]
+        .attachment_tracks
+        .push(avengine_animator_schema::AttachmentTrack {
+            slot: "body_slot".into(),
+            keys: vec![avengine_animator_schema::AttachmentKey {
+                time_s: 0.0,
+                attachment: Some("body_triangle".into()),
+            }],
+        });
+    keyed.validate().unwrap();
+    let exact = sample(&keyed, &request).unwrap();
+    assert_eq!(
+        slot(&exact, "body_slot").attachment_id,
+        Some("body_triangle".into())
+    );
+
+    // A name absent from the active skin leaves the slot undrawn.
+    let mut hidden = doc.clone();
+    hidden.skins[0].slots[0].attachments[0].name = "Unmatched".into();
+    hidden.validate().unwrap();
+    let unmatched = sample(&hidden, &request).unwrap();
+    assert!(!slot(&unmatched, "body_slot").visible);
+    assert!(unmatched.drawables.is_empty());
+}
+
+#[test]
 fn arbitrary_node_order_forward_kinematics_and_nonuniform_transforms() {
     let doc = fixture_without_constraints();
     let ordered = sample(&doc, &req("idle", None, 0.3)).unwrap();

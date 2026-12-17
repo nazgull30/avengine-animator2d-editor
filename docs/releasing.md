@@ -172,17 +172,19 @@ curl -fsS http://127.0.0.1:4317/ >/dev/null && echo "index ok"
 
 The default port is `4310`; pick another one when a local launcher is already
 running. Never stop or reconfigure a user's own launcher. Point the browser at
-`examples/orbit`, `examples/fabric`, `examples/ribbon`, `examples/vine` and
-`examples/tank` from the checkout to confirm the five example packs still open;
-they are not shipped inside the portable archive. Vine and Tank are licensed
-art, so confirm each pack still has its `license.txt` beside `animator.ron` and
-that the **Examples** entry still shows the noncommercial notice.
+`examples/orbit`, `examples/fabric`, `examples/ribbon`, `examples/mix-and-match`,
+`examples/owl`, `examples/raptor`, `examples/spineboy`, `examples/stretchyman`,
+`examples/vine` and `examples/tank` from the checkout to confirm the ten example
+packs still open; they are not shipped inside the portable archive. Seven are
+licensed art, so confirm each of those packs still has its `license.txt` beside
+`animator.ron` and that the **Examples** entry still shows the noncommercial
+notice.
 
 Static web folder, mounted below a nested path rather than at the HTTP root.
 The check runs an isolated Chromium, records every request, verifies the
 scripts, stylesheet, WebAssembly module and example images all return 200 under
-`/releases/v0.1.0/`, opens Orbit and Tank from **Examples**, and requires the
-transport clock to advance during playback:
+`/releases/v0.1.0/`, opens Orbit and Tank from **Examples**, and
+requires the transport clock to advance during playback:
 
 ```sh
 rm -rf runs/release/smoke-web && mkdir -p runs/release/smoke-web
