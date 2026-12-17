@@ -224,6 +224,14 @@ function AnimatorEditor({
   const { document: doc, revision } = snapshot;
   const content = React.useMemo(() => JSON.stringify(doc), [doc]);
   const [saved, markSaved] = useState(project.fresh ? null : content);
+  // Session-local baseline for the Versions comparison: captured once when this
+  // editor mounts, which is one project open, kept across edits and replaced
+  // only by an explicit user action. A project switch remounts the editor.
+  const [baseline, setBaseline] = useState(() => ({
+    label: "Opened",
+    revision,
+    text: content,
+  }));
   const [images, setImages] = useState(() => project.images ?? new ImageAssets());
   // Carry the retired registry's load counter across swaps and workspace remounts,
   // even when an in-place document load resets the same session to revision zero.
@@ -1142,6 +1150,12 @@ function AnimatorEditor({
                 mix={mix}
                 change={setMix}
                 time={time_s}
+                versions={{
+                  current: { label: "Current", revision, text: content },
+                  baseline,
+                  replaceBaseline: () =>
+                    setBaseline({ label: "Baseline", revision, text: content }),
+                }}
               />
             )}
             <ReferenceControls controller={ghost} />
