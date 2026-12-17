@@ -23,7 +23,7 @@ export type StagePosing = Posing | (Omit<Posing, "clip"> & {
 });
 
 export type Handle = {
-  kind: "joint" | "target" | "pole" | "anchor" | "control";
+  kind: "joint" | "target" | "aim" | "lock" | "pole" | "anchor" | "control";
   id: string;
   label: string;
   point: Vec2;
@@ -71,7 +71,19 @@ export function handles(p: Posing, sample: StageSample, selected: string, scale:
   if (worlds.has(selected)) result.push(translation(selected));
   const targets = new Set<string>();
   for (const { id, kind, enabled, name } of doc.constraints) {
-    if (!enabled || (kind.kind !== "ik" && kind.kind !== "two_bone_ik")) continue;
+    if (!enabled) continue;
+    if (kind.kind === "look_at" || kind.kind === "foot_lock") {
+      const aim = kind.kind === "look_at";
+      result.push({
+        id, kind: aim ? "aim" : "lock", link: point(kind.node),
+        point: aim ? kind.target : kind.anchor,
+        label: `${aim ? "Look at target" : "Foot lock anchor"} · ${name || id} (all clips)`,
+        command: point => ({ type: "update_constraint", id,
+          kind: aim ? { ...kind, target: point } : { ...kind, anchor: point } }),
+      });
+      continue;
+    }
+    if (kind.kind !== "ik" && kind.kind !== "two_bone_ik") continue;
     const chain = kind.kind === "ik" ? kind.chain : [kind.root, kind.mid, kind.tip];
     if (!targets.has(kind.target)) {
       result.push({ ...translation(kind.target, name || id), link: point(chain[chain.length - 1]) });

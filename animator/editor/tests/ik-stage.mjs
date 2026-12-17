@@ -40,7 +40,7 @@ try {
   nodes.splice(3, 0, parent);
   nodes[4].parent = parent.id;
   nodes[4].local.translation = { x: -.25, y: -1.5 }; // World (1.5, 0.5).
-  const open = async doc => {
+  const open = async (doc, expected = target) => {
     const picker = page.waitForEvent("filechooser");
     await button("Open").click();
     await (await picker).setFiles({ name: "ik.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
@@ -49,7 +49,7 @@ try {
       throw error;
     });
     await button("Animate").click();
-    await target.waitFor();
+    await expected.waitFor();
   };
   const position = el => el.evaluate(g => {
     const { e: x, f: y } = g.getScreenCTM();
@@ -219,6 +219,88 @@ try {
   const locked = await save("singular");
   await drag(target, 20, -10);
   assert.deepEqual(await save("singular-after"), locked);
+  // Static controller points use document coordinates, not target-joint keys.
+  const controls = structuredClone(v2);
+  controls.clips[0].transform_tracks = [];
+  // Foot lock needs nonzero links with uniform positive scales. Give it
+  // its own two-link chain so solving it cannot rotate the Look at rig.
+  const leg = controls.skeleton.nodes[3];
+  const hip = { ...structuredClone(nodes[0]), id: "hip", name: "Hip", parent: "root" };
+  controls.skeleton.nodes.splice(3, 0, hip);
+  leg.parent = hip.id;
+  leg.local.translation = { x: -1, y: 0 };
+  leg.local.scale = { x: 1, y: 1 };
+  controls.constraints = [
+    { ...v2.constraints[0], id: "aim", name: "Aim body", kind: { kind: "look_at", node: "body",
+      target: { x: 1.5, y: 1.5 }, offset_rad: 0, max_angle_rad: null } },
+    { ...v2.constraints[0], id: "lock", name: "Plant", kind: { kind: "foot_lock", node: "ik_target",
+      anchor: { x: -1, y: .5 }, windows: [{ start_s: 0, end_s: .5 }] } },
+  ];
+  const aim = page.locator(".poseHandle.aim"), lock = page.locator(".poseHandle.lock");
+  await page.reload();
+  await open(controls, aim);
+  const before = await save("controllers");
+  await tree("Root");
+  const unzoomed = ((await position(aim)).x - (await position(joint)).x) / 1.5;
+  await button("Pan").click();
+  await page.mouse.move(700, 300);
+  await page.mouse.down(); await page.mouse.move(725, 312); await page.mouse.up();
+  await page.mouse.wheel(0, -60);
+  await button("Select joint").click();
+  await tree("Root");
+  const unit = ((await position(aim)).x - (await position(joint)).x) / 1.5;
+  assert(unit > unzoomed);
+  await tree("Arm");
+  const initial = await position(joint);
+  await drag(aim, -28, 54, false);
+  assert.notDeepEqual(await position(joint), initial, "Look at must move the child before release");
+  await page.keyboard.press("Escape"); await page.mouse.up();
+  assert.deepEqual(await position(joint), initial);
+  assert.deepEqual(await save("aim-cancel"), before);
+  await drag(aim, -28, 54);
+  const aimed = await save("aimed");
+  close(aimed.constraints[0].kind.target.x, 1.5 - 28 / unit);
+  close(aimed.constraints[0].kind.target.y, 1.5 - 54 / unit);
+  await button("Undo").click();
+  assert.deepEqual(await save("aim-undo"), before);
+  await button("Redo").click();
+  assert.deepEqual(await save("aim-redo"), aimed);
+  await tree(nodes[4].name);
+  const planted = await position(joint);
+  await drag(lock, 36, 20, false);
+  const moved = await position(joint);
+  assert(Math.hypot(moved.x - planted.x - 36, moved.y - planted.y - 20) < .01,
+    "Foot lock must solve to the requested point before release");
+  await page.mouse.up();
+  const anchored = await save("anchored");
+  close(anchored.constraints[1].kind.anchor.x, -1 + 36 / unit);
+  close(anchored.constraints[1].kind.anchor.y, .5 - 20 / unit);
+  assert.deepEqual(anchored.clips, before.clips);
+
+  const gif = async tag => {
+    await button("Export Video").click();
+    const dialog = page.getByRole("dialog", { name: "Export Video" });
+    await dialog.getByLabel("GIF", { exact: true }).check();
+    await button("Export GIF").click();
+    const link = dialog.getByRole("link", { name: "Download GIF" });
+    await link.waitFor({ timeout: 90000 });
+    const download = page.waitForEvent("download");
+    await link.click();
+    const file = `${evidence}/${tag}.gif`;
+    await (await download).saveAs(file);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    return readFile(file);
+  };
+  await aim.waitFor(); await lock.waitFor();
+  const visible = await gif("controllers-visible");
+  await button("Show skeleton").click();
+  assert.equal(await page.locator(".poseHandle").count(), 0);
+  assert(visible.equals(await gif("controllers-hidden")), "Controllers must not change exported artwork");
+  await button("Undo").click(); await button("Undo").click();
+  assert.deepEqual(await save("controllers-undo"), before);
+  assert(!visible.equals(await gif("controllers-original")), "Changing the pose must change the exported artwork");
+  console.log("PASS Look at and Foot lock live poses, pan/zoom, cancellation, history and GIF equality");
   assert.deepEqual(errors, []);
   console.log("PASS legacy + TwoBoneIK, solved live preview, Escape, one undo, static poles, reflected parent, Auto Key, pan/zoom, read-only modes");
 } finally {
