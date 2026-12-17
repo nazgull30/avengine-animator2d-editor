@@ -166,6 +166,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'ch',
     'coef',
     'command',
+    'corrective_shape',
     'interp',
     'kinds',
     'locks',
@@ -217,6 +218,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'insert_mesh_vertex',
     'remove_mesh_vertex',
     'flip_mesh_diagonal',
+    'set_mesh_corrective_shape',
+    'remove_mesh_corrective_shape',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -568,6 +571,59 @@ test('the mesh diagonal command variant stays closed, bounded and complete', () 
   });
 });
 
+test('the corrective shape command variants stay closed, bounded and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+
+  // Both commands address one named shape on one mesh attachment: a corrective
+  // is keyed by attachment, never by slot or clip, and its id is a plain string
+  // because the document crate owns the identifier grammar.
+  const set = variants.get('set_mesh_corrective_shape');
+  assert.ok(set !== undefined, 'tools.json is missing the set_mesh_corrective_shape command variant');
+  assert.deepEqual(set.required, ['type', 'attachment', 'shape']);
+  assert.equal(set.additionalProperties, false, 'set_mesh_corrective_shape must stay closed');
+  assert.deepEqual(Object.keys(set.properties).sort(), ['attachment', 'shape', 'type']);
+  assert.deepEqual(set.properties.shape, { $ref: '#/$defs/corrective_shape' });
+
+  const remove = variants.get('remove_mesh_corrective_shape');
+  assert.ok(remove !== undefined, 'tools.json is missing the remove_mesh_corrective_shape command variant');
+  assert.deepEqual(remove.required, ['type', 'attachment', 'shape']);
+  assert.equal(remove.additionalProperties, false, 'remove_mesh_corrective_shape must stay closed');
+  assert.deepEqual(Object.keys(remove.properties).sort(), ['attachment', 'shape', 'type']);
+  assert.deepEqual(remove.properties.shape, { type: 'string' });
+
+  // The shape definition is closed, bounds both arc endpoints to the degree
+  // range the document validates and reuses the shared bounded offset list.
+  const shape = defs.corrective_shape;
+  assert.equal(shape.additionalProperties, false);
+  assert.deepEqual(shape.required, ['id', 'driver', 'from_deg', 'to_deg']);
+  assert.deepEqual(Object.keys(shape.properties).sort(), [
+    'driver',
+    'from_deg',
+    'id',
+    'name',
+    'offsets',
+    'to_deg',
+  ]);
+  assert.deepEqual(shape.properties.id, { type: 'string' });
+  assert.deepEqual(shape.properties.driver, { type: 'string' });
+  assert.deepEqual(shape.properties.name, { default: '', type: 'string' });
+  for (const field of ['from_deg', 'to_deg']) {
+    assert.deepEqual(
+      shape.properties[field],
+      { maximum: 180, minimum: -180, type: 'number' },
+      `${field} must stay inside the authored degree range`,
+    );
+  }
+  assert.deepEqual(shape.properties.offsets, {
+    items: { $ref: '#/$defs/offset' },
+    maxItems: 65536,
+    type: 'array',
+  });
+  assert.match(shape.description, /corrective shape/i);
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -606,19 +662,19 @@ test('the advertised list stays inside its size budget', () => {
   const bridge = JSON.stringify(tools);
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
-  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
-  // triangle diagnostic families together with the bone path constraint, its
-  // nested authored path and the optional two-bone IK stretch and squash
-  // limits. That measures 21377 B, inside the 21 KiB (21504 B) ceiling the
-  // closed path schema needed: start, line and cubic segments, bounded chain
-  // and spacing each require their own `$defs` shapes, so the ceiling moved to
-  // the next whole KiB rather than dropping nested path validation or readable
-  // descriptions. The additive projection stays inside 10 KiB. The bridge
-  // projection measures 41034 B and moves to the next whole KiB, 41 KiB
-  // (41984 B), because the same closed path and limit shapes appear in the
-  // bridge-only tools.
-  const standaloneKiB = 21;
-  const bridgeKiB = 41;
+  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
+  // triangle diagnostic, bone path constraint, authored path and pose
+  // corrective shape families together with the optional two-bone IK stretch
+  // and squash limits. That measures 22305 B, 801 B over the 20 KiB ceiling
+  // the two branches had each approached separately. It stays under the
+  // 22 KiB (22528 B) ceiling the combined linked mesh, corrective shape and
+  // authored path documentation needed: rather than drop a closed variant, its
+  // behaviour description or the nested path validation, the ceiling moved to
+  // the smallest measured whole KiB. The additive projection stays inside
+  // 10 KiB and the bridge projection moves to 41 KiB (41984 B) for the same
+  // shapes in the bridge-only tools.
+  const standaloneKiB = 22; // 22528 B, 223 B of headroom
+  const bridgeKiB = 41; // 41984 B, 22 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

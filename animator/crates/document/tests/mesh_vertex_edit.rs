@@ -8,9 +8,10 @@ use avengine_animator_document::{
     Command, DocumentStore, ErrorCode, MeshVertexEditError, insert_mesh_vertex, remove_mesh_vertex,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, ClipId, Interpolation,
-    MeshBoneInfluence, MeshBoneWeightLock, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
-    MeshVertexOffset, NodeId, SCHEMA_VERSION_V2, SkinId, SlotId, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, ClipId, CorrectiveShapeId,
+    Interpolation, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
+    MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, NodeId, SCHEMA_VERSION_V2, SkinId,
+    SlotId, Vec2,
 };
 
 const BASE_RON: &str = r#"(
@@ -108,6 +109,7 @@ fn document_with_root_weights(
             },
         ],
         bone_weight_locks: Vec::new(),
+        corrective_shapes: Vec::new(),
     };
     document
 }
@@ -1107,7 +1109,10 @@ fn assert_binding_matches_mesh(document: &AnimDocument) {
 
 #[test]
 fn move_updates_the_bound_deform_geometry_and_keeps_offsets() {
-    let track = bound_track(vec![key(0.0, Vec::new()), key(1.0, vec![offset(4, 0.25, -0.5)])]);
+    let track = bound_track(vec![
+        key(0.0, Vec::new()),
+        key(1.0, vec![offset(4, 0.25, -0.5)]),
+    ]);
     let mut store = DocumentStore::new(grid_document_with_tracks(vec![track]))
         .expect("the tracked mesh validates");
     let before = store.document().clone();
@@ -1123,7 +1128,9 @@ fn move_updates_the_bound_deform_geometry_and_keeps_offsets() {
         )
         .expect("the tracked move keeps the winding");
     let after = store.document();
-    after.validate().expect("the moved tracked document validates");
+    after
+        .validate()
+        .expect("the moved tracked document validates");
     assert_binding_matches_mesh(after);
     let moved = tracked_mesh(after, 0);
     assert_eq!(moved.geometry.vertices[4], Vec2::new(1.25, 1.0));
@@ -1133,7 +1140,10 @@ fn move_updates_the_bound_deform_geometry_and_keeps_offsets() {
     store.undo(1).expect("undo restores the track binding");
     assert_eq!(store.document(), &before);
     store.redo(2).expect("redo re-applies the binding update");
-    assert_eq!(tracked_mesh(store.document(), 0).geometry.vertices[4], Vec2::new(1.25, 1.0));
+    assert_eq!(
+        tracked_mesh(store.document(), 0).geometry.vertices[4],
+        Vec2::new(1.25, 1.0)
+    );
 }
 
 #[test]
@@ -1141,7 +1151,11 @@ fn insert_interpolates_offsets_into_bound_deform_keys() {
     let track = bound_track(vec![
         key(
             0.0,
-            vec![offset(0, 0.3, 0.0), offset(1, 0.0, 0.3), offset(4, 0.3, 0.3)],
+            vec![
+                offset(0, 0.3, 0.0),
+                offset(1, 0.0, 0.3),
+                offset(4, 0.3, 0.3),
+            ],
         ),
         key(1.0, Vec::new()),
     ]);
@@ -1160,7 +1174,9 @@ fn insert_interpolates_offsets_into_bound_deform_keys() {
         )
         .expect("the centroid of triangle 0 is strictly inside it");
     let after = store.document();
-    after.validate().expect("the inserted tracked document validates");
+    after
+        .validate()
+        .expect("the inserted tracked document validates");
     assert_binding_matches_mesh(after);
     let track = tracked_mesh(after, 0);
     assert_eq!(track.geometry.vertices.len(), 10);
@@ -1172,21 +1188,34 @@ fn insert_interpolates_offsets_into_bound_deform_keys() {
     let offsets = &track.keys[0].offsets;
     assert_eq!(offsets.len(), 4);
     assert_eq!(offsets[3].vertex, 9);
-    assert!((offsets[3].offset.x - 0.2).abs() <= 1e-9, "{:?}", offsets[3]);
-    assert!((offsets[3].offset.y - 0.2).abs() <= 1e-9, "{:?}", offsets[3]);
+    assert!(
+        (offsets[3].offset.x - 0.2).abs() <= 1e-9,
+        "{:?}",
+        offsets[3]
+    );
+    assert!(
+        (offsets[3].offset.y - 0.2).abs() <= 1e-9,
+        "{:?}",
+        offsets[3]
+    );
     // A key whose corner offsets are all zero stays sparse: an absent vertex
     // already means a zero offset.
     assert!(track.keys[1].offsets.is_empty());
     let offsets: Vec<u16> = offsets.iter().map(|entry| entry.vertex).collect();
     assert_eq!(offsets, vec![0, 1, 4, 9], "offsets must stay ordered");
 
-    store.undo(1).expect("undo restores the inserted vertex binding");
+    store
+        .undo(1)
+        .expect("undo restores the inserted vertex binding");
     assert_eq!(store.document(), &before);
 }
 
 #[test]
 fn remove_remaps_bound_offsets_and_rejects_keyed_vertices() {
-    let track = bound_track(vec![key(0.0, vec![offset(3, 0.5, 0.0), offset(6, 0.0, 0.5)])]);
+    let track = bound_track(vec![key(
+        0.0,
+        vec![offset(3, 0.5, 0.0), offset(6, 0.0, 0.5)],
+    )]);
     let mut store = DocumentStore::new(grid_document_with_tracks(vec![track]))
         .expect("the tracked mesh validates");
     store
@@ -1200,7 +1229,9 @@ fn remove_remaps_bound_offsets_and_rejects_keyed_vertices() {
         )
         .expect("the boundary corner is retriangulated");
     let after = store.document();
-    after.validate().expect("the reduced tracked document validates");
+    after
+        .validate()
+        .expect("the reduced tracked document validates");
     assert_binding_matches_mesh(after);
     let offsets = &tracked_mesh(after, 0).keys[0].offsets;
     let vertices: Vec<u16> = offsets.iter().map(|entry| entry.vertex).collect();
@@ -1260,7 +1291,9 @@ fn locks_and_deform_tracks_remap_together_with_undo_and_redo() {
         )
         .expect("a lock on a surviving vertex does not block the removal");
     let after = store.document();
-    after.validate().expect("the reduced locked document validates");
+    after
+        .validate()
+        .expect("the reduced locked document validates");
     let (_, _, _, _, locks) = mesh_of(after);
     assert_eq!(locks.len(), 1);
     assert_eq!(locks[0].vertices, vec![5], "the lock follows the remap");
@@ -1269,10 +1302,167 @@ fn locks_and_deform_tracks_remap_together_with_undo_and_redo() {
     assert_eq!(offsets[0].vertex, 2);
     assert_eq!(offsets[0].offset, Vec2::new(0.5, 0.0));
 
-    store.undo(1).expect("undo restores the lock and the offset");
+    store
+        .undo(1)
+        .expect("undo restores the lock and the offset");
     assert_eq!(store.document(), &before);
     store.redo(2).expect("redo re-applies both remaps");
     let (_, _, _, _, locks) = mesh_of(store.document());
     assert_eq!(locks[0].vertices, vec![5]);
-    assert_eq!(tracked_mesh(store.document(), 0).keys[0].offsets[0].vertex, 2);
+    assert_eq!(
+        tracked_mesh(store.document(), 0).keys[0].offsets[0].vertex,
+        2
+    );
+}
+
+fn corrective_shapes_of(document: &AnimDocument) -> &[MeshCorrectiveShape] {
+    let AttachmentKind::Mesh {
+        corrective_shapes, ..
+    } = &document.skins[0].slots[0].attachments[0].kind
+    else {
+        panic!("expected a mesh attachment");
+    };
+    corrective_shapes
+}
+
+fn corrective(id: &str, offsets: Vec<MeshVertexOffset>) -> Command {
+    Command::SetMeshCorrectiveShape {
+        attachment: attachment(),
+        shape: MeshCorrectiveShape {
+            id: CorrectiveShapeId::from(id),
+            name: id.to_owned(),
+            driver: NodeId::from("root"),
+            from_deg: 0.0,
+            to_deg: 90.0,
+            offsets,
+        },
+    }
+}
+
+#[test]
+fn insert_interpolates_corrective_offsets_for_the_new_vertex() {
+    let mut store = DocumentStore::new(grid_document()).expect("mesh document validates");
+    store
+        .apply(
+            0,
+            corrective(
+                "bend",
+                vec![
+                    offset(0, 0.3, 0.0),
+                    offset(1, 0.0, 0.3),
+                    offset(4, 0.3, 0.3),
+                ],
+            ),
+        )
+        .expect("a corrective shape is created");
+    store
+        .apply(1, corrective("flat", Vec::new()))
+        .expect("a shape without offsets is created");
+    let before_insert = store.document().clone();
+    store
+        .apply(
+            2,
+            Command::InsertMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                triangle: 0,
+                position: Vec2::new(2.0 / 3.0, 1.0 / 3.0),
+            },
+        )
+        .expect("the centroid of triangle 0 is strictly inside it");
+    let after = store.document();
+    after
+        .validate()
+        .expect("the inserted corrected mesh validates");
+    let shapes = corrective_shapes_of(after);
+    assert_eq!(shapes.len(), 2);
+    assert_eq!(shapes[0].id, CorrectiveShapeId::from("bend"));
+    let vertices: Vec<u16> = shapes[0].offsets.iter().map(|entry| entry.vertex).collect();
+    assert_eq!(vertices, vec![0, 1, 4, 9], "offsets must stay ordered");
+    // Equal thirds of (0.3, 0), (0, 0.3) and (0.3, 0.3).
+    let inserted = shapes[0].offsets[3].offset;
+    assert!((inserted.x - 0.2).abs() <= 1e-9, "{inserted:?}");
+    assert!((inserted.y - 0.2).abs() <= 1e-9, "{inserted:?}");
+    // Authored offsets keep their exact values and the untouched shape stays
+    // sparse, because an absent vertex already means a zero offset.
+    assert_eq!(shapes[0].offsets[0].offset, Vec2::new(0.3, 0.0));
+    assert!(shapes[1].offsets.is_empty());
+
+    store.undo(3).expect("undo restores the pre-insert shape");
+    assert_eq!(store.document(), &before_insert);
+}
+
+#[test]
+fn remove_rejects_corrected_vertices_and_remaps_surviving_offsets() {
+    let mut store = DocumentStore::new(grid_document()).expect("mesh document validates");
+    store
+        .apply(
+            0,
+            corrective(
+                "bend",
+                vec![
+                    offset(3, 0.5, 0.0),
+                    offset(6, 0.0, 0.5),
+                    offset(8, 0.1, 0.1),
+                ],
+            ),
+        )
+        .expect("a corrective shape is created");
+    let created = store.document().clone();
+    store
+        .apply(
+            1,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 0,
+            },
+        )
+        .expect("vertex 0 is uncorrected and retriangulates");
+    let after = store.document();
+    after
+        .validate()
+        .expect("the reduced corrected mesh validates");
+    let offsets = &corrective_shapes_of(after)[0].offsets;
+    let vertices: Vec<u16> = offsets.iter().map(|entry| entry.vertex).collect();
+    assert_eq!(vertices, vec![2, 5, 7], "offsets follow the index remap");
+    assert_eq!(offsets[0].offset, Vec2::new(0.5, 0.0));
+    assert_eq!(offsets[1].offset, Vec2::new(0.0, 0.5));
+    assert_eq!(offsets[2].offset, Vec2::new(0.1, 0.1));
+
+    // Vertex 7 is the remapped corrective vertex 8, so removing it is rejected
+    // before any retriangulation and the document stays at revision 2.
+    let before = store.snapshot();
+    let error = store
+        .apply(
+            2,
+            Command::RemoveMeshVertex {
+                slot: slot(),
+                attachment: attachment(),
+                vertex: 7,
+            },
+        )
+        .expect_err("a corrected vertex is rejected");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error
+            .message
+            .contains("corrected by a pose corrective shape"),
+        "{}",
+        error.message
+    );
+    assert_eq!(store.revision(), 2);
+    assert_eq!(store.snapshot(), before);
+
+    store.undo(2).expect("undo restores the original offsets");
+    assert_eq!(store.document(), &created);
+    store.redo(3).expect("redo re-applies the corrective remap");
+    assert_eq!(
+        corrective_shapes_of(store.document())[0]
+            .offsets
+            .iter()
+            .map(|entry| entry.vertex)
+            .collect::<Vec<u16>>(),
+        vec![2, 5, 7]
+    );
 }

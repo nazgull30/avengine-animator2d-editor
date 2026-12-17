@@ -58,6 +58,8 @@ Implemented in this slice:
   below).
 - sparse clip deformation (`sample_mesh_deform_offsets`) interpolated in
   attachment-local space before the mesh binding pass (see below);
+- pose corrective shapes blended by a driver bone's sampled local angle and
+  added once on top of keyed deformation (see below);
 - read-only triangle defect diagnostics (`diagnose_mesh_triangles`) reporting
   collapsed and inverted triangles in the evaluated mesh draws of one clip with
   bounded findings (see below);
@@ -166,6 +168,43 @@ use the `_with_mesh_deform` variants. Offsets are keyed by slot because masks
 are slot-scoped; a mesh attachment shared by several slots resolves its offsets
 per slot.
 
+### Pose corrective shapes
+
+`skin_mesh_slot` also applies the mesh attachment's optional
+`corrective_shapes`, so every caller of the shared binding path (`mesh_drawables`,
+the `_with_deform` variants and the WASM adapters) gets them for free.
+`corrective_shape_weight_deg(driver_deg, from_deg, to_deg)` exposes the scalar
+blend for editor previews and tests. Each shape reads its driver node's sampled
+`local.rotation_rad` converted to degrees, so the shape follows the composed
+pose and never needs a clip channel:
+
+```text
+span     = rem_euclid(to_deg - from_deg, 360)
+progress = rem_euclid(driver_deg - from_deg, 360) / span
+weight   = 0                    when progress > 1
+         = smoothstep(progress)  otherwise
+```
+
+The arc is directed and wraps through ±180°, so `from_deg: 170, to_deg: -170`
+is a 20° arc whose midpoint is `180`. Influence is exactly zero outside the arc
+on both sides, so a shape at its start angle is bit-identical to no shape at
+all. A driver node missing from the sample, a non-finite angle and a zero-span
+arc all resolve to weight `0` instead of an error, because a validated document
+cannot contain the last two.
+
+Blended correctives are summed into one dense attachment-local offset vector
+and added to the rest vertices after any keyed `mesh_deform_tracks` offsets, in
+the same frame and once, so keyed and pose deformation compose without double
+application. A mesh with no active corrective keeps the previous
+allocation-free path. Composed samples still resolve correctives from their own
+pose rather than from `Sample::clip`, so a crossfade or mix applies them exactly
+once too.
+
+Correctives are read from the canonical concrete mesh, so a `linked_mesh`
+drawable blends its source set once in every skin and a detached copy uses the
+set it received at detach time. A link therefore never needs, and never stores,
+its own shapes.
+
 ### Bend volume measurements
 
 `tests/mesh_volume_preservation.rs` pins the volume behavior of peak
@@ -233,8 +272,10 @@ Result<MeshTriangleDiagnosticsReport, MeshTriangleDiagnosticsError>` samples one
 clip on a uniform time grid and reports collapsed and inverted triangles in the
 evaluated mesh draws. Each grid sample calls the shared `sample` function once
 and then `mesh_drawables`, so clip sparse deformation, weighted rest-pose
-skinning and rigid attachment transforms are exactly the ones a renderer sees.
-The document is never mutated and no mesh data is cached between calls.
+skinning, rigid attachment transforms and pose corrective shapes are exactly
+the ones a renderer sees, so a corrective that folds a triangle is reported as
+an inverted or collapsed defect exactly as a renderer would draw it. The
+document is never mutated and no mesh data is cached between calls.
 
 **Grid.** `sample_count` is `1..=512`. A non-looping clip evaluates
 `sample_count` evenly spaced times including both ends, so

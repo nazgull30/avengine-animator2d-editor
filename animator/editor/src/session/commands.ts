@@ -13,6 +13,8 @@ import type {
   JointAngleLimit,
   MaskId,
   MeshBoneInfluence,
+  MeshCorrectiveShape,
+  CorrectiveShapeId,
   MeshTriangleDiagnosticsReport,
   MeshVertexOffset,
   MotionDiagnosticsReport,
@@ -112,7 +114,12 @@ export type SetMeshVertexWeights = {
   bone_influences: MeshBoneInfluence[];
 };
 
+export type MeshCorrectiveCommand =
+  | { type: "set_mesh_corrective_shape"; attachment: AttachmentId; shape: MeshCorrectiveShape }
+  | { type: "remove_mesh_corrective_shape"; attachment: AttachmentId; shape: CorrectiveShapeId };
+
 export type Command =
+  | MeshCorrectiveCommand
   | MeshKeyCommand
   | MeshVertexCommand
   | SetMeshVertexWeights
