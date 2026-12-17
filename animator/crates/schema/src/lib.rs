@@ -52,8 +52,8 @@ pub use id::{
 pub use kinematic_chain::{KinematicChain, KinematicChainError, enumerate_kinematic_chains};
 pub use mass::SegmentMass;
 pub use path::{
-    MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathPointInfluence, PathSegment, PathSpec,
-    WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
+    MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathMode, PathPointInfluence, PathSegment,
+    PathSpec, WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
 };
 pub use point::{ContactPoint, ContactPointKind};
 pub use symmetry::{

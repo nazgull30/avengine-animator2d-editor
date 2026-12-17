@@ -1,8 +1,8 @@
 //! Contract tests for the `weighted_path` constraint (schema v6).
 
 use avengine_animator_schema::{
-    AnimDocument, Constraint, ConstraintId, ConstraintKind, PathPointInfluence, ValidationError,
-    Vec2, WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
+    AnimDocument, Constraint, ConstraintId, ConstraintKind, PathMode, PathPointInfluence,
+    ValidationError, Vec2, WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
 };
 
 const FIXTURE_V2_RON: &str = include_str!("fixtures/rig_v2.ron");
@@ -50,6 +50,7 @@ fn weighted_kind() -> ConstraintKind {
         path: weighted_path(),
         spacing: 0.5,
         start: 0.0,
+        mode: Default::default(),
     }
 }
 
@@ -195,4 +196,32 @@ fn non_contiguous_chain_is_rejected() {
         doc.validate(),
         Err(ValidationError::InvalidValue { .. })
     ));
+}
+
+#[test]
+fn chain_scale_mode_is_opt_in_and_stays_on_v6() {
+    let default = with_weighted_path(|_| {});
+    default.validate().expect("default mode validates");
+    let default_json = default.to_json().expect("JSON serialization");
+    assert!(!default_json.contains("chain_scale"), "{default_json}");
+
+    let scaled = with_weighted_path(|kind| {
+        if let ConstraintKind::WeightedPath { mode, .. } = kind {
+            *mode = PathMode::ChainScale;
+        }
+    });
+    scaled.validate().expect("chain-scale mode validates");
+    assert_eq!(scaled.schema_version, 6, "the mode adds no schema version");
+    let json = scaled.to_json().expect("JSON serialization");
+    assert!(json.contains("chain_scale"), "{json}");
+    assert_eq!(
+        AnimDocument::from_json(&json).expect("JSON roundtrip"),
+        scaled
+    );
+    let ron = scaled.to_ron().expect("RON serialization");
+    assert!(ron.contains("chain_scale"), "{ron}");
+    assert_eq!(
+        AnimDocument::from_ron(&ron).expect("RON roundtrip"),
+        scaled
+    );
 }

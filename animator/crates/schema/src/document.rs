@@ -11,7 +11,7 @@ use crate::id::{
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
 use crate::mass::SegmentMass;
-use crate::path::{PathSpec, WeightedPathSpec};
+use crate::path::{PathMode, PathSpec, WeightedPathSpec, path_mode_is_tangent};
 use crate::point::ContactPoint;
 use crate::symmetry::SymmetricPair;
 
@@ -723,11 +723,21 @@ pub enum ConstraintKind {
     /// arc length `start + i * spacing` and its world rotation aligned to the
     /// path tangent. An open path clamps and a closed path wraps. Requires
     /// schema v2.
+    ///
+    /// `mode` defaults to `tangent`. With `mode: "chain_scale"` the root joint
+    /// is pinned to the first sample instead and each non-terminal bone rotates
+    /// and scales along its local x axis until its tip reaches the next sampled
+    /// point, so the chain keeps its authored segment lengths while spanning
+    /// the curve. The terminal bone keeps its sampled scale and follows the
+    /// path tangent. The mode is optional, so a document authored before it
+    /// existed parses, validates and serializes byte-identically.
     BonePath {
         chain: Vec<NodeId>,
         path: PathSpec,
         spacing: f64,
         start: f64,
+        #[serde(default, skip_serializing_if = "path_mode_is_tangent")]
+        mode: PathMode,
     },
     /// Map one sampled local channel of `driver` onto one local channel of
     /// `target` over a linear range. Requires schema v3.
@@ -780,6 +790,8 @@ pub enum ConstraintKind {
         path: WeightedPathSpec,
         spacing: f64,
         start: f64,
+        #[serde(default, skip_serializing_if = "path_mode_is_tangent")]
+        mode: PathMode,
     },
 }
 

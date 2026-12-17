@@ -44,6 +44,7 @@ fn push_path(doc: &mut AnimDocument, path: PathSpec, spacing: f64, start: f64) {
             path,
             spacing,
             start,
+            mode: Default::default(),
         },
     });
     doc.validate().expect("bone_path document validates");
@@ -317,6 +318,7 @@ fn rejects_non_contiguous_chain() {
             path: corner_path(),
             spacing: 1.0,
             start: 0.0,
+            mode: Default::default(),
         },
     });
     let error = sample(&doc, &request()).expect_err("non-contiguous chain must fail");
@@ -345,6 +347,7 @@ fn rejects_degenerate_path_at_runtime() {
             ),
             spacing: 1.0,
             start: 0.0,
+            mode: Default::default(),
         },
     });
     let error = sample(&doc, &request()).expect_err("degenerate path must fail");
@@ -368,6 +371,7 @@ fn rejects_non_positive_spacing_at_runtime() {
                 path: corner_path(),
                 spacing,
                 start: 0.0,
+                mode: Default::default(),
             },
         });
         let error = sample(&doc, &request()).expect_err("spacing must be positive");

@@ -107,6 +107,7 @@ fn fixture() -> AnimDocument {
             path,
             spacing: 0.5,
             start: 0.0,
+            mode: Default::default(),
         },
     });
 
