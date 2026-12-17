@@ -1,8 +1,9 @@
 use avengine_animator_runtime::{
-    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, MAX_ROTATION_AMPLITUDE_RAD,
-    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, ProceduralError, Sample, SampleRequest,
+    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, FollowThroughRequest,
+    MAX_FOLLOW_THROUGH_CYCLES, MAX_ROTATION_AMPLITUDE_RAD, MAX_TRANSLATION_AMPLITUDE_UNITS,
+    MIN_DURATION_S, MIN_FOLLOW_THROUGH_CYCLES, ProceduralError, Sample, SampleRequest,
     WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_anticipation_clip,
-    generate_breathing_clip, generate_walk_cycle_clip, sample,
+    generate_breathing_clip, generate_follow_through_clip, generate_walk_cycle_clip, sample,
 };
 use avengine_animator_schema::{
     AnimDocument, Clip, ClipId, Node, NodeId, Skeleton, Skin, Transform2d, Units, Vec2,
@@ -1622,5 +1623,507 @@ fn anticipation_rejects_invalid_inputs_without_mutating_document() {
             parameter: "easing.control1.x".into()
         }
     );
+    assert_eq!(doc, before, "rejected requests must not mutate document");
+}
+
+fn follow_through_request() -> FollowThroughRequest {
+    FollowThroughRequest {
+        clip: "follow_through".into(),
+        name: "Follow Through".into(),
+        node: "left_arm".into(),
+        duration_s: 2.0,
+        lead_stop_s: 0.5,
+        translation_units: Vec2::new(-1.5, 0.75),
+        rotation_rad: -0.3,
+        oscillations: 2,
+        damping: 0.5,
+        easing: CubicEasing::SMOOTH,
+    }
+}
+
+#[test]
+fn follow_through_starts_after_lead_stop_and_preserves_anticipation_and_unrelated_nodes() {
+    let doc = make_doc();
+    let anticipation = generate_anticipation_clip(&doc, &anticipation_request()).unwrap();
+    let anticipation_only = with_clip(&doc, &anticipation);
+    let doc_with_anticipation = anticipation_only.clone();
+    let before = doc_with_anticipation.clone();
+    let request = follow_through_request();
+    let clip = generate_follow_through_clip(&doc_with_anticipation, &request)
+        .expect("follow-through clip generates");
+    assert_eq!(
+        doc_with_anticipation, before,
+        "input document must stay unchanged"
+    );
+    assert_eq!(
+        doc_with_anticipation.clips[0], anticipation,
+        "existing anticipation clip must be preserved"
+    );
+    assert_eq!(
+        clip,
+        generate_follow_through_clip(&doc_with_anticipation, &request).unwrap(),
+        "generation must be deterministic"
+    );
+
+    assert_eq!(clip.id.as_str(), "follow_through");
+    assert_eq!(clip.name, "Follow Through");
+    assert_eq!(clip.duration_s, 2.0);
+    assert!(!clip.looping, "follow-through settles and is one-shot");
+    assert!(clip.mask.is_none());
+    assert!(clip.attachment_tracks.is_empty());
+    assert!(clip.draw_order_tracks.is_empty());
+    assert!(clip.events.is_empty());
+    assert_eq!(clip.transform_tracks.len(), 1);
+    let track = &clip.transform_tracks[0];
+    assert_eq!(track.node.as_str(), "left_arm");
+    assert!(track.scale.is_empty());
+
+    let expected_interpolation = request.easing.interpolation();
+    let expected_times = [0.0, 0.5, 0.6875, 1.0625, 1.4375, 1.8125, 2.0];
+    let expected_translations = [
+        Vec2::new(-3.0, 4.0),
+        Vec2::new(-3.0, 4.0),
+        Vec2::new(-4.5, 4.75),
+        Vec2::new(-2.25, 3.625),
+        Vec2::new(-3.375, 4.1875),
+        Vec2::new(-2.8125, 3.90625),
+        Vec2::new(-3.0, 4.0),
+    ];
+    let expected_rotations = [0.1, 0.1, -0.2, 0.25, 0.025, 0.1375, 0.1];
+    assert_eq!(track.translation.len(), expected_times.len());
+    assert_eq!(track.rotation.len(), expected_times.len());
+    for (index, expected_time) in expected_times.iter().enumerate() {
+        let translation_key = &track.translation[index];
+        let rotation_key = &track.rotation[index];
+        assert_close(translation_key.time_s, *expected_time, 1e-12);
+        assert_close(rotation_key.time_s, *expected_time, 1e-12);
+        assert_eq!(translation_key.value, expected_translations[index]);
+        assert_close(rotation_key.value, expected_rotations[index], 1e-12);
+        assert_eq!(translation_key.interpolation, expected_interpolation);
+        assert_eq!(rotation_key.interpolation, expected_interpolation);
+    }
+
+    let generated = with_clip(&doc_with_anticipation, &clip);
+    let arm_base = transform(-3.0, 4.0, 0.1);
+    for time_s in [0.0, 0.25, 0.5] {
+        let arm = node_local(
+            &sample_doc(&generated, "follow_through", time_s),
+            "left_arm",
+        );
+        assert_eq!(
+            arm, arm_base,
+            "trailing node holds baseline until the leading node stops"
+        );
+    }
+    for (time_s, expected_translation, expected_rotation) in [
+        (0.6875, expected_translations[2], expected_rotations[2]),
+        (1.0625, expected_translations[3], expected_rotations[3]),
+        (1.4375, expected_translations[4], expected_rotations[4]),
+        (1.8125, expected_translations[5], expected_rotations[5]),
+        (2.0, expected_translations[6], expected_rotations[6]),
+    ] {
+        let arm = node_local(
+            &sample_doc(&generated, "follow_through", time_s),
+            "left_arm",
+        );
+        assert_eq!(arm.translation, expected_translation);
+        assert_close(arm.rotation_rad, expected_rotation, 1e-12);
+    }
+    let first_sample = sample_doc(&generated, "follow_through", 0.6875);
+    assert_eq!(
+        first_sample,
+        sample_doc(&generated, "follow_through", 0.6875),
+        "sampling must be deterministic"
+    );
+
+    for node_id in ["root", "torso", "left_leg", "right_leg", "right_arm"] {
+        let baseline = doc
+            .skeleton
+            .nodes
+            .iter()
+            .find(|node| node.id.as_str() == node_id)
+            .unwrap()
+            .local;
+        for time_s in [0.0, 0.25, 0.5, 0.6875, 1.0625, 2.0] {
+            let sample = sample_doc(&generated, "follow_through", time_s);
+            assert_eq!(node_local(&sample, node_id), baseline);
+        }
+    }
+
+    let preserved_arm = node_local(&sample_doc(&generated, "anticipation", 0.4), "left_arm");
+    let anticipation_arm = node_local(
+        &sample_doc(&anticipation_only, "anticipation", 0.4),
+        "left_arm",
+    );
+    assert_eq!(preserved_arm, anticipation_arm);
+}
+
+#[test]
+fn follow_through_decays_peaks_and_settles_at_baseline() {
+    let doc = make_doc();
+    let request = FollowThroughRequest {
+        duration_s: 4.0,
+        lead_stop_s: 0.0,
+        translation_units: Vec2::new(1.0, -2.0),
+        rotation_rad: 0.4,
+        oscillations: 4,
+        damping: 0.5,
+        ..follow_through_request()
+    };
+    let clip = generate_follow_through_clip(&doc, &request).unwrap();
+    assert_eq!(
+        clip,
+        generate_follow_through_clip(&doc, &request).unwrap(),
+        "generation must be deterministic"
+    );
+    assert_eq!(clip.transform_tracks.len(), 1);
+    let track = &clip.transform_tracks[0];
+    let peak_count = 2 * request.oscillations as usize;
+    assert_eq!(track.translation.len(), peak_count + 2);
+    assert_eq!(track.rotation.len(), peak_count + 2);
+    assert_eq!(track.translation[0].time_s, 0.0);
+    assert_eq!(track.translation[0].value, Vec2::new(-3.0, 4.0));
+    assert_eq!(track.translation[peak_count + 1].time_s, 4.0);
+    assert_eq!(
+        track.translation[peak_count + 1].value,
+        Vec2::new(-3.0, 4.0)
+    );
+    assert_close(track.rotation[0].value, 0.1, 1e-12);
+    assert_close(track.rotation[peak_count + 1].value, 0.1, 1e-12);
+
+    let mut previous_magnitude = f64::INFINITY;
+    let mut expected_magnitude = 1.0;
+    for peak in 0..peak_count {
+        let index = peak + 1;
+        let expected_time = (2.0 * peak as f64 + 1.0) * 0.25;
+        assert_close(track.translation[index].time_s, expected_time, 1e-12);
+        assert_close(track.rotation[index].time_s, expected_time, 1e-12);
+        let sign = if peak % 2 == 0 { 1.0 } else { -1.0 };
+        let factor = sign * expected_magnitude;
+        assert_close(track.translation[index].value.x, -3.0 + factor, 1e-12);
+        assert_close(track.translation[index].value.y, 4.0 - 2.0 * factor, 1e-12);
+        assert_close(track.rotation[index].value, 0.1 + 0.4 * factor, 1e-12);
+        let magnitude = (factor * factor * 5.0).sqrt();
+        assert!(
+            magnitude < previous_magnitude,
+            "each successive peak must decrease"
+        );
+        previous_magnitude = magnitude;
+        expected_magnitude *= request.damping;
+    }
+    assert!(
+        previous_magnitude / 5.0_f64.sqrt() < 0.01,
+        "late peaks must be small before settling"
+    );
+
+    let generated = with_clip(&doc, &clip);
+    let base = transform(-3.0, 4.0, 0.1);
+    assert_eq!(
+        node_local(&sample_doc(&generated, "follow_through", 0.0), "left_arm"),
+        base
+    );
+    let end = node_local(&sample_doc(&generated, "follow_through", 4.0), "left_arm");
+    assert_eq!(end.translation, base.translation);
+    assert_close(end.rotation_rad, base.rotation_rad, 1e-12);
+    let near_end = node_local(&sample_doc(&generated, "follow_through", 3.999), "left_arm");
+    assert!(
+        (near_end.translation.x - base.translation.x).abs() < 0.001
+            && (near_end.rotation_rad - base.rotation_rad).abs() < 0.001,
+        "motion must converge to the baseline before the end"
+    );
+}
+
+#[test]
+fn follow_through_zero_motion_omits_tracks_and_channels() {
+    let doc = make_doc();
+    let request = follow_through_request();
+
+    let translation_only = generate_follow_through_clip(
+        &doc,
+        &FollowThroughRequest {
+            rotation_rad: 0.0,
+            ..request.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(translation_only.transform_tracks.len(), 1);
+    assert_eq!(translation_only.transform_tracks[0].translation.len(), 7);
+    assert!(translation_only.transform_tracks[0].rotation.is_empty());
+
+    let rotation_only = generate_follow_through_clip(
+        &doc,
+        &FollowThroughRequest {
+            translation_units: Vec2::ZERO,
+            ..request.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(rotation_only.transform_tracks.len(), 1);
+    assert!(rotation_only.transform_tracks[0].translation.is_empty());
+    assert_eq!(rotation_only.transform_tracks[0].rotation.len(), 7);
+    let rotation_sample = node_local(
+        &sample_doc(&with_clip(&doc, &rotation_only), "follow_through", 0.6875),
+        "left_arm",
+    );
+    assert_eq!(rotation_sample.translation, Vec2::new(-3.0, 4.0));
+    assert_close(rotation_sample.rotation_rad, -0.2, 1e-12);
+
+    let empty = generate_follow_through_clip(
+        &doc,
+        &FollowThroughRequest {
+            translation_units: Vec2::ZERO,
+            rotation_rad: 0.0,
+            ..request
+        },
+    )
+    .unwrap();
+    assert!(!empty.looping);
+    assert_eq!(empty.duration_s, 2.0);
+    assert!(empty.transform_tracks.is_empty());
+    let generated = with_clip(&doc, &empty);
+    let arm = doc
+        .skeleton
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "left_arm")
+        .unwrap();
+    for time_s in [0.0, 0.5, 0.6875, 1.0625, 2.0] {
+        let sample = sample_doc(&generated, "follow_through", time_s);
+        assert_eq!(node_local(&sample, "left_arm"), arm.local);
+    }
+}
+
+#[test]
+fn follow_through_rejects_invalid_inputs_without_mutating_document() {
+    let doc = make_doc();
+    let before = doc.clone();
+    let base = follow_through_request();
+
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                node: "missing".into(),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::UnknownNode {
+            node: "missing".into()
+        }
+    );
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                clip: "1bad".into(),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::InvalidClipId {
+            clip: "1bad".into()
+        }
+    );
+    let existing = generate_follow_through_clip(&doc, &base).unwrap();
+    let doc_with_clip = with_clip(&doc, &existing);
+    assert_eq!(
+        generate_follow_through_clip(&doc_with_clip, &base).unwrap_err(),
+        ProceduralError::DuplicateClip {
+            clip: "follow_through".into()
+        }
+    );
+
+    for duration_s in [0.0, -1.0, MIN_DURATION_S - 0.001, 3600.5] {
+        assert_eq!(
+            generate_follow_through_clip(
+                &doc,
+                &FollowThroughRequest {
+                    duration_s,
+                    ..base.clone()
+                }
+            )
+            .unwrap_err(),
+            ProceduralError::InvalidDuration { duration_s }
+        );
+    }
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                duration_s: f64::NAN,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "duration_s".into()
+        }
+    );
+
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                lead_stop_s: f64::NAN,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "lead_stop_s".into()
+        }
+    );
+    for lead_stop_s in [-0.1, 0.96, 2.0] {
+        assert_eq!(
+            generate_follow_through_clip(
+                &doc,
+                &FollowThroughRequest {
+                    duration_s: 1.0,
+                    lead_stop_s,
+                    ..base.clone()
+                }
+            )
+            .unwrap_err(),
+            ProceduralError::ParameterOutOfRange {
+                parameter: "lead_stop_s".into(),
+                value: lead_stop_s,
+                min: 0.0,
+                max: 1.0 - MIN_DURATION_S,
+            }
+        );
+    }
+
+    for oscillations in [MIN_FOLLOW_THROUGH_CYCLES - 1, MAX_FOLLOW_THROUGH_CYCLES + 1] {
+        assert_eq!(
+            generate_follow_through_clip(
+                &doc,
+                &FollowThroughRequest {
+                    oscillations,
+                    ..base.clone()
+                }
+            )
+            .unwrap_err(),
+            ProceduralError::ParameterOutOfRange {
+                parameter: "oscillations".into(),
+                value: f64::from(oscillations),
+                min: f64::from(MIN_FOLLOW_THROUGH_CYCLES),
+                max: f64::from(MAX_FOLLOW_THROUGH_CYCLES),
+            }
+        );
+    }
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                damping: f64::NAN,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "damping".into()
+        }
+    );
+    for damping in [0.0, -0.5, 1.0, 1.5] {
+        assert_eq!(
+            generate_follow_through_clip(
+                &doc,
+                &FollowThroughRequest {
+                    damping,
+                    ..base.clone()
+                }
+            )
+            .unwrap_err(),
+            ProceduralError::ParameterOutOfRange {
+                parameter: "damping".into(),
+                value: damping,
+                min: 0.0,
+                max: 1.0,
+            }
+        );
+    }
+
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                translation_units: Vec2::new(f64::INFINITY, 0.0),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "translation_units.x".into()
+        }
+    );
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                translation_units: Vec2::new(0.0, -(MAX_TRANSLATION_AMPLITUDE_UNITS + 1.0)),
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::ParameterOutOfRange {
+            parameter: "translation_units.y".into(),
+            value: -(MAX_TRANSLATION_AMPLITUDE_UNITS + 1.0),
+            min: -MAX_TRANSLATION_AMPLITUDE_UNITS,
+            max: MAX_TRANSLATION_AMPLITUDE_UNITS,
+        }
+    );
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                rotation_rad: MAX_ROTATION_AMPLITUDE_RAD + 0.01,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::ParameterOutOfRange {
+            parameter: "rotation_rad".into(),
+            value: MAX_ROTATION_AMPLITUDE_RAD + 0.01,
+            min: -MAX_ROTATION_AMPLITUDE_RAD,
+            max: MAX_ROTATION_AMPLITUDE_RAD,
+        }
+    );
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                rotation_rad: f64::NAN,
+                ..base.clone()
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::NonFiniteParameter {
+            parameter: "rotation_rad".into()
+        }
+    );
+    assert_eq!(
+        generate_follow_through_clip(
+            &doc,
+            &FollowThroughRequest {
+                easing: CubicEasing {
+                    control1: Vec2::new(1.1, 0.0),
+                    control2: Vec2::new(0.63, 1.0),
+                },
+                ..base
+            }
+        )
+        .unwrap_err(),
+        ProceduralError::InvalidEasing {
+            parameter: "easing.control1.x".into()
+        }
+    );
+
+    let mut invalid_doc = doc.clone();
+    invalid_doc.units.pixels_per_unit = -1.0;
+    assert!(matches!(
+        generate_follow_through_clip(&invalid_doc, &follow_through_request()).unwrap_err(),
+        ProceduralError::InvalidDocument { .. }
+    ));
     assert_eq!(doc, before, "rejected requests must not mutate document");
 }
