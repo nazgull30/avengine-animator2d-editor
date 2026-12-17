@@ -33,6 +33,7 @@ import type {
   SampleEnvelope,
   SetKeyframeCommand,
   StartEventsRequest,
+  EvaluationOrderEnvelope,
   WalkCycleRequest,
   WireError,
 } from "./commands";
@@ -50,6 +51,7 @@ import type {
   Sample,
   SampleRequest,
   Snapshot,
+  ConstraintEvaluationOrder,
 } from "./types";
 
 // Companion file only; never included in an AnimDocument or its history.
@@ -350,6 +352,21 @@ export class AnimatorSession {
     >(backend.snapshot_json(), this.revisionOrZero());
     if (!response.ok) throw fromFailure(response);
     return { revision: response.revision, document: response.document };
+  }
+
+  /**
+   * Effective constraint evaluation order: the dependency-ordered
+   * `parameter_driver` pre-pass, then the document-ordered stack. Reuses the
+   * sampler's own resolution; never mutates the store or revision.
+   */
+  evaluationOrder(): ConstraintEvaluationOrder {
+    const backend = this.alive();
+    const response = parseEnvelope<EvaluationOrderEnvelope>(
+      backend.evaluation_order_json(),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return response.order;
   }
 
   /** Sample the current document; never mutates the store or revision. */

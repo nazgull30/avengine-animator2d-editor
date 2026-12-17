@@ -632,6 +632,86 @@ pub fn constraint_influence_at(
     ))
 }
 
+/// One entry of the sampler's effective constraint evaluation order.
+///
+/// The order is read-only metadata about how [`sample`] runs the stack, not a
+/// change to it: it is a pure function of the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvaluationStep {
+    /// Constraint id, matching `document.constraints[index].id`.
+    pub id: ConstraintId,
+    /// Position of the entry in `document.constraints`.
+    pub document_index: usize,
+    /// Number of `parameter_driver` links between this entry and a source that
+    /// reads no driven parameter, so a source has depth `0`. Absent for a
+    /// stack entry, which always runs after the whole pre-pass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_depth: Option<usize>,
+}
+
+/// The effective constraint evaluation order of one document.
+///
+/// [`sample`] runs two phases and this mirrors both exactly:
+///
+/// 1. `driver_prepass` writes every enabled `parameter_driver` target before
+///    any other entry. It is built by the same dependency resolution the
+///    sampler uses, so a writer appears before the entries that read its
+///    target and independent entries keep document order. Array order never
+///    decides this phase.
+/// 2. `constraint_stack` then runs every remaining entry in document order,
+///    recomputing forward kinematics before each one, so a later entry reads
+///    the pose an earlier one produced.
+///
+/// Both lists are static: an entry that is disabled or whose influence is
+/// zero at the sampled time stays listed, because the resolved influence is a
+/// function of the clip and time, not of the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConstraintEvaluationOrder {
+    /// `parameter_driver` entries in the order the pre-pass writes them.
+    pub driver_prepass: Vec<EvaluationStep>,
+    /// Every non-driver entry in document order.
+    pub constraint_stack: Vec<EvaluationStep>,
+}
+
+/// Effective constraint evaluation order of `document`.
+///
+/// This reuses the sampler's own dependency resolution, so the reported order
+/// cannot drift from the order [`sample`] applies, and the same document that
+/// makes the sampler reject a duplicate writer or a driver cycle fails here
+/// with the same [`SampleError`]. Read-only: it never mutates the document.
+///
+pub fn evaluation_order(
+    document: &AnimDocument,
+) -> Result<ConstraintEvaluationOrder, SampleError> {
+    let plan = parameter::ParameterPlan::build(document)?;
+    let driver_prepass = plan
+        .order()
+        .iter()
+        .map(|&index| EvaluationStep {
+            id: document.constraints[index].id.clone(),
+            document_index: index,
+            driver_depth: Some(plan.depth(index)),
+        })
+        .collect();
+    let constraint_stack = document
+        .constraints
+        .iter()
+        .enumerate()
+        .filter(|(_, constraint)| {
+            !matches!(constraint.kind, ConstraintKind::ParameterDriver { .. })
+        })
+        .map(|(index, constraint)| EvaluationStep {
+            id: constraint.id.clone(),
+            document_index: index,
+            driver_depth: None,
+        })
+        .collect();
+    Ok(ConstraintEvaluationOrder {
+        driver_prepass,
+        constraint_stack,
+    })
+}
+
 /// Structural `spring_bone` chain of one constraint pass.
 ///
 /// A spring can only add translation to its own node's local transform, so a

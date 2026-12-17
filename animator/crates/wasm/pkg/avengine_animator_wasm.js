@@ -134,6 +134,29 @@ export class Animator {
         }
     }
     /**
+     * Return the effective constraint evaluation order without sampling or
+     * mutating anything.
+     *
+     * Success returns `{ ok, revision, order }` where `order` carries the
+     * `parameter_driver` pre-pass in dependency order followed by the
+     * document-ordered stack. The order is the sampler's own resolution, so a
+     * document the sampler would reject for a duplicate writer or a driver
+     * cycle returns `code: "sample_error"` with the unchanged revision.
+     * @returns {string}
+     */
+    evaluation_order_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.animator_evaluation_order_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * Export the current document as pretty-printed JSON in an envelope:
      * `{ ok, revision, format: "json", document: "<json text>" }`.
      * @returns {string}

@@ -1600,6 +1600,14 @@ let result: Sample = sample(&document, &request)?;
   sampling does (`enabled ? influence_track(t) ?? blend : 0`, clamped to
   `0..=1`) and returns `None` for an unknown constraint. Authoring code uses it
   to decide whether a mode switch is meaningful at a frame.
+- `evaluation_order(&AnimDocument) -> Result<ConstraintEvaluationOrder,
+  SampleError>` reports the two phases `sample` runs without sampling: the
+  `driver_prepass` reuses the sampler's own dependency plan (each
+  `EvaluationStep` carries its `document_index` and `driver_depth`, where `0`
+  marks a source driver), and `constraint_stack` lists every non-driver entry in
+  document order. The order is a pure function of the document, so it never
+  mutates anything, and a document the sampler rejects for a duplicate writer
+  or a driver cycle fails with the same error.
 - `clip_mask_allows_node(&AnimDocument, &Clip, &NodeId) -> bool` reports whether
   a clip's mask lets that node's transform keys apply, so a writer can check a
   key it is about to add instead of discovering the mask at sample time.
