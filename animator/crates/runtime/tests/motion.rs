@@ -135,9 +135,9 @@ fn v2_doc_with_arm_keys(keys: Vec<(f64, f64)>) -> AnimDocument {
     doc
 }
 
-fn body_xy_track(keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
+fn node_xy_track(node: &str, keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
     NodeTransformTrack {
-        node: "body".into(),
+        node: node.into(),
         translation: keys
             .into_iter()
             .map(|(time_s, value)| Vec2Key {
@@ -149,6 +149,10 @@ fn body_xy_track(keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
         rotation: vec![],
         scale: vec![],
     }
+}
+
+fn body_xy_track(keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
+    node_xy_track("body", keys)
 }
 
 fn doc_with_body_xy_keys(looping: bool, keys: Vec<(f64, Vec2)>) -> AnimDocument {
@@ -418,6 +422,7 @@ fn planted_contact_has_zero_slide_and_sliding_contact_reports_deviation() {
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: Some(0.0),
+        target: None,
     }];
     let planted = diagnose_motion(&planted_doc, &planted_request).expect("planted contact");
     assert_eq!(planted.contacts.len(), 1);
@@ -440,12 +445,14 @@ fn planted_contact_has_zero_slide_and_sliding_contact_reports_deviation() {
             start_s: 0.0,
             end_s: 0.5,
             max_slide_units: Some(0.5),
+            target: None,
         },
         ContactWindow {
             node: "root".into(),
             start_s: 0.0,
             end_s: 0.5,
             max_slide_units: None,
+            target: None,
         },
     ];
     let sliding = diagnose_motion(&sliding_doc, &sliding_request).expect("sliding contact");
@@ -467,6 +474,7 @@ fn contact_displacement_reports_interval_endpoints_for_stationary_moving_and_ret
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: Some(0.0),
+        target: None,
     }];
 
     let stationary = diagnose_motion(&base_document(), &request).expect("stationary contact");
@@ -509,6 +517,150 @@ fn contact_displacement_reports_interval_endpoints_for_stationary_moving_and_ret
     let restored: avengine_animator_runtime::MotionDiagnosticsReport =
         serde_json::from_value(json).expect("legacy report parses");
     approx(restored.contacts[0].displacement_units, 0.0, 0.0);
+}
+
+#[test]
+fn moving_target_contact_distinguishes_moving_together_sliding_separation_and_combined() {
+    // Moving together: body is a child of root, and root both translates and
+    // rotates. Relative to root the body stays at its rest offset, so every
+    // relative contact metric is zero despite large world motion.
+    let mut root_track = node_xy_track(
+        "root",
+        vec![(0.0, Vec2::new(0.0, 0.0)), (1.0, Vec2::new(2.0, 0.0))],
+    );
+    root_track.rotation = vec![
+        ScalarKey {
+            time_s: 0.0,
+            value: 0.0,
+            interpolation: Interpolation::Linear,
+        },
+        ScalarKey {
+            time_s: 1.0,
+            value: 0.5,
+            interpolation: Interpolation::Linear,
+        },
+    ];
+    let together = doc_with_tracks(false, vec![root_track]);
+    let mut request = base_request(false);
+    request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.1,
+        end_s: 0.75,
+        max_slide_units: Some(1e-9),
+        target: Some("root".into()),
+    }];
+    let report = diagnose_motion(&together, &request).expect("moving together");
+    let contact = &report.contacts[0];
+    assert_eq!(contact.target, Some("root".into()));
+    approx(contact.max_slide_units, 0.0, 1e-9);
+    approx(contact.displacement_units, 0.0, 1e-9);
+    approx(contact.max_separation_units, 0.0, 1e-9);
+    approx(contact.max_tangential_slide_units, 0.0, 1e-9);
+    assert_eq!(contact.exceeds_tolerance, Some(false));
+
+    // Sliding: root translates 2 * t along x while body's local translation is
+    // (3 * t, 1.5), so relative to root the body moves tangentially by 3 * t
+    // along the initial horizontal tangent. Over [0, 0.5] that is 1.5 units.
+    let sliding_doc = doc_with_tracks(
+        false,
+        vec![
+            node_xy_track("root", vec![(0.0, Vec2::new(0.0, 0.0)), (1.0, Vec2::new(2.0, 0.0))]),
+            node_xy_track(
+                "body",
+                vec![(0.0, Vec2::new(0.0, 1.5)), (1.0, Vec2::new(3.0, 1.5))],
+            ),
+        ],
+    );
+    request.contact_windows[0] = ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(1.0),
+        target: Some("root".into()),
+    };
+    let sliding = diagnose_motion(&sliding_doc, &request).expect("sliding");
+    let contact = &sliding.contacts[0];
+    approx(contact.max_slide_units, 1.5, 1e-12);
+    approx(contact.displacement_units, 1.5, 1e-12);
+    approx(contact.max_separation_units, 0.0, 1e-12);
+    approx(contact.max_tangential_slide_units, 1.5, 1e-12);
+    approx(contact.max_tangential_slide_time_s, 0.5, 1e-12);
+    assert_eq!(contact.exceeds_tolerance, Some(true));
+
+    // Separation: body moves only along the initial target-to-node normal,
+    // away from the also-moving root by 2 * t. Over [0, 0.5] that is 1.0.
+    request.contact_windows[0].max_slide_units = Some(0.5);
+    let separation_doc = doc_with_tracks(
+        false,
+        vec![
+            node_xy_track("root", vec![(0.0, Vec2::new(0.0, 0.0)), (1.0, Vec2::new(2.0, 0.0))]),
+            node_xy_track(
+                "body",
+                vec![(0.0, Vec2::new(0.0, 1.5)), (1.0, Vec2::new(0.0, 3.5))],
+            ),
+        ],
+    );
+    let separation = diagnose_motion(&separation_doc, &request).expect("separation");
+    let contact = &separation.contacts[0];
+    approx(contact.max_slide_units, 1.0, 1e-12);
+    approx(contact.displacement_units, 1.0, 1e-12);
+    approx(contact.max_separation_units, 1.0, 1e-12);
+    approx(contact.max_separation_time_s, 0.5, 1e-12);
+    approx(contact.max_tangential_slide_units, 0.0, 1e-12);
+    assert_eq!(contact.exceeds_tolerance, Some(true));
+
+    // Combined: relative to the moving root the body moves (1.5, 1.0) over
+    // [0, 0.5], separating by 1.0 and sliding tangentially by 1.5.
+    let combined_doc = doc_with_tracks(
+        false,
+        vec![
+            node_xy_track("root", vec![(0.0, Vec2::new(0.0, 0.0)), (1.0, Vec2::new(2.0, 0.0))]),
+            node_xy_track(
+                "body",
+                vec![(0.0, Vec2::new(0.0, 1.5)), (1.0, Vec2::new(3.0, 3.5))],
+            ),
+        ],
+    );
+    let combined = diagnose_motion(&combined_doc, &request).expect("combined");
+    let contact = &combined.contacts[0];
+    approx(contact.max_slide_units, 3.25_f64.sqrt(), 1e-12);
+    approx(contact.displacement_units, 3.25_f64.sqrt(), 1e-12);
+    approx(contact.max_separation_units, 1.0, 1e-12);
+    approx(contact.max_tangential_slide_units, 1.5, 1e-12);
+    approx(contact.max_separation_time_s, 0.5, 1e-12);
+    approx(contact.max_tangential_slide_time_s, 0.5, 1e-12);
+    assert_eq!(
+        combined,
+        diagnose_motion(&combined_doc, &request).expect("deterministic repeat")
+    );
+
+    // Older reports without the target fields still parse.
+    let mut json = serde_json::to_value(&combined).expect("report serializes");
+    for field in [
+        "target",
+        "max_separation_units",
+        "max_separation_time_s",
+        "max_tangential_slide_units",
+        "max_tangential_slide_time_s",
+    ] {
+        json["contacts"][0]
+            .as_object_mut()
+            .expect("contact object")
+            .remove(field);
+    }
+    let restored: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_value(json).expect("legacy report parses");
+    assert_eq!(restored.contacts[0].target, None);
+    approx(restored.contacts[0].max_separation_units, 0.0, 0.0);
+    approx(restored.contacts[0].max_tangential_slide_units, 0.0, 0.0);
+
+    // An unknown target node is rejected before sampling.
+    let mut invalid = request.clone();
+    invalid.contact_windows[0].target = Some("missing".into());
+    assert!(matches!(
+        diagnose_motion(&combined_doc, &invalid).unwrap_err(),
+        MotionDiagnosticsError::UnknownContactTarget { window_index: 0, .. }
+    ));
 }
 
 #[test]
@@ -731,6 +883,7 @@ fn authored_effective_rotation_limits_preserve_contact_sliding_diagnostics() {
         start_s: 0.0,
         end_s: 1.0,
         max_slide_units: Some(0.5),
+        target: None,
     }];
     let report = diagnose_motion(&doc, &request).expect("combined diagnostics");
     let contact = &report.contacts[0];
@@ -739,6 +892,115 @@ fn authored_effective_rotation_limits_preserve_contact_sliding_diagnostics() {
     assert_eq!(contact.exceeds_tolerance, Some(true));
     assert!(report.joint_limits[0].violated);
     approx(report.joint_limits[0].max_deviation_rad, 0.4, 1e-12);
+}
+
+#[test]
+fn joint_angle_limit_reports_every_violating_sample_with_time_and_magnitude() {
+    let doc = v2_doc_with_arm_keys(vec![
+        (0.0, 0.5),
+        (0.25, 0.25),
+        (0.5, 0.0),
+        (0.75, -0.3),
+        (1.0, 0.05),
+    ]);
+    let mut request = base_request(false);
+    request.sample_count = 5;
+    request.joint_limits = vec![JointAngleLimit {
+        node: "arm".into(),
+        min_rad: -0.1,
+        max_rad: 0.1,
+    }];
+    let report = diagnose_motion(&doc, &request).expect("explicit limit diagnoses");
+    let arm = &report.joint_limits[0];
+    assert_eq!(arm.constraint, None);
+    assert!(arm.violated);
+    approx(arm.max_deviation_rad, 0.4, 1e-12);
+    approx(arm.worst_time_s, 0.0, 1e-12);
+    assert_eq!(arm.violations.len(), 3);
+    for (index, (time_s, angle, deviation)) in
+        [(0.0, 0.5, 0.4), (0.25, 0.25, 0.15), (0.75, -0.3, 0.2)]
+            .into_iter()
+            .enumerate()
+    {
+        approx(arm.violations[index].time_s, time_s, 1e-12);
+        approx(arm.violations[index].angle_rad, angle, 1e-12);
+        approx(arm.violations[index].deviation_rad, deviation, 1e-12);
+    }
+
+    // Reports serialized before per-sample details existed still parse.
+    let mut json = serde_json::to_value(&report).expect("report serializes");
+    for row in json["joint_limits"].as_array_mut().expect("limit rows") {
+        let row = row.as_object_mut().expect("limit object");
+        row.remove("violations");
+        row.remove("constraint");
+    }
+    let restored: avengine_animator_runtime::MotionDiagnosticsReport =
+        serde_json::from_value(json).expect("legacy report parses");
+    assert!(restored.joint_limits[0].violations.is_empty());
+    assert_eq!(restored.joint_limits[0].constraint, None);
+}
+
+#[test]
+fn stacked_rotation_limits_report_distinct_violations_and_preserve_moving_contacts() {
+    let mut doc = doc_with_tracks(
+        false,
+        vec![
+            node_xy_track("root", vec![(0.0, Vec2::new(0.0, 0.0)), (1.0, Vec2::new(2.0, 0.0))]),
+            node_xy_track(
+                "body",
+                vec![(0.0, Vec2::new(0.0, 1.5)), (1.0, Vec2::new(3.0, 3.5))],
+            ),
+            arm_rotation_track(vec![
+                (0.0, 0.0),
+                (0.25, 0.4),
+                (0.5, 0.0),
+                (0.75, -0.3),
+                (1.0, 0.0),
+            ]),
+        ],
+    );
+    doc.schema_version = SCHEMA_VERSION_V2;
+    doc.constraints
+        .push(rotation_limit("arm_first", "arm", -0.1, 0.1, 1.0, true));
+    doc.constraints
+        .push(rotation_limit("arm_second", "arm", -0.1, 0.1, 1.0, true));
+    doc.validate().expect("stacked limit document validates");
+
+    let mut request = base_request(false);
+    request.sample_count = 5;
+    request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 0.5,
+        max_slide_units: Some(0.5),
+        target: Some("root".into()),
+    }];
+    let report = diagnose_motion(&doc, &request).expect("stacked diagnostics");
+    assert_eq!(report.joint_limits.len(), 2);
+    for (index, constraint) in ["arm_first", "arm_second"].into_iter().enumerate() {
+        let row = &report.joint_limits[index];
+        assert_eq!(row.constraint, Some(constraint.into()));
+        assert!(row.violated);
+        approx(row.max_deviation_rad, 0.3, 1e-12);
+        approx(row.worst_time_s, 0.25, 1e-12);
+        assert_eq!(row.violations.len(), 2);
+        approx(row.violations[0].time_s, 0.25, 1e-12);
+        approx(row.violations[0].deviation_rad, 0.3, 1e-12);
+        approx(row.violations[1].time_s, 0.75, 1e-12);
+        approx(row.violations[1].deviation_rad, 0.2, 1e-12);
+    }
+
+    let contact = &report.contacts[0];
+    approx(contact.max_slide_units, 3.25_f64.sqrt(), 1e-12);
+    approx(contact.max_separation_units, 1.0, 1e-12);
+    approx(contact.max_tangential_slide_units, 1.5, 1e-12);
+    approx(contact.max_separation_time_s, 0.5, 1e-12);
+    approx(contact.max_tangential_slide_time_s, 0.5, 1e-12);
+    assert_eq!(contact.exceeds_tolerance, Some(true));
+    assert_eq!(
+        report,
+        diagnose_motion(&doc, &request).expect("deterministic repeat")
+    );
 }
 
 #[test]
@@ -791,6 +1053,7 @@ fn invalid_requests_are_rejected_explicitly() {
         start_s: 0.6,
         end_s: 0.4,
         max_slide_units: None,
+        target: None,
     }];
     assert!(matches!(
         diagnose_motion(&doc, &bad_window).unwrap_err(),
@@ -890,6 +1153,7 @@ fn invalid_requests_are_rejected_explicitly() {
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: None,
+        target: None,
     }];
     assert_eq!(
         diagnose_motion(&doc, &budget).unwrap_err(),
@@ -1006,6 +1270,7 @@ fn default_request_reports_no_issues_and_keeps_metric_rows() {
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: None,
+        target: None,
     }];
     let sliding_only = diagnose_motion(&doc, &request).expect("measures slide");
     approx(sliding_only.contacts[0].max_slide_units, 1.0, 1e-12);
@@ -1021,6 +1286,7 @@ fn explicit_contact_tolerance_reports_foot_slide_only_when_exceeded() {
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: Some(0.5),
+        target: None,
     }];
     let sliding = diagnose_motion(&sliding_doc, &sliding_request).expect("sliding contact");
     assert_eq!(issue_kinds(&sliding), vec![MotionIssueKind::FootSlide]);
@@ -1040,6 +1306,7 @@ fn explicit_contact_tolerance_reports_foot_slide_only_when_exceeded() {
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: Some(0.0),
+        target: None,
     }];
     let planted = diagnose_motion(&base_document(), &planted_request).expect("planted contact");
     assert_eq!(planted.contacts[0].exceeds_tolerance, Some(false));
@@ -1532,6 +1799,7 @@ fn issues_are_bounded_ordered_and_flag_truncation() {
             start_s: 0.0,
             end_s: 0.5,
             max_slide_units: Some(0.0),
+            target: None,
         })
         .collect();
     let report = diagnose_motion(&doc, &request).expect("eighty sliding contacts");
@@ -1668,6 +1936,7 @@ fn issue_thresholds_stay_optional_in_json_and_reports_roundtrip() {
         start_s: 0.0,
         end_s: 0.5,
         max_slide_units: Some(0.5),
+        target: None,
     }];
     let report = diagnose_motion(&doc, &request).expect("report with one issue");
     let json = serde_json::to_value(&report).unwrap();

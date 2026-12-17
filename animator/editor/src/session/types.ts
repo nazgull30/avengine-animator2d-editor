@@ -541,14 +541,22 @@ export type ContactSlidingDiagnostic = {
   exceeds_tolerance: boolean | null;
 };
 
+export type JointLimitViolation = {
+  time_s: number;
+  angle_rad: number;
+  deviation_rad: number;
+};
+
 export type JointLimitDiagnostic = {
   node: NodeId;
+  constraint?: ConstraintId | null;
   limit_min_rad: number;
   limit_max_rad: number;
   max_deviation_rad: number;
   worst_time_s: number;
   worst_angle_rad: number;
   violated: boolean;
+  violations?: JointLimitViolation[];
 };
 
 export type DiagnosticIssue = {
