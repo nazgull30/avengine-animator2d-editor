@@ -716,6 +716,11 @@ h3 {
 .skinSetup form button { grid-column: auto; }
 .skinSetup input { margin-top: 0; }
 .slotSetup select { max-width: none; }
+.slotSetup summary { color: var(--mint); cursor: pointer; font-size: 12px; }
+.rangeMasks { display: grid; gap: 5px; margin-top: 8px; overflow-wrap: anywhere; }
+.rangeMask textarea { display: block; width: 100%; resize: vertical; background: #191c22; color: inherit; border: 1px solid var(--line); }
+.rangeMask input[type=checkbox] { display: inline; width: auto; height: auto; accent-color: var(--mint); }
+.rangeMask [role=alert] { color: #ffa191; }
 .skinPreview { margin: 8px 0; }
 .skinPreview figcaption { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; }
 .skinPreview span { color: var(--mint); }

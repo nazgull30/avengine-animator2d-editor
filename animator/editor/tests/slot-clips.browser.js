@@ -43,6 +43,13 @@ function fixture(mode) {
   };
 }
 
+export function movingFixture() {
+  const doc = fixture("legacy");
+  doc.clips[0].transform_tracks.push({ node: "carrier", rotation: [], scale: [],
+    translation: [10, 140].map((x, i) => ({ time_s: i * 0.125, value: pt(x, -30), interpolation: { mode: "linear" } })) });
+  return doc;
+}
+
 async function decode(blob, ctx) {
   const video = document.createElement("video");
   const url = URL.createObjectURL(blob);
@@ -62,7 +69,7 @@ async function decode(blob, ctx) {
   }
 }
 
-export async function compare() {
+export async function compare(authored) {
   const session = await createAnimatorSession();
   const images = new ImageAssets();
   const app = new Application();
@@ -80,6 +87,7 @@ export async function compare() {
       await images.load(slot.id, new File([png], `${slot.id}.png`, { type: "image/png" }));
     }
     canvas.width = canvas.height = 360;
+    checkMotion();
     for (const mode of ["normal", "inverse", "legacy"]) {
       session.loadJson(JSON.stringify(fixture(mode)));
       const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s: 0 });
@@ -135,5 +143,20 @@ export async function compare() {
     app.destroy(true, { children: true });
     images.dispose();
     session.dispose();
+  }
+
+  function checkMotion() {
+    session.loadJson(JSON.stringify(authored));
+    for (const time_s of [0, 0.125]) {
+      const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s });
+      draw({ sample, images, preview: true, bones: false,
+        camera: { x: 0, y: 0, zoom: 1, center: pt(0, 0) } });
+      ctx.drawImage(app.canvas, 0, 0);
+      for (const [x, y, expected] of [[45, 130, "0,255,0"], [340, 140, "255,255,255"],
+        [160, 170, time_s ? "255,255,255" : "0,0,255"]]) {
+        const rgb = ctx.getImageData(x, y, 1, 1).data.slice(0, 3);
+        if (String(rgb) !== expected) throw Error(`Animated ${time_s} at ${x},${y}: ${rgb}`);
+      }
+    }
   }
 }

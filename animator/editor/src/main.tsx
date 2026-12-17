@@ -1058,6 +1058,7 @@ function AnimatorEditor({
                     revision={revision}
                     images={images}
                     imageIds={imageIds}
+                    applyMask={(command) => mutate(() => session.apply(revision, command))}
                     commit={(document, done, active = skin) => mutate(() => {
                       session.apply(revision, { type: "replace_document", document });
                       setSkin(active);
