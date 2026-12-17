@@ -4,7 +4,8 @@ use avengine_animator_runtime::{
     MotionIssueKind, MotionIssueThresholds, diagnose_motion, rotation_limit_accepts,
 };
 use avengine_animator_schema::{
-    AnimDocument, Interpolation, NodeTransformTrack, ScalarKey, Vec2, Vec2Key,
+    AnimDocument, Constraint, ConstraintKind, Interpolation, NodeTransformTrack, SCHEMA_VERSION_V2,
+    ScalarKey, Vec2, Vec2Key,
 };
 
 const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -86,6 +87,52 @@ fn doc_with_constant_arm_rotation(value: f64) -> AnimDocument {
 
 fn doc_with_body_keys(looping: bool, keys: Vec<(f64, f64)>) -> AnimDocument {
     doc_with_tracks(looping, vec![body_translation_track(keys)])
+}
+
+fn rotation_limit(
+    id: &str,
+    node: &str,
+    min_rad: f64,
+    max_rad: f64,
+    blend: f64,
+    enabled: bool,
+) -> Constraint {
+    Constraint {
+        id: id.into(),
+        name: String::new(),
+        enabled,
+        blend,
+        kind: ConstraintKind::RotationLimit {
+            node: node.into(),
+            min_rad,
+            max_rad,
+        },
+    }
+}
+
+fn arm_rotation_track(keys: Vec<(f64, f64)>) -> NodeTransformTrack {
+    NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: keys
+            .into_iter()
+            .map(|(time_s, value)| ScalarKey {
+                time_s,
+                value,
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        scale: vec![],
+    }
+}
+
+fn v2_doc_with_arm_keys(keys: Vec<(f64, f64)>) -> AnimDocument {
+    let mut doc = base_document();
+    doc.schema_version = SCHEMA_VERSION_V2;
+    doc.clips[0].looping = false;
+    doc.clips[0].duration_s = 1.0;
+    doc.clips[0].transform_tracks = vec![arm_rotation_track(keys)];
+    doc
 }
 
 fn body_xy_track(keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
@@ -579,6 +626,119 @@ fn joint_angle_limit_diagnostics_compare_raw_authored_angles() {
     approx(arm.max_deviation_rad, 6.1, 1e-12);
     approx(arm.worst_angle_rad, 6.2, 0.0);
     assert!(rotation_limit_accepts(-0.1, 0.1, 6.2));
+}
+
+#[test]
+fn authored_effective_rotation_limits_report_worst_frame_and_magnitude() {
+    let mut doc = v2_doc_with_arm_keys(vec![(0.0, 0.0), (0.25, 0.5), (0.5, -0.3), (1.0, 0.05)]);
+    doc.constraints
+        .push(rotation_limit("arm_limit", "arm", -0.1, 0.1, 1.0, true));
+    doc.validate().expect("authored limit document validates");
+
+    let mut request = base_request(false);
+    request.sample_count = 5;
+    let report = diagnose_motion(&doc, &request).expect("authored limits diagnose");
+    assert_eq!(report.joint_limits.len(), 1);
+    let arm = &report.joint_limits[0];
+    assert_eq!(arm.node, "arm".into());
+    approx(arm.limit_min_rad, -0.1, 0.0);
+    approx(arm.limit_max_rad, 0.1, 0.0);
+    assert!(arm.violated);
+    approx(arm.max_deviation_rad, 0.4, 1e-12);
+    approx(arm.worst_time_s, 0.25, 1e-12);
+    approx(arm.worst_angle_rad, 0.5, 1e-12);
+    assert_eq!(
+        report,
+        diagnose_motion(&doc, &request).expect("deterministic repeat")
+    );
+}
+
+#[test]
+fn authored_effective_rotation_limit_bounds_and_valid_motion_are_inclusive() {
+    let inside = v2_doc_with_arm_keys(vec![(0.0, 0.3), (1.0, -0.3)]);
+    let mut inside = inside;
+    inside
+        .constraints
+        .push(rotation_limit("arm_limit", "arm", -0.5, 0.5, 1.0, true));
+    inside.validate().expect("valid motion validates");
+    let mut request = base_request(false);
+    request.sample_count = 5;
+    let report = diagnose_motion(&inside, &request).expect("valid motion diagnoses");
+    let arm = &report.joint_limits[0];
+    assert!(!arm.violated);
+    approx(arm.max_deviation_rad, 0.0, 0.0);
+    approx(arm.worst_time_s, 0.0, 0.0);
+    approx(arm.worst_angle_rad, 0.3, 1e-12);
+
+    for (min_rad, max_rad, expected) in [
+        (0.5, 1.0, 0.0),
+        (-1.0, 0.5, 0.0),
+        (0.5 + 1e-9, 1.0, 1e-9),
+        (-1.0, 0.5 - 1e-9, 1e-9),
+    ] {
+        let mut doc = doc_with_constant_arm_rotation(0.5);
+        doc.schema_version = SCHEMA_VERSION_V2;
+        doc.constraints
+            .push(rotation_limit("arm_limit", "arm", min_rad, max_rad, 1.0, true));
+        doc.validate().expect("bounds document validates");
+        let report = diagnose_motion(&doc, &request).expect("bounds diagnose");
+        let arm = &report.joint_limits[0];
+        assert_eq!(arm.violated, expected > 0.0);
+        approx(arm.max_deviation_rad, expected, 1e-15);
+        approx(arm.worst_time_s, 0.0, 0.0);
+    }
+}
+
+#[test]
+fn authored_effective_rotation_limits_ignore_inactive_and_skipped_entries() {
+    for constraint in [
+        rotation_limit("arm_limit", "arm", -0.1, 0.1, 1.0, false),
+        rotation_limit(
+            "arm_limit",
+            "arm",
+            -std::f64::consts::PI,
+            std::f64::consts::PI,
+            1.0,
+            true,
+        ),
+    ] {
+        let mut doc = v2_doc_with_arm_keys(vec![(0.0, 0.5)]);
+        doc.constraints.push(constraint);
+        doc.validate().expect("inactive limit document validates");
+        let mut request = base_request(false);
+        request.sample_count = 3;
+        let report = diagnose_motion(&doc, &request).expect("inactive limits diagnose");
+        assert_eq!(report.joint_limits.len(), 1);
+        let arm = &report.joint_limits[0];
+        assert!(!arm.violated);
+        approx(arm.max_deviation_rad, 0.0, 0.0);
+    }
+}
+
+#[test]
+fn authored_effective_rotation_limits_preserve_contact_sliding_diagnostics() {
+    let mut doc = doc_with_body_keys(false, vec![(0.0, 0.0), (1.0, 2.0)]);
+    doc.schema_version = SCHEMA_VERSION_V2;
+    doc.clips[0].transform_tracks.push(arm_rotation_track(vec![(0.0, 0.5)]));
+    doc.constraints
+        .push(rotation_limit("arm_limit", "arm", -0.1, 0.1, 1.0, true));
+    doc.validate().expect("combined document validates");
+
+    let mut request = base_request(false);
+    request.sample_count = 5;
+    request.contact_windows = vec![ContactWindow {
+        node: "body".into(),
+        start_s: 0.0,
+        end_s: 1.0,
+        max_slide_units: Some(0.5),
+    }];
+    let report = diagnose_motion(&doc, &request).expect("combined diagnostics");
+    let contact = &report.contacts[0];
+    approx(contact.max_slide_units, 2.0, 1e-12);
+    approx(contact.max_slide_time_s, 1.0, 1e-12);
+    assert_eq!(contact.exceeds_tolerance, Some(true));
+    assert!(report.joint_limits[0].violated);
+    approx(report.joint_limits[0].max_deviation_rad, 0.4, 1e-12);
 }
 
 #[test]

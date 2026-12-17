@@ -545,7 +545,14 @@ let report = diagnose_motion(&document, &request)?;
   max_rad }` is explicit and unique per node. Bounds are inclusive radians
   compared against sampled local `rotation_rad` (raw authored local angles,
   not wrapped). Reports carry node id, limits, `max_deviation_rad` outside the
-  interval, earliest worst time and angle, and `violated`.
+  interval, earliest worst time and angle, and `violated`. After these explicit
+  rows, motion diagnostics also appends one row per authored `rotation_limit`
+  entry from `document.constraints` (deduplicated by constraint id, in
+  document order). Authored entries are resolved with
+  `effective_rotation_limits_at` per grid sample and compared against the raw
+  local rotation entering the constraint stack, so an enforced clamp cannot
+  hide an authored violation; disabled, zero-influence and full-turn entries
+  never report a violation. Contacts and other metrics are unchanged.
 - **Effective rotation limits.** `effective_rotation_limits(document, node)`
   and `effective_rotation_limits_at(document, node, clip, time_s)` read the
   authored `rotation_limit` entries that target one node, in
@@ -577,8 +584,9 @@ let report = diagnose_motion(&document, &request)?;
   compare raw authored angles, so a rig that satisfies its limit only through a
   `2*pi` equivalent is reported as a violation there. The reader is a static or
   clip-local description, not a sampled verification: it does not report whether
-  a specific pose is inside the interval, and the manual analysis panel still
-  takes its own typed limits until a later task connects them.
+  a specific pose is inside the interval; motion diagnostics now also appends
+  authored entries as described above, while the manual analysis panel still
+  supplies its own typed limits.
 - **Issues.** `thresholds` is optional and every limit inside it is opt-in;
   an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
   the metric-only behaviour and old requests keep parsing. Each configured
