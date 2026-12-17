@@ -72,6 +72,37 @@ RON:
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch.
 
+### Object annotations
+
+Annotations attach custom semantic roles and free-form tags to arbitrary project
+objects. They are declared by the schema (`ObjectRef`, `ObjectAnnotation`) and
+mutated only here, so the store, CLI, WASM adapter and MCP server share one
+edit path. Neither command creates, renames or deletes an object.
+
+- `set_object_annotation { target, roles?, tags? }` — replace the annotation of
+  one object. `target` is a typed reference (`{ kind: "node", node: "chest" }`,
+  or `slot`, `skin`, `attachment`, `layer`, `mask`, `constraint`, `clip`,
+  `pose`, `event { clip, event }` and `texture { asset }`). An unknown target is
+  `unknown_id`; a role or tag that breaks the shared 1–64 byte label grammar, or
+  repeats inside its own list, is `invalid_argument`. Supplying neither list
+  removes the entry, so an annotation without labels never persists. The new
+  entry is inserted at its `ObjectRef` order position, which keeps one canonical
+  list whatever order the edits arrived in, and the edit is one revision that
+  undo and redo step over.
+- `remove_object_annotation { target }` — drop that object's annotation. It is
+  an accepted no-op when none exists, because the postcondition holds either
+  way, and it still requires the target to resolve.
+
+Reference lifecycle: an annotation is metadata, never an owner. Deleting a
+constraint (`delete_constraint`) removes its annotation in the same revision,
+and `replace_document` carrying a dangling target fails whole-document
+validation with `invalid_document` and variant `UnknownReference`. Roles and
+tags are never interpreted by the store: `find_object_annotation`,
+`object_roles`, `object_tags`, `targets_with_role` and `targets_with_tag` are
+plain queries for consumers that own a vocabulary. There is no inheritance, no
+hierarchy and no label rename; a changed role is written again through
+`set_object_annotation`.
+
 ### Modifier-stack constraints
 
 Constraint commands address entries by their stable `ConstraintId`, so a rename

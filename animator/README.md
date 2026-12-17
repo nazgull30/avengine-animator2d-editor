@@ -260,11 +260,12 @@ suites live in `animator/mcp/tests` and are listed in the
   declaring `schema_version: 1` or `2` that carries either construct is
   rejected with the same `VersionRestricted { minimum_version: 3, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are two deliberate exceptions: `textures`
-  (see [Texture references](#texture-references)) and `Slot::blend_mode` (see
-  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)).
-  Both are optional fields accepted at every supported version and skipped at
-  their default, so older documents keep their exact bytes and a version bump
+  versions they do not know. There are three deliberate exceptions: `textures`
+  (see [Texture references](#texture-references)), `Slot::blend_mode` (see
+  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)) and
+  `annotations` (see [Object annotations](#object-annotations)).
+  All three are optional fields accepted at every supported version and skipped
+  at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
   Serialization helpers (`to_ron`, `to_json`) do not mutate the document.
@@ -559,6 +560,56 @@ references only.
   round trips all carry it unchanged.
 - Consumers resolve paths against the document root and must never read an
   absolute path or fetch the reference over a network.
+
+### Object annotations
+
+`annotations` is an optional top-level list that attaches caller-owned semantic
+roles and free-form tags to arbitrary project objects. It is deliberately
+semantic-neutral: a role is an opaque caller string such as `socket` or
+`root_motion`, a tag is an opaque caller label such as `phase_one`, and the
+schema stores them without knowing what either means. Vocabularies therefore
+live in the projects and tools that own them instead of in the document format,
+and nothing in the schema assumes a game, character or rig convention.
+
+```json
+{
+  "annotations": [
+    { "target": { "kind": "node", "node": "chest" },
+      "roles": ["socket"], "tags": ["upper_body"] },
+    { "target": { "kind": "event", "clip": "walk", "event": "footstep" },
+      "roles": ["contact"], "tags": ["left_side"] }
+  ]
+}
+```
+
+- A target is a stable typed reference, never an array index: `node`, `slot`,
+  `skin`, `attachment`, `layer`, `mask`, `constraint`, `clip`, `pose`, `event`
+  (addressed by owning `clip` plus `event` id) and `texture` (an `AssetId`
+  declared in `textures`). Each variant carries that kind's id newtype, so a
+  reference to one kind can never be read as another; two object kinds may
+  share a spelling without colliding.
+- Annotations are version-neutral and additive: every supported
+  `schema_version` may carry them, the field is omitted while empty, and a
+  legacy document without annotations serializes exactly as before.
+- Each role and tag must be 1–64 bytes, with no leading or trailing whitespace
+  and no control characters; spaces inside a label are allowed and labels are
+  case-sensitive. An empty or over-long label fails validation with
+  `ValidationError::InvalidValue`, and a repeated label inside one list fails
+  with `DuplicateReference { kind: "annotation label", .. }`.
+- At most one annotation may address a given target; a second entry fails with
+  `DuplicateReference { kind: "annotation", .. }`. A target that does not exist
+  in the document fails with `ValidationError::UnknownReference`, so an
+  annotation cannot describe an object that was removed.
+- The list is declarative: sampling, validation and the editor core never
+  interpret a role or tag. Consumers query it themselves (the Rust document
+  crate offers `find_object_annotation`, `object_roles`, `object_tags`,
+  `targets_with_role` and `targets_with_tag`) and must tolerate roles they do
+  not recognize.
+- Limitations: there is no hierarchical or null-safe role path, no inherited
+  role, no uniqueness constraint on a role across objects, no per-role value
+  payload, and no rename of a label — a role that must change is written again
+  through `set_object_annotation`. Annotations are metadata, never an owner:
+  removing an object removes its annotation, and no object is kept alive by one.
 
 ### Constraints, IK and the modifier stack
 
@@ -1043,7 +1094,8 @@ store.subscribe(listener) -> Subscription
 ```
 
 `Command` is a serde-tagged enum (`type` field) with `replace_document`,
-`set_keyframe`, `move_keyframe`, `remove_keyframe` and `batch`. Whole-document
+`set_keyframe`, `move_keyframe`, `remove_keyframe`, `set_object_annotation`,
+`remove_object_annotation` and `batch`. Whole-document
 edits go through `replace_document` until typed commands exist. Every command
 is validated by the same schema `validate_document`; no caller may bypass it.
 Command definitions belong below this schema crate or in a later schema version

@@ -12,12 +12,17 @@
 //! constraint kind. A document declaring an older version that carries a newer
 //! construct fails validation.
 
+pub mod annotation;
 pub mod document;
 pub mod geometry;
 pub mod id;
 pub mod path;
 pub mod validate;
 
+pub use annotation::{
+    MAX_ANNOTATION_LABEL_LEN, MIN_ANNOTATION_LABEL_LEN, ObjectAnnotation, ObjectKind, ObjectRef,
+    is_valid_annotation_label,
+};
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     Constraint, ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack,
@@ -30,11 +35,11 @@ pub use document::{
     SpringSample, Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
-pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use id::{
     AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MAX_ID_LEN,
     MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
+pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use validate::ValidationError;
 
 use std::fmt;
