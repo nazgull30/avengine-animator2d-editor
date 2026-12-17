@@ -38,7 +38,8 @@ Implemented in this slice:
   ordered stack, influence weighting and local blend (conventions below);
 - slot attachment and draw-order tracks (discrete `<= t` selection), active-skin
   attachment resolution, pivot `bone_world * T(pivot.offset) * R(pivot.rotation)`
-  attachment matrices, layer visibility/mask filtering, and deterministic
+  attachment matrices, layer visibility/mask filtering, schema v4 slot range
+  clipping (`SlotClip` outlines and per-drawable `clip_mask`), and deterministic
   drawable sorting by `(layer array index, effective draw_order, slot array
   index)`;
 - serializable request, error, sample and matrix types;
@@ -874,6 +875,29 @@ All constraint math is deterministic and platform independent.
   - **Legacy.** A document without a `parameter_driver` entry builds an empty
     plan, so the pre-driver sampling path is byte-for-byte the one earlier
     releases produced.
+
+## Slot range clipping
+
+Schema v4 documents may declare `slot_range_masks`: one `bone`-relative polygon
+clipped over the inclusive slot run `range.first ..= range.last` in
+`AnimDocument::slots` order, with optional `invert`. The schema rejects reversed
+ranges, unknown bones or slots, fewer than three points, non-finite points and
+overlapping ranges, so one slot is clipped by at most one mask.
+
+Sampling resolves these masks after forward kinematics. `Sample::slot_clips`
+holds one `SlotClip { id, bone, range, invert, polygon }` per mask in document
+order, with `polygon` already transformed by the mask bone's sampled world
+matrix. Every `SlotSample` and `Drawable` whose slot order falls inside a range
+carries that mask id in `clip_mask`; slots outside every range carry `None`.
+Clipping never hides a slot: `visible`, attachment resolution and draw order are
+unchanged, so a renderer applies the outline as a clip path and keeps the
+original drawables. `slot_clips` and `clip_mask` are skipped when empty or
+absent, so samples of v1 to v3 documents serialize exactly as before.
+
+Previews and video export consume this one sampled result, so both must apply
+`clip_mask` with the same path (including `invert`) when drawing a drawable; no
+separate sampling or export-only clipping path is needed. Slot range masks are
+independent of the node/slot selection `Mask` used by clips and layers.
 
 ## Layered mixing
 

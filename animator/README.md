@@ -241,9 +241,10 @@ suites live in `animator/mcp/tests` and are listed in the
   absent options and internally tagged enums (`kind` for attachment/constraint
   kinds, `mode` for interpolation).
 - `schema_version` is an integer. `1` is the default and legacy version; `2`
-  is the opt-in extension version and `3` adds linked mesh attachments; any
-  other value is rejected (`ValidationError::UnsupportedVersion`). Unknown
-  fields on document structs are rejected (`deny_unknown_fields`).
+  is the opt-in extension version, `3` adds linked mesh attachments and `4`
+  adds slot range clipping masks; any other value is rejected
+  (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
+  are rejected (`deny_unknown_fields`).
 - v1 is preserved unchanged: every v1 document parses, validates and serializes
   as before, and v2-only fields are omitted from v1 output rather than emitted
   empty. Leaving `schema_version` at `1` is therefore never a lossy round trip.
@@ -259,6 +260,11 @@ suites live in `animator/mcp/tests` and are listed in the
   document keeps parsing, validating and serializing unchanged, and a document
   declaring `schema_version: 1` or `2` that carries either construct is
   rejected with the same `VersionRestricted { minimum_version: 3, .. }`.
+- v4 is strictly additive over v1, v2 and v3 and adds the optional
+  `slot_range_masks` list described under [Layers and masks](#layers-and-masks).
+  It is skipped when empty, so every earlier document serializes byte-
+  compatibly, and an older document that carries a mask is rejected with
+  `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. The one deliberate exception is `textures` (see
   [Texture references](#texture-references)): it is an optional top-level map
@@ -298,8 +304,9 @@ suites live in `animator/mcp/tests` and are listed in the
 ### Document, skeleton and pose
 
 `AnimDocument` contains `schema_version`, `name`, `units`, `skeleton`, `slots`,
-`skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses` and
-the optional `textures` map described next.
+`skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses`, the
+optional v4 `slot_range_masks` list and the optional `textures` map described
+next.
 
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
@@ -645,6 +652,15 @@ Per-clip influence (v2):
   membership.
 - `Clip.mask` selects nodes/slots the clip may animate. A layer's `mask`
   restricts which slots render on that layer.
+- A v4 `SlotRangeMask { id: ClipMaskId, name, bone: NodeId, polygon: Vec<Vec2>,
+  range: SlotRange { first: SlotId, last: SlotId }, invert }` clips drawing of
+  one contiguous slot run. `polygon` holds at least three finite points in rig
+  units relative to `bone`; `first` and `last` name existing slots and must not
+  be reversed in `slots` array order. Ranges of different masks may not overlap,
+  so one slot is clipped by at most one mask. Clipping is a rendering concern,
+  not visibility: clipped slots stay resolved and drawn, and only the covered
+  area changes. Masks and ranges are unrelated to the node/slot selection
+  `Mask` used by clips and layers.
 
 ### Clips, keys, events and discrete tracks
 
@@ -912,7 +928,14 @@ pose_id?, time_s)` and must not mutate the document.
    `<= t` selection.
 10. **Output.** A sampled result exposes per-node local and world transforms,
    per-slot resolved `{ attachment_id: Option<AttachmentId>, layer, draw_order,
-   pivot, kind }`, and normalized sample time, serializable for WASM/MCP.
+   pivot, kind, clip_mask: Option<ClipMaskId> }`, the same optional `clip_mask`
+   on every drawable, resolved `slot_clips` (mask outline already transformed
+   into document space by the mask bone's sampled world matrix), and normalized
+   sample time, serializable for WASM/MCP. `slot_clips` is omitted when empty,
+   so samples of older documents serialize exactly as before. Preview and video
+   export must apply each drawable's `clip_mask` outline as a clip path; the
+   exporter observes the same sampled drawables as the preview, so both need the
+   same renderer-side clip application and no separate sampling path.
 
 ## Atomic command/revision contract
 

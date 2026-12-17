@@ -9,8 +9,9 @@
 //! [`SCHEMA_VERSION_V2`] may use the additive modifier-stack extensions and the
 //! version-gated mesh attachment; a document declaring [`SCHEMA_VERSION_V3`]
 //! may additionally use linked mesh attachments and the `parameter_driver`
-//! constraint kind. A document declaring an older version that carries a newer
-//! construct fails validation.
+//! constraint kind; a document declaring [`SCHEMA_VERSION_V4`] may additionally
+//! carry slot range clipping masks. A document declaring an older version that
+//! carries a newer construct fails validation.
 
 pub mod document;
 pub mod geometry;
@@ -25,16 +26,16 @@ pub use document::{
     MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
     Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
     MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
-    ParameterChannel, Pose,
-    PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SUPPORTED_SCHEMA_VERSIONS,
-    ScalarKey, Skeleton, Skin, Slot, SlotSkin, SpringHistory, SpringSample, Vec2Key,
+    ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
+    SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin, Slot, SlotRange,
+    SlotRangeMask, SlotSkin, SpringHistory, SpringSample, Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
-pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use id::{
-    AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MAX_ID_LEN,
-    MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
+    AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
+    MAX_ID_LEN, MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
+pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use validate::ValidationError;
 
 use std::fmt;

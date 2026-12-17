@@ -84,6 +84,7 @@ fn make_doc() -> AnimDocument {
         constraints: Vec::new(),
         layers: Vec::new(),
         masks: Vec::new(),
+        slot_range_masks: Vec::new(),
         clips: Vec::new(),
         poses: Vec::new(),
     };

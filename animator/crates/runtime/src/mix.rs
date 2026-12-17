@@ -32,8 +32,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId,
-    SkinId, SlotId, Transform2d, Vec2,
+    AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId, SlotId,
+    Transform2d, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
@@ -363,7 +363,7 @@ pub fn mix_with_mesh_deform(
     apply_constraints(document, &mut locals, Some(influence))
         .map_err(|error| MixError::Sampling { error })?;
     let nodes = forward_kinematics(document, &locals);
-    let (slots, drawables) = resolve_slots(document, skin, &nodes, &discrete);
+    let (slots, drawables, slot_clips) = resolve_slots(document, skin, &nodes, &discrete);
     let mesh_deform = mixed_mesh_deform(document, &validated, &slots);
     Ok((
         Sample {
@@ -374,6 +374,7 @@ pub fn mix_with_mesh_deform(
             nodes,
             slots,
             drawables,
+            slot_clips,
         },
         mesh_deform,
     ))
