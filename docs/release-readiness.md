@@ -1,13 +1,16 @@
 # Release readiness audit
 
-Independent audit of integrated `main` at commit `0abfb02` (`0abfb02f36a42b6389038ffc75d140eb984f4072`,
-2026-12-18 Asia/Krasnoyarsk). Every result below was re-run in this worktree from tracked
-sources with local dependencies only; nothing was fetched from a network registry.
+Independent audit of integrated `main` at commit `da2133f` (`da2133f22a5e8bbad704d3bc0a2f6414e84a8e15`,
+2026-12-18 Asia/Krasnoyarsk), merged into this audit branch. Every result below was re-run in
+this worktree from tracked sources with local dependencies only; nothing was fetched from a
+network registry. Results first captured at `0abfb02` are retained where the merge did not
+touch the code they cover.
 
 Scope: the Rust workspace, the editor production build, the Node launcher, the MCP
 server suites and a targeted Chromium smoke pass over reference pixels, the agent
-workflow, the example menu and video export. The audit changed documentation only: no
-production code and no `AGENTS.md` edits.
+workflow, the example menu and video export. This branch changes documentation only and
+adds the three updated browser tests merged from `main`; no production code and no
+`AGENTS.md` edits.
 
 ## Delivered capabilities and limitations by phase
 
@@ -22,33 +25,30 @@ The phases below are this audit's grouping of the delivered surface, not a track
 | Packaging and onboarding | One-command launcher, portable ZIP packer, static Pages build, three example packs (Orbit, Fabric, Ribbon), Help content | The portable folder needs Node 22.12 and no Rust, but still runs only locally |
 | Verification and benchmarks | 1138 Rust tests, 135 launcher tests, 201 MCP tests, 33 reference fixture tests, 13 benchmark unit checks, reference pixel regression, large-project benchmark | Browser suites are not part of an npm script and need Playwright with an external `NODE_PATH`/`CHROMIUM_PATH`; the benchmark is measurement, not a threshold |
 
-## Release blockers
+## Resolved blockers
 
-Three tracked Chromium acceptance tests fail at this commit because their expectations
-did not follow the shipped surface. Each failure is a stale expectation, not a product
-defect: the product behavior behind it is verified in the same run.
+No open release blocker remains. The three tracked Chromium acceptance tests that failed
+at the previous audit commit `0abfb02` carried stale expectations, not product defects.
+Commit `da2133f` on `main` updates those expectations to the shipped surface, and this
+branch merges that commit. All three were re-run here from the tracked tests, on the
+production build, with no patched copies:
 
-1. `animator/editor/tests/bridge.mjs` — expects an embedded list of 19 bridge tools;
-   `tools/list` advertises 20 (`animator_variants` is missing from the list).
-2. `animator/editor/tests/aiflow.mjs` — the same 19-name list, so the agent workflow
-   smoke stops before authoring.
-3. `animator/editor/tests/example-picker.mjs` — expects exactly `["Orbit"]`, and that
-   `End` focuses `Orbit`; the build ships `Fabric`, `Orbit` and `Ribbon`.
+- `animator/editor/tests/bridge.mjs` expects all 20 bridge tools; exit 0 with 22 assertions.
+- `animator/editor/tests/aiflow.mjs` uses the same 20-name list; exit 0 end to end
+  (authenticated bridge on the production editor, two authored clips, previews, analysis,
+  RON export, two undos and a rejected stale edit).
+- `animator/editor/tests/example-picker.mjs` expects `Fabric`, `Orbit` and `Ribbon` and the
+  last-item focus; exit 0 over all three packs.
 
-Proof that only the expectations are stale: with `animator_variants` added to the
-expected list, `aiflow.mjs` passes end to end (authenticated bridge on the production
-editor, two authored clips, previews, analysis, RON export, two undos and a rejected
-stale edit). With the three packs and the last-item focus, `example-picker.mjs` passes.
-`bridge.mjs` was not re-run patched; its assertion is identical to the failing one in
-`aiflow.mjs`.
-
-One tracked document claim was stale and is corrected in this commit: `animator/README.md`
+One tracked document claim was stale and is corrected on this branch: `animator/README.md`
 described "the nineteen `tools/list` definitions" while `animator/mcp/tools.json` holds 20
 (14 standalone, 20 bridged).
 
 ## Follow-ups, not blockers
 
-- Run the remaining editor browser suites; this audit ran six of them.
+- Run the remaining editor browser suites. This audit re-ran three of the six browser
+  suites it originally covered on the production build after the merge; the others listed
+  in the editor guide were not run here.
 - `animator/mcp/tests/standalone.parity.mjs` skips without an externally built
   `ANIMATOR_MCP_ORACLE`; no differential Rust/Node parity evidence was produced here.
 - Playwright is not a declared dependency of any package. The smoke pass installed
@@ -88,14 +88,17 @@ Run from the repository root unless a step changes directory.
 | Reference pixels | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/reference-pixels.mjs ../../runs/reference-pixels` | exit 0: `gate`, `chain` and `fabric`; 33 frames inside tolerance, neighbouring frames rejected, 9 PNG/WebM pairs agree |
 | WebM export | from `animator/editor`: `node tests/video-webm.mjs ../../runs/video-webm dist` | exit 0: compact 360×360/48 frames, standard 512×512/60, high 720×720/120, three repeats 144 frames/6 s, transparent 48 frames with `alphaMode=1` and decoded clear/opaque counts 87275/38145 |
 | Export profiles | from `animator/editor`: `node tests/export-profiles.mjs ../../runs/export-profiles` | exit 0: validation, sprite-sheet profile reload and WebP profile verified |
-| Agent workflow | from `animator/editor`: `node tests/aiflow.mjs ../../runs/aiflow` | exit 1: stale 19-tool list; the same run with `animator_variants` added passes |
-| Example menu | from `animator/editor`: `node tests/example-picker.mjs ../../runs/example-picker dist packs` | exit 1: expected `["Orbit"]`, got `["Fabric","Orbit","Ribbon"]`; the same run with the three packs passes |
-| Bridge tools | from `animator/editor`: `node tests/bridge.mjs ../../runs/bridge` | exit 1: the same 19-tool list |
+| Agent workflow | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/aiflow.mjs ../../runs/aiflow-rerun` | exit 0: 14 assertions including the 20-tool `tools/list`, two authored clips, previews, analysis, RON export, two undos and a rejected stale edit |
+| Example menu | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/example-picker.mjs ../../runs/example-picker-rerun dist packs` | exit 0: `Fabric`, `Orbit` and `Ribbon` listed and opened, last-item focus verified |
+| Bridge tools | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/bridge.mjs ../../runs/bridge-rerun` | exit 0: 22 assertions; 20-tool `tools/list`, authenticated browser peer, clean disconnect and no console errors |
 
 Skipped or not run, stated plainly: the differential parity suite (2 skipped for want of
-an oracle build), the remaining editor browser suites, and the portable packer. Results
-quoted from committed documents rather than re-measured here: the large-project benchmark
-tables, the reference snapshot tolerances, and the sample-isolation figures.
+an oracle build), the portable packer, and editor browser suites outside the three re-run
+above. The browser evidence is targeted, not full coverage: it covers the agent workflow,
+the bridge transport, the example menu, reference pixels, export profiles and WebM export,
+and it does not exercise every editor workflow. Results quoted from committed documents
+rather than re-measured here: the large-project benchmark tables, the reference snapshot
+tolerances, and the sample-isolation figures.
 
 ## Benchmark caveats
 
