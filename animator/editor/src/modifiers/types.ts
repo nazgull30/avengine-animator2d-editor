@@ -28,11 +28,13 @@ export type WeightedPoint = { point: Point; influences?: PathInfluence[] };
 export type WeightedSegment =
   | { kind: "line"; to: WeightedPoint }
   | { kind: "cubic"; control1: WeightedPoint; control2: WeightedPoint; to: WeightedPoint };
+export type PathMode = "tangent" | "chain_scale";
 export type WeightedPath = {
   kind: "weighted_path";
   chain: string[];
   spacing: number;
   start: number;
+  mode?: PathMode;
   path: { start: WeightedPoint; closed?: boolean; segments: WeightedSegment[] };
 };
 export type ModifierType = ModifierKind["kind"];

@@ -1021,9 +1021,24 @@ All constraint math is deterministic and platform independent.
     the first to be the direct child of its predecessor and rejects duplicate
     nodes; the runtime repeats that check and reports
     `SampleError::InvalidConstraint`.
-  - **Nothing stretches.** Only local translation and rotation change; every
-    local scale and every bone `length` is preserved. Solved rotations land on
-    the nearest `2*pi`-equivalent branch to the incoming local.
+  - **Tangent mode does not stretch.** `mode` defaults to `tangent`, where only
+    local translation and rotation change; every local scale and every bone
+    `length` is preserved. Solved rotations land on the nearest
+    `2*pi`-equivalent branch to the incoming local.
+  - **Chain-scale mode (`"chain_scale"`).** The opt-in mode keeps the chain's
+    authored segment lengths instead: the root joint is pinned to the first
+    sample and every non-terminal bone rotates and scales until its tip reaches
+    the next sampled point. Its child offset already resolves the authored
+    local offset in the parent frame, so one extra length factor applied to both
+    local scale axes and a rotation that turns that offset onto the sampled
+    chord spans the point exactly, while solving inside the parent frame keeps
+    an inherited ancestor scale from compounding. The terminal bone has no next
+    sample, so it keeps its sampled scale and follows the path tangent at its
+    own distance. A coincident next sample, a zero authored offset, a mirrored
+    scale (whose sign is kept) and a singular parent frame fall back to the
+    sampled transform instead of producing a non-finite result. Because the
+    field is serde-defaulted and omitted from output when tangent, documents
+    authored before the mode existed sample and round-trip byte-identically.
   - **Failure.** An unresolvable path (non-finite points, empty or fully
     zero-length path, too many segments or knots), a non-positive or non-finite
     `spacing`, a non-finite `start`, a singular parent world or a non-contiguous
@@ -1042,7 +1057,9 @@ All constraint math is deterministic and platform independent.
   the same arc-length placement, clamping, wrapping, chain-order and
   no-stretch rules as `bone_path` apply. Document validation rejects any
   driver that is a chain member or a descendant of one, because the live
-  curve would otherwise depend on the pose this constraint writes.
+  curve would otherwise depend on the pose this constraint writes. The same
+  opt-in `mode` field selects tangent (the default) or `chain_scale`
+  placement, with the identical span, terminal and fallback rules.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's

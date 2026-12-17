@@ -100,6 +100,13 @@ try {
   assert.equal(current.path.segments[1].kind, "cubic");
   assert.equal(Object.keys(current.path.segments[1]).sort().join(","), "control1,control2,kind,to");
 
+  // The placement mode is opt-in: tangent is the default and chain scale
+  // stretches each bone to span the next sampled point.
+  assert.equal(await page.getByLabel("Placement", { exact: true }).inputValue(), "tangent");
+  await page.getByLabel("Placement", { exact: true }).selectOption("chain_scale");
+  current = await value();
+  assert.equal(current.mode, "chain_scale");
+
   // Close the loop and adjust spacing from the numeric fields.
   await page.getByLabel("Closed path", { exact: true }).check();
   const spacing = page.getByLabel("Spacing", { exact: true });
@@ -118,12 +125,13 @@ try {
   await page.getByLabel("Chain", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("Chain", { exact: true }).inputValue(), "body, arm, forearm");
   assert.deepEqual(await value(), JSON.parse(saved));
+  assert.equal(await page.getByLabel("Placement", { exact: true }).inputValue(), "chain_scale");
   assert.equal(await page.locator(".mp-weighted-point").count(), 5);
 
   assert.equal(await page.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   assert.deepEqual(errors, []);
   if (captures) await page.screenshot({ path: `${captures}/weighted-path-ui.png`, fullPage: true });
-  console.log("PASS: weighted path authoring, normalized influences, handles and reopen");
+  console.log("PASS: weighted path authoring, placement mode, normalized influences, handles and reopen");
 } finally {
   await browser.close();
 }

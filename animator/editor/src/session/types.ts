@@ -329,11 +329,14 @@ export type Constraint = {
   kind: ConstraintKind;
 };
 
+export type PathMode = "tangent" | "chain_scale";
+
 export type BonePath = {
   kind: "bone_path";
   chain: NodeId[];
   start: number;
   spacing: number;
+  mode?: PathMode;
   path: {
     start: Vec2;
     closed?: boolean;
@@ -353,6 +356,7 @@ export type WeightedPath = {
   chain: NodeId[];
   spacing: number;
   start: number;
+  mode?: PathMode;
   path: {
     start: WeightedPathPoint;
     closed?: boolean;

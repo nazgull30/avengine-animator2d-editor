@@ -161,6 +161,15 @@ function WeightedFields({ v, nodes, onChange }: {
       <Numeric label="Spacing" value={v.spacing} valid={n => n > 0} change={spacing => onChange({ ...v, spacing })} />
       <Numeric label="Start length" value={v.start} change={start => onChange({ ...v, start })} />
     </div>
+    <label title="Tangent seats each joint on its sample; chain scale spans each sample with the preceding bone">
+      <span>Placement</span>
+      <select aria-label="Placement" value={v.mode ?? "tangent"}
+        onChange={event => onChange({ ...v,
+          mode: event.currentTarget.value === "chain_scale" ? "chain_scale" : undefined })}>
+        <option value="tangent">Tangent</option>
+        <option value="chain_scale">Chain scale</option>
+      </select>
+    </label>
     <Toggle label="Closed path" value={!!v.path.closed}
       change={closed => onChange({ ...v, path: { ...v.path, closed } })} />
     {points.map(({ label, point, set }) => <PointFields key={label} label={label} point={point} set={set} />)}

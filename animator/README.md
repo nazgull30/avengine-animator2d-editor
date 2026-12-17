@@ -1042,17 +1042,29 @@ v2 kinds, each requiring `schema_version: 2`:
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
   scale_x = 1.0, scale_y = 1.0 }`; `1` copies fully, `0` leaves the channel
   untouched. `source` and `target` must differ.
-- `bone_path { chain, path, spacing, start }` — pins a contiguous root-to-tip
-  chain to an authored open or closed path. `chain` holds `1..=256` distinct,
-  known node ids with `chain[i].parent == chain[i - 1]`; `spacing` is a positive
-  finite length and `start` a finite arc length, so joint `i` sits at
-  `start + i * spacing` and takes the path tangent as its world rotation. The
-  path is `{ start: Vec2, segments, closed = false }` with `1..=4096`
-  `{ kind: "line", to }` or `{ kind: "cubic", control1, control2, to }`
-  segments; every point is finite and the whole path must not collapse to one
-  point. A closed path whose last point differs from `start` gets an implicit
-  closing line, an open path clamps distances into `0..=length` and a closed one
-  wraps with `rem_euclid`, so the same authored shape works for both.
+- `bone_path { chain, path, spacing, start, mode = "tangent" }` — pins a
+  contiguous root-to-tip chain to an authored open or closed path. `chain` holds
+  `1..=256` distinct, known node ids with `chain[i].parent == chain[i - 1]`;
+  `spacing` is a positive finite length and `start` a finite arc length, so
+  joint `i` sits at `start + i * spacing`. The path is `{ start: Vec2,
+  segments, closed = false }` with `1..=4096` `{ kind: "line", to }` or
+  `{ kind: "cubic", control1, control2, to }` segments; every point is finite
+  and the whole path must not collapse to one point. A closed path whose last
+  point differs from `start` gets an implicit closing line, an open path clamps
+  distances into `0..=length` and a closed one wraps with `rem_euclid`, so the
+  same authored shape works for both.
+
+  `mode` is optional and defaults to `tangent`: each joint takes the sampled
+  point as its world origin and the path tangent as its world rotation, and no
+  local scale changes. `mode: "chain_scale"` instead pins the root joint to the
+  first sample and keeps the authored segment lengths: every non-terminal bone
+  rotates and scales until its tip reaches the next sampled point, solved in its
+  inherited parent frame so a stretched ancestor never compounds, and the
+  terminal bone keeps its sampled scale while following the tangent. A
+  coincident next sample, a zero offset, a mirrored scale or a singular parent
+  frame falls back to the sampled transform. The field is omitted when tangent,
+  so a document authored before it existed keeps parsing, validating and
+  serializing byte-identically, and the mode adds no schema version.
 
 v3 kind, requiring `schema_version: 3`:
 
@@ -1080,8 +1092,9 @@ v3 kind, requiring `schema_version: 3`:
 
 v6 kind, requiring `schema_version: 6`:
 
-- `weighted_path { chain, path, spacing, start }` — same placement as
-  `bone_path`, but every path point may be driven by weighted skeleton bones.
+- `weighted_path { chain, path, spacing, start, mode = "tangent" }` — same
+  placement and the same opt-in `chain_scale` mode as `bone_path`, but every
+  path point may be driven by weighted skeleton bones.
   `path` is `{ start: weighted_point, segments, closed = false }`; a
   `weighted_point` is `{ point: Vec2, influences = [] }` and each influence is
   `{ node, weight }` with a known `node` and a finite `weight` in `(0, 1]`.
@@ -1095,8 +1108,8 @@ v6 kind, requiring `schema_version: 6`:
   by their normalized influences; singular or non-finite contributions are
   skipped and the remaining weights renormalize, and a point with no usable
   influence keeps its authored position. The live curve is resolved **before**
-  the chain is seated, using the same arc-length placement, spacing, clamping
-  and `rem_euclid` wrapping as `bone_path`.
+  the chain is seated, using the same arc-length placement, spacing, mode,
+  clamping and `rem_euclid` wrapping as `bone_path`.
 
   A driver location that the constraint itself writes would make the curve
   depend on the pose it produces. Validation walks each driver's ancestors and
