@@ -77,7 +77,10 @@ notification.
 - `move_constraint { id, direction }` — `direction` is `-1` (earlier) or `1`
   (later) and moves exactly one position. A move off either end, or any other
   direction, is `invalid_argument`, so a successful move always changes the
-  document.
+  document. The array order is the saved evaluation order: RON and JSON both
+  encode it, so reopening samples the same stack, and a move is one ordinary
+  revision that undo and redo step over. Reordering constraints that do not
+  commute therefore changes the sampled pose, not only the list display.
 - `delete_constraint { id }` — remove the constraint and every
   `clip.influence_tracks` entry that references it, across all clips, in the
   same revision. No dangling reference can be committed.

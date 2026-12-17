@@ -3,6 +3,7 @@
 //! rollback and the wire JSON shapes.
 
 use avengine_animator_document::{Command, DocumentStore, ErrorCode, KeyValue, TransformChannel};
+use avengine_animator_runtime::{SampleRequest, sample};
 use avengine_animator_schema::{
     AnimDocument, ClipId, ConstraintId, ConstraintKind, DEFAULT_BLEND, Interpolation, NodeId,
     SCHEMA_VERSION, SCHEMA_VERSION_V2, Vec2,
@@ -317,6 +318,93 @@ fn move_constraint_reorders_by_id_and_rejects_the_edges() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::UnknownId);
     assert_eq!(store.snapshot(), before);
+}
+
+fn head_rotation(document: &AnimDocument) -> f64 {
+    let request = SampleRequest {
+        clip: None,
+        pose: None,
+        skin: "orbit".into(),
+        time_s: 0.0,
+    };
+    sample(document, &request)
+        .expect("orbit samples")
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "head")
+        .expect("head present")
+        .local
+        .rotation_rad
+}
+
+#[test]
+fn move_constraint_changes_persisted_sampling_and_undo_redo() {
+    let mut store = DocumentStore::new(orbit_document()).expect("valid store");
+    // Noncommuting pair on one node: look_at aims the head, then the rotation
+    // limit clamps it. Swapping the entries changes the sampled rotation.
+    store
+        .apply(
+            0,
+            add_constraint(
+                "look",
+                ConstraintKind::LookAt {
+                    node: NodeId::from("head"),
+                    target: Vec2::new(-10.0, 0.0),
+                    offset_rad: 0.0,
+                    max_angle_rad: None,
+                },
+            ),
+        )
+        .unwrap();
+    store
+        .apply(1, add_constraint("limit", rotation_limit()))
+        .unwrap();
+    assert_eq!(constraint_ids(store.document()), vec!["look", "limit"]);
+    let aimed_then_clamped = head_rotation(store.document());
+    assert!(aimed_then_clamped.abs() <= 0.5 + 1e-12);
+
+    assert_eq!(
+        store
+            .apply(
+                2,
+                Command::MoveConstraint {
+                    id: ConstraintId::from("limit"),
+                    direction: -1,
+                },
+            )
+            .unwrap(),
+        3
+    );
+    assert_eq!(constraint_ids(store.document()), vec!["limit", "look"]);
+    let clamped_then_aimed = head_rotation(store.document());
+    assert!(
+        (clamped_then_aimed - aimed_then_clamped).abs() > 0.5,
+        "reordering noncommuting constraints must change the sampled pose"
+    );
+    assert!(
+        clamped_then_aimed.abs() > 0.5,
+        "the later look_at overrides the earlier clamp"
+    );
+
+    // Both saved encodings carry the array order, so reopening preserves both
+    // the stack and the pose it samples.
+    let reordered = store.document().clone();
+    let ron = reordered.to_ron().unwrap();
+    let from_ron = AnimDocument::from_ron(&ron).unwrap();
+    let json = reordered.to_json().unwrap();
+    let from_json = AnimDocument::from_json(&json).unwrap();
+    for reopened in [&from_ron, &from_json] {
+        assert_eq!(constraint_ids(reopened), vec!["limit", "look"]);
+        assert_eq!(reopened, &reordered);
+        assert_eq!(head_rotation(reopened), clamped_then_aimed);
+    }
+
+    assert_eq!(store.undo(3).unwrap(), 4);
+    assert_eq!(constraint_ids(store.document()), vec!["look", "limit"]);
+    assert_eq!(head_rotation(store.document()), aimed_then_clamped);
+    assert_eq!(store.redo(4).unwrap(), 5);
+    assert_eq!(constraint_ids(store.document()), vec!["limit", "look"]);
+    assert_eq!(head_rotation(store.document()), clamped_then_aimed);
 }
 
 #[test]
