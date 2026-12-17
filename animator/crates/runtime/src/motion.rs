@@ -18,10 +18,15 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use avengine_animator_schema::{AnimDocument, ClipId, NodeId, PoseId, SkinId, Vec2};
+use avengine_animator_schema::{
+    AnimDocument, ClipId, ConstraintId, ConstraintKind, NodeId, PoseId, SkinId, Vec2,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::{Affine2, NodeSample, SampleError, SampleRequest, compose_world, sample};
+use crate::{
+    Affine2, NodeSample, SampleError, SampleRequest, compose_world, effective_rotation_limits_at,
+    sample,
+};
 
 /// Minimum uniform sample count: two intervals are needed for acceleration.
 pub const MIN_MOTION_SAMPLES: u32 = 3;
@@ -170,8 +175,21 @@ pub struct ContactWindow {
     pub start_s: f64,
     /// Inclusive window end in clip seconds, greater than `start_s`.
     pub end_s: f64,
-    /// Optional maximum allowed world-origin slide in rig units.
+    /// Optional maximum allowed world-origin slide in rig units. When `target`
+    /// is present this limits slide relative to that moving target.
     pub max_slide_units: Option<f64>,
+    /// Optional moving target node. When present, contact motion is measured in
+    /// the target node's world frame at each sample relative to its pose at
+    /// `start_s`, so a node moving with the target does not report slide.
+    #[serde(default)]
+    pub target: Option<NodeId>,
+}
+
+struct AuthoredJointLimit {
+    constraint: ConstraintId,
+    node: NodeId,
+    min_rad: f64,
+    max_rad: f64,
 }
 
 /// Optional local joint rotation limit for one node.
@@ -274,18 +292,50 @@ pub struct ContactSlidingDiagnostic {
     pub end_s: f64,
     /// World origin at `start_s`, used as the planted anchor.
     pub anchor_units: Vec2,
-    /// Maximum world-origin distance from the anchor in rig units.
+    /// Maximum distance from the anchor in the measured frame: world space for
+    /// a world-anchored window, or the target-relative frame when `target` is
+    /// present. Rig units.
     pub max_slide_units: f64,
     /// Earliest time attaining the maximum slide.
     pub max_slide_time_s: f64,
-    /// World-origin distance between the exact `start_s` and `end_s` samples.
-    /// Unlike `max_slide_units`, a path that returns to its anchor by the end
-    /// of the interval reports zero displacement.
+    /// Distance between the exact `start_s` and `end_s` samples in the measured
+    /// frame. Unlike `max_slide_units`, a path that returns to its anchor by
+    /// the end of the interval reports zero displacement.
     #[serde(default)]
     pub displacement_units: f64,
+    /// Moving target node used as the contact frame, when configured.
+    #[serde(default)]
+    pub target: Option<NodeId>,
+    /// Maximum outward radial displacement from the relative anchor along the
+    /// initial target-to-node normal, in rig units. Zero for world-anchored
+    /// windows, which have no target normal.
+    #[serde(default)]
+    pub max_separation_units: f64,
+    /// Earliest time attaining the maximum separation.
+    #[serde(default)]
+    pub max_separation_time_s: f64,
+    /// Maximum displacement perpendicular to the initial target-to-node normal,
+    /// in rig units. Zero for world-anchored windows.
+    #[serde(default)]
+    pub max_tangential_slide_units: f64,
+    /// Earliest time attaining the maximum tangential slide.
+    #[serde(default)]
+    pub max_tangential_slide_time_s: f64,
     pub tolerance_units: Option<f64>,
     /// `Some(true)` when `max_slide_units` exceeds the supplied tolerance.
     pub exceeds_tolerance: Option<bool>,
+}
+
+/// One sampled frame outside a local joint angle limit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointLimitViolation {
+    /// Sample time on the uniform motion grid, seconds.
+    pub time_s: f64,
+    /// Raw local angle at `time_s`, radians.
+    pub angle_rad: f64,
+    /// Distance outside the inclusive limit at `time_s`, radians.
+    pub deviation_rad: f64,
 }
 
 /// Worst deviation for one configured local joint angle limit.
@@ -293,6 +343,9 @@ pub struct ContactSlidingDiagnostic {
 #[serde(deny_unknown_fields)]
 pub struct JointLimitDiagnostic {
     pub node: NodeId,
+    /// Source authored constraint id, absent for explicit request limits.
+    #[serde(default)]
+    pub constraint: Option<ConstraintId>,
     pub limit_min_rad: f64,
     pub limit_max_rad: f64,
     /// Maximum distance outside the inclusive limit, radians (0 when inside).
@@ -301,6 +354,10 @@ pub struct JointLimitDiagnostic {
     pub worst_time_s: f64,
     pub worst_angle_rad: f64,
     pub violated: bool,
+    /// Every sampled violation in ascending sample-time order, including the
+    /// worst sample. Empty when the motion stays inside the limit.
+    #[serde(default)]
+    pub violations: Vec<JointLimitViolation>,
 }
 
 /// Complete serializable motion diagnostics report.
@@ -351,6 +408,10 @@ pub enum MotionDiagnosticsError {
         max_samples: u32,
     },
     UnknownContactNode {
+        window_index: u32,
+        node: NodeId,
+    },
+    UnknownContactTarget {
         window_index: u32,
         node: NodeId,
     },
@@ -413,6 +474,10 @@ impl fmt::Display for MotionDiagnosticsError {
             Self::UnknownContactNode { window_index, node } => write!(
                 f,
                 "contact window {window_index} references unknown node {node:?}"
+            ),
+            Self::UnknownContactTarget { window_index, node } => write!(
+                f,
+                "contact window {window_index} references unknown target node {node:?}"
             ),
             Self::InvalidContactWindow {
                 window_index,
@@ -537,6 +602,19 @@ pub fn diagnose_motion(
                 node: window.node.clone(),
             });
         }
+        if let Some(target) = &window.target {
+            if !document
+                .skeleton
+                .nodes
+                .iter()
+                .any(|node| &node.id == target)
+            {
+                return Err(MotionDiagnosticsError::UnknownContactTarget {
+                    window_index,
+                    node: target.clone(),
+                });
+            }
+        }
     }
 
     let mut limited_nodes = HashSet::new();
@@ -606,6 +684,61 @@ pub fn diagnose_motion(
         None
     };
     let sampling_document = adjusted_document.as_ref().unwrap_or(document);
+    let node_count = document.skeleton.nodes.len();
+
+    // Authored `rotation_limit` entries are diagnosed against the raw local
+    // rotation entering the constraint stack, so an enforced clamp cannot hide
+    // an animation authored outside its own effective limits. Sample a clone
+    // with only rotation-limit constraints disabled; every other constraint
+    // still contributes the incoming local rotation.
+    let mut authored_limits: Vec<AuthoredJointLimit> = Vec::new();
+    let mut authored_by_node: Vec<Vec<usize>> = vec![Vec::new(); node_count];
+    let mut seen_authored = HashSet::new();
+    for constraint in &document.constraints {
+        let ConstraintKind::RotationLimit {
+            node,
+            min_rad,
+            max_rad,
+        } = &constraint.kind
+        else {
+            continue;
+        };
+        if !seen_authored.insert(constraint.id.clone()) {
+            continue;
+        }
+        let Some(node_index) = document
+            .skeleton
+            .nodes
+            .iter()
+            .position(|item| &item.id == node)
+        else {
+            continue;
+        };
+        let limit_index = authored_limits.len();
+        authored_limits.push(AuthoredJointLimit {
+            constraint: constraint.id.clone(),
+            node: node.clone(),
+            min_rad: *min_rad,
+            max_rad: *max_rad,
+        });
+        authored_by_node[node_index].push(limit_index);
+    }
+    let raw_document = if authored_limits.is_empty() {
+        None
+    } else {
+        let mut clone = sampling_document.clone();
+        for constraint in &mut clone.constraints {
+            if matches!(constraint.kind, ConstraintKind::RotationLimit { .. }) {
+                constraint.enabled = false;
+            }
+        }
+        Some(clone)
+    };
+    let mut raw_rotations_by_node = if raw_document.is_some() {
+        vec![vec![0.0; sample_count]; node_count]
+    } else {
+        Vec::new()
+    };
 
     let grid_times: Vec<f64> = (0..sample_count)
         .map(|index| {
@@ -617,8 +750,9 @@ pub fn diagnose_motion(
         })
         .collect();
 
-    let node_count = document.skeleton.nodes.len();
     let mut origins_by_node = vec![vec![Vec2::ZERO; sample_count]; node_count];
+    let mut world_transforms_by_node =
+        vec![vec![Affine2::IDENTITY; sample_count]; node_count];
     let mut local_rotations_by_node = vec![vec![0.0; sample_count]; node_count];
     let mut world_rotations_by_node = vec![vec![0.0; sample_count]; node_count];
     let mut first_sample_nodes: Vec<NodeSample> = Vec::with_capacity(node_count);
@@ -646,6 +780,7 @@ pub fn diagnose_motion(
         for (node_index, node_sample) in sample.nodes.iter().enumerate() {
             origins_by_node[node_index][time_index] =
                 Vec2::new(node_sample.world.tx, node_sample.world.ty);
+            world_transforms_by_node[node_index][time_index] = node_sample.world;
             local_rotations_by_node[node_index][time_index] = node_sample.local.rotation_rad;
             world_rotations_by_node[node_index][time_index] = world_rotation(node_sample.world);
             if time_index == 0 {
@@ -653,6 +788,22 @@ pub fn diagnose_motion(
             }
             if time_index + 1 == sample_count {
                 last_sample_nodes.push(node_sample.clone());
+            }
+        }
+        if let Some(raw_document) = &raw_document {
+            let raw_sample = crate::sample(
+                raw_document,
+                &SampleRequest {
+                    clip: Some(request.clip.clone()),
+                    pose: request.pose.clone(),
+                    skin: request.skin.clone(),
+                    time_s,
+                },
+            )
+            .map_err(map_sample_error)?;
+            for (node_index, node_sample) in raw_sample.nodes.iter().enumerate() {
+                raw_rotations_by_node[node_index][time_index] =
+                    node_sample.local.rotation_rad;
             }
         }
     }
@@ -776,6 +927,14 @@ pub fn diagnose_motion(
             .iter()
             .position(|node| node.id == window.node)
             .expect("validated contact node exists");
+        let target_index = window.target.as_ref().map(|target| {
+            document
+                .skeleton
+                .nodes
+                .iter()
+                .position(|node| &node.id == target)
+                .expect("validated contact target exists")
+        });
         let start_sample = sample(
             sampling_document,
             &SampleRequest {
@@ -787,14 +946,47 @@ pub fn diagnose_motion(
         )
         .map_err(map_sample_error)?;
         let anchor = node_world_origin(&start_sample, &window.node, node_index);
+        let relative_anchor = target_index.map(|target_index| {
+            let target_world = node_world_transform(
+                &start_sample,
+                window.target.as_ref().expect("target node exists"),
+                target_index,
+            );
+            relative_origin(target_world, anchor)
+        });
+        let normal = relative_anchor.map(relative_normal).unwrap_or(Vec2::new(1.0, 0.0));
         let mut max_slide = 0.0;
         let mut max_slide_time = window.start_s;
+        let mut max_separation = 0.0;
+        let mut max_separation_time = window.start_s;
+        let mut max_tangential = 0.0;
+        let mut max_tangential_time = window.start_s;
         for (time_index, &time_s) in grid_times.iter().enumerate() {
             if time_s >= window.start_s && time_s <= window.end_s {
-                let slide = origin_distance(origins_by_node[node_index][time_index], anchor);
+                let position = match (target_index, relative_anchor) {
+                    (Some(target_index), Some(_)) => relative_origin(
+                        world_transforms_by_node[target_index][time_index],
+                        origins_by_node[node_index][time_index],
+                    ),
+                    _ => origins_by_node[node_index][time_index],
+                };
+                let reference = relative_anchor.unwrap_or(anchor);
+                let slide = origin_distance(position, reference);
                 if slide > max_slide {
                     max_slide = slide;
                     max_slide_time = time_s;
+                }
+                if target_index.is_some() {
+                    let (separation, tangential) =
+                        relative_components(position, reference, normal);
+                    if separation > max_separation {
+                        max_separation = separation;
+                        max_separation_time = time_s;
+                    }
+                    if tangential > max_tangential {
+                        max_tangential = tangential;
+                        max_tangential_time = time_s;
+                    }
                 }
             }
         }
@@ -809,7 +1001,30 @@ pub fn diagnose_motion(
         )
         .map_err(map_sample_error)?;
         let end_origin = node_world_origin(&end_sample, &window.node, node_index);
-        let displacement = origin_distance(end_origin, anchor);
+        let end_position = match (target_index, relative_anchor) {
+            (Some(target_index), Some(relative_anchor)) => {
+                let target_world = node_world_transform(
+                    &end_sample,
+                    window.target.as_ref().expect("target node exists"),
+                    target_index,
+                );
+                let position = relative_origin(target_world, end_origin);
+                let (separation, tangential) =
+                    relative_components(position, relative_anchor, normal);
+                if separation > max_separation {
+                    max_separation = separation;
+                    max_separation_time = window.end_s;
+                }
+                if tangential > max_tangential {
+                    max_tangential = tangential;
+                    max_tangential_time = window.end_s;
+                }
+                position
+            }
+            _ => end_origin,
+        };
+        let reference = relative_anchor.unwrap_or(anchor);
+        let displacement = origin_distance(end_position, reference);
         let end_slide = displacement;
         if end_slide > max_slide {
             max_slide = end_slide;
@@ -824,12 +1039,17 @@ pub fn diagnose_motion(
             max_slide_units: max_slide,
             max_slide_time_s: max_slide_time,
             displacement_units: displacement,
+            target: window.target.clone(),
+            max_separation_units: max_separation,
+            max_separation_time_s: max_separation_time,
+            max_tangential_slide_units: max_tangential,
+            max_tangential_slide_time_s: max_tangential_time,
             tolerance_units: window.max_slide_units,
             exceeds_tolerance: window.max_slide_units.map(|limit| max_slide > limit),
         });
     }
 
-    let mut joint_limits = Vec::with_capacity(request.joint_limits.len());
+    let mut joint_limits = Vec::with_capacity(request.joint_limits.len() + authored_limits.len());
     for limit in &request.joint_limits {
         let node_index = document
             .skeleton
@@ -840,6 +1060,7 @@ pub fn diagnose_motion(
         let mut max_deviation = 0.0;
         let mut worst_time = grid_times[0];
         let mut worst_angle = local_rotations_by_node[node_index][0];
+        let mut violations = Vec::new();
         for (time_index, &time_s) in grid_times.iter().enumerate() {
             let angle = local_rotations_by_node[node_index][time_index];
             let deviation = if angle < limit.min_rad {
@@ -849,6 +1070,13 @@ pub fn diagnose_motion(
             } else {
                 0.0
             };
+            if deviation > 0.0 {
+                violations.push(JointLimitViolation {
+                    time_s,
+                    angle_rad: angle,
+                    deviation_rad: deviation,
+                });
+            }
             if deviation > max_deviation {
                 max_deviation = deviation;
                 worst_time = time_s;
@@ -857,13 +1085,91 @@ pub fn diagnose_motion(
         }
         joint_limits.push(JointLimitDiagnostic {
             node: limit.node.clone(),
+            constraint: None,
             limit_min_rad: limit.min_rad,
             limit_max_rad: limit.max_rad,
             max_deviation_rad: max_deviation,
             worst_time_s: worst_time,
             worst_angle_rad: worst_angle,
             violated: max_deviation > 0.0,
+            violations,
         });
+    }
+
+    if !authored_limits.is_empty() {
+        let mut accents = authored_limits
+            .iter()
+            .map(|limit| {
+                let node_index = document
+                    .skeleton
+                    .nodes
+                    .iter()
+                    .position(|node| node.id == limit.node)
+                    .expect("authored limit node exists");
+                (
+                    0.0,
+                    grid_times[0],
+                    raw_rotations_by_node[node_index][0],
+                    Vec::new(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (time_index, &time_s) in grid_times.iter().enumerate() {
+            for (node_index, limit_indices) in authored_by_node.iter().enumerate() {
+                if limit_indices.is_empty() {
+                    continue;
+                }
+                let node = &document.skeleton.nodes[node_index].id;
+                let effective = effective_rotation_limits_at(
+                    sampling_document,
+                    node,
+                    Some(&request.clip),
+                    time_s,
+                );
+                for (entry, &limit_index) in effective.iter().zip(limit_indices) {
+                    if !entry.enabled || entry.influence <= 0.0 || !entry.span_inside_one_turn {
+                        continue;
+                    }
+                    let angle = raw_rotations_by_node[node_index][time_index];
+                    let deviation = if angle < entry.min_rad {
+                        entry.min_rad - angle
+                    } else if angle > entry.max_rad {
+                        angle - entry.max_rad
+                    } else {
+                        0.0
+                    };
+                    let (max_deviation, worst_time, worst_angle, violations) =
+                        &mut accents[limit_index];
+                    if deviation > 0.0 {
+                        violations.push(JointLimitViolation {
+                            time_s,
+                            angle_rad: angle,
+                            deviation_rad: deviation,
+                        });
+                    }
+                    if deviation > *max_deviation {
+                        *max_deviation = deviation;
+                        *worst_time = time_s;
+                        *worst_angle = angle;
+                    }
+                }
+            }
+        }
+        for (limit, (max_deviation, worst_time, worst_angle, violations)) in
+            authored_limits.into_iter().zip(accents)
+        {
+            joint_limits.push(JointLimitDiagnostic {
+                node: limit.node,
+                constraint: Some(limit.constraint),
+                limit_min_rad: limit.min_rad,
+                limit_max_rad: limit.max_rad,
+                max_deviation_rad: max_deviation,
+                worst_time_s: worst_time,
+                worst_angle_rad: worst_angle,
+                violated: max_deviation > 0.0,
+                violations,
+            });
+        }
     }
 
     let mut candidates: Vec<DiagnosticIssue> = Vec::new();
@@ -1203,6 +1509,45 @@ fn node_world_origin(sample: &crate::Sample, node: &NodeId, index: usize) -> Vec
         .find(|item| &item.id == node)
         .unwrap_or(&sample.nodes[index]);
     Vec2::new(node_sample.world.tx, node_sample.world.ty)
+}
+
+fn node_world_transform(sample: &crate::Sample, node: &NodeId, index: usize) -> Affine2 {
+    sample
+        .nodes
+        .iter()
+        .find(|item| &item.id == node)
+        .unwrap_or(&sample.nodes[index])
+        .world
+}
+
+/// Express a world point in a target node's frame. A singular target transform
+/// falls back to a translation-only frame so diagnostics stay finite.
+fn relative_origin(target_world: Affine2, world_origin: Vec2) -> Vec2 {
+    match target_world.try_inverse() {
+        Some(inverse) => inverse.transform_point(world_origin),
+        None => origin_delta(
+            world_origin,
+            Vec2::new(target_world.tx, target_world.ty),
+        ),
+    }
+}
+
+fn relative_normal(anchor: Vec2) -> Vec2 {
+    let length = anchor.x.hypot(anchor.y);
+    if length > 0.0 && length.is_finite() {
+        Vec2::new(anchor.x / length, anchor.y / length)
+    } else {
+        Vec2::new(1.0, 0.0)
+    }
+}
+
+/// Split relative displacement from the anchor into outward radial separation
+/// and tangential slide using the initial target-to-node normal.
+fn relative_components(position: Vec2, anchor: Vec2, normal: Vec2) -> (f64, f64) {
+    let delta = origin_delta(position, anchor);
+    let radial = delta.x * normal.x + delta.y * normal.y;
+    let tangent = Vec2::new(delta.x - radial * normal.x, delta.y - radial * normal.y);
+    (radial, tangent.x.hypot(tangent.y))
 }
 
 fn origin_delta(left: Vec2, right: Vec2) -> Vec2 {

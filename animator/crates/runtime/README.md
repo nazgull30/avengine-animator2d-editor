@@ -530,22 +530,46 @@ let report = diagnose_motion(&document, &request)?;
   clips report `loop_gap: None`. Velocity and acceleration are not polluted by
   the artificial wrap discontinuity; the loop gap quantifies a broken loop.
 - **Contact sliding.** Contacts are never inferred from node or slot names.
-  Each `ContactWindow { node, start_s, end_s, max_slide_units }` is explicit.
-  The window must reference an existing node and satisfy finite
+  Each `ContactWindow { node, start_s, end_s, max_slide_units, target }` is
+  explicit; `target` is an optional moving target node and defaults to none.
+  The window must reference existing node and target nodes and satisfy finite
   `0 <= start_s < end_s <= duration_s`; `max_slide_units`, when present, must
-  be finite and non-negative. Sliding is measured as the maximum world-origin
-  distance from the node's origin at `start_s` across the interior grid samples
-  and the exact start/end samples. Reports carry node id, window index, times,
-  anchor, `max_slide_units`, `max_slide_time_s`, `displacement_units`,
-  tolerance and `exceeds_tolerance`. `displacement_units` is the world-origin
-  distance between the exact start and end samples, so a path that returns to
-  its anchor by the end of the interval reports zero displacement while
-  `max_slide_units` still reports the excursion. Ties keep the earliest time.
+  be finite and non-negative. Sliding is measured across the interior grid
+  samples and the exact start/end samples as the maximum distance from the
+  node's origin at `start_s`. Without a target this is the existing world-origin
+  measure. With a target, each sample's node origin is first expressed in the
+  target node's world frame, so a node moving with the target reports zero
+  slide even when both move and rotate in world space. Reports carry node id,
+  window index, times, world anchor, target, `max_slide_units`,
+  `max_slide_time_s`, `displacement_units`, `max_separation_units`,
+  `max_separation_time_s`, `max_tangential_slide_units`,
+  `max_tangential_slide_time_s`, tolerance and `exceeds_tolerance`.
+  `displacement_units` is the distance between the exact start and end samples
+  in the measured frame, so a path that returns to its anchor by the end of the
+  interval reports zero displacement while `max_slide_units` still reports the
+  excursion. For a target window, relative displacement is decomposed along the
+  initial target-to-node normal: `max_separation_units` is the maximum outward
+  radial component and `max_tangential_slide_units` is the maximum component
+  perpendicular to that normal. Both stay zero for world-anchored windows. Ties
+  keep the earliest time.
 - **Local joint limits.** Each optional `JointAngleLimit { node, min_rad,
   max_rad }` is explicit and unique per node. Bounds are inclusive radians
   compared against sampled local `rotation_rad` (raw authored local angles,
-  not wrapped). Reports carry node id, limits, `max_deviation_rad` outside the
-  interval, earliest worst time and angle, and `violated`.
+  not wrapped). Reports carry node id, optional source `constraint`, limits,
+  `max_deviation_rad` outside the interval, earliest worst time and angle,
+  `violated`, and `violations`: every violating sample in ascending sample-time
+  order with `time_s`, `angle_rad` and `deviation_rad`. The existing worst
+  summary is unchanged and ties keep the earliest time. `constraint` and
+  `violations` default for legacy reports, and stacked authored limits on one
+  node stay distinct by constraint id in deterministic document order. After
+  these explicit rows, motion diagnostics also appends one row per authored
+  `rotation_limit`
+  entry from `document.constraints` (deduplicated by constraint id, in
+  document order). Authored entries are resolved with
+  `effective_rotation_limits_at` per grid sample and compared against the raw
+  local rotation entering the constraint stack, so an enforced clamp cannot
+  hide an authored violation; disabled, zero-influence and full-turn entries
+  never report a violation. Contacts and other metrics are unchanged.
 - **Effective rotation limits.** `effective_rotation_limits(document, node)`
   and `effective_rotation_limits_at(document, node, clip, time_s)` read the
   authored `rotation_limit` entries that target one node, in
@@ -577,8 +601,9 @@ let report = diagnose_motion(&document, &request)?;
   compare raw authored angles, so a rig that satisfies its limit only through a
   `2*pi` equivalent is reported as a violation there. The reader is a static or
   clip-local description, not a sampled verification: it does not report whether
-  a specific pose is inside the interval, and the manual analysis panel still
-  takes its own typed limits until a later task connects them.
+  a specific pose is inside the interval; motion diagnostics now also appends
+  authored entries as described above, while the manual analysis panel still
+  supplies its own typed limits.
 - **Issues.** `thresholds` is optional and every limit inside it is opt-in;
   an absent limit reports nothing, so `MotionIssueThresholds::default()` keeps
   the metric-only behaviour and old requests keep parsing. Each configured
@@ -620,7 +645,7 @@ let report = diagnose_motion(&document, &request)?;
 - **Errors.** `MotionDiagnosticsError` is serde-tagged by `kind` with explicit
   variants `unknown_clip`, `unknown_skin`, `unknown_pose`,
   `invalid_sample_count`, `invalid_duration`, `sample_budget_exceeded`,
-  `unknown_contact_node`, `invalid_contact_window`,
+  `unknown_contact_node`, `unknown_contact_target`, `invalid_contact_window`,
   `unknown_joint_limit_node`, `invalid_joint_limit`, `duplicate_joint_limit`,
   `invalid_issue_threshold`, `unknown_ground_node` and `sampling` (wrapping a
   `SampleError`, for example an invalid active constraint). Invalid requests are
