@@ -41,7 +41,7 @@ use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
     ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
     Pivot, PoseId,
-    ScalarKey, SkinId, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
+    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 use clip_time::source_time;
@@ -432,6 +432,11 @@ pub struct SlotSample {
     /// Effective per-slot compositing mode; omitted when `normal` source-over.
     #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
     pub blend_mode: BlendMode,
+    /// Effective straight RGBA multiplier for this slot, combining the slot's
+    /// static tint with any keyed clip color. Omitted when it is the identity
+    /// white, so legacy samples keep their exact JSON bytes.
+    #[serde(default, skip_serializing_if = "SlotColor::is_white")]
+    pub tint: SlotColor,
     /// Resolved attachment id in the active skin, `None` when hidden.
     pub attachment_id: Option<AttachmentId>,
     pub pivot: Option<Pivot>,
@@ -458,6 +463,9 @@ pub struct Drawable {
     /// Effective per-slot compositing mode; omitted when `normal` source-over.
     #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
     pub blend_mode: BlendMode,
+    /// Effective straight RGBA multiplier; omitted when it is the identity.
+    #[serde(default, skip_serializing_if = "SlotColor::is_white")]
+    pub tint: SlotColor,
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
@@ -2147,11 +2155,13 @@ fn forward_kinematics(document: &AnimDocument, locals: &[Transform2d]) -> Vec<No
         .collect()
 }
 
-/// Discrete attachment/draw-order selections for slots from one or more layers.
+/// Discrete attachment/draw-order selections plus continuous slot tints
+/// resolved from one or more layers.
 #[derive(Clone, Debug, Default)]
 struct DiscreteTracks {
     attachments: HashMap<SlotId, Option<AttachmentId>>,
     draw_orders: HashMap<SlotId, i32>,
+    colors: HashMap<SlotId, SlotColor>,
 }
 
 fn clip_discrete_tracks(
@@ -2182,6 +2192,14 @@ fn clip_discrete_tracks(
                 .draw_orders
                 .insert(track.slot.clone(), key.draw_order);
         }
+    }
+    for track in &clip.color_tracks {
+        if !mask_allows_slot(clip_mask, &track.slot) || track.keys.is_empty() {
+            continue;
+        }
+        tracks
+            .colors
+            .insert(track.slot.clone(), sample_slot_color_channel(&track.keys, time_s));
     }
     tracks
 }
@@ -2305,6 +2323,7 @@ fn resolve_slots(
             None => (None, None, None, None),
         };
 
+        let tint = discrete.colors.get(&slot.id).copied().unwrap_or(slot.tint);
         if visible {
             drawables.push((
                 layer_position,
@@ -2316,6 +2335,7 @@ fn resolve_slots(
                     layer: slot.layer.clone(),
                     draw_order,
                     blend_mode: slot.blend_mode,
+                    tint,
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
@@ -2330,6 +2350,7 @@ fn resolve_slots(
             layer: slot.layer.clone(),
             draw_order,
             blend_mode: slot.blend_mode,
+            tint,
             attachment_id,
             pivot,
             kind,
@@ -2408,6 +2429,33 @@ pub(crate) fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
         left.value.x + (right.value.x - left.value.x) * eased,
         left.value.y + (right.value.y - left.value.y) * eased,
     )
+}
+
+/// Sample one continuous slot tint track at `time_s`.
+///
+/// Before the first key the first color holds and after the last key the
+/// last color holds, exactly like scalar and vector channels. Between two
+/// keys the color is interpolated channel-wise in straight RGBA with the
+/// left key's segment interpolation, so `stepped` holds the left color and a
+/// cubic segment eases all four channels by the same parameter.
+pub(crate) fn sample_slot_color_channel(keys: &[SlotColorKey], time_s: f64) -> SlotColor {
+    if time_s < keys[0].time_s {
+        return keys[0].color;
+    }
+    let last = &keys[keys.len() - 1];
+    if time_s >= last.time_s {
+        return last.color;
+    }
+    let index = keys
+        .iter()
+        .position(|key| key.time_s > time_s)
+        .expect("time inside key range");
+    let left = &keys[index - 1];
+    let right = &keys[index];
+    let dt = right.time_s - left.time_s;
+    let u = (time_s - left.time_s) / dt;
+    let eased = eased_parameter(left.interpolation, u);
+    left.color.lerp(right.color, eased)
 }
 
 /// Map normalized segment time `u` in `[0, 1]` to the eased interpolation

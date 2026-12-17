@@ -38,7 +38,7 @@ export type StageSample = {
   meshes?: readonly MeshDraw[];
   nodes: readonly { id: string; world: Affine }[];
   slot_clips?: readonly SlotClip[];
-  slots: readonly { id: string; bone: string; visible: boolean; clip_mask?: string; blend_mode?: BlendMode }[];
+  slots: readonly { id: string; bone: string; visible: boolean; clip_mask?: string; blend_mode?: BlendMode; tint?: SlotTint }[];
   drawables: readonly {
     clip_mask?: string;
     slot: string;
@@ -46,8 +46,26 @@ export type StageSample = {
     attachment_world: Affine;
     pivot: { offset: Point };
     kind: Shape;
+    /** Evaluated straight RGBA multiplier; omitted on the wire for white. */
+    tint?: SlotTint;
   }[];
 };
+
+/** Straight RGBA multiplier as evaluated by the runtime. */
+export type SlotTint = { r: number; g: number; b: number; a: number };
+const IDENTITY_TINT: SlotTint = { r: 1, g: 1, b: 1, a: 1 };
+
+function tintColor(tint: SlotTint) {
+  const channel = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+  return (channel(tint.r) << 16) | (channel(tint.g) << 8) | channel(tint.b);
+}
+
+/** Multiply two 24-bit RGB colors channel-wise, staying in 0..=0xffffff. */
+function multiplyColor(base: number, tint: number) {
+  const channel = (shift: number) =>
+    Math.round((((base >> shift) & 0xff) * ((tint >> shift) & 0xff)) / 255);
+  return (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
 
 // Indices belong only to the old Orbit artwork and shell, not the sample.
 export const orbitIds = [
@@ -209,6 +227,16 @@ export function sampleLayers(art: (index: number) => Graphics) {
         if (part.filters?.[0] !== multiply) part.filters = [multiply];
       } else if (part.filters?.length) part.filters = null;
       part.blendMode = mode === "additive" ? "add" : mode === "multiply" ? "normal" : mode;
+      // Straight RGBA multiplier: Pixi applies the color to the texture's
+      // straight RGB and `alpha` to its coverage, which is the documented
+      // premultiplied composition `(src_rgb * tint.rgb) * (src_a * tint.a)`.
+      const tint = d.tint ?? IDENTITY_TINT;
+      const tinted = tintColor(tint);
+      // A missing mesh texture keeps its placeholder silhouette color.
+      part.tint = mesh && !texture ? multiplyColor(0x89b6ff, tinted) : tinted;
+      part.alpha = tint.a;
+      part.tint = tintColor(tint);
+      part.alpha = tint.a;
       part.label = id;
       // Stencils are siblings in document space, not children of the attachment.
       // Per-part masks preserve interleaved draw order after animated reordering.

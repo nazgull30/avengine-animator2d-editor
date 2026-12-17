@@ -1149,6 +1149,7 @@ function targetEntry(kind, entry, extra) {
         attachment_track_count: isArray(entry.attachment_tracks) ? entry.attachment_tracks.length : 0,
         draw_order_track_count: isArray(entry.draw_order_tracks) ? entry.draw_order_tracks.length : 0,
         influence_track_count: isArray(entry.influence_tracks) ? entry.influence_tracks.length : 0,
+        color_track_count: isArray(entry.color_tracks) ? entry.color_tracks.length : 0,
         event_count: isArray(entry.events) ? entry.events.length : 0,
       };
     case "slot":
@@ -1161,6 +1162,7 @@ function targetEntry(kind, entry, extra) {
         default_attachment: entry.default_attachment ?? null,
         draw_order: entry.draw_order,
         blend_mode: typeof entry.blend_mode === "string" ? entry.blend_mode : "normal",
+        tint: entry.tint ?? null,
         attachments: extra?.attachments ?? [],
       };
     case "layer":
@@ -1376,7 +1378,7 @@ export function selectTargets(document, query, options = {}) {
 const CREATE_FIELDS = Object.freeze({
   node: ["id", "name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["id", "name", "duration_s", "looping", "mask"],
-  slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order", "blend_mode"],
+  slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order", "blend_mode", "tint"],
   layer: ["id", "name", "visible", "locked", "mask"],
   event: ["id", "time_s", "payload"],
 });
@@ -1384,7 +1386,7 @@ const CREATE_FIELDS = Object.freeze({
 const UPDATE_FIELDS = Object.freeze({
   node: ["name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["name", "duration_s", "looping", "mask"],
-  slot: ["name", "bone", "layer", "default_attachment", "draw_order", "blend_mode"],
+  slot: ["name", "bone", "layer", "default_attachment", "draw_order", "blend_mode", "tint"],
   layer: ["name", "visible", "locked", "mask"],
   event: ["time_s", "payload"],
 });
@@ -1992,6 +1994,7 @@ function createClip(document, value, path) {
     transform_tracks: [],
     attachment_tracks: [],
     draw_order_tracks: [],
+    color_tracks: [],
     events: [],
   };
   if (Object.hasOwn(fields, "name")) clip.name = requireName(fields.name, `${path}.value.name`);
@@ -2098,6 +2101,37 @@ function applyBlendMode(fields, slot, path) {
   }
 }
 
+/// Accepted slot tint channels, in wire order.
+const TINT_CHANNELS = Object.freeze(["r", "g", "b", "a"]);
+
+/// Validate an authored slot RGBA tint. Every channel is a finite number in
+/// `0..=1`; the identity white with alpha 1, or an explicit `null`, removes
+/// the field so a default slot keeps the legacy document shape.
+function applyTint(fields, slot, path) {
+  if (!Object.hasOwn(fields, "tint")) return;
+  if (fields.tint === null) {
+    delete slot.tint;
+    return;
+  }
+  const tint = requireObject(fields.tint, `${path}.tint`);
+  rejectUnknownKeys(tint, TINT_CHANNELS, `${path}.tint`);
+  const next = {};
+  for (const channel of TINT_CHANNELS) {
+    const value = requireFiniteNumber(tint[channel], `${path}.tint.${channel}`);
+    if (value < 0 || value > 1) {
+      fail("invalid_value", `${path}.tint.${channel} must be within 0..=1`, {
+        path: `${path}.tint.${channel}`,
+      });
+    }
+    next[channel] = value;
+  }
+  if (next.r === 1 && next.g === 1 && next.b === 1 && next.a === 1) {
+    delete slot.tint;
+  } else {
+    slot.tint = next;
+  }
+}
+
 function createSlot(document, value, path) {
   const fields = requireObject(value, `${path}.value`);
   rejectUnknownKeys(fields, CREATE_FIELDS.slot, `${path}.value`);
@@ -2131,6 +2165,7 @@ function createSlot(document, value, path) {
     }
     slot.draw_order = order;
   }
+  applyTint(fields, slot, `${path}.value`);
   applyBlendMode(fields, slot, `${path}.value`);
   writableCollection(document, COLLECTIONS.slot).push(slot);
   if (Object.hasOwn(fields, "default_attachment")) {
@@ -2169,6 +2204,7 @@ function updateSlot(document, id, value, path) {
     }
     slot.draw_order = order;
   }
+  applyTint(fields, slot, `${path}.fields`);
   applyBlendMode(fields, slot, `${path}.fields`);
   if (Object.hasOwn(fields, "default_attachment")) {
     const attachment = requireOptionalId(fields.default_attachment, `${path}.fields.default_attachment`);
@@ -2212,6 +2248,10 @@ function slotUses(document, slot) {
             ))),
     );
     if (keyed) return `Used by an attachment track in clip "${clip.id}".`;
+  }
+  const color = isArray(clip.color_tracks) ? clip.color_tracks : [];
+  if (color.some((track) => isPlainObject(track) && track.slot === slot.id)) {
+    return `Used by a color track in clip "${clip.id}".`;
   }
   return { skin: groups[0].skin, group: groups[0].group };
 }
@@ -2616,7 +2656,25 @@ export function patchTargets(document, operations) {
     });
   }
 
+  const required = tintRequiredVersion(working);
+  if (required > (working.schema_version ?? 1)) working.schema_version = required;
+
   return { document: working, applied, counts: countsOf(working) };
+}
+
+/// Smallest schema version that can carry the RGBA tint constructs this patch
+/// may author. A patch that only edits older fields leaves the version alone.
+const TINT_SCHEMA_VERSION = 6;
+
+function tintRequiredVersion(document) {
+  const tinted = entriesOf(document, "slot").some(
+    (slot) => isPlainObject(slot) && isPlainObject(slot.tint),
+  );
+  const keyed = entriesOf(document, "clip").some(
+    (clip) =>
+      isPlainObject(clip) && isArray(clip.color_tracks) && clip.color_tracks.length > 0,
+  );
+  return tinted || keyed ? TINT_SCHEMA_VERSION : 0;
 }
 
 // --- whole-document reference scan -----------------------------------------
@@ -3115,6 +3173,17 @@ const TARGETS_DEFS = Object.freeze({
   blendMode: {
     type: "string",
     enum: [...BLEND_MODES],
+  slotTint: {
+    type: "object",
+    additionalProperties: false,
+    required: ["r", "g", "b", "a"],
+    properties: {
+      r: { type: "number", minimum: 0, maximum: 1 },
+      g: { type: "number", minimum: 0, maximum: 1 },
+      b: { type: "number", minimum: 0, maximum: 1 },
+      a: { type: "number", minimum: 0, maximum: 1 },
+    },
+  },
   },
   payload: {
     type: "object",
@@ -3185,6 +3254,7 @@ const TARGETS_DEFS = Object.freeze({
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
+      tint: { anyOf: [{ $ref: "#/$defs/slotTint" }, { type: "null" }] },
     },
   },
   slotFields: {
@@ -3198,6 +3268,7 @@ const TARGETS_DEFS = Object.freeze({
       default_attachment: { $ref: "#/$defs/idOrNull" },
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
+      tint: { anyOf: [{ $ref: "#/$defs/slotTint" }, { type: "null" }] },
     },
   },
   layerCreate: {

@@ -602,6 +602,7 @@ pub fn generate_breathing_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)
@@ -696,6 +697,7 @@ pub fn generate_anticipation_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)
@@ -816,6 +818,7 @@ pub fn generate_follow_through_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)
@@ -952,6 +955,7 @@ pub fn generate_motion_arc_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)
@@ -1044,6 +1048,7 @@ pub fn generate_squash_stretch_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)
@@ -1186,6 +1191,7 @@ pub fn generate_walk_cycle_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)

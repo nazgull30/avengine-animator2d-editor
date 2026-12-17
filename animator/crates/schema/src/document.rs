@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::annotation::ObjectAnnotation;
+use crate::color::{SlotColor, SlotColorTrack};
 use crate::geometry::{Pivot, Transform2d, Units, Vec2};
 use crate::id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
@@ -52,13 +53,22 @@ pub const SCHEMA_VERSION_V4: u32 = 4;
 /// document may carry a [`ClipTimeMap`].
 pub const SCHEMA_VERSION_V5: u32 = 5;
 
+/// Opt-in per-slot RGBA tint schema version.
+///
+/// v6 is strictly additive over v1 to v5: every earlier document keeps
+/// parsing, validating and serializing byte-compatibly, and only a v6
+/// document may carry a [`Slot::tint`] multiplier or a
+/// [`SlotColorTrack`](crate::SlotColorTrack).
+pub const SCHEMA_VERSION_V6: u32 = 6;
+
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 5] = [
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 6] = [
     SCHEMA_VERSION,
     SCHEMA_VERSION_V2,
     SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4,
     SCHEMA_VERSION_V5,
+    SCHEMA_VERSION_V6,
 ];
 
 /// Smallest accepted `SpringHistory::capacity`.
@@ -335,12 +345,12 @@ const fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// Draw slot: binds an attachment set to a skeleton node and a layer.
 ///
-/// `blend_mode` is optional and defaults to [`BlendMode::Normal`]. The default
-/// is skipped when serializing, so a document without a blend mode keeps its
-/// exact RON and JSON bytes; only an explicit additive, multiply or screen mode
-/// emits the field.
+/// `tint` is the optional default RGBA multiplier of this slot. White with
+/// alpha 1 is the identity and is skipped when serializing, so a document
+/// without a tint keeps its exact RON and JSON bytes. A keyed
+/// [`SlotColorTrack`] in a clip overrides this base value for that clip.
+/// Requires schema v6.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slot {
@@ -353,6 +363,8 @@ pub struct Slot {
     pub draw_order: i32,
     #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
     pub blend_mode: BlendMode,
+    #[serde(default, skip_serializing_if = "SlotColor::is_white")]
+    pub tint: SlotColor,
 }
 
 /// Skin: a named collection of attachments grouped by owning slot.
@@ -1156,6 +1168,12 @@ pub struct Clip {
     /// vertex per key rather than one entry per vertex.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mesh_deform_tracks: Vec<MeshDeformTrack>,
+    /// Continuous per-slot RGBA tint tracks, at most one track per slot.
+    /// A keyed color overrides `Slot::tint` for that clip and is interpolated
+    /// in straight RGBA. Omitted by default so clips without color serialize
+    /// exactly as before. Requires schema v6.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_tracks: Vec<SlotColorTrack>,
     #[serde(default)]
     pub events: Vec<EventKey>,
     /// Optional nonuniform playback-to-source time map (schema v5 only).
