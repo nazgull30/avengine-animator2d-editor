@@ -222,6 +222,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'flip_mesh_diagonal',
     'set_mesh_corrective_shape',
     'remove_mesh_corrective_shape',
+    'switch_two_bone_ik_to_fk',
+    'switch_two_bone_fk_to_ik',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -696,6 +698,41 @@ test('the corrective shape command variants stay closed, bounded and complete', 
   assert.match(shape.description, /corrective shape/i);
 });
 
+test('the two-bone switch command variants stay closed and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(
+    defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]),
+  );
+
+  // Both switches address one clip frame and one named two-bone constraint:
+  // the chain and target come from the constraint, never from the request.
+  for (const tag of ['switch_two_bone_ik_to_fk', 'switch_two_bone_fk_to_ik']) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, ['type', 'clip', 'constraint', 'time_s']);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [
+      'clip',
+      'constraint',
+      'time_s',
+      'type',
+    ]);
+    // Every field is required in Rust: the frame, clip and constraint have no
+    // defaults, so the advertisement must not offer to omit them.
+    assert.deepEqual(variant.properties.clip, { type: 'string' });
+    assert.deepEqual(variant.properties.constraint, { type: 'string' });
+    assert.deepEqual(variant.properties.time_s, { type: 'number' });
+  }
+
+  // The apply description names both switches and the state refusals the
+  // document crate enforces, so discovery can choose the direction without
+  // reading the full guide.
+  assert.match(apply.description, /switch_two_bone_ik_to_fk/);
+  assert.match(apply.description, /switch_two_bone_fk_to_ik/);
+  assert.match(apply.description, /refuse/i);
+});
+
 test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
   const view = tools.find((tool) => tool.name === 'animator_view');
   assert.ok(view !== undefined, 'tools.json is missing animator_view');
@@ -736,21 +773,21 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
   // triangle diagnostic, bone path constraint, authored path, pose corrective
-  // shape families, the schema v3 parameter driver family and the independent
-  // rotation/scale inheritance flags, together with the optional two-bone IK
-  // stretch and squash limits. After the merge of both branches the closed
-  // `set_node_inheritance` command, the patch node flags and the driver's
-  // nine-field kind measure 23628 B. No safe compaction was left: the repeated
-  // inline shapes are 51-67 B each, so hoisting one into `$defs` costs as much
-  // as it saves, and trimming the descriptions would drop command names and
-  // the driver's dependency-order note from discovery. The ceiling therefore
-  // moves to the smallest whole KiB that holds the merged surface, 24 KiB
-  // (24576 B, 948 B of headroom). The additive projection stays inside 10 KiB
-  // (9116 B after the slot blend mode reference) and the bridge projection
-  // moves to 43 KiB (44032 B) for the same shapes in the bridge-only tools,
-  // where the inheritance command is not repeated and measures 43538 B.
-  const standaloneKiB = 24; // 24576 B, 948 B of headroom
-  const bridgeKiB = 43; // 44032 B, 494 B of headroom
+  // shape families, the schema v3 parameter driver family, the independent
+  // rotation/scale inheritance flags and the slot blend mode reference, together
+  // with the optional two-bone IK stretch and squash limits. After the merge of
+  // both branches the closed `set_node_inheritance` command, the patch node
+  // flags, the driver's nine-field kind and the shared blend mode definition
+  // measure 24388 B, inside the 24 KiB ceiling (24576 B, 188 B of headroom), so
+  // no compaction was needed to keep the switch variants, the blend modes or the
+  // driver's dependency-order note in discovery. The additive projection stays
+  // inside 10 KiB (9116 B after the slot blend mode reference). The bridge
+  // projection, which repeats the switch schema for the bridge-only tools,
+  // measures 44298 B inside 44 KiB (45056 B, 758 B of headroom): the alternative
+  // was dropping the switch command names or the driver's dependency-order note
+  // from discovery.
+  const standaloneKiB = 24; // 24576 B, 188 B of headroom
+  const bridgeKiB = 44; // 45056 B, 758 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

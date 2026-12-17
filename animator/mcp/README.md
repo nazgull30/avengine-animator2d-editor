@@ -117,8 +117,10 @@ Stable error codes match the document store: `stale_revision`,
   commands in [Mesh vertex commands](#mesh-vertex-commands), the three mesh
   deformation key commands in
   [Mesh deformation key commands](#mesh-deformation-key-commands), the mesh
-  diagonal flip and the two pose corrective shape commands in
-  [Pose corrective shape commands](#pose-corrective-shape-commands), `batch`)
+  diagonal flip, the two pose corrective shape commands in
+  [Pose corrective shape commands](#pose-corrective-shape-commands) and the two
+  two-bone IK/FK switch commands in
+  [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -382,26 +384,28 @@ are visible there; the document crate remains the authority on validation. The
 nine legacy tools keep one compact `$defs` block with every variant closed and
 bounded, but the combined mesh weight, linked mesh, mesh vertex, sparse mesh
 deformation, mesh diagonal, mesh triangle diagnostic, bone path constraint
-with its authored path, pose corrective shape and schema v3 parameter driver
-surface no longer fits the
-original 17 KiB standalone projection. Sharing every repeated shape,
-shortening the internal definition names and tightening the descriptions paid
-for most of that growth. The merged surface carries both branches: the schema v3
-parameter driver kind, which reuses one channel enum on both sides and keeps its
-behaviour description because that is what makes the mapping and the dependency
-order discoverable, and the closed `set_node_inheritance` command with the two
-inheritance boolean fields it shares with `animator_patch`. Together they
-measure 23628 B, past the 23 KiB ceiling each branch reached separately, so the
-ceiling moves to the next whole KiB, 24 KiB (24576 B, 948 B of headroom): the
-alternative was dropping the rotation/scale independence or the driver's order
-and mapping description from discovery. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. The additive
-tools keep their 10 KiB budget (measured 9116 B) and the bridge projection moves
-to 43 KiB (44032 B) for the same shapes in the bridge-only tools (measured
-43538 B, 494 B of headroom). The additive patch schema declares the nullable
-animator ID reference
-once as `$defs.idOrNull` and reuses it for the parent, mask and
-default-attachment fields instead of repeating that `anyOf` eight times.
+with its authored path, pose corrective shape, two-bone IK/FK switch and
+schema v3 parameter driver surface no longer fits the original 17 KiB
+standalone projection. Sharing every repeated shape, shortening the internal
+definition names and tightening the descriptions paid for most of that growth.
+The merged surface carries both branches: the schema v3 parameter driver kind,
+which reuses one channel enum on both sides and keeps its behaviour description
+because that is what makes the mapping and the dependency order discoverable;
+the closed `set_node_inheritance` command with the two inheritance boolean
+fields it shares with `animator_patch`; and the two single-frame two-bone IK/FK
+switch variants with their bounds. The slot blend mode adds one shared
+`$defs.blendMode` reference to the slot create and update schemas. Together the
+merged standalone surface measures 24388 B, inside the 24 KiB ceiling (24576 B,
+188 B of headroom), so no compaction was needed to keep the switch variants,
+the blend modes or the driver's dependency-order note in discovery. The
+additive tools keep their 10 KiB budget (measured 9116 B after the slot blend
+mode reference). The bridge projection, which repeats the switch schema for
+the bridge-only tools, measures 44298 B and stays inside 44 KiB (45056 B, 758 B
+of headroom): the alternative was dropping the switch command names or the
+driver's dependency-order note from discovery. The additive patch schema
+declares the nullable animator ID reference once as `$defs.idOrNull` and reuses
+it for the parent, mask and default-attachment fields instead of repeating that
+`anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -770,6 +774,82 @@ without spending a revision, and covers a stale revision, undo/redo, the
 interpolated corrective offset a vertex insert appends, the index remap a vertex
 removal applies and the rejection of removing a corrected vertex.
 
+## Two-bone IK/FK switch commands
+
+Two more `Command` variants move one two-bone chain between IK and FK at a
+single frame through the same `animator_apply` route. The solver, the influence
+resolution and the command contract are specified in
+[`../crates/runtime/README.md`](../crates/runtime/README.md) and
+[`../crates/document/README.md#two-bone-ikfk-switching`](../crates/document/README.md#two-bone-ikfk-switching).
+
+| `type` | fields |
+| --- | --- |
+| `switch_two_bone_ik_to_fk` | `clip`, `constraint` (`two_bone_ik` id), `time_s` |
+| `switch_two_bone_fk_to_ik` | `clip`, `constraint` (`two_bone_ik` id), `time_s` |
+
+Neither command takes a node list: the root, mid, tip and target nodes come
+from the constraint, so an agent never repeats the rig topology on the wire.
+`switch_two_bone_ik_to_fk` bakes the sampled `root` and `mid` translation,
+rotation and scale into ordinary `linear` keys at `time_s` and steps the entry's
+influence to `0` there; the baked scale is whatever the bounded
+`stretch_limit`/`squash_limit` solve produced, so a stretched or squashed IK
+pose survives the switch instead of snapping back to the rest scale.
+`switch_two_bone_fk_to_ik` places the target node on the FK tip bone end at
+`time_s` and steps the influence to the entry's positive `blend`. Both commands
+write only that frame, so every other frame keeps its authored samples; a frame
+before the switch still samples the old state and only later frames follow the
+new one.
+
+Neither command re-solves a neighbouring frame, so the mode change is visible
+between keys too. An IK to FK switch leaves the chain on its baked keys and
+interpolates them toward the next authored key instead of tracking the target,
+measured 1.59 rig units off the IK solve 0.2 s after the switch and 3.47 rig
+units at 0.9 s in the `aim_cycle` fixture; an FK to IK switch pins the target
+once, so every later frame holds that point (within `1.3e-15` rig units) while
+the clip's own rotation keeps advancing, measured 0.21 and 0.52 rig units away
+from the FK pose the clip would have taken. Samples strictly before the switch
+keep their exact previous value, and a sample `1e-6` s past it moves `8.2e-6`
+rig units, so each side is continuous. Key the following frame, or bake the
+range, when that gap matters.
+
+Refusals are `invalid_argument` with the revision and history untouched:
+
+| refusal | cause |
+| --- | --- |
+| unknown constraint or clip | `constraint`/`clip` does not exist |
+| `disabled` | the constraint entry is disabled |
+| `not a two_bone_ik` | the named entry has another `kind` |
+| `no influence` | IK to FK at a frame where the entry is already inert |
+| `already has influence` | FK to IK at a frame where the entry is still active |
+| `blend 0` | FK to IK with a zero `blend`, which cannot reproduce the pose |
+| `still easing` | the influence segment is still interpolating into `time_s`; hold it with a stepped key first |
+| `mask ... excludes` | the clip mask excludes a node the command has to key |
+| `overwrite ... translation key` | an existing target key at `time_s` maps elsewhere |
+| `moved ... above the ... tolerance` | the re-sampled world joints move more than `1e-9` rig units |
+
+An exactly fully extended chain now round trips through both directions. The
+runtime treats a target within a few ulps of the rest reach as full extension,
+so the re-solved baked pose reproduces the straight extension exactly instead
+of sweeping the elbow by `2.6e-8` rig units; the `1e-9` joint tolerance and
+every other refusal above are unchanged. A folded chain with an on-line pole
+still round trips, a bent pose with a pole on the other branch is still refused
+with the measured move, and the neighbouring frames on each side stay
+continuous.
+
+A refused switch spends no revision and leaves the history entry count
+unchanged, so the client can fix the influence or the mask and retry with the
+same `base_revision`.
+
+```json
+{"base_revision": 3, "command": {"type": "switch_two_bone_ik_to_fk", "clip": "aim_cycle", "constraint": "switch", "time_s": 0.4}}
+```
+
+returns `{"ok": true, "revision": 4}`. [`tests/standalone-two-bone-switch.mjs`](tests/standalone-two-bone-switch.mjs)
+drives both directions against the committed WebAssembly package with a bounded
+stretch and a bounded squash constraint, measures the world root, mid and tip
+origins and the tip bone end across the switch at the documented tolerance,
+proves only the switch frame gains keys, and covers the mask, easing and stale
+revision refusals together with undo, redo and a snapshot reopen.
 ## Optional browser bridge transport
 
 The default process stays standalone offline stdio with a private in-process
@@ -1148,6 +1228,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
@@ -1190,12 +1271,12 @@ selections and influences, the `u16` vertex ceiling and the `u32` smoothing
 iteration range), checks the two linked mesh, the three mesh vertex,
 the three sparse mesh deformation and the mesh diagonal variants the same way,
 the diagonal keeping its exact `edge` pair closed and bounded, keeps the
-bone path constraint closed over a contiguous chain, an authored open or
-closed path, positive spacing and a finite start, the parameter driver closed
-over its two channels and four finite bounds, keeps the corrective shape
-variants and their closed `corrective_shape` payload bounded to the authored
-degree range and the `u16` offset ceiling, and keeps the three size budgets —
-24 KiB standalone, 10 KiB additive, 43 KiB bridge. When
+two two-bone IK/FK switch variants and the parameter driver closed and
+complete, keeps the bone path constraint closed over a contiguous chain, an
+authored open or closed path, positive spacing and a finite start, keeps the
+corrective shape variants and their closed `corrective_shape` payload bounded
+to the authored degree range and the `u16` offset ceiling, and keeps the three
+size budgets — 24 KiB standalone, 10 KiB additive, 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

@@ -301,6 +301,59 @@ fn a_pole_on_the_base_target_line_falls_back_to_the_incoming_elbow_side() {
 }
 
 #[test]
+fn a_chain_pinned_at_full_extension_re_solves_without_moving_its_joints() {
+    // Full extension is the singular triangle of the analytic solve: `acos` of a
+    // cosine that rounding leaves one ulp below 1 would turn a few-ulp target
+    // difference into an elbow sweep of `2.6e-8` rig units. The extension
+    // comparison tolerates that rounding instead, so re-solving a chain pinned
+    // onto its own tip end keeps both joints where they were.
+    let mut doc = v2_base();
+    doc.constraints.push(ik(Some(POLE_UP), None, None));
+    doc.validate().unwrap();
+    set_target_at(&mut doc, REST_REACH);
+    let extended = sample_document(&doc);
+    assert_straight(&extended, &doc, "reached full extension");
+    assert_tip_on_target(&extended, &doc);
+
+    // Pin the target exactly on the sampled tip end. The world round trip can
+    // leave that point a few ulps off the solved end, which is the numerical
+    // edge: re-solving must not move the elbow or the tip.
+    let pinned = tip_end(&extended, &doc);
+    set_target_local(&mut doc, pinned);
+    let again = sample_document(&doc);
+    approx(gap(world_origin(&again, "arm"), world_origin(&extended, "arm")), 0.0, 1e-12);
+    approx(gap(tip_end(&again, &doc), pinned), 0.0, 1e-12);
+    assert_straight(&again, &doc, "re-solved full extension");
+
+    // The same holds at a bounded stretch limit, where the reach is the rest
+    // reach times the baked scale.
+    doc.constraints[0].kind = ik(Some(POLE_UP), Some(0.25), None).kind;
+    doc.validate().unwrap();
+    set_target_at(&mut doc, REST_REACH * 1.25);
+    let stretched = sample_document(&doc);
+    approx(node(&stretched, "body").local.scale.x, 1.25, 1e-12);
+    assert_tip_on_target(&stretched, &doc);
+    let scaled_tip = tip_end(&stretched, &doc);
+    set_target_local(&mut doc, scaled_tip);
+    let stretched_again = sample_document(&doc);
+    approx(node(&stretched_again, "body").local.scale.x, 1.25, 1e-12);
+    approx(gap(tip_end(&stretched_again, &doc), scaled_tip), 0.0, 1e-12);
+    assert_straight(&stretched_again, &doc, "re-solved bounded stretch");
+
+    // The rounding allowance on the extension comparison must not straighten a
+    // target that is genuinely just inside the reach.
+    doc.constraints[0].kind = ik(None, None, None).kind;
+    doc.validate().unwrap();
+    set_target_at(&mut doc, REST_REACH - 1e-9);
+    let near = sample_document(&doc);
+    assert!(
+        elbow_side(&near, &doc) != 0.0,
+        "a target just inside the reach must still bend the elbow"
+    );
+    assert_tip_on_target(&near, &doc);
+}
+
+#[test]
 fn a_pole_within_noise_of_the_line_does_not_flip_the_bend() {
     // A perpendicular offset of 1e-12 below the ray is far below any authored
     // intent, yet it gives the cross product a stable negative sign. That sign

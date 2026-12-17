@@ -597,6 +597,41 @@ fn constraint_influence(
     }
 }
 
+/// Effective influence of one modifier-stack entry at a clip-local `time_s`.
+///
+/// This is the same resolution the sampler applies: `enabled ?
+/// influence_track(t) ?? blend : 0`, with a keyed track replacing the constant
+/// `blend` and the sampled value clamped to `0..=1`. The `clip` is optional
+/// because a sample without a clip never resolves a keyed curve. Returns
+/// `None` when `constraint` is not in the document's stack.
+///
+/// `time_s` is the clip-local sample time. It must already be normalized the
+/// way [`SampleRequest`] normalizes it (clamped for a non-looping clip, wrapped
+/// into `0..duration_s` for a looping one); this helper does not normalize.
+#[must_use]
+pub fn constraint_influence_at(
+    document: &AnimDocument,
+    clip: Option<&ClipId>,
+    time_s: f64,
+    constraint: &ConstraintId,
+) -> Option<f64> {
+    let index = document
+        .constraints
+        .iter()
+        .position(|entry| &entry.id == constraint)?;
+    let clip = clip.and_then(|id| document.clips.iter().find(|entry| &entry.id == id));
+    Some(constraint_influence(
+        index,
+        &document.constraints[index],
+        Some(InfluenceContext {
+            clip,
+            time_s,
+            base: None,
+            resolved: None,
+        }),
+    ))
+}
+
 /// Structural `spring_bone` chain of one constraint pass.
 ///
 /// A spring can only add translation to its own node's local transform, so a
@@ -1592,6 +1627,20 @@ fn mask_allows_node(mask: Option<&Mask>, node: &NodeId) -> bool {
             member != mask.invert
         }
     }
+}
+
+/// Whether a clip's mask lets one node's transform keys apply during sampling.
+///
+/// A clip without a mask allows every node. This is the same rule the sampler
+/// uses for its transform overlay, exposed so authoring code can check a key
+/// it is about to write instead of discovering the mask later.
+#[must_use]
+pub fn clip_mask_allows_node(document: &AnimDocument, clip: &Clip, node: &NodeId) -> bool {
+    let mask = clip
+        .mask
+        .as_ref()
+        .and_then(|id| document.masks.iter().find(|mask| &mask.id == id));
+    mask_allows_node(mask, node)
 }
 
 fn mask_allows_slot(mask: Option<&Mask>, slot: &SlotId) -> bool {
