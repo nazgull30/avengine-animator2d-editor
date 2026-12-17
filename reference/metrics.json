@@ -1,0 +1,2230 @@
+{
+  "format": 1,
+  "samples": {
+    "orbit/wave@0.0": {
+      "project": "orbit",
+      "role": "mechanical object",
+      "skin": "orbit",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "pelvis": [
+          0,
+          117
+        ],
+        "chest": [
+          0,
+          117
+        ],
+        "head": [
+          0,
+          199
+        ],
+        "upper_arm.L": [
+          -47,
+          177
+        ],
+        "forearm.L": [
+          -71.515,
+          128.886
+        ],
+        "upper_arm.R": [
+          47,
+          177
+        ],
+        "forearm.R": [
+          87.754,
+          141.573
+        ],
+        "thigh.L": [
+          -22,
+          117
+        ],
+        "shin.L": [
+          -34.338,
+          67.515
+        ],
+        "thigh.R": [
+          22,
+          117
+        ],
+        "shin.R": [
+          34.338,
+          67.515
+        ],
+        "joint_1": [
+          120,
+          190
+        ],
+        "joint_2": [
+          119.85,
+          181.207
+        ]
+      },
+      "slots": [
+        {
+          "id": "slot.thigh.L",
+          "attachment": "orbit.thigh.L",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -26.597,
+            98.564
+          ]
+        },
+        {
+          "id": "slot.thigh.R",
+          "attachment": "orbit.thigh.R",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            26.597,
+            98.564
+          ]
+        },
+        {
+          "id": "slot.shin.L",
+          "attachment": "orbit.shin.L",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            -41.131,
+            41.508
+          ]
+        },
+        {
+          "id": "slot.shin.R",
+          "attachment": "orbit.shin.R",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            41.131,
+            41.508
+          ]
+        },
+        {
+          "id": "slot.upper_arm.L",
+          "attachment": "orbit.upper_arm.L",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -55.626,
+            160.071
+          ]
+        },
+        {
+          "id": "slot.forearm.L",
+          "attachment": "orbit.forearm.L",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -75.828,
+            99.092
+          ]
+        },
+        {
+          "id": "slot.upper_arm.R",
+          "attachment": "orbit.upper_arm.R",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            61.339,
+            164.535
+          ]
+        },
+        {
+          "id": "slot.forearm.R",
+          "attachment": "orbit.forearm.R",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            104.691,
+            166.46
+          ]
+        },
+        {
+          "id": "slot.pelvis",
+          "attachment": "orbit.pelvis",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            0,
+            116
+          ]
+        },
+        {
+          "id": "slot.chest",
+          "attachment": "orbit.chest",
+          "draw_order": 9,
+          "visible": true,
+          "pivot": [
+            0,
+            161
+          ]
+        },
+        {
+          "id": "slot.head",
+          "attachment": "orbit.head",
+          "draw_order": 10,
+          "visible": true,
+          "pivot": [
+            0.5,
+            247
+          ]
+        }
+      ],
+      "bounds": [
+        -75.828,
+        41.508,
+        104.691,
+        247
+      ],
+      "drawables": 11
+    },
+    "orbit/wave@0.5": {
+      "project": "orbit",
+      "role": "mechanical object",
+      "skin": "orbit",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 0.5,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "pelvis": [
+          0,
+          117
+        ],
+        "chest": [
+          0,
+          117
+        ],
+        "head": [
+          -2.862,
+          198.95
+        ],
+        "upper_arm.L": [
+          -49.065,
+          175.323
+        ],
+        "forearm.L": [
+          -63.042,
+          123.163
+        ],
+        "upper_arm.R": [
+          44.877,
+          178.604
+        ],
+        "forearm.R": [
+          98.869,
+          177.661
+        ],
+        "thigh.L": [
+          -21.97,
+          118.151
+        ],
+        "shin.L": [
+          -39.413,
+          70.227
+        ],
+        "thigh.R": [
+          21.97,
+          115.849
+        ],
+        "shin.R": [
+          34.308,
+          66.364
+        ],
+        "joint_1": [
+          120,
+          190
+        ],
+        "joint_2": [
+          76.512,
+          223.5
+        ]
+      },
+      "slots": [
+        {
+          "id": "slot.thigh.L",
+          "attachment": "orbit.thigh.L",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -28.468,
+            100.297
+          ]
+        },
+        {
+          "id": "slot.thigh.R",
+          "attachment": "orbit.thigh.R",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            26.566,
+            97.413
+          ]
+        },
+        {
+          "id": "slot.shin.L",
+          "attachment": "orbit.shin.L",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            -47.109,
+            44.473
+          ]
+        },
+        {
+          "id": "slot.shin.R",
+          "attachment": "orbit.shin.R",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            39.27,
+            39.946
+          ]
+        },
+        {
+          "id": "slot.upper_arm.L",
+          "attachment": "orbit.upper_arm.L",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -53.983,
+            156.971
+          ]
+        },
+        {
+          "id": "slot.forearm.L",
+          "attachment": "orbit.forearm.L",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -63.691,
+            93.066
+          ]
+        },
+        {
+          "id": "slot.upper_arm.R",
+          "attachment": "orbit.upper_arm.R",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            63.875,
+            178.272
+          ]
+        },
+        {
+          "id": "slot.forearm.R",
+          "attachment": "orbit.forearm.R",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            83.471,
+            203.529
+          ]
+        },
+        {
+          "id": "slot.pelvis",
+          "attachment": "orbit.pelvis",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            -0.052,
+            116.001
+          ]
+        },
+        {
+          "id": "slot.chest",
+          "attachment": "orbit.chest",
+          "draw_order": 9,
+          "visible": true,
+          "pivot": [
+            -1.536,
+            160.973
+          ]
+        },
+        {
+          "id": "slot.head",
+          "attachment": "orbit.head",
+          "draw_order": 10,
+          "visible": true,
+          "pivot": [
+            1.82,
+            246.724
+          ]
+        }
+      ],
+      "bounds": [
+        -63.691,
+        39.946,
+        83.471,
+        246.724
+      ],
+      "drawables": 11
+    },
+    "orbit/wave@1.0": {
+      "project": "orbit",
+      "role": "mechanical object",
+      "skin": "orbit",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 1,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "pelvis": [
+          0,
+          117
+        ],
+        "chest": [
+          0,
+          117
+        ],
+        "head": [
+          0,
+          199
+        ],
+        "upper_arm.L": [
+          -47,
+          177
+        ],
+        "forearm.L": [
+          -71.515,
+          128.886
+        ],
+        "upper_arm.R": [
+          47,
+          177
+        ],
+        "forearm.R": [
+          100.926,
+          174.174
+        ],
+        "thigh.L": [
+          -22,
+          117
+        ],
+        "shin.L": [
+          -34.338,
+          67.515
+        ],
+        "thigh.R": [
+          22,
+          117
+        ],
+        "shin.R": [
+          34.338,
+          67.515
+        ],
+        "joint_1": [
+          120,
+          190
+        ],
+        "joint_2": [
+          80.182,
+          220.765
+        ]
+      },
+      "slots": [
+        {
+          "id": "slot.thigh.L",
+          "attachment": "orbit.thigh.L",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            -26.597,
+            98.564
+          ]
+        },
+        {
+          "id": "slot.thigh.R",
+          "attachment": "orbit.thigh.R",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            26.597,
+            98.564
+          ]
+        },
+        {
+          "id": "slot.shin.L",
+          "attachment": "orbit.shin.L",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            -41.131,
+            41.508
+          ]
+        },
+        {
+          "id": "slot.shin.R",
+          "attachment": "orbit.shin.R",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            41.131,
+            41.508
+          ]
+        },
+        {
+          "id": "slot.upper_arm.L",
+          "attachment": "orbit.upper_arm.L",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -55.626,
+            160.071
+          ]
+        },
+        {
+          "id": "slot.forearm.L",
+          "attachment": "orbit.forearm.L",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -75.828,
+            99.092
+          ]
+        },
+        {
+          "id": "slot.upper_arm.R",
+          "attachment": "orbit.upper_arm.R",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            65.974,
+            176.006
+          ]
+        },
+        {
+          "id": "slot.forearm.R",
+          "attachment": "orbit.forearm.R",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            86.44,
+            200.563
+          ]
+        },
+        {
+          "id": "slot.pelvis",
+          "attachment": "orbit.pelvis",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            0,
+            116
+          ]
+        },
+        {
+          "id": "slot.chest",
+          "attachment": "orbit.chest",
+          "draw_order": 9,
+          "visible": true,
+          "pivot": [
+            0,
+            161
+          ]
+        },
+        {
+          "id": "slot.head",
+          "attachment": "orbit.head",
+          "draw_order": 10,
+          "visible": true,
+          "pivot": [
+            0.5,
+            247
+          ]
+        }
+      ],
+      "bounds": [
+        -75.828,
+        41.508,
+        86.44,
+        247
+      ],
+      "drawables": 11
+    },
+    "chain/hang": {
+      "project": "chain",
+      "role": "simple chain",
+      "skin": "chain",
+      "clip": null,
+      "pose": "hang",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "link_a": [
+          0,
+          0
+        ],
+        "link_b": [
+          60,
+          0
+        ],
+        "link_c": [
+          110,
+          0
+        ],
+        "tip": [
+          150,
+          0
+        ]
+      },
+      "slots": [
+        {
+          "id": "link_a_slot",
+          "attachment": "link_a_bar",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            30,
+            0
+          ]
+        },
+        {
+          "id": "link_b_slot",
+          "attachment": "link_b_bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            85,
+            0
+          ]
+        },
+        {
+          "id": "link_c_slot",
+          "attachment": "link_c_bar",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            130,
+            0
+          ]
+        },
+        {
+          "id": "tip_slot",
+          "attachment": "tip_ring",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            150,
+            0
+          ]
+        }
+      ],
+      "bounds": [
+        30,
+        0,
+        150,
+        0
+      ],
+      "drawables": 4
+    },
+    "chain/coil": {
+      "project": "chain",
+      "role": "simple chain",
+      "skin": "chain",
+      "clip": null,
+      "pose": "coil",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "link_a": [
+          0,
+          0
+        ],
+        "link_b": [
+          37.297,
+          -47
+        ],
+        "link_c": [
+          81.176,
+          -23.028
+        ],
+        "tip": [
+          76.022,
+          16.638
+        ]
+      },
+      "slots": [
+        {
+          "id": "link_a_slot",
+          "attachment": "link_a_bar",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            18.648,
+            -23.5
+          ]
+        },
+        {
+          "id": "link_b_slot",
+          "attachment": "link_b_bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            59.236,
+            -35.014
+          ]
+        },
+        {
+          "id": "link_c_slot",
+          "attachment": "link_c_bar",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            78.599,
+            -3.195
+          ]
+        },
+        {
+          "id": "tip_slot",
+          "attachment": "tip_ring",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            76.022,
+            16.638
+          ]
+        }
+      ],
+      "bounds": [
+        18.648,
+        -35.014,
+        78.599,
+        16.638
+      ],
+      "drawables": 4
+    },
+    "chain/reach": {
+      "project": "chain",
+      "role": "simple chain",
+      "skin": "chain",
+      "clip": null,
+      "pose": "reach",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "link_a": [
+          0,
+          0
+        ],
+        "link_b": [
+          49.52,
+          33.879
+        ],
+        "link_c": [
+          97.287,
+          48.655
+        ],
+        "tip": [
+          141.067,
+          53.047
+        ]
+      },
+      "slots": [
+        {
+          "id": "link_a_slot",
+          "attachment": "link_a_bar",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            24.76,
+            16.939
+          ]
+        },
+        {
+          "id": "link_b_slot",
+          "attachment": "link_b_bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            73.404,
+            41.267
+          ]
+        },
+        {
+          "id": "link_c_slot",
+          "attachment": "link_c_bar",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            119.177,
+            50.851
+          ]
+        },
+        {
+          "id": "tip_slot",
+          "attachment": "tip_ring",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            141.067,
+            53.047
+          ]
+        }
+      ],
+      "bounds": [
+        24.76,
+        16.939,
+        141.067,
+        53.047
+      ],
+      "drawables": 4
+    },
+    "chain/swing@0.5": {
+      "project": "chain",
+      "role": "simple chain",
+      "skin": "chain",
+      "clip": "swing",
+      "pose": null,
+      "time_s": 0.5,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "link_a": [
+          0,
+          0
+        ],
+        "link_b": [
+          59.482,
+          -7.864
+        ],
+        "link_c": [
+          109.479,
+          -7.293
+        ],
+        "tip": [
+          142.748,
+          -29.5
+        ]
+      },
+      "slots": [
+        {
+          "id": "link_a_slot",
+          "attachment": "link_a_bar",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            29.741,
+            -3.932
+          ]
+        },
+        {
+          "id": "link_b_slot",
+          "attachment": "link_b_bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            84.481,
+            -7.578
+          ]
+        },
+        {
+          "id": "link_c_slot",
+          "attachment": "link_c_bar",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            126.114,
+            -18.397
+          ]
+        },
+        {
+          "id": "tip_slot",
+          "attachment": "tip_ring",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            142.748,
+            -29.5
+          ]
+        }
+      ],
+      "bounds": [
+        29.741,
+        -29.5,
+        142.748,
+        -3.932
+      ],
+      "drawables": 4
+    },
+    "chain/swing@1.0": {
+      "project": "chain",
+      "role": "simple chain",
+      "skin": "chain",
+      "clip": "swing",
+      "pose": null,
+      "time_s": 1,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "link_a": [
+          0,
+          0
+        ],
+        "link_b": [
+          58.135,
+          -14.844
+        ],
+        "link_c": [
+          107.573,
+          -7.372
+        ],
+        "tip": [
+          144.367,
+          8.319
+        ]
+      },
+      "slots": [
+        {
+          "id": "link_a_slot",
+          "attachment": "link_a_bar",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            29.067,
+            -7.422
+          ]
+        },
+        {
+          "id": "link_b_slot",
+          "attachment": "link_b_bar",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            82.854,
+            -11.108
+          ]
+        },
+        {
+          "id": "link_c_slot",
+          "attachment": "link_c_bar",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            125.97,
+            0.473
+          ]
+        },
+        {
+          "id": "tip_slot",
+          "attachment": "tip_ring",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            144.367,
+            8.319
+          ]
+        }
+      ],
+      "bounds": [
+        29.067,
+        -11.108,
+        144.367,
+        8.319
+      ],
+      "drawables": 4
+    },
+    "marionette/rest": {
+      "project": "marionette",
+      "role": "complex rig",
+      "skin": "marionette",
+      "clip": null,
+      "pose": "rest",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "hips": [
+          0,
+          90
+        ],
+        "spine": [
+          0,
+          110
+        ],
+        "chest": [
+          0,
+          140
+        ],
+        "neck": [
+          0,
+          170
+        ],
+        "head": [
+          0,
+          184
+        ],
+        "shoulder_l": [
+          -22,
+          166
+        ],
+        "upper_arm_l": [
+          -22,
+          166
+        ],
+        "forearm_l": [
+          -55.945,
+          167.927
+        ],
+        "hand_l": [
+          -80,
+          150
+        ],
+        "shoulder_r": [
+          22,
+          166
+        ],
+        "upper_arm_r": [
+          22,
+          166
+        ],
+        "forearm_r": [
+          55.945,
+          167.927
+        ],
+        "hand_r": [
+          80,
+          150
+        ],
+        "thigh_l": [
+          -14,
+          90
+        ],
+        "shin_l": [
+          -38.358,
+          58.271
+        ],
+        "foot_l": [
+          -20,
+          25
+        ],
+        "thigh_r": [
+          14,
+          90
+        ],
+        "shin_r": [
+          38.358,
+          58.271
+        ],
+        "foot_r": [
+          20,
+          25
+        ],
+        "hand_target_l": [
+          -80,
+          150
+        ],
+        "hand_target_r": [
+          80,
+          150
+        ],
+        "foot_target_l": [
+          -20,
+          25
+        ],
+        "foot_target_r": [
+          20,
+          25
+        ]
+      },
+      "slots": [
+        {
+          "id": "hips_slot",
+          "attachment": "hips_block",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            90
+          ]
+        },
+        {
+          "id": "spine_slot",
+          "attachment": "spine_block",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            110
+          ]
+        },
+        {
+          "id": "chest_slot",
+          "attachment": "chest_block",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            0,
+            140
+          ]
+        },
+        {
+          "id": "head_slot",
+          "attachment": "head_disc",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            0,
+            184
+          ]
+        },
+        {
+          "id": "upper_arm_l_slot",
+          "attachment": "arm_l_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            -38.973,
+            166.963
+          ]
+        },
+        {
+          "id": "forearm_l_slot",
+          "attachment": "forearm_l_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -67.973,
+            158.963
+          ]
+        },
+        {
+          "id": "upper_arm_r_slot",
+          "attachment": "arm_r_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            38.973,
+            166.963
+          ]
+        },
+        {
+          "id": "forearm_r_slot",
+          "attachment": "forearm_r_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            67.973,
+            158.963
+          ]
+        },
+        {
+          "id": "thigh_l_slot",
+          "attachment": "thigh_l_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -26.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_l_slot",
+          "attachment": "shin_l_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            -29.179,
+            41.636
+          ]
+        },
+        {
+          "id": "thigh_r_slot",
+          "attachment": "thigh_r_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            26.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_r_slot",
+          "attachment": "shin_r_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            29.179,
+            41.636
+          ]
+        },
+        {
+          "id": "hand_l_slot",
+          "attachment": "hand_l_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            -80,
+            150
+          ]
+        },
+        {
+          "id": "hand_r_slot",
+          "attachment": "hand_r_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            80,
+            150
+          ]
+        }
+      ],
+      "bounds": [
+        -80,
+        41.636,
+        80,
+        184
+      ],
+      "drawables": 14
+    },
+    "marionette/salute": {
+      "project": "marionette",
+      "role": "complex rig",
+      "skin": "marionette",
+      "clip": null,
+      "pose": "salute",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "hips": [
+          0,
+          90
+        ],
+        "spine": [
+          0,
+          110
+        ],
+        "chest": [
+          0,
+          140
+        ],
+        "neck": [
+          2.995,
+          169.85
+        ],
+        "head": [
+          4.393,
+          183.78
+        ],
+        "shoulder_l": [
+          -19.294,
+          168.066
+        ],
+        "upper_arm_l": [
+          -19.294,
+          168.066
+        ],
+        "forearm_l": [
+          -43.97,
+          144.676
+        ],
+        "hand_l": [
+          -65.742,
+          124.037
+        ],
+        "shoulder_r": [
+          24.486,
+          163.674
+        ],
+        "upper_arm_r": [
+          24.486,
+          163.674
+        ],
+        "forearm_r": [
+          58.452,
+          165.199
+        ],
+        "hand_r": [
+          55,
+          195
+        ],
+        "thigh_l": [
+          -14,
+          90
+        ],
+        "shin_l": [
+          -38.358,
+          58.271
+        ],
+        "foot_l": [
+          -20,
+          25
+        ],
+        "thigh_r": [
+          14,
+          90
+        ],
+        "shin_r": [
+          38.358,
+          58.271
+        ],
+        "foot_r": [
+          20,
+          25
+        ],
+        "hand_target_l": [
+          -70,
+          120
+        ],
+        "hand_target_r": [
+          55,
+          195
+        ],
+        "foot_target_l": [
+          -20,
+          25
+        ],
+        "foot_target_r": [
+          20,
+          25
+        ]
+      },
+      "slots": [
+        {
+          "id": "hips_slot",
+          "attachment": "hips_block",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            90
+          ]
+        },
+        {
+          "id": "spine_slot",
+          "attachment": "spine_block",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            110
+          ]
+        },
+        {
+          "id": "chest_slot",
+          "attachment": "chest_block",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            0,
+            140
+          ]
+        },
+        {
+          "id": "head_slot",
+          "attachment": "head_disc",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            4.393,
+            183.78
+          ]
+        },
+        {
+          "id": "upper_arm_l_slot",
+          "attachment": "arm_l_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            -31.632,
+            156.371
+          ]
+        },
+        {
+          "id": "forearm_l_slot",
+          "attachment": "forearm_l_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -54.856,
+            134.356
+          ]
+        },
+        {
+          "id": "upper_arm_r_slot",
+          "attachment": "arm_r_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            41.469,
+            164.436
+          ]
+        },
+        {
+          "id": "forearm_r_slot",
+          "attachment": "forearm_r_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            56.726,
+            180.1
+          ]
+        },
+        {
+          "id": "thigh_l_slot",
+          "attachment": "thigh_l_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -26.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_l_slot",
+          "attachment": "shin_l_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            -29.179,
+            41.636
+          ]
+        },
+        {
+          "id": "thigh_r_slot",
+          "attachment": "thigh_r_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            26.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_r_slot",
+          "attachment": "shin_r_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            29.179,
+            41.636
+          ]
+        },
+        {
+          "id": "hand_l_slot",
+          "attachment": "hand_l_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            -65.742,
+            124.037
+          ]
+        },
+        {
+          "id": "hand_r_slot",
+          "attachment": "hand_r_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            55,
+            195
+          ]
+        }
+      ],
+      "bounds": [
+        -65.742,
+        41.636,
+        56.726,
+        195
+      ],
+      "drawables": 14
+    },
+    "marionette/crouch": {
+      "project": "marionette",
+      "role": "complex rig",
+      "skin": "marionette",
+      "clip": null,
+      "pose": "crouch",
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "hips": [
+          0,
+          60
+        ],
+        "spine": [
+          0,
+          80
+        ],
+        "chest": [
+          0,
+          110
+        ],
+        "neck": [
+          -5.96,
+          139.402
+        ],
+        "head": [
+          -8.741,
+          153.123
+        ],
+        "shoulder_l": [
+          -26.727,
+          131.111
+        ],
+        "upper_arm_l": [
+          -26.727,
+          131.111
+        ],
+        "forearm_l": [
+          -59.545,
+          139.997
+        ],
+        "hand_l": [
+          -60,
+          110
+        ],
+        "shoulder_r": [
+          16.396,
+          139.852
+        ],
+        "upper_arm_r": [
+          16.396,
+          139.852
+        ],
+        "forearm_r": [
+          50.365,
+          138.411
+        ],
+        "hand_r": [
+          60,
+          110
+        ],
+        "thigh_l": [
+          -14,
+          60
+        ],
+        "shin_l": [
+          -51.574,
+          46.282
+        ],
+        "foot_l": [
+          -30,
+          15
+        ],
+        "thigh_r": [
+          14,
+          60
+        ],
+        "shin_r": [
+          51.574,
+          46.282
+        ],
+        "foot_r": [
+          30,
+          15
+        ],
+        "hand_target_l": [
+          -60,
+          110
+        ],
+        "hand_target_r": [
+          60,
+          110
+        ],
+        "foot_target_l": [
+          -30,
+          15
+        ],
+        "foot_target_r": [
+          30,
+          15
+        ]
+      },
+      "slots": [
+        {
+          "id": "hips_slot",
+          "attachment": "hips_block",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            60
+          ]
+        },
+        {
+          "id": "spine_slot",
+          "attachment": "spine_block",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            80
+          ]
+        },
+        {
+          "id": "chest_slot",
+          "attachment": "chest_block",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            0,
+            110
+          ]
+        },
+        {
+          "id": "head_slot",
+          "attachment": "head_disc",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            -8.741,
+            153.123
+          ]
+        },
+        {
+          "id": "upper_arm_l_slot",
+          "attachment": "arm_l_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            -43.136,
+            135.554
+          ]
+        },
+        {
+          "id": "forearm_l_slot",
+          "attachment": "forearm_l_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -59.773,
+            124.998
+          ]
+        },
+        {
+          "id": "upper_arm_r_slot",
+          "attachment": "arm_r_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            33.381,
+            139.132
+          ]
+        },
+        {
+          "id": "forearm_r_slot",
+          "attachment": "forearm_r_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            55.183,
+            124.205
+          ]
+        },
+        {
+          "id": "thigh_l_slot",
+          "attachment": "thigh_l_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -32.787,
+            53.141
+          ]
+        },
+        {
+          "id": "shin_l_slot",
+          "attachment": "shin_l_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            -40.787,
+            30.641
+          ]
+        },
+        {
+          "id": "thigh_r_slot",
+          "attachment": "thigh_r_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            32.787,
+            53.141
+          ]
+        },
+        {
+          "id": "shin_r_slot",
+          "attachment": "shin_r_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            40.787,
+            30.641
+          ]
+        },
+        {
+          "id": "hand_l_slot",
+          "attachment": "hand_l_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            -60,
+            110
+          ]
+        },
+        {
+          "id": "hand_r_slot",
+          "attachment": "hand_r_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            60,
+            110
+          ]
+        }
+      ],
+      "bounds": [
+        -60,
+        30.641,
+        60,
+        153.123
+      ],
+      "drawables": 14
+    },
+    "marionette/wave@0.75": {
+      "project": "marionette",
+      "role": "complex rig",
+      "skin": "marionette",
+      "clip": "wave",
+      "pose": null,
+      "time_s": 0.75,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "hips": [
+          0,
+          90
+        ],
+        "spine": [
+          0,
+          110
+        ],
+        "chest": [
+          0,
+          140
+        ],
+        "neck": [
+          -3.591,
+          169.784
+        ],
+        "head": [
+          -5.267,
+          183.684
+        ],
+        "shoulder_l": [
+          -24.954,
+          163.179
+        ],
+        "upper_arm_l": [
+          -24.954,
+          163.179
+        ],
+        "forearm_l": [
+          -51.207,
+          141.574
+        ],
+        "hand_l": [
+          -80,
+          150
+        ],
+        "shoulder_r": [
+          18.729,
+          168.447
+        ],
+        "upper_arm_r": [
+          18.729,
+          168.447
+        ],
+        "forearm_r": [
+          51.463,
+          159.254
+        ],
+        "hand_r": [
+          80,
+          150
+        ],
+        "thigh_l": [
+          -14,
+          90
+        ],
+        "shin_l": [
+          -38.358,
+          58.271
+        ],
+        "foot_l": [
+          -20,
+          25
+        ],
+        "thigh_r": [
+          14,
+          90
+        ],
+        "shin_r": [
+          38.358,
+          58.271
+        ],
+        "foot_r": [
+          20,
+          25
+        ],
+        "hand_target_l": [
+          -80,
+          150
+        ],
+        "hand_target_r": [
+          80,
+          150
+        ],
+        "foot_target_l": [
+          -20,
+          25
+        ],
+        "foot_target_r": [
+          20,
+          25
+        ]
+      },
+      "slots": [
+        {
+          "id": "hips_slot",
+          "attachment": "hips_block",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            0,
+            90
+          ]
+        },
+        {
+          "id": "spine_slot",
+          "attachment": "spine_block",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            0,
+            110
+          ]
+        },
+        {
+          "id": "chest_slot",
+          "attachment": "chest_block",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            0,
+            140
+          ]
+        },
+        {
+          "id": "head_slot",
+          "attachment": "head_disc",
+          "draw_order": 9,
+          "visible": true,
+          "pivot": [
+            -5.267,
+            183.684
+          ]
+        },
+        {
+          "id": "upper_arm_l_slot",
+          "attachment": "arm_l_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            -38.081,
+            152.377
+          ]
+        },
+        {
+          "id": "forearm_l_slot",
+          "attachment": "forearm_l_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -65.604,
+            145.787
+          ]
+        },
+        {
+          "id": "upper_arm_r_slot",
+          "attachment": "arm_r_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            35.096,
+            163.851
+          ]
+        },
+        {
+          "id": "forearm_r_slot",
+          "attachment": "forearm_r_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            65.732,
+            154.627
+          ]
+        },
+        {
+          "id": "thigh_l_slot",
+          "attachment": "thigh_l_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -26.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_l_slot",
+          "attachment": "shin_l_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            -29.179,
+            41.636
+          ]
+        },
+        {
+          "id": "thigh_r_slot",
+          "attachment": "thigh_r_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            26.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_r_slot",
+          "attachment": "shin_r_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            29.179,
+            41.636
+          ]
+        },
+        {
+          "id": "hand_l_slot",
+          "attachment": "hand_l_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            -80,
+            150
+          ]
+        },
+        {
+          "id": "hand_r_slot",
+          "attachment": "hand_r_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            80,
+            150
+          ]
+        }
+      ],
+      "bounds": [
+        -80,
+        41.636,
+        80,
+        183.684
+      ],
+      "drawables": 14
+    },
+    "marionette/stride@0.5": {
+      "project": "marionette",
+      "role": "complex rig",
+      "skin": "marionette",
+      "clip": "stride",
+      "pose": null,
+      "time_s": 0.5,
+      "nodes": {
+        "root": [
+          20,
+          0
+        ],
+        "hips": [
+          20,
+          90
+        ],
+        "spine": [
+          20,
+          110
+        ],
+        "chest": [
+          17.603,
+          139.904
+        ],
+        "neck": [
+          15.205,
+          169.808
+        ],
+        "head": [
+          14.086,
+          183.763
+        ],
+        "shoulder_l": [
+          -6.405,
+          164.063
+        ],
+        "upper_arm_l": [
+          -6.405,
+          164.063
+        ],
+        "forearm_l": [
+          -39.491,
+          171.894
+        ],
+        "hand_l": [
+          -60,
+          150
+        ],
+        "shoulder_r": [
+          37.454,
+          167.579
+        ],
+        "upper_arm_r": [
+          37.454,
+          167.579
+        ],
+        "forearm_r": [
+          70.186,
+          158.379
+        ],
+        "hand_r": [
+          99.067,
+          150.262
+        ],
+        "thigh_l": [
+          6,
+          90
+        ],
+        "shin_l": [
+          -18.358,
+          58.271
+        ],
+        "foot_l": [
+          0,
+          25
+        ],
+        "thigh_r": [
+          34,
+          90
+        ],
+        "shin_r": [
+          58.358,
+          58.271
+        ],
+        "foot_r": [
+          40,
+          25
+        ],
+        "hand_target_l": [
+          -60,
+          150
+        ],
+        "hand_target_r": [
+          100,
+          150
+        ],
+        "foot_target_l": [
+          0,
+          25
+        ],
+        "foot_target_r": [
+          40,
+          25
+        ]
+      },
+      "slots": [
+        {
+          "id": "hips_slot",
+          "attachment": "hips_block",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            20,
+            90
+          ]
+        },
+        {
+          "id": "spine_slot",
+          "attachment": "spine_block",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            20,
+            110
+          ]
+        },
+        {
+          "id": "chest_slot",
+          "attachment": "chest_block",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            17.603,
+            139.904
+          ]
+        },
+        {
+          "id": "head_slot",
+          "attachment": "head_disc",
+          "draw_order": 7,
+          "visible": true,
+          "pivot": [
+            14.086,
+            183.763
+          ]
+        },
+        {
+          "id": "upper_arm_l_slot",
+          "attachment": "arm_l_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            -22.948,
+            167.979
+          ]
+        },
+        {
+          "id": "forearm_l_slot",
+          "attachment": "forearm_l_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            -49.745,
+            160.947
+          ]
+        },
+        {
+          "id": "upper_arm_r_slot",
+          "attachment": "arm_r_bar",
+          "draw_order": 3,
+          "visible": true,
+          "pivot": [
+            53.82,
+            162.979
+          ]
+        },
+        {
+          "id": "forearm_r_slot",
+          "attachment": "forearm_r_bar",
+          "draw_order": 4,
+          "visible": true,
+          "pivot": [
+            84.627,
+            154.321
+          ]
+        },
+        {
+          "id": "thigh_l_slot",
+          "attachment": "thigh_l_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            -6.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_l_slot",
+          "attachment": "shin_l_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            -9.179,
+            41.636
+          ]
+        },
+        {
+          "id": "thigh_r_slot",
+          "attachment": "thigh_r_bar",
+          "draw_order": 5,
+          "visible": true,
+          "pivot": [
+            46.179,
+            74.136
+          ]
+        },
+        {
+          "id": "shin_r_slot",
+          "attachment": "shin_r_bar",
+          "draw_order": 6,
+          "visible": true,
+          "pivot": [
+            49.179,
+            41.636
+          ]
+        },
+        {
+          "id": "hand_l_slot",
+          "attachment": "hand_l_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            -60,
+            150
+          ]
+        },
+        {
+          "id": "hand_r_slot",
+          "attachment": "hand_r_dot",
+          "draw_order": 8,
+          "visible": true,
+          "pivot": [
+            99.067,
+            150.262
+          ]
+        }
+      ],
+      "bounds": [
+        -60,
+        41.636,
+        99.067,
+        183.763
+      ],
+      "drawables": 14
+    }
+  }
+}
