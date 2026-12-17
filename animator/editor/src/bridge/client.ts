@@ -865,14 +865,53 @@ function toolInspect(
       key !== "node" &&
       key !== "clip" &&
       key !== "time_s" &&
-      key !== "rotation_rad"
+      key !== "rotation_rad" &&
+      key !== "limit"
     ) {
       return parseArgsFailure(revision, `unknown field ${key}`);
     }
   }
   const mode = args.mode === undefined ? "summary" : args.mode;
-  if (mode !== "summary" && mode !== "snapshot" && mode !== "order" && mode !== "limits") {
-    return parseArgsFailure(revision, "mode must be summary, snapshot, order or limits");
+  if (
+    mode !== "summary" &&
+    mode !== "snapshot" &&
+    mode !== "order" &&
+    mode !== "limits" &&
+    mode !== "rig"
+  ) {
+    return parseArgsFailure(revision, "mode must be summary, snapshot, order, limits or rig");
+  }
+  if (mode !== "rig" && args.limit !== undefined) {
+    return parseArgsFailure(revision, "unknown field limit");
+  }
+  if (mode === "rig") {
+    for (const key of Object.keys(args)) {
+      if (key !== "mode" && key !== "limit") {
+        return parseArgsFailure(revision, `unknown field ${key}`);
+      }
+    }
+    if (
+      args.limit !== undefined &&
+      (typeof args.limit !== "number" ||
+        !Number.isInteger(args.limit) ||
+        args.limit < 0)
+    ) {
+      return parseArgsFailure(revision, "limit must be a non-negative integer");
+    }
+    const summary = session.rigSummary(args.limit === undefined ? {} : { limit: args.limit });
+    return {
+      ok: true,
+      revision,
+      roles: summary.roles,
+      total_roles: summary.total_roles,
+      symmetric_pairs: summary.symmetric_pairs,
+      total_symmetric_pairs: summary.total_symmetric_pairs,
+      chains: summary.chains,
+      total_chains: summary.total_chains,
+      unknown: summary.unknown,
+      total_unknown: summary.total_unknown,
+      truncated: summary.truncated,
+    };
   }
   if (mode === "order") {
     return {

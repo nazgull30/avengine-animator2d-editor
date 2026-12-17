@@ -9,7 +9,7 @@
 use avengine_animator_document::{
     CommandError, DocumentStore, ErrorCode, FailureResponse, SuccessResponse,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use avengine_animator_runtime::{
     AngleModifierPreset, BreathingRequest, ConstraintEvaluationOrder, ContactPointError,
@@ -28,8 +28,8 @@ use avengine_animator_runtime::{
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, CounterpartResolution,
-    LayerId, MaskId, NodeId, ObjectRef, PoseId, SkinId, SlotId, SymmetricPair, SymmetryIndex,
-    ValidationError, Vec2, infer_name_suffix_candidates,
+    KinematicChain, LayerId, MaskId, NodeId, ObjectRef, PoseId, SkinId, SlotId, SymmetricPair,
+    SymmetryIndex, ValidationError, Vec2, infer_name_suffix_candidates,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -175,6 +175,36 @@ struct SymmetryResolutionWire {
     source: Option<&'static str>,
     counterpart: Option<ObjectRef>,
     candidates: Vec<ObjectRef>,
+}
+
+/// One `rig_summary_json` request. Only `limit` bounds each returned list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RigSummaryJsonRequest {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// One role assignment in the rig summary wire contract.
+#[derive(Serialize)]
+struct RigRoleWire<'a> {
+    role: &'a str,
+    target: ObjectRef,
+}
+
+#[derive(Serialize)]
+struct RigSummarySuccess<'a> {
+    ok: bool,
+    revision: u64,
+    roles: Vec<RigRoleWire<'a>>,
+    total_roles: usize,
+    symmetric_pairs: &'a [SymmetricPair],
+    total_symmetric_pairs: usize,
+    chains: Vec<KinematicChain>,
+    total_chains: usize,
+    unknown: Vec<ObjectRef>,
+    total_unknown: usize,
+    truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -824,6 +854,123 @@ impl AnimatorWasm {
             resolution,
         })
         .expect("symmetry envelope serializes")
+    }
+
+    /// Return a compact, bounded, deterministic rig summary without mutation.
+    ///
+    /// The request is `{ limit? }` with closed members; `limit` bounds each
+    /// returned list to 1..=256 entries (default 64). `roles` lists every
+    /// annotation role assignment sorted by role label then `ObjectRef`;
+    /// `symmetric_pairs` lists explicit pairs in document order; `chains` lists
+    /// maximal root-to-leaf kinematic chains in depth-first sibling order;
+    /// `unknown` lists skeleton nodes with no annotation role in skeleton array
+    /// order. Each list reports its complete total and one shared `truncated`
+    /// flag says whether any list was cut. Read-only: revision and history
+    /// never change.
+    pub fn rig_summary_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: RigSummaryJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        let limit = request.limit.unwrap_or(DEFAULT_SYMMETRY_LIMIT);
+        if limit == 0 || limit > MAX_SYMMETRY_LIMIT {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("limit must be between 1 and {MAX_SYMMETRY_LIMIT}"),
+                None,
+            );
+        }
+        let limit = limit as usize;
+        let document = store.document();
+        let chains = match document.kinematic_chains() {
+            Ok(chains) => chains,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::InvalidDocument,
+                    error.to_string(),
+                    None,
+                );
+            }
+        };
+
+        let mut role_groups: BTreeMap<&str, Vec<ObjectRef>> = BTreeMap::new();
+        let mut role_nodes: BTreeSet<&str> = BTreeSet::new();
+        for annotation in &document.annotations {
+            for role in &annotation.roles {
+                role_groups
+                    .entry(role.as_str())
+                    .or_default()
+                    .push(annotation.target.clone());
+            }
+            if !annotation.roles.is_empty() {
+                if let ObjectRef::Node { node } = &annotation.target {
+                    role_nodes.insert(node.as_str());
+                }
+            }
+        }
+        let mut all_roles = Vec::new();
+        for (role, mut targets) in role_groups {
+            targets.sort();
+            targets.dedup();
+            for target in targets {
+                all_roles.push(RigRoleWire { role, target });
+            }
+        }
+        let total_roles = all_roles.len();
+        all_roles.truncate(limit);
+
+        let total_symmetric_pairs = document.symmetric_pairs.len();
+        let returned_pairs = total_symmetric_pairs.min(limit);
+        let symmetric_pairs = &document.symmetric_pairs[..returned_pairs];
+
+        let total_chains = chains.len();
+        let mut chains = chains;
+        chains.truncate(limit);
+
+        let all_unknown: Vec<ObjectRef> = document
+            .skeleton
+            .nodes
+            .iter()
+            .filter(|node| !role_nodes.contains(node.id.as_str()))
+            .map(|node| ObjectRef::Node {
+                node: node.id.clone(),
+            })
+            .collect();
+        let total_unknown = all_unknown.len();
+        let mut unknown = all_unknown;
+        unknown.truncate(limit);
+
+        let truncated = total_roles > limit
+            || total_symmetric_pairs > limit
+            || total_chains > limit
+            || total_unknown > limit;
+        serde_json::to_string(&RigSummarySuccess {
+            ok: true,
+            revision,
+            roles: all_roles,
+            total_roles,
+            symmetric_pairs,
+            total_symmetric_pairs,
+            chains,
+            total_chains,
+            unknown,
+            total_unknown,
+            truncated,
+        })
+        .expect("rig summary envelope serializes")
     }
 
     /// Resolve every user-defined contact and support point to document space.

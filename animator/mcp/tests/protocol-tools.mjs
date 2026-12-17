@@ -915,6 +915,7 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'limits',
     'contact_points',
     'symmetry',
+    'rig',
   ]);
   assert.deepEqual(inspect.inputSchema.properties.target, { $ref: '#/$defs/objectRef' });
   assert.deepEqual(inspect.inputSchema.properties.candidates, {
@@ -1013,6 +1014,7 @@ test('the contact point command variants and inspect mode stay closed and discov
   assert.match(apply.description, /remove_contact_point/);
   const inspect = tools.find((tool) => tool.name === 'animator_inspect');
   assert.ok(inspect.inputSchema.properties.mode.enum.includes('contact_points'));
+  assert.ok(inspect.inputSchema.properties.mode.enum.includes('rig'));
 });
 
 test('the advertised list stays inside its size budget', () => {
@@ -1045,8 +1047,10 @@ test('the advertised list stays inside its size budget', () => {
   // `symmetry` inspection mode, the two closed contact point commands, the
   // optional two-variant comparison arguments, and the closed `build_skeleton`
   // anchor and link shapes. Compact shared descriptions keep the merged list at
-  // 30691 B inside 30 KiB (30720 B, 29 B of headroom), rather than dropping any
-  // definition from discovery; the next addition must reclaim bytes. The
+  // 30672 B inside 30 KiB (30720 B, 48 B of headroom), rather than dropping any
+  // definition from discovery; the next addition must reclaim bytes. The rig
+  // summary mode adds only its enum member and reuses the existing `limit`
+  // property while the inspect description was tightened to keep that headroom. The
   // additive projection measures 10137 B inside 10 KiB (103 B of headroom
   // against 10240 B), so the next addition there must also reclaim bytes.
   //
@@ -1060,7 +1064,7 @@ test('the advertised list stays inside its size budget', () => {
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, build_skeleton, preview, analyze threshold, limit-reading,
   // symmetry and contact-point schemas for the bridge-only tools, measures
-  // 51531 B for the seventeen original names inside 51 KiB (52224 B, 693 B of
+  // 51512 B for the seventeen original names inside 51 KiB (52224 B, 712 B of
   // headroom). Adding the shared checkpoint entry appends the same 1856 B, so
   // the bridge list is 53387 B: 51 KiB plus the documented 2 KiB incremental
   // listing cap, not a raised blanket ceiling.
@@ -1068,15 +1072,15 @@ test('the advertised list stays inside its size budget', () => {
   // Measured against main at be55e36, the identical additive and checkpoint
   // schema groups are unchanged at 10137 B and 1857 B (each with the same
   // limits, 10 KiB and 2 KiB). The legacy standalone group grows from 26503 B
-  // to 30691 B and the seventeen-name bridge group from 47343 B to 51531 B,
-  // both exactly +4188 B from the symmetric pair and symmetry inspection
-  // surface. Main's 26/47 KiB ceilings cannot hold those additions, so the
-  // required minimal increases are 30 KiB (30720 B, 29 B of headroom) and
-  // 51 KiB (52224 B, 693 B of headroom); no other limit changed and no extra
-  // slack was added.
-  const legacyKiB = 30; // 30720 B, 29 B of headroom over 30691 B
+  // to 30672 B and the seventeen-name bridge group from 47343 B to 51512 B;
+  // the symmetry surface added +4188 B and the rig summary pays for its enum
+  // member through the tightened inspect description. Main's 26/47 KiB ceilings
+  // cannot hold the symmetry additions, so the required minimal increases are
+  // 30 KiB (30720 B, 48 B of headroom) and 51 KiB (52224 B, 712 B of headroom);
+  // no other limit changed and no extra slack was added.
+  const legacyKiB = 30; // 30720 B, 48 B of headroom over 30672 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 51; // 52224 B, 693 B of headroom over 51531 B
+  const bridgeKiB = 51; // 52224 B, 712 B of headroom over 51512 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

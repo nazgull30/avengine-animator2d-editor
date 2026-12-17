@@ -141,6 +141,9 @@ Stable error codes match the document store: `stale_revision`,
   with every contact and support point resolved to document-space `world`
   positions, described in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp).
+  Explicit `mode: "rig"` returns a compact bounded summary of roles, explicit
+  symmetric pairs, kinematic chains and unknown skeleton nodes, described in
+  [Rig summary inspection](#rig-summary-inspection).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the two symmetric pair commands in
@@ -714,10 +717,10 @@ adds one shared `$defs.blendMode` reference to the slot create and update
 schemas. The shared `objectRef` definition reused by `animator_inspect`'s
 `symmetry` mode and the symmetric pair commands keeps that projection complete.
 The merged standalone surface including order inspection, the jerk threshold,
-limit inspection, the closed symmetric pair commands, the bounded symmetry
-inspection fields, the contact point commands and the variant comparison
-arguments measures 30691 B, inside the 30 KiB ceiling (30720 B, 29 B of
-headroom). Measured against main at be55e36, the identical additive and
+limit inspection, the closed symmetric pair commands, the bounded symmetry and
+rig summary inspection modes, the contact point commands and the variant
+comparison arguments measures 30672 B, inside the 30 KiB ceiling (30720 B, 48 B
+of headroom). Measured against main at be55e36, the identical additive and
 checkpoint schema groups are unchanged at 10137 B and 1857 B, keeping their
 10 KiB and 2 KiB limits. The legacy standalone group grew from 26503 B to
 30691 B and the seventeen-name bridge group from 47343 B to 51531 B, each
@@ -735,8 +738,8 @@ from discovery. The additive tools keep their 10 KiB budget (measured 10137 B,
 instead of being folded into either mode's ceiling. The bridge projection,
 which repeats the document, switch, mask, annotation, build_skeleton, preview,
 analyze threshold, limit-reading, symmetry, contact point and variant schemas
-for the bridge-only tools, measures 51531 B for its seventeen original names
-inside 51 KiB (52224 B, 693 B of headroom); appending the same checkpoint
+for the bridge-only tools, measures 51512 B for its seventeen original names
+inside 51 KiB (52224 B, 712 B of headroom); appending the same checkpoint
 definition makes the eighteen-tool bridge list 53387 B, i.e. those 51 KiB plus
 the documented 2 KiB incremental listing cap rather than a raised blanket
 ceiling. The additive and checkpoint limits are unchanged from main; the legacy
@@ -1076,6 +1079,68 @@ rejection and every read leaves the document, revision and both history stacks
 untouched. In WASM the same inspection is `symmetry_json(request)`, with closed
 request members and the same envelopes; pairing commands run through the
 ordinary `apply_command_json` path.
+
+## Rig summary inspection
+
+`animator_inspect { mode: "rig" }` reads one unfamiliar rig without returning
+the document body. The adapter reuses the existing schema and document
+semantics: object annotation roles, explicit `symmetric_pairs`, maximal
+root-to-leaf kinematic chains from parent references, and the typed `ObjectRef`
+vocabulary for unknown nodes. No new tool, document field or role vocabulary is
+added, and the read never changes the document, revision or history.
+
+The request is closed to `{ mode: "rig", limit? }`; `limit` bounds each returned
+list to `1..=256` entries and defaults to `64`. The reply carries four lists,
+each sorted deterministically and each accompanied by its complete total:
+
+- `roles` is every role assignment from `annotations`, sorted by role label then
+  `ObjectRef`; a target carrying several roles appears once under each role, and
+  tags never create a role assignment. `total_roles` counts assignments.
+- `symmetric_pairs` is the explicit pair list in document order.
+  `total_symmetric_pairs` counts every pair.
+- `chains` is the maximal root-to-leaf node-id chains in depth-first sibling
+  order from the skeleton's `nodes` array, independent of node names or ids.
+  `total_chains` counts every chain.
+- `unknown` is the `ObjectRef`s of skeleton nodes with no annotation role, in
+  skeleton array order; a tag-only annotation does not classify a node.
+  `total_unknown` counts every such node.
+
+`truncated` is true when any of the four lists was cut by `limit`. For example,
+a rig with a two-role chest, a socket on `upper_arm.L`, one clip role and two
+pairs returns:
+
+```json
+{"mode": "rig", "limit": 2}
+```
+
+```json
+{"ok": true, "revision": 0,
+ "roles": [
+   {"role": "loop", "target": {"kind": "clip", "clip": "wave"}},
+   {"role": "root_motion", "target": {"kind": "node", "node": "chest"}}],
+ "total_roles": 4,
+ "symmetric_pairs": [
+   {"left": {"kind": "node", "node": "upper_arm.L"},
+    "right": {"kind": "node", "node": "upper_arm.R"}},
+   {"left": {"kind": "node", "node": "forearm.L"},
+    "right": {"kind": "node", "node": "forearm.R"}}],
+ "total_symmetric_pairs": 2,
+ "chains": [["root", "pelvis", "chest", "head"],
+            ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
+ "total_chains": 5,
+ "unknown": [{"kind": "node", "node": "root"},
+             {"kind": "node", "node": "pelvis"}],
+ "total_unknown": 10,
+ "truncated": true}
+```
+
+An empty or partial rig simply returns empty `roles`, `symmetric_pairs` or
+`unknown` lists as applicable; an unnamed branching skeleton still enumerates
+chains from its parent links. Unknown request fields, cross-mode fields,
+non-integer or out-of-range `limit` values and extra members fail as
+`parse_error` or `invalid_argument` without writing. In WASM the same
+inspection is `rig_summary_json(request)` with the same closed request and
+envelope.
 
 ## Object annotations
 
@@ -1979,6 +2044,7 @@ node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
+node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```

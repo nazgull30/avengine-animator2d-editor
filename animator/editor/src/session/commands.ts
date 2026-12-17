@@ -235,6 +235,13 @@ export type EffectiveRotationLimitsEnvelope =
     }
   | FailureEnvelope;
 
+export type RigSummaryEnvelope =
+  | ({
+      ok: true;
+      revision: number;
+    } & import("./types").RigSummary)
+  | FailureEnvelope;
+
 export type SampleEnvelope =
   | { ok: true; revision: number; sample: import("./types").Sample }
   | FailureEnvelope;

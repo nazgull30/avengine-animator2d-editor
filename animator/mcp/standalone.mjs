@@ -692,6 +692,7 @@ export async function createStandalone() {
           "limits",
           "symmetry",
           "contact_points",
+          "rig",
         ]);
       }
       // Every mode owns one closed argument set: fields from another mode are
@@ -703,7 +704,9 @@ export async function createStandalone() {
             ? ["mode", "target", "suffixes", "candidates", "limit"]
             : mode === "contact_points"
               ? ["mode", "clip", "time_s"]
-              : ["mode"];
+              : mode === "rig"
+                ? ["mode", "limit"]
+                : ["mode"];
       rejectUnknownFields(object, fields);
       if (mode === "limits") {
         node = expectString(requireField(object, "node"));
@@ -726,6 +729,9 @@ export async function createStandalone() {
         if (Object.hasOwn(object, "suffixes")) suffixes = expectArray(object.suffixes);
         if (Object.hasOwn(object, "candidates")) candidates = expectArray(object.candidates);
         if (Object.hasOwn(object, "limit")) limit = expectU32(object.limit);
+      }
+      if (mode === "rig" && Object.hasOwn(object, "limit")) {
+        limit = expectU32(object.limit);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -755,6 +761,14 @@ export async function createStandalone() {
       if (timeS !== undefined) request.time_s = timeS;
       if (rotationRad !== undefined) request.rotation_rad = rotationRad;
       const envelope = parseTree(animator.rotation_limits_json(JSON.stringify(request)));
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "rig") {
+      // The adapter derives roles, explicit pairs, kinematic chains and
+      // unannotated nodes from the validated document in deterministic order.
+      const request = {};
+      if (limit !== undefined) request.limit = limit;
+      const envelope = parseTree(animator.rig_summary_json(JSON.stringify(request)));
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "symmetry") {

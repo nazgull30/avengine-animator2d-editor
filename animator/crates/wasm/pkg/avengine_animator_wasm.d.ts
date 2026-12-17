@@ -213,6 +213,20 @@ export class Animator {
      */
     revision(): number;
     /**
+     * Return a compact, bounded, deterministic rig summary without mutation.
+     *
+     * The request is `{ limit? }` with closed members; `limit` bounds each
+     * returned list to 1..=256 entries (default 64). `roles` lists every
+     * annotation role assignment sorted by role label then `ObjectRef`;
+     * `symmetric_pairs` lists explicit pairs in document order; `chains` lists
+     * maximal root-to-leaf kinematic chains in depth-first sibling order;
+     * `unknown` lists skeleton nodes with no annotation role in skeleton array
+     * order. Each list reports its complete total and one shared `truncated`
+     * flag says whether any list was cut. Read-only: revision and history
+     * never change.
+     */
+    rig_summary_json(request_json: string): string;
+    /**
      * Return a node's effective `rotation_limit` entries without sampling or
      * mutating anything.
      *
@@ -317,6 +331,7 @@ export interface InitOutput {
     readonly animator_redo: (a: number, b: number) => [number, number];
     readonly animator_retarget_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_revision: (a: number) => number;
+    readonly animator_rig_summary_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_rotation_limits_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_sample_angle_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_sample_json: (a: number, b: number, c: number) => [number, number];
