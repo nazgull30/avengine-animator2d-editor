@@ -7,6 +7,56 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
 assert(dir, "Usage: node tests/video-ui.mjs <capture-dir> [dist-dir]");
 await mkdir(dir, { recursive: true });
+
+/**
+ * Frame delays in centiseconds and the NETSCAPE loop count, read from the
+ * Graphic Control and application extensions of the downloaded bytes. A viewer
+ * that clamps short delays would disagree with these numbers while reporting a
+ * longer total, so they are the reference for the decoded durations below.
+ */
+function readGifTiming(buffer) {
+  assert.match(buffer.toString("latin1", 0, 6), /^GIF8[79]a$/);
+  const packed = buffer[10];
+  let offset = 13 + (packed & 0x80 ? 3 * (1 << ((packed & 7) + 1)) : 0);
+  const delays = [];
+  let loop = null;
+  let pending = null;
+  while (offset < buffer.length) {
+    const marker = buffer[offset];
+    if (marker === 0x3b) break;
+    if (marker === 0x21) {
+      const label = buffer[offset + 1];
+      offset += 2;
+      const blocks = [];
+      while (buffer[offset] !== 0) {
+        blocks.push(buffer.subarray(offset + 1, offset + 1 + buffer[offset]));
+        offset += 1 + buffer[offset];
+      }
+      offset += 1;
+      if (label === 0xf9) pending = blocks[0].readUInt16LE(1);
+      else if (label === 0xff && blocks[0]?.toString("latin1") === "NETSCAPE2.0") {
+        loop = blocks[1].readUInt16LE(1);
+      }
+      continue;
+    }
+    assert.equal(marker, 0x2c, `image descriptor at ${offset}`);
+    const local = buffer[offset + 9];
+    offset += 10 + (local & 0x80 ? 3 * (1 << ((local & 7) + 1)) : 0);
+    offset += 1; // minimum LZW code size
+    while (buffer[offset] !== 0) offset += 1 + buffer[offset];
+    offset += 1;
+    assert.notEqual(pending, null, `frame ${delays.length} declares a delay`);
+    delays.push(pending);
+    pending = null;
+  }
+  return {
+    frames: delays.length,
+    delays,
+    totalMs: delays.reduce((sum, value) => sum + value, 0) * 10,
+    loop,
+  };
+}
+
 const server = await preview({
   build: { outDir: process.argv[3] ?? "dist" },
   preview: { host: "127.0.0.1", port: 0, open: false },
@@ -92,31 +142,57 @@ try {
     const status = await dialog.getByRole("status").innerText();
     assert(status.includes(size));
     if (format === "GIF") {
-      const { frames, duration } = await link.evaluate(async (anchor) => {
+      const decoded = await link.evaluate(async (anchor) => {
         const data = await (await fetch(anchor.href)).arrayBuffer();
         const decoder = new ImageDecoder({ type: "image/gif", data });
         try {
           await decoder.tracks.ready;
-          const frames = decoder.tracks.selectedTrack.frameCount;
-          let duration = 0;
+          const track = decoder.tracks.selectedTrack;
+          const frames = track.frameCount;
+          const durations = [];
           for (let frameIndex = 0; frameIndex < frames; frameIndex++) {
             const { image } = await decoder.decode({ frameIndex });
-            duration += image.duration;
+            durations.push(image.duration);
             image.close();
           }
-          return { frames, duration };
+          return {
+            frames,
+            durations,
+            repetitionCount: track.repetitionCount,
+            animated: track.animated,
+          };
         } finally {
           decoder.close();
         }
       });
+      // The stored delays and the playback Chromium reports must agree frame
+      // for frame, including the alternating cadence a non-integer number of
+      // centiseconds per frame produces.
+      const timing = readGifTiming(data);
+      assert.equal(timing.loop, 0, "the NETSCAPE extension loops forever");
+      assert.equal(timing.frames, decoded.frames, "decoded frame count");
+      assert.deepEqual(
+        decoded.durations,
+        timing.delays.map((value) => value * 10_000),
+        `decoded durations ${decoded.durations.join(",")} µs`,
+      );
+      assert.equal(decoded.animated, true);
+      assert.equal(decoded.repetitionCount, Infinity, "the track loops forever");
+      assert.equal(timing.totalMs, 2_000, "centisecond delays add up to 2 s");
       const dimensions = `${data.readUInt16LE(6)}×${data.readUInt16LE(8)}`;
-      const fps = (frames * 1e6) / duration;
-      assert(status.includes(`Actual GIF: ${dimensions} · ${frames} frames · ${fps.toFixed(2)} fps avg`), status);
-      console.log(tag, frames, duration, "µs", status);
-      assert.equal(duration, 2_000_000);
+      const fps = (decoded.frames * 1000) / timing.totalMs;
+      assert(status.includes(`Actual GIF: ${dimensions} · ${decoded.frames} frames · ${fps.toFixed(2)} fps avg`), status);
+      const distinctDelays = [...new Set(timing.delays)].sort((a, b) => a - b);
+      console.log(
+        tag,
+        `frames=${timing.frames} total=${timing.totalMs}ms delays=${distinctDelays.join("/")}cs`,
+        status,
+      );
       if (tag === "compact") assert(fps > 0 && fps <= 24);
       if (tag === "limited") assert(fps > 0 && fps < 23, "Expected a reduced frame rate");
       if (tag === "uncapped") assert(Math.abs(fps - 24) < 0.2);
+      if (tag === "standard") assert(Math.abs(fps - 30) < 0.2);
+      if (tag === "high") assert(Math.abs(fps - 60) < 0.2);
     } else {
       assert(!status.includes("Actual GIF"));
     }
@@ -134,6 +210,30 @@ try {
   assert.equal(await tradeoff.count(), 0);
   await saveExport("GIF", "uncapped", "orbit-wave.gif");
   await page.screenshot({ path: `${dir}/uncapped-dialog.png` });
+  // The two larger presets store a non-integer number of centiseconds per
+  // frame: 3.33 cs at 30 fps and 1.67 cs at 60 fps. The running round has to
+  // alternate the delay while the decoded total stays at the clip's 2 s, and
+  // Chromium must read a 1 cs frame as 10 ms instead of clamping it.
+  for (const [preset, frames, delays] of [
+    ["standard", 60, [3, 4]],
+    ["high", 120, [1, 2]],
+  ]) {
+    await field("Preset").selectOption(preset);
+    await saveExport("GIF", preset, "orbit-wave.gif");
+    const timing = readGifTiming(await readFile(`${dir}/${preset}-orbit-wave.gif`));
+    assert.equal(timing.frames, frames, `${preset} frame count`);
+    assert.deepEqual(
+      [...new Set(timing.delays)].sort((a, b) => a - b),
+      delays,
+      `${preset} stored delays`,
+    );
+    assert.equal(timing.totalMs, 2_000, `${preset} duration`);
+    assert.equal(timing.loop, 0, `${preset} loops forever`);
+  }
+  await field("Preset").selectOption("compact");
+  // Changing the preset refills the limit for the compact preset, so clear it
+  // again before the uncapped transparent export.
+  await limit.fill("");
   await field("Transparent").check();
   await saveExport("GIF", "transparent", "orbit-wave.gif");
   await field("WebM").check();
