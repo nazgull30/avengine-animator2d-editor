@@ -155,9 +155,11 @@ pub use playback::{
 pub use procedural::{
     AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, FollowThroughRequest,
     MAX_DURATION_S, MAX_FOLLOW_THROUGH_CYCLES, MAX_ROTATION_AMPLITUDE_RAD,
-    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, MIN_FOLLOW_THROUGH_CYCLES, ProceduralError,
+    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, MIN_FOLLOW_THROUGH_CYCLES,
+    MIN_MOTION_ARC_WAYPOINTS, MotionArcRequest, MotionArcWaypoint, ProceduralError,
     WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_anticipation_clip,
-    generate_breathing_clip, generate_follow_through_clip, generate_walk_cycle_clip,
+    generate_breathing_clip, generate_follow_through_clip, generate_motion_arc_clip,
+    generate_walk_cycle_clip,
 };
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
