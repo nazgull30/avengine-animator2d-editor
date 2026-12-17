@@ -155,6 +155,7 @@ const MIME = {
   mp4: "video/mp4",
   webm: "video/webm",
   gif: "image/gif",
+  webp: "image/webp",
 };
 
 function toolResult(text, isError = false) {
@@ -241,6 +242,43 @@ test("a complete export writes verified bytes and prints a receipt", async (t) =
   // Nothing but the receipt reached stdout: no chunk ever leaks to the model.
   assert.ok(!result.stdout.includes('"data"'));
   assert.ok(!result.stdout.includes(fake.state.payload.toString("base64").slice(0, 32)));
+});
+
+test("a WebP export keeps transparency and reports image/webp", async (t) => {
+  const fake = await startFakeExport(t);
+  const out = path.join(fake.root, "clip.webp");
+  const webpOptions = options({ format: "webp", background: "transparent" });
+  const result = await runCli(
+    [EXPORT_TOOL, JSON.stringify(webpOptions), "--out", out],
+    { socketPath: fake.socketPath },
+  );
+
+  assert.equal(result.code, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.format, "webp");
+  assert.equal(receipt.mime, "image/webp");
+  assert.equal(receipt.bytes, fake.state.size);
+  assert.deepEqual(fake.instances[0], webpOptions);
+  const written = await fsp.readFile(out);
+  assert.equal(sha256(written), fake.state.digest);
+  assert.deepEqual(await leftovers(fake.root), []);
+  assert.equal(fake.isEnded(), true);
+});
+
+test("an animated WebP with a video mime is refused", async (t) => {
+  const fake = await startFakeExport(t, { overrides: { mimeFormat: "webm" } });
+  const out = path.join(fake.root, "clip.webp");
+  const result = await runCli(
+    [EXPORT_TOOL, JSON.stringify(options({ format: "webp" })), "--out", out],
+    { socketPath: fake.socketPath },
+  );
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /does not match webp/);
+  assert.equal(result.stdout, "");
+  await assert.rejects(() => fsp.stat(out), /ENOENT/);
+  assert.deepEqual(await leftovers(fake.root), []);
+  assert.equal(fake.isEnded(), true);
 });
 
 test("an existing output is refused without --force and kept intact", async (t) => {

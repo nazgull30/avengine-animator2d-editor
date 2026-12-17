@@ -252,7 +252,7 @@ try {
         const { table, session } = makeJobTable(okRunner());
         const cases = [
           [{ ...defaultOptions, format: undefined }, "format is required"],
-          [optionsWith({ format: "avi" }), "format must be mp4, webm or gif"],
+          [optionsWith({ format: "avi" }), "format must be mp4, webm, gif or webp"],
           [optionsWith({ preset: "huge" }), "preset must be compact, standard or high"],
           [optionsWith({ background: "red" }), "background must be #RRGGBB or transparent"],
           [optionsWith({ background: "transparent", format: "mp4" }), "mp4 does not support a transparent background"],

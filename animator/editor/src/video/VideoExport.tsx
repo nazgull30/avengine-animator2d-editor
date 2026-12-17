@@ -3,9 +3,21 @@ import { Download, Film, X } from "lucide-react";
 import type { Project } from "../ProjectFiles";
 import type { ImageAssets } from "../imageAssets";
 import type { GifTimeline } from "./codec/gif";
+import type { WebpTimeline } from "./codec/webp";
 import type { PreviewPose, VideoOptions } from "./exportVideo";
 import type { SheetInfo } from "./sheet/exportSheet";
 import { MAX_PADDING, MAX_CELL, MIN_CELL } from "./sheet/plan";
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  MAX_PROFILE_NAME,
+  defaultSheetDefaults,
+  deleteExportProfile,
+  saveExportProfile,
+  selectExportProfile,
+  useExportProfiles,
+  type ExportFormat,
+  type ExportProfileSettings,
+} from "./profiles";
 import "./video.css";
 
 type Props = {
@@ -21,23 +33,27 @@ type Props = {
   pause: () => void;
 };
 
-const presets = {
+const presets: Record<VideoOptions["preset"], string> = {
   compact: "Compact · 360 × 360 · 24 fps",
   standard: "Standard · 512 × 512 · 30 fps",
   high: "High · 720 × 720 · 60 fps",
 };
-const formats = {
+/** One label per profile format, so a new format cannot ship unlabelled. */
+const formats: Record<ExportFormat, string> = {
   mp4: "MP4",
   webm: "WebM",
   gif: "GIF",
+  webp: "WebP",
   png: "PNG sequence",
   sheet: "Sprite sheet",
 };
-/** Sheet cell defaults follow the selected preset until the user edits them. */
-const sheetCells = { compact: 360, standard: 512, high: 720 };
-type ExportFormat = VideoOptions["format"] | "sheet";
 const isStatic = (format: ExportFormat) => format === "png" || format === "sheet";
 const maxBytes = 64 * 1024 * 1024;
+
+/** Dialog field text for a profile's KB limit; blank means the ceiling. */
+function limitField(value: number | null): string {
+  return value === null ? "" : String(value);
+}
 
 export function VideoExport(props: Props) {
   const [open, setOpen] = useState(false);
@@ -78,28 +94,40 @@ function VideoDialog({
   const [skin, setSkin] = useState(active);
   const [usePreview, setUsePreview] = useState(true);
   const matchingPreview = previewPose?.clip === clip ? previewPose : undefined;
-  const [format, setFormat] = useState<ExportFormat>("mp4");
-  const [preset, setPreset] = useState<VideoOptions["preset"]>("compact");
-  const [cellWidth, setCellWidth] = useState(String(sheetCells.compact));
-  const [cellHeight, setCellHeight] = useState(String(sheetCells.compact));
-  const [padding, setPadding] = useState("0");
+  const [format, setFormat] = useState<ExportFormat>(DEFAULT_EXPORT_SETTINGS.format);
+  const [preset, setPreset] = useState<VideoOptions["preset"]>(
+    DEFAULT_EXPORT_SETTINGS.preset,
+  );
+  const [cellWidth, setCellWidth] = useState(
+    String(DEFAULT_EXPORT_SETTINGS.sheet.cellWidth),
+  );
+  const [cellHeight, setCellHeight] = useState(
+    String(DEFAULT_EXPORT_SETTINGS.sheet.cellHeight),
+  );
+  const [padding, setPadding] = useState(
+    String(DEFAULT_EXPORT_SETTINGS.sheet.padding),
+  );
   const [columns, setColumns] = useState("");
-  const [color, setColor] = useState("#20242c");
-  const [alpha, setAlpha] = useState(false);
+  const [color, setColor] = useState(DEFAULT_EXPORT_SETTINGS.background);
+  const [alpha, setAlpha] = useState(DEFAULT_EXPORT_SETTINGS.alpha);
   const transparent = alpha && format !== "mp4";
-  const [repeats, setRepeats] = useState("1");
-  const [limit, setLimit] = useState("300");
+  const [repeats, setRepeats] = useState(String(DEFAULT_EXPORT_SETTINGS.repeats));
+  const [limit, setLimit] = useState(limitField(DEFAULT_EXPORT_SETTINGS.limitKb));
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState<{
     url: string;
     bytes: number;
     gif?: GifTimeline;
+    webp?: WebpTimeline;
     png?: { frames: number };
     sheet?: SheetInfo;
   }>();
   const url = useRef<string | null>(null);
   const busy = progress !== null;
+  const { profiles, selected } = useExportProfiles();
+  const [nameDraft, setNameDraft] = useState("");
+  const [profileNotice, setProfileNotice] = useState("");
 
   function revoke() {
     if (url.current) URL.revokeObjectURL(url.current);
@@ -145,6 +173,68 @@ function VideoDialog({
     ) * Number(repeats);
   // An empty column field means the near-square auto grid.
   const sheetColumns = columns.trim() === "" ? null : Number(columns);
+
+  /** Current dialog fields as a profile; the clip and skin stay out. */
+  function settingsFromFields(): ExportProfileSettings {
+    return {
+      format,
+      preset,
+      background: color,
+      alpha,
+      repeats: Number(repeats),
+      limitKb: limit.trim() === "" ? null : Number(limit),
+      sheet: {
+        cellWidth: Number(cellWidth),
+        cellHeight: Number(cellHeight),
+        padding: Number(padding),
+        columns: sheetColumns,
+      },
+    };
+  }
+
+  function applySettings(settings: ExportProfileSettings) {
+    setFormat(settings.format);
+    setPreset(settings.preset);
+    setColor(settings.background);
+    setAlpha(settings.alpha);
+    setRepeats(String(settings.repeats));
+    setLimit(limitField(settings.limitKb));
+    setCellWidth(String(settings.sheet.cellWidth));
+    setCellHeight(String(settings.sheet.cellHeight));
+    setPadding(String(settings.sheet.padding));
+    setColumns(
+      settings.sheet.columns === null ? "" : String(settings.sheet.columns),
+    );
+    setProfileNotice("");
+    reset();
+  }
+
+  function selectProfile(name: string) {
+    if (name === "") {
+      selectExportProfile(null);
+      setNameDraft("");
+      applySettings(DEFAULT_EXPORT_SETTINGS);
+      return;
+    }
+    const profile = profiles.find((entry) => entry.name === name);
+    if (!profile) return;
+    selectExportProfile(profile.name);
+    setNameDraft(profile.name);
+    applySettings(profile);
+  }
+
+  function saveProfile() {
+    const saved = saveExportProfile(nameDraft, settingsFromFields());
+    if (!saved) return;
+    setNameDraft(saved.name);
+    setProfileNotice(`Saved “${saved.name}” in this browser.`);
+  }
+
+  function deleteProfile() {
+    if (!selected) return;
+    deleteExportProfile(selected);
+    setProfileNotice(`Deleted “${selected}”.`);
+  }
 
   async function render() {
     if (job.current || result || !clips.length) return;
@@ -216,7 +306,13 @@ function VideoDialog({
         );
       }
       url.current = URL.createObjectURL(blob);
-      setResult({ url: url.current, bytes: blob.size, gif: blob.gif, png: blob.png });
+      setResult({
+        url: url.current,
+        bytes: blob.size,
+        gif: blob.gif,
+        webp: blob.webp,
+        png: blob.png,
+      });
     } catch (reason) {
       if (!signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -254,6 +350,50 @@ function VideoDialog({
       >
         <div className="videoBody">
           <fieldset disabled={busy} onChange={reset}>
+            <div className="videoProfiles">
+              <label>
+                Export profile
+                <select
+                  value={selected ?? ""}
+                  onChange={(event) => selectProfile(event.target.value)}
+                >
+                  <option value="">Defaults</option>
+                  {profiles.map((profile) => (
+                    <option key={profile.name} value={profile.name}>
+                      {profile.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Profile name
+                <input
+                  type="text"
+                  value={nameDraft}
+                  maxLength={MAX_PROFILE_NAME}
+                  placeholder="New profile"
+                  onChange={(event) => setNameDraft(event.target.value)}
+                />
+              </label>
+              <div className="videoProfileActions">
+                <button
+                  type="button"
+                  disabled={nameDraft.trim() === ""}
+                  onClick={saveProfile}
+                >
+                  Save profile
+                </button>
+                {selected && (
+                  <button type="button" onClick={deleteProfile}>
+                    Delete profile
+                  </button>
+                )}
+              </div>
+              <small>
+                {profileNotice ||
+                  "Saved in this browser only. A profile never stores a clip or skin."}
+              </small>
+            </div>
             <label>
               Clip
               <select
@@ -322,8 +462,9 @@ function VideoDialog({
                       // Static PNG products start with the alpha channel kept.
                       if (isStatic(next)) setAlpha(true);
                       if (next === "sheet") {
-                        setCellWidth(String(sheetCells[preset]));
-                        setCellHeight(String(sheetCells[preset]));
+                        const cells = defaultSheetDefaults(preset);
+                        setCellWidth(String(cells.cellWidth));
+                        setCellHeight(String(cells.cellHeight));
                       }
                     }}
                   />
@@ -340,8 +481,9 @@ function VideoDialog({
                   setPreset(next);
                   setLimit(next === "compact" ? "300" : "");
                   if (format === "sheet") {
-                    setCellWidth(String(sheetCells[next]));
-                    setCellHeight(String(sheetCells[next]));
+                    const cells = defaultSheetDefaults(next);
+                    setCellWidth(String(cells.cellWidth));
+                    setCellHeight(String(cells.cellHeight));
                   }
                 }}
               >
@@ -467,7 +609,7 @@ function VideoDialog({
               </label>
             </div>
             {format === "mp4" && (
-              <small>For transparency, choose WebM, GIF or PNG sequence.</small>
+              <small>For transparency, choose WebM, GIF, WebP or PNG sequence.</small>
             )}
           </fieldset>
           <div className="videoOutput">
@@ -484,8 +626,11 @@ function VideoDialog({
                   <span>
                     {result.sheet?.width ?? 0}×{result.sheet?.height ?? 0} sprite sheet
                   </span>
-                ) : format === "gif" ? (
-                  <img src={result.url} alt="Exported GIF preview" />
+                ) : format === "gif" || format === "webp" ? (
+                  <img
+                    src={result.url}
+                    alt={format === "gif" ? "Exported GIF preview" : "Exported WebP preview"}
+                  />
                 ) : (
                   <video
                     src={result.url}
@@ -529,11 +674,12 @@ function VideoDialog({
                       {((result.gif.frames * 100) / result.gif.centiseconds).toFixed(2)} fps avg
                     </>
                   )}
-                  {result.png && (
+                  {result.webp && (
                     <>
                       <br />
-                      PNG sequence: {result.png.frames}{" "}
-                      {result.png.frames === 1 ? "frame" : "frames"}
+                      Actual WebP: {result.webp.size}×{result.webp.size} ·{" "}
+                      {result.webp.frames} {result.webp.frames === 1 ? "frame" : "frames"} ·{" "}
+                      {(result.webp.milliseconds / 1000).toFixed(2)} s
                     </>
                   )}
                   {result.sheet && (

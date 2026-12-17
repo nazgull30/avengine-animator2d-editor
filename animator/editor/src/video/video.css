@@ -147,7 +147,7 @@
   grid-template-columns: 1fr 108px;
   gap: 12px;
 }
-.videoDialog :is(select, input[type="number"]) {
+.videoDialog :is(select, input[type="number"], input[type="text"]) {
   width: 100%;
   max-width: none;
   height: 33px;
@@ -175,6 +175,39 @@
 .videoBackground {
   justify-content: space-between;
   flex-wrap: wrap;
+}
+.videoProfiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid #3a404d;
+  border-radius: 8px;
+  background: #1e222b;
+}
+.videoProfiles > label {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+.videoProfiles > small {
+  grid-column: 1 / -1;
+  color: #a9b2bf;
+}
+.videoProfileActions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.videoProfileActions button {
+  padding: 6px 10px;
+  border-radius: 5px;
+}
+.videoProfileActions button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .videoFormats {
   display: grid;
@@ -250,6 +283,9 @@
 }
 @media (max-width: 650px) {
   .videoBody {
+    grid-template-columns: 1fr;
+  }
+  .videoProfiles {
     grid-template-columns: 1fr;
   }
   .videoPreview {
