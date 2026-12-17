@@ -157,7 +157,42 @@ export type LockCommand =
   | { type: "set_locked_keys"; keys: LockedKey[] }
   | { type: "set_locked_time_ranges"; ranges: LockedTimeRange[] };
 
+export type MotionVariantChannel = {
+  node: NodeId;
+  translation_units: Vec2;
+  rotation_rad: number;
+};
+
+export type MotionVariantSupport = {
+  node: NodeId;
+  local?: Vec2;
+  target?: NodeId | null;
+};
+
+/** Closed procedural motion-variants request shared with the preview and bake. */
+export type MotionVariantsRequest = {
+  clip: ClipId;
+  pose?: PoseId | null;
+  skin: SkinId;
+  seed: number;
+  count: number;
+  key_interval_s: number;
+  channels: MotionVariantChannel[];
+  support: MotionVariantSupport;
+  sample_count: number;
+};
+
+export type BakeMotionVariantCommand = {
+  type: "bake_motion_variant";
+  request: MotionVariantsRequest;
+  variant: number;
+  start_s: number;
+  end_s: number;
+  fps: number;
+};
+
 export type Command =
+  | BakeMotionVariantCommand
   | LockCommand
   | RangeMaskCommand
   | MeshCorrectiveCommand
