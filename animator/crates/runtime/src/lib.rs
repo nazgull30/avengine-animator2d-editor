@@ -62,6 +62,7 @@ mod modifier;
 mod motion;
 mod motion_filter;
 mod motion_simplify;
+mod motion_variants;
 mod noise_motion;
 mod parameter;
 mod path;
@@ -144,6 +145,11 @@ pub use motion_simplify::{
     DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN, DEFAULT_MOTION_SIMPLIFY_TOLERANCE,
     MAX_MOTION_SIMPLIFY_SAMPLES_PER_SPAN, MotionSimplifyError, MotionSimplifyOptions,
     SimplifiedMotion, simplify_clip_motion,
+};
+pub use motion_variants::{
+    MAX_MOTION_VARIANTS, MAX_VARIANT_SAMPLES, MIN_VARIANT_SAMPLES, MotionVariant,
+    MotionVariantError, MotionVariantsRequest, SupportDrift, SupportPoint, VariantChannelOffsets,
+    generate_motion_variants,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
