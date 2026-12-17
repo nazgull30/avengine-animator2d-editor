@@ -7,6 +7,7 @@ export const animator_apply_command_json: (a: number, b: number, c: number) => [
 export const animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
 export const animator_diagnose_mesh_triangles_json: (a: number, b: number, c: number) => [number, number];
 export const animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];
+export const animator_evaluation_order_json: (a: number) => [number, number];
 export const animator_export_json: (a: number) => [number, number];
 export const animator_export_ron: (a: number) => [number, number];
 export const animator_generate_breathing_json: (a: number, b: number, c: number) => [number, number];

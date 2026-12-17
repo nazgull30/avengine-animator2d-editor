@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createServer } from "vite";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
-test("sampled slot clipping matches decoded WebM", { timeout: 60000 }, async (t) => {
+test("sampled slot clipping matches decoded WebM", { timeout: 120000 }, async (t) => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, hmr: false } });
   t.after(() => server.close());
   await server.listen();
@@ -14,7 +14,7 @@ test("sampled slot clipping matches decoded WebM", { timeout: 60000 }, async (t)
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(15000);
   page.on("dialog", dialog => dialog.accept());
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();

@@ -50,31 +50,63 @@ export function movingFixture() {
   return doc;
 }
 
-async function decode(blob, ctx) {
-  const video = document.createElement("video");
-  const url = URL.createObjectURL(blob);
+async function decode(blob, ctx, count) {
+  // Read the opaque WebM writer's SimpleBlocks directly: real-time playback can
+  // skip frames on a busy machine. This short clip has one zero-based cluster.
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  const frames = [];
+  let offset = 0, failure;
+  function vint(id) {
+    const first = bytes[offset++];
+    if (!first) throw Error("Invalid WebM element");
+    const extra = Math.clz32(first) - 24;
+    let value = id ? first : first & (127 >> extra);
+    for (let i = 0; i < extra; i++) value = value * 256 + bytes[offset++];
+    return value;
+  }
+  const decoder = new VideoDecoder({
+    error: error => { failure = error; },
+    output(frame) {
+      try {
+        if (frame.displayWidth !== 360 || frame.displayHeight !== 360) throw Error("Unexpected decoded frame size");
+        const mediaTime = frame.timestamp / 1e6;
+        const time_s = frames.length / 24;
+        if (Math.abs(mediaTime - time_s) > 0.001) throw Error(`Expected ${time_s}s, got ${mediaTime}s`);
+        ctx.drawImage(frame, 0, 0);
+        frames.push({ time_s, mediaTime, decoded: ctx.getImageData(0, 0, 360, 360).data });
+      } catch (error) { failure = error; } finally { frame.close(); }
+    },
+  });
   try {
-    await new Promise((resolve, reject) => {
-      video.muted = true;
-      video.onerror = () => reject(Error(video.error.message));
-      video.src = url;
-      video.requestVideoFrameCallback(resolve);
-      video.play().catch(reject);
-    });
-    if (video.videoWidth !== 360 || video.videoHeight !== 360) throw Error("Unexpected decoded frame size");
-    ctx.clearRect(0, 0, 360, 360);
-    ctx.drawImage(video, 0, 0);
+    const header = new TextDecoder().decode(bytes.subarray(0, 512));
+    decoder.configure({ codec: header.includes("V_VP9") ? "vp09.00.10.08" : "vp8" });
+    while (offset < bytes.length) {
+      const id = vint(true), size = vint(false);
+      if (id === 0x18538067 || id === 0x1f43b675) continue; // Segment, Cluster
+      if (id === 0xa3) decoder.decode(new EncodedVideoChunk({
+        type: bytes[offset + 3] & 128 ? "key" : "delta",
+        timestamp: view.getInt16(offset + 1) * 1000,
+        data: bytes.subarray(offset + 4, offset + size),
+      }));
+      offset += size;
+    }
+    await decoder.flush();
+    if (failure) throw failure;
+    if (frames.length !== count) throw Error(`Decoded ${frames.length}/${count} frames`);
+    return frames;
   } finally {
-    URL.revokeObjectURL(url);
+    if (decoder.state !== "closed") decoder.close();
   }
 }
 
 export async function compare(authored) {
   const session = await createAnimatorSession();
   const images = new ImageAssets();
-  const app = new Application();
-  await app.init({ width: 360, height: 360, autoStart: false, preference: "webgl", antialias: true, backgroundAlpha: 0 });
-  const draw = scene(app);
+  const options = { width: 360, height: 360, autoStart: false, preference: "webgl", antialias: true, backgroundAlpha: 0 };
+  let app = new Application();
+  await app.init(options);
+  let draw = scene(app);
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const results = [];
@@ -122,27 +154,69 @@ export async function compare(authored) {
       }
       const blob = await exportVideo(session, images, { clip: "hold", skin: "default", format: "webm",
         preset: "compact", background: "#000000", repeats: 1 }, new AbortController().signal, () => {});
-      await decode(blob, ctx);
-      const decoded = ctx.getImageData(0, 0, 360, 360).data;
-      let sum = 0, different = 0;
-      for (let i = 0; i < preview.length; i += 4) {
-        let peak = 0;
-        for (let j = i; j < i + 3; j++) {
-          const error = Math.abs(preview[j] - decoded[j]);
-          sum += error;
-          peak = Math.max(peak, error);
-        }
-        if (peak > 32) different++;
-      }
-      const mae = sum / (360 * 360 * 3);
-      if (mae > 4 || different > 360 * 360 * 0.03) throw Error(`${mode}: MAE ${mae}, ${different} pixels >32`);
-      results.push({ mode, mae, different });
+      const [frame] = await decode(blob, ctx, 3);
+      comparePixels(mode, preview, frame);
     }
+
+    // Use a fresh stage for the new texture set after the static export passes.
+    app.destroy(true, { children: true });
+    app = new Application();
+    await app.init(options);
+    draw = scene(app);
+    // Gray backing makes multiply, screen and additive distinguishable from normal.
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, 360, 360);
+    const gray = await new Promise(resolve => canvas.toBlob(resolve));
+    await images.load("paper", new File([gray], "paper.png", { type: "image/png" }));
+    const doc = structuredClone(authored);
+    doc.slots[1].blend_mode = "multiply";
+    doc.slots[2].blend_mode = "screen";
+    doc.slots[3].blend_mode = "additive";
+    session.loadJson(JSON.stringify(doc));
+    session.loadRon(session.exportRon().document);
+    const previews = [];
+    for (const time_s of [0, 1 / 24, 2 / 24]) {
+      const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s });
+      draw({ sample, images, preview: true, bones: false,
+        camera: { x: 0, y: 0, zoom: 1, center: pt(0, 0) } });
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, 360, 360);
+      ctx.drawImage(app.canvas, 0, 0);
+      const preview = ctx.getImageData(0, 0, 360, 360).data;
+      for (const [x, expected] of [[45, "128,255,128"], [340, "128,128,128"],
+        [160, time_s === 0 ? "0,0,128" : "128,128,128"],
+        [270, time_s === 0 ? "128,128,128" : "255,128,128"]]) {
+        const at = (170 * 360 + x) * 4;
+        const rgb = preview.slice(at, at + 3);
+        if (String(rgb) !== expected) throw Error(`Blended ${time_s} at ${x}: ${rgb} expected ${expected}`);
+      }
+      previews.push(preview);
+    }
+    const blob = await exportVideo(session, images, { clip: "hold", skin: "default", format: "webm",
+      preset: "compact", background: "#000000", repeats: 1 }, new AbortController().signal, () => {});
+    const frames = await decode(blob, ctx, 3);
+    frames.forEach((frame, i) => comparePixels("moving blends", previews[i], frame));
     return results;
   } finally {
     app.destroy(true, { children: true });
     images.dispose();
     session.dispose();
+  }
+
+  function comparePixels(mode, preview, { decoded, mediaTime }) {
+    let sum = 0, different = 0;
+    for (let i = 0; i < preview.length; i += 4) {
+      let peak = 0;
+      for (let j = i; j < i + 3; j++) {
+        const error = Math.abs(preview[j] - decoded[j]);
+        sum += error;
+        peak = Math.max(peak, error);
+      }
+      if (peak > 32) different++;
+    }
+    const mae = sum / (360 * 360 * 3);
+    if (mae > 4 || different > 360 * 360 * 0.03) throw Error(`${mode} at ${mediaTime}: MAE ${mae}, ${different} pixels >32`);
+    results.push({ mode, mediaTime, mae, different });
   }
 
   function checkMotion() {

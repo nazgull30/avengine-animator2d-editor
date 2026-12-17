@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts and ids, or a snapshot.",
+    "description": "Inspect: summary counts and ids, a snapshot, or the effective constraint evaluation order with the driver pre-pass first.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -25,7 +25,8 @@
           "default": "summary",
           "enum": [
             "summary",
-            "snapshot"
+            "snapshot",
+            "order"
           ],
           "type": "string"
         }
@@ -3027,7 +3028,7 @@
   },
   {
     "name": "animator_preview",
-    "description": "Bridge-only preview render. The connected browser renders the current document at the requested times and returns compact revision/times text plus a standard MCP PNG image content item. Available only in bridge mode.",
+    "description": "Bridge-only: render the current document at requested times in the browser. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

@@ -12,7 +12,8 @@ use avengine_animator_document::{
 use std::collections::BTreeMap;
 
 use avengine_animator_runtime::{
-    AngleModifierPreset, BreathingRequest, ContactWindow, CrossfadeRequest, CubicEasing,
+    AngleModifierPreset, BreathingRequest, ContactWindow, ConstraintEvaluationOrder,
+    CrossfadeRequest, CubicEasing,
     DiscreteTrackPolicy, EventBatch, JointAngleLimit, MeshDeformOverride,
     MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
@@ -20,9 +21,10 @@ use avengine_animator_runtime::{
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
-    crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion, generate_breathing_clip,
-    generate_walk_cycle_clip, mesh_drawables_with_deform, mix, mix_with_mesh_deform,
-    required_schema_version, retarget_clip, sample, sample_angle_modifier, start_events,
+    crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion, evaluation_order,
+    generate_breathing_clip, generate_walk_cycle_clip, mesh_drawables_with_deform, mix,
+    mix_with_mesh_deform, required_schema_version, retarget_clip, sample, sample_angle_modifier,
+    start_events,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, LayerId, MaskId, NodeId,
@@ -68,6 +70,13 @@ struct SampleSuccess<'a> {
     ok: bool,
     revision: u64,
     sample: &'a Sample,
+}
+
+#[derive(Serialize)]
+struct EvaluationOrderSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    order: &'a ConstraintEvaluationOrder,
 }
 
 /// One sampled mesh in the wire contract. `positions` are document-space rig
@@ -484,6 +493,42 @@ impl AnimatorWasm {
             return not_loaded_json();
         };
         store.snapshot_json()
+    }
+
+    /// Return the effective constraint evaluation order without sampling or
+    /// mutating anything.
+    ///
+    /// Success returns `{ ok, revision, order }` where `order` carries the
+    /// `parameter_driver` pre-pass in dependency order followed by the
+    /// document-ordered stack. The order is the sampler's own resolution, so a
+    /// document the sampler would reject for a duplicate writer or a driver
+    /// cycle returns `code: "sample_error"` with the unchanged revision.
+    pub fn evaluation_order_json(&self) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        match evaluation_order(store.document()) {
+            Ok(order) => serde_json::to_string(&EvaluationOrderSuccess {
+                ok: true,
+                revision,
+                order: &order,
+            })
+            .expect("evaluation order envelope serializes"),
+            Err(error) => {
+                let mut body = serde_json::to_value(&error).expect("sample error serializes");
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("code".into(), "sample_error".into());
+                    object.insert("message".into(), error.to_string().into());
+                }
+                serde_json::to_string(&DetailedFailure {
+                    ok: false,
+                    revision,
+                    error: body,
+                })
+                .expect("evaluation order failure envelope serializes")
+            }
+        }
     }
 
     /// Apply `{ base_revision, command }` JSON through the shared store.

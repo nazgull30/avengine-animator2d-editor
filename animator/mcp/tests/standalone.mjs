@@ -133,7 +133,7 @@ describe("standalone surface", () => {
 
     const bad = await tools.call("animator_inspect", { mode: "nope" });
     assert.equal(bad.isError, true);
-    assert.match(envelope(bad).error.message, /parse arguments: unknown variant `nope`, expected `summary` or `snapshot`/);
+    assert.match(envelope(bad).error.message, /parse arguments: unknown variant `nope`, expected `summary`, `snapshot` or `order`/);
   });
 
   test("apply is atomic, revisioned and undoable", async () => {
@@ -180,6 +180,59 @@ describe("standalone surface", () => {
 
     assert.equal((await tools.call("animator_undo", { base_revision: 2 })).content[0].text, '{"ok":true,"revision":3}');
     assert.equal((await tools.call("animator_redo", { base_revision: 3 })).content[0].text, '{"ok":true,"revision":4}');
+  });
+
+  test("a failed batch keeps the redo stack and a commit is one history step", async () => {
+    await openOrbit(tools);
+    const snapshot = async () => envelope(await tools.call("animator_inspect", { mode: "snapshot" }));
+
+    // Build a nonempty redo stack: commit one keyframe, then undo it.
+    assert.deepEqual(
+      envelope(await tools.call("animator_apply", { base_revision: 0, command: keyframe("upper_arm.L", 0.25, 0.5) })),
+      { ok: true, revision: 1 },
+    );
+    const applied = await snapshot();
+    assert.deepEqual(envelope(await tools.call("animator_undo", { base_revision: 1 })), { ok: true, revision: 2 });
+    const undone = await snapshot();
+    assert.notDeepEqual(undone.document, applied.document);
+
+    // Two valid writes followed by a last command that fails.
+    const failed = envelope(
+      await tools.call("animator_apply", {
+        base_revision: 2,
+        commands: [
+          keyframe("forearm.R", 0.5, 0.25),
+          { type: "remove_keyframe", clip: "wave", node: "forearm.R", channel: "rotation", time_s: 9.99 },
+        ],
+      }),
+    );
+    assert.deepEqual(failed, {
+      ok: false,
+      revision: 2,
+      error: { code: "unknown_id", message: "unknown rotation keyframe at time 9.99" },
+    });
+    // Document and revision are unchanged, and the redo entry survived.
+    assert.deepEqual(await snapshot(), undone);
+    assert.deepEqual(envelope(await tools.call("animator_redo", { base_revision: 2 })), { ok: true, revision: 3 });
+    const redone = await snapshot();
+    assert.deepEqual(redone.document, applied.document);
+
+    // A committed batch is one history step: one undo reverts every command.
+    assert.deepEqual(
+      envelope(
+        await tools.call("animator_apply", {
+          base_revision: 3,
+          commands: [keyframe("upper_arm.R", 0.5, 0.1), keyframe("forearm.R", 0.5, 0.2)],
+        }),
+      ),
+      { ok: true, revision: 4 },
+    );
+    const committed = await snapshot();
+    assert.notDeepEqual(committed.document, redone.document);
+    assert.deepEqual(envelope(await tools.call("animator_undo", { base_revision: 4 })), { ok: true, revision: 5 });
+    assert.deepEqual((await snapshot()).document, redone.document);
+    assert.deepEqual(envelope(await tools.call("animator_redo", { base_revision: 5 })), { ok: true, revision: 6 });
+    assert.deepEqual((await snapshot()).document, committed.document);
   });
 
   test("apply rejects payload errors at the command that failed", async () => {
@@ -851,7 +904,7 @@ describe("standalone surface", () => {
     // Unknown variants keep the enumerated wording.
     assert.equal(
       await message("animator_inspect", { mode: "bogus" }),
-      "parse arguments: unknown variant `bogus`, expected `summary` or `snapshot`",
+      "parse arguments: unknown variant `bogus`, expected `summary`, `snapshot` or `order`",
     );
   });
 

@@ -196,6 +196,70 @@ test("a generic tool request is forwarded and correlated", async (t) => {
     },
   });
   assert.equal((await second).isError, true);
+
+  // The read-only inspect order mode is a plain argument and result passthrough:
+  // the bridge neither rewrites the mode nor the dependency-ordered envelope.
+  const orderEnvelope = {
+    ok: true,
+    revision: 2,
+    order: {
+      driver_prepass: [{ id: "rootToMid", document_index: 1, driver_depth: 0 }],
+      constraint_stack: [{ id: "pin", document_index: 0 }],
+    },
+  };
+  const third = bridge.call("animator_inspect", { mode: "order" });
+  const thirdRequest = await peer.nextJson();
+  assert.equal(thirdRequest.id, "3");
+  assert.deepEqual(thirdRequest.arguments, { mode: "order" });
+  const orderResult = {
+    content: [{ type: "text", text: JSON.stringify(orderEnvelope) }],
+    isError: false,
+  };
+  peer.sendText({ type: "tool_result", id: "3", result: orderResult });
+  assert.deepEqual(await third, orderResult);
+});
+
+test("a batch apply is forwarded as one request and its refusal is echoed", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+
+  // The bridge neither splits a batch into one request per command nor repairs
+  // it: the whole atomic batch travels as one tool_request at the caller's
+  // revision, so the editor commits or rolls it back in a single revision.
+  const commands = [
+    {
+      type: "set_keyframe",
+      clip: "wave",
+      node: "forearm.R",
+      channel: "rotation",
+      time_s: 0.5,
+      value: 0.25,
+      interpolation: { mode: "linear" },
+    },
+    { type: "remove_keyframe", clip: "wave", node: "forearm.R", channel: "rotation", time_s: 9.99 },
+  ];
+  const pending = bridge.call("animator_apply", { base_revision: 2, commands });
+  const request = await peer.nextJson();
+  assert.deepEqual(request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_apply",
+    arguments: { base_revision: 2, commands },
+  });
+
+  // One failed batch reports one result, carrying the unchanged revision and
+  // the failing command's error, and the next call takes the next id.
+  const refusal = textResult({ ok: false, revision: 2, error: { code: "unknown_id", message: "unknown rotation keyframe at time 9.99" } }, true);
+  peer.sendText({ type: "tool_result", id: "1", result: refusal });
+  assert.deepEqual(await pending, refusal);
+
+  const next = bridge.call("animator_apply", { base_revision: 2, commands: [commands[0]] });
+  const nextRequest = await peer.nextJson();
+  assert.equal(nextRequest.id, "2");
+  assert.deepEqual(nextRequest.arguments, { base_revision: 2, commands: [commands[0]] });
+  const committed = textResult({ ok: true, revision: 3 }, false);
+  peer.sendText({ type: "tool_result", id: "2", result: committed });
+  assert.deepEqual(await next, committed);
 });
 
 test("no peer and lost peers are errors, never a local fallback", async (t) => {

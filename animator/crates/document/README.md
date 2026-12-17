@@ -70,7 +70,10 @@ RON:
   defaults both to `true` and omits them while true, so a legacy document that
   never set them keeps its exact world transform and byte-compatible form.
 - `batch { commands }` — atomic ordered commands committed as one revision and
-  one notification; any failure rolls back the whole batch.
+  one notification; any failure rolls back the whole batch. A committed batch is
+  one history step, so a single undo reverts every command it contained and one
+  redo restores them all. A rejected batch leaves the undo stack and any pending
+  redo entries untouched, so a redo staged before the failure still applies.
 
 ### Slot range clipping masks
 

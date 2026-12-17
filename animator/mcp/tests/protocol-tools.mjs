@@ -822,16 +822,15 @@ test('the advertised list stays inside its size budget', () => {
   // with the optional two-bone IK stretch and squash limits. The two closed slot
   // range mask command variants add the v4 authoring surface. The merged surface
   // carries both branches: the two switch variants, the blend mode reference and
-  // the range mask variants. It measures 25097 B, past the 24 KiB ceiling, so the
-  // standalone ceiling moves to the next whole KiB, 25 KiB (25600 B, 503 B of
+  // the range mask variants. With order inspection it measures 25179 B, so the
+  // standalone ceiling moves to the next whole KiB, 25 KiB (25600 B, 421 B of
   // headroom): the alternative was dropping the switch command names, the mask
   // fields or the blend mode reference from discovery. The additive projection
   // is untouched at 9116 B and keeps its 10 KiB budget. The bridge list, which
-  // repeats the switch schema for the bridge-only tools, measures 45007 B and
-  // still fits its current 44 KiB ceiling (45056 B, 49 B of headroom), so that
-  // ceiling does not move.
-  const standaloneKiB = 25; // 25600 B, 503 B of headroom
-  const bridgeKiB = 44; // 45056 B, 49 B of headroom
+  // repeats the switch schema for the bridge-only tools, measures 44998 B and
+  // still fits its current 44 KiB ceiling (45056 B, 58 B of headroom).
+  const standaloneKiB = 25;
+  const bridgeKiB = 44;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

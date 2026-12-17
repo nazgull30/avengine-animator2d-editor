@@ -149,8 +149,10 @@ ever sees these legacy calls:
 - `animator_open { content }` — format is detected by content (JSON starts
   with `{`, otherwise RON); success resets the session to revision `0` and
   returns `{ ok, revision, format, summary }`.
-- `animator_inspect { mode? }` — `summary` (default) or `snapshot`; never
-  returns the document body for summary.
+- `animator_inspect { mode? }` — `summary` (default), `snapshot` or `order`;
+  never returns the document body for summary. `order` returns
+  `{ ok, revision, order }` with the runtime's dependency-ordered
+  `driver_prepass` and the document-ordered `constraint_stack`, read-only.
 - `animator_apply { base_revision, command? | commands? }` — one command or an
   atomic `commands` batch; stale bases and failed batches preserve the revision
   and document.

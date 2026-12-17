@@ -52,6 +52,17 @@ export class Animator {
      */
     diagnose_motion_json(request_json: string): string;
     /**
+     * Return the effective constraint evaluation order without sampling or
+     * mutating anything.
+     *
+     * Success returns `{ ok, revision, order }` where `order` carries the
+     * `parameter_driver` pre-pass in dependency order followed by the
+     * document-ordered stack. The order is the sampler's own resolution, so a
+     * document the sampler would reject for a duplicate writer or a driver
+     * cycle returns `code: "sample_error"` with the unchanged revision.
+     */
+    evaluation_order_json(): string;
+    /**
      * Export the current document as pretty-printed JSON in an envelope:
      * `{ ok, revision, format: "json", document: "<json text>" }`.
      */
@@ -236,6 +247,7 @@ export interface InitOutput {
     readonly animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_diagnose_mesh_triangles_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_evaluation_order_json: (a: number) => [number, number];
     readonly animator_export_json: (a: number) => [number, number];
     readonly animator_export_ron: (a: number) => [number, number];
     readonly animator_generate_breathing_json: (a: number, b: number, c: number) => [number, number];
