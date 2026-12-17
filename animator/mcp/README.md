@@ -681,8 +681,8 @@ The reply keeps the preview envelope and adds two members:
 ```
 
 A node entry lists `rotation_rad`, `scale.x`, `scale.y`, `translation.x` and
-`translation.y`; a slot entry lists `attachment_id`, `blend_mode`, `draw_order`
-and `visible`. Only channels where the proposals disagree are listed, so an
+`translation.y`; a slot entry lists `attachment_id`, `blend_mode`, `draw_order`,
+`tint` and `visible`. Only channels where the proposals disagree are listed, so an
 all-empty answer says they sample the same pose however far both are from the
 original, and a proposal's own distance from the original is what its
 `change_count` and `clips` entry report. `world_changed` without `fields` marks
@@ -1339,6 +1339,21 @@ pixels belongs to the renderer.
 `normal` removes the field again. Any other value is refused as
 `invalid_value` before a revision is written, and the schema parser rejects it
 in a whole-document replacement as well.
+
+## Slot tint and color keys
+
+A slot may carry a straight RGBA multiplier, `Slot::tint { r, g, b, a }`,
+with every channel in `0..=1`; white with alpha 1 is the identity and is
+stored by omission. `animator_patch` accepts `tint` on slot `create` and
+`update`, and `null` or an identity white clears it. A tinted document is
+upgraded to schema v7 by that patch in one revision. `animator_select` slot
+targets report `tint` (`null` when absent) and clip targets report
+`color_track_count`; `animator_sample` reports the evaluated multiplier on
+`slots` and `drawables`, omitting it at the identity. Continuous keys are
+authored through `animator_apply` with `set_slot_color_key` and
+`remove_slot_color_key`; the last key removal prunes the track. Both commands
+require schema v7 and upgrade an older document in the same revision. The
+`animator_variants` slot comparison includes `tint`.
 
 ## Symmetric pairs
 

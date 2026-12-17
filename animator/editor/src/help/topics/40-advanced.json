@@ -32,6 +32,14 @@
         ]
       },
       {
+        "title": "Tint and opacity",
+        "paragraphs": [
+          "**Slot tint** in **Setup → Slots** sets a straight RGBA multiplier for the shared slot, and **Animate → Slot keys → Slot tint** keys the same value at the playhead. White with opacity 1 is the default and is stored by omission.",
+          "Opacity and color interpolate together between keys, so a key with opacity 0 hides the attachment and a later key restores it. A keyed color replaces the slot tint for that clip only. Existing blend modes still apply to the tinted source.",
+          "The stage and export apply the evaluated multiplier to sprites and meshes, and a tinted document is upgraded to format version 7 in the same undo step."
+        ]
+      },
+      {
         "title": "Read only cases",
         "paragraphs": [
           "Locked layers and slots excluded by a layer mask or the clip mask are read only here. Unlock the layer, or widen the mask, before trying to key the slot.",

@@ -92,8 +92,9 @@ use avengine_animator_schema::{
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
     NodeTransformTrack, ObjectRef, Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, ScalarKey, SkinId, SlotId, SlotRange,
-    SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, ScalarKey, SkinId,
+    SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
+    ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -410,6 +411,32 @@ pub enum Command {
     },
     /// Remove one slot range clipping mask; an unknown id is `unknown_id`.
     RemoveSlotRangeMask { id: ClipMaskId },
+    /// Set one slot's static RGBA tint (the base multiplier a keyed color track
+    /// overrides). Every channel must be finite and within `0..=1`;
+    /// `SlotColor::WHITE` with alpha 1 is the identity and is stored by
+    /// omission. Requires schema v7 and upgrades an older document in the same
+    /// revision, because only a v6 document may carry the field.
+    SetSlotTint { slot: SlotId, tint: SlotColor },
+    /// Upsert one continuous slot tint key in a clip, creating the clip's color
+    /// track for that slot when absent. `time_s` must lie inside the clip's
+    /// `0..=duration_s`; the color channels are finite and within `0..=1`.
+    /// An existing key at the exact same time is replaced with its new color
+    /// and interpolation. Requires schema v7.
+    SetSlotColorKey {
+        clip: ClipId,
+        slot: SlotId,
+        time_s: f64,
+        color: SlotColor,
+        #[serde(default)]
+        interpolation: Interpolation,
+    },
+    /// Remove one slot tint key by exact time; the color track is pruned once
+    /// its last key is gone, because the schema rejects empty tracks.
+    RemoveSlotColorKey {
+        clip: ClipId,
+        slot: SlotId,
+        time_s: f64,
+    },
     /// Upsert one influence key for a constraint in a clip, creating the
     /// clip's influence track when absent.
     SetInfluenceKey {
@@ -1738,6 +1765,75 @@ pub(crate) fn apply_command_unlocked(
             document.slot_range_masks.remove(index);
             Ok(())
         }
+        Command::SetSlotTint { slot, tint } => {
+            let entry = document
+                .slots
+                .iter_mut()
+                .find(|entry| entry.id == slot)
+                .ok_or_else(|| CommandError::unknown_id("slot", slot.as_str()))?;
+            entry.tint = tint;
+            Ok(())
+        }
+        Command::SetSlotColorKey {
+            clip,
+            slot,
+            time_s,
+            color,
+            interpolation,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            if !color.is_finite() {
+                return Err(CommandError::invalid_argument(
+                    "tint channels must be finite",
+                ));
+            }
+            if !color.is_unit_range() {
+                return Err(CommandError::invalid_argument(
+                    "tint channels must be within 0..=1",
+                ));
+            }
+            if !document.slots.iter().any(|entry| entry.id == slot) {
+                return Err(CommandError::unknown_id("slot", slot.as_str()));
+            }
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_or_create_color_track(clip, &slot);
+            upsert_color_key(
+                &mut track.keys,
+                SlotColorKey {
+                    time_s,
+                    color,
+                    interpolation,
+                },
+            );
+            Ok(())
+        }
+        Command::RemoveSlotColorKey {
+            clip,
+            slot,
+            time_s,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let index = clip
+                .color_tracks
+                .iter()
+                .position(|track| track.slot == slot)
+                .ok_or_else(|| {
+                    CommandError::unknown_id("color track for slot", slot.as_str())
+                })?;
+            let keys = &mut clip.color_tracks[index].keys;
+            let position = keys
+                .iter()
+                .position(|key| key.time_s == time_s)
+                .ok_or_else(|| {
+                    CommandError::unknown_id("slot color keyframe at time", frame_time(time_s))
+                })?;
+            keys.remove(position);
+            if keys.is_empty() {
+                clip.color_tracks.remove(index);
+            }
+            Ok(())
+        }
         Command::SetInfluenceKey {
             clip,
             constraint,
@@ -2484,6 +2580,8 @@ fn command_required_schema_version(command: &Command) -> u32 {
         // A slot range clipping mask is the only v4 construct. Removing one
         // upgrades nothing: the document keeps the version it already carries.
         Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
+        // Per-slot RGBA tint and color keys are a v6 clip/slot extension.
+        Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V7,
         Command::Batch { commands } => commands
             .iter()
             .map(command_required_schema_version)
@@ -3391,6 +3489,35 @@ fn find_or_create_influence_track<'a>(
     clip.influence_tracks
         .last_mut()
         .expect("influence track was just pushed")
+}
+
+fn find_or_create_color_track<'a>(
+    clip: &'a mut Clip,
+    slot: &SlotId,
+) -> &'a mut SlotColorTrack {
+    if let Some(index) = clip
+        .color_tracks
+        .iter()
+        .position(|track| &track.slot == slot)
+    {
+        return &mut clip.color_tracks[index];
+    }
+    clip.color_tracks.push(SlotColorTrack {
+        slot: slot.clone(),
+        keys: Vec::new(),
+    });
+    clip.color_tracks
+        .last_mut()
+        .expect("color track was just pushed")
+}
+
+fn upsert_color_key(keys: &mut Vec<SlotColorKey>, key: SlotColorKey) {
+    if let Some(existing) = keys.iter_mut().find(|entry| entry.time_s == key.time_s) {
+        *existing = key;
+    } else {
+        keys.push(key);
+        keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
 }
 
 pub(crate) fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Result<(), CommandError> {

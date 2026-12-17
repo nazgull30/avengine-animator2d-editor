@@ -8,6 +8,29 @@ import { ImageBindings, meshArtworkRegions } from "./assets/ImageBindings";
 import type { ImageAssets } from "./imageAssets";
 import type { AnimDocument, Attachment, Slot } from "./session/types";
 
+const TINT_VERSION = 7;
+
+function tintHex(color: { r: number; g: number; b: number }) {
+  const channel = (value: number) =>
+    Math.round(Math.min(1, Math.max(0, value)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(color.r)}${channel(color.g)}${channel(color.b)}`;
+}
+
+function readTint(hex: string, alpha: number) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return undefined;
+  const color = {
+    r: parseInt(hex.slice(1, 3), 16) / 255,
+    g: parseInt(hex.slice(3, 5), 16) / 255,
+    b: parseInt(hex.slice(5, 7), 16) / 255,
+    a: Math.min(1, Math.max(0, alpha)),
+  };
+  return color.r === 1 && color.g === 1 && color.b === 1 && color.a === 1
+    ? undefined
+    : color;
+}
+
 function removalBlock(doc: AnimDocument, slot: Slot) {
   if (doc.slot_range_masks?.some(({ range }) => range.first === slot.id || range.last === slot.id))
     return "Change the range mask endpoint before removing this slot.";
@@ -133,6 +156,9 @@ export function SlotSetup({
     commit(
       {
         ...doc,
+        schema_version: next?.tint
+          ? (doc.schema_version < TINT_VERSION ? TINT_VERSION : doc.schema_version)
+          : doc.schema_version,
         slots:
           !slot && next
             ? [...doc.slots, next]
@@ -387,6 +413,7 @@ function SlotForm({
             draw_order: num("order"),
             blend_mode: text("blend") as Slot["blend_mode"],
             default_attachment: slot ? slot.default_attachment : art.id,
+          tint: readTint(text("tintColor"), num("tintAlpha")),
           },
           art,
         );
@@ -479,6 +506,26 @@ function SlotForm({
           <option value="multiply">Multiply</option>
           <option value="screen">Screen</option>
         </select>
+      </label>
+      <label>
+        Tint
+        <input
+          name="tintColor"
+          type="color"
+          defaultValue={tintHex(slot?.tint ?? { r: 1, g: 1, b: 1 })}
+        />
+      </label>
+      <label>
+        Opacity
+        <input
+          name="tintAlpha"
+          type="number"
+          step="any"
+          min={0}
+          max={1}
+          required
+          defaultValue={slot?.tint?.a ?? 1}
+        />
       </label>
       <label className="wide">
         Layer

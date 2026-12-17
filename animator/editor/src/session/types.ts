@@ -127,7 +127,7 @@ export type SymmetricPair = {
 export type AnimDocument = {
   annotations?: ObjectAnnotation[];
   symmetric_pairs?: SymmetricPair[];
-  schema_version: 1 | 2 | 3 | 4 | 5;
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   name: string;
   units: Units;
   skeleton: Skeleton;
@@ -195,6 +195,16 @@ export type Node = {
  */
 export type BlendMode = "normal" | "additive" | "multiply" | "screen";
 
+/**
+ * Straight RGBA tint multiplier applied to one slot's source pixels.
+ *
+ * Every channel is within `0..=1`. White with alpha 1 is the identity and
+ * is omitted on the wire. The runtime evaluates the effective value for
+ * every slot and drawable; the renderer multiplies straight color and alpha
+ * before premultiplying.
+ */
+export type SlotColor = { r: number; g: number; b: number; a: number };
+
 export type Slot = {
   id: SlotId;
   name: string;
@@ -207,6 +217,8 @@ export type Slot = {
    * which keeps legacy documents unchanged.
    */
   blend_mode?: BlendMode;
+  /** Optional static RGBA tint; omitted on the wire for white. */
+  tint?: SlotColor;
 };
 
 export type Skin = {
@@ -413,6 +425,16 @@ export type DrawOrderTrack = {
   keys: DrawOrderKey[];
 };
 
+/** One keyed slot tint, in straight RGBA and clip-local seconds. */
+export type SlotColorKey = {
+  time_s: number;
+  color: SlotColor;
+  interpolation: Interpolation;
+};
+
+/** Continuous per-slot RGBA tint track in one clip. */
+export type SlotColorTrack = { slot: SlotId; keys: SlotColorKey[] };
+
 export type EventKey = {
   time_s: number;
   id: EventId;
@@ -464,6 +486,7 @@ export type Clip = {
   influence_tracks?: InfluenceTrack[];
   mesh_deform_tracks?: MeshDeformTrack[];
   time_map?: ClipTimeMap;
+  color_tracks?: SlotColorTrack[];
   id: ClipId;
   name: string;
   duration_s: number;
@@ -508,6 +531,8 @@ export type SlotSample = {
   draw_order: number;
   /** Omitted on the wire for `normal`; see {@link BlendMode}. */
   blend_mode?: BlendMode;
+  /** Omitted on the wire for white; the evaluated straight RGBA multiplier. */
+  tint?: SlotColor;
   attachment_id: AttachmentId | null;
   pivot: Pivot | null;
   kind: AttachmentKind | null;
@@ -523,6 +548,8 @@ export type Drawable = {
   draw_order: number;
   /** Omitted on the wire for `normal`; see {@link BlendMode}. */
   blend_mode?: BlendMode;
+  /** Omitted on the wire for white; the evaluated straight RGBA multiplier. */
+  tint?: SlotColor;
   pivot: Pivot;
   kind: AttachmentKind;
   attachment_world: Affine2;
