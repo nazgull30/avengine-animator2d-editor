@@ -169,7 +169,21 @@ Stable error codes match the document store: `stale_revision`,
   restored into a different document. Two standalone surfaces never share
   snapshots, revisions or history. Typical recovery: save `initial` right after
   `animator_open`, edit freely, then `restore` `initial` at the current
-  `base_revision`.
+  `base_revision`. The operations do not ride on `animator_undo` or
+  `animator_redo`: both are legacy parity names whose schemas must stay
+  byte-identical to the previous server, and both stay advertised in bridge
+  mode, where no process-owned store exists to hold a namespace. The separate
+  standalone-only tool is therefore the compatible shape, and its measured
+  incremental cost is 1155 B (1154 B of definition plus its list separator)
+  inside a dedicated 2 KiB budget instead of a raised legacy ceiling.
+- Bridge recovery uses the same contract without a second tool. In a bridged
+  session `animator_inspect { mode: "snapshot" }` captures the document text and
+  one `animator_apply` with a `replace_document` command at the exact
+  `base_revision` restores it as an ordinary revision: a stale base is refused
+  without writing and the restored document stays undoable. A named namespace
+  is not advertised in bridge mode because the checkpoint definition costs
+  1155 B there and the bridge projection has 13 B of headroom inside 44 KiB;
+  adding it needs a separate bridge schema compaction, not a raised ceiling.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — pure runtime
   sample over the current store. Optional `nodes` filters `sample.nodes` to
   the listed node ids in document order; unknown node ids fail with
@@ -433,14 +447,20 @@ fields it shares with `animator_patch`; the closed `set_node_parent` reparent
 command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; and the two single-frame two-bone IK/FK switch variants
 with their bounds. The slot blend mode adds one shared `$defs.blendMode`
-reference to the slot create and update schemas. The merged standalone
+reference to the slot create and update schemas. The merged legacy
 projection measures 25133 B after the merge of both branches: each one met
 at 25074 B on its own, and the reparent variant pushed the surface past the old
 24 KiB ceiling, so that budget moves to 25 KiB (25600 B, 467 B of headroom)
 instead of dropping either the reparent variant or the driver dependency-order
-note from discovery. The standalone-only `animator_checkpoint` tool then added
-1156 B, so the standalone projection measures 35403 B inside 35 KiB
-(35840 B, 437 B of headroom). The
+note from discovery. The standalone-only `animator_checkpoint` tool adds
+1154 B (1155 B including its list separator), so the full standalone projection
+is 35403 B: 25133 B legacy, 9116 B additive measured alone and 1154 B
+standalone-only measured alone, which append as 9115 B and 1155 B. The
+gap between 35403 B and the 25074 B branch measurement is therefore 59 B of
+merge drift plus additive cost, not a legacy regression, and the checkpoint
+tool is budgeted on its own at 2 KiB (2048 B, 894 B of headroom) rather than
+folded into a blanket 35 KiB legacy ceiling that would hide 10707 B of unused
+legacy headroom. The
 additive tools keep their 10 KiB budget (measured 9116 B after the slot blend
 mode reference). The bridge projection, which repeats the document and switch
 schemas for the bridge-only tools, measures 45043 B and still stays inside
@@ -1407,8 +1427,9 @@ two two-bone IK/FK switch variants and the parameter driver closed and
 complete, keeps the bone path constraint closed over a contiguous chain, an
 authored open or closed path, positive spacing and a finite start, keeps the
 corrective shape variants and their closed `corrective_shape` payload bounded
-to the authored degree range and the `u16` offset ceiling, and keeps the three
-size budgets — 35 KiB standalone, 10 KiB additive, 44 KiB bridge. When
+to the authored degree range and the `u16` offset ceiling, and keeps the four
+size budgets — 25 KiB legacy standalone, 10 KiB additive, 2 KiB
+standalone-only and 44 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

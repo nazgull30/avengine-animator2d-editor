@@ -92,6 +92,11 @@ export const TARGET_TOOL_NAMES = Object.freeze(['animator_select', 'animator_pat
  * editor owns the live document, so the tool is not advertised there and is
  * rejected like any other unknown name. The mode split stays a name list, so a
  * further standalone-only tool is an addition rather than a change to the rule.
+ * The actions are not folded into `animator_undo` or `animator_redo`: those are
+ * legacy parity names whose schemas must stay byte-identical to the previous
+ * server, and both remain advertised in bridge mode, so a checkpoint action on
+ * either would change a shared legacy schema and leak a store-bound operation
+ * into the bridge surface.
  */
 export const STANDALONE_ONLY_TOOL_NAMES = Object.freeze(['animator_checkpoint']);
 

@@ -788,9 +788,14 @@ test('the asset, library and screenshot tools carry the editor schemas verbatim'
 });
 
 test('the advertised list stays inside its size budget', () => {
-  const standaloneCount = STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length + STANDALONE_ONLY_TOOL_NAMES.length;
-  const standalone = JSON.stringify(tools.slice(0, standaloneCount));
-  const additive = JSON.stringify(tools.slice(STANDALONE_TOOL_NAMES.length, STANDALONE_TOOL_NAMES.length + TARGET_TOOL_NAMES.length));
+  const legacyCount = STANDALONE_TOOL_NAMES.length;
+  const additiveCount = TARGET_TOOL_NAMES.length;
+  const standaloneOnlyCount = STANDALONE_ONLY_TOOL_NAMES.length;
+  const standalone = JSON.stringify(tools.slice(0, legacyCount));
+  const additive = JSON.stringify(tools.slice(legacyCount, legacyCount + additiveCount));
+  const standaloneOnly = JSON.stringify(
+    tools.slice(legacyCount + additiveCount, legacyCount + additiveCount + standaloneOnlyCount),
+  );
   const bridge = JSON.stringify(tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)));
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
@@ -804,22 +809,28 @@ test('the advertised list stays inside its size budget', () => {
   // the surface: each met at 25074 B on its own, and the merged list measures
   // 25133 B (467 B of headroom), so the standalone ceiling moves from 24 KiB to
   // 25 KiB rather than dropping the reparent variant's discoverability note.
-  // The additive projection measures 9116 B inside 10 KiB. The standalone-only
-  // checkpoint tool measures 1156 B, so the standalone projection (legacy plus
-  // targets plus that one tool) meets at 35403 B and the ceiling moves to 35 KiB
-  // (35840 B, 437 B of headroom). The bridge projection, which repeats the
-  // document and switch schemas for the bridge-only tools and omits the
-  // standalone-only tool, measures 45043 B and still fits 44 KiB (45056 B, 13 B
-  // of headroom), so the 45 KiB escalation was not needed; that margin is
-  // nearly spent, so the next addition should reclaim bytes before the ceiling
-  // moves.
-  const standaloneKiB = 35; // 35840 B, 437 B of headroom
+  // The additive projection measures 9116 B inside 10 KiB (9115 B appended to
+  // the legacy list). The standalone-only checkpoint tool measures 1154 B
+  // (1155 B appended) and brings the full standalone projection to 35403 B,
+  // but it is budgeted on its own: the legacy ceiling stays 25 KiB rather than
+  // rising to a blanket 35 KiB that would hide 10707 B of unused legacy headroom.
+  // The bridge projection, which repeats the document and switch schemas for
+  // the bridge-only tools and omits the standalone-only tool, measures 45043 B
+  // and still fits 44 KiB (45056 B, 13 B of headroom), so the 45 KiB escalation
+  // was not needed; that margin is nearly spent, so the next addition should
+  // reclaim bytes before the ceiling moves.
+  const legacyKiB = 25; // 25600 B, 467 B of headroom
+  const standaloneOnlyKiB = 2; // 2048 B, 894 B of headroom over 1154 B
   const bridgeKiB = 44; // 45056 B, 13 B of headroom
   assert.ok(
-    standalone.length < standaloneKiB * 1024,
-    `standalone tools/list grew to ${standalone.length} B`,
+    standalone.length < legacyKiB * 1024,
+    `legacy standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
+  assert.ok(
+    standaloneOnly.length < standaloneOnlyKiB * 1024,
+    `the standalone-only tools grew to ${standaloneOnly.length} B`,
+  );
   assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 
