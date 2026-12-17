@@ -2434,6 +2434,51 @@ fn validate_annotations(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional explicit `symmetric_pairs` list.
+///
+/// Pairs are version-neutral: every supported schema version may carry them.
+/// Each entry must join two different, existing objects, and no object may
+/// appear in more than one pair. Repeating an object is reported as a
+/// `DuplicateReference { kind: "symmetric pair", .. }`, which covers both a
+/// repeated pair and a contradictory one (`a <-> b` plus `a <-> c`, or the
+/// same pair declared in both directions). Resolution order is therefore
+/// never ambiguous for an explicitly paired object.
+fn validate_symmetric_pairs(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (i, pair) in doc.symmetric_pairs.iter().enumerate() {
+        let path = format!("symmetric_pairs[{i}]");
+        for (field, target) in [("left", &pair.left), ("right", &pair.right)] {
+            check_id(target.kind().as_str(), target.id())?;
+            if let Some(clip) = target.owning_clip() {
+                check_id("clip", clip.as_str())?;
+            }
+            if !target.resolves_in(doc) {
+                return Err(ValidationError::UnknownReference {
+                    kind: target.kind().as_str(),
+                    from: format!("{path}.{field}"),
+                    target: target.id().to_owned(),
+                });
+            }
+        }
+        if pair.left == pair.right {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.right"),
+                message: "a symmetric pair must join two different objects".to_owned(),
+            });
+        }
+        for (field, target) in [("left", &pair.left), ("right", &pair.right)] {
+            if seen.insert(target.label(), i).is_some() {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "symmetric pair",
+                    path: format!("{path}.{field}"),
+                    target: target.label(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `contact_points` list.
 ///
 /// Contact and support points are version-neutral: every supported schema
@@ -2604,6 +2649,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_poses(doc, &node_ids)?;
     validate_contact_points(doc, &node_ids)?;
     validate_annotations(doc)?;
+    validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
     Ok(())
 }

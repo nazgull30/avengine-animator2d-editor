@@ -647,6 +647,39 @@ export class Animator {
         }
     }
     /**
+     * Inspect explicit symmetric pairs and resolve one optional target without
+     * mutation.
+     *
+     * The request is `{ target?, suffixes?, candidates?, limit? }` with closed
+     * members. `limit` bounds the explicit pair list to 1..=256 entries
+     * (default 64) and reports `total_pairs` plus `truncated`. Each suffix is
+     * `{ from, to }`; at most 32 suffix pairs and 256 explicit candidate
+     * references are accepted. When `target` is present its identity must
+     * resolve in the document, and `resolution` reports `status`, `source`,
+     * `counterpart` and `candidates`. An explicit pair always wins; otherwise
+     * `candidates` and suffix-inferred references form one pool filtered to
+     * existing objects, sorted and deduplicated by `ObjectRef` order, so one
+     * survivor is `inferred`, two or more are `ambiguous` in deterministic
+     * order and none is `unpaired`. Read-only: the store, revision and history
+     * never change.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    symmetry_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_symmetry_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Undo the last accepted mutation if `base_revision` matches.
      * @param {number} base_revision
      * @returns {string}

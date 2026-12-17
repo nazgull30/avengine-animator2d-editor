@@ -27,14 +27,22 @@ use avengine_animator_runtime::{
     sample_angle_modifier, start_events,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, LayerId, MaskId, NodeId,
-    PoseId, SkinId, SlotId, ValidationError, Vec2,
+    AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, CounterpartResolution,
+    LayerId, MaskId, NodeId, ObjectRef, PoseId, SkinId, SlotId, SymmetricPair, SymmetryIndex,
+    ValidationError, Vec2, infer_name_suffix_candidates,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 /// Maximum integer exactly representable by a JS `number`.
 const MAX_JS_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// Default and maximum explicit pairs returned by `symmetry_json`.
+const DEFAULT_SYMMETRY_LIMIT: u32 = 64;
+const MAX_SYMMETRY_LIMIT: u32 = 256;
+/// Maximum inferred candidate references and suffix pairs accepted per request.
+const MAX_SYMMETRY_CANDIDATES: usize = 256;
+const MAX_SYMMETRY_SUFFIX_PAIRS: usize = 32;
 
 #[derive(Serialize)]
 struct LoadSuccess {
@@ -132,6 +140,54 @@ struct RotationLimitsSuccess<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     rotation_rad: Option<f64>,
     limits: Vec<serde_json::Value>,
+}
+
+/// One `symmetry_json` request.
+///
+/// `target` optionally names an object to resolve; `candidates` and
+/// caller-supplied `suffixes` extend one inferred candidate pool, while
+/// `limit` bounds how many explicit pairs are returned.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymmetryJsonRequest {
+    #[serde(default)]
+    target: Option<ObjectRef>,
+    #[serde(default)]
+    suffixes: Vec<SymmetrySuffixJson>,
+    #[serde(default)]
+    candidates: Vec<ObjectRef>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// One caller-supplied suffix swap for `symmetry_json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymmetrySuffixJson {
+    from: String,
+    to: String,
+}
+
+/// One resolved counterpart in the `symmetry_json` envelope.
+#[derive(Serialize)]
+struct SymmetryResolutionWire {
+    status: &'static str,
+    source: Option<&'static str>,
+    counterpart: Option<ObjectRef>,
+    candidates: Vec<ObjectRef>,
+}
+
+#[derive(Serialize)]
+struct SymmetrySuccess<'a> {
+    ok: bool,
+    revision: u64,
+    pairs: &'a [SymmetricPair],
+    total_pairs: usize,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<ObjectRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolution: Option<SymmetryResolutionWire>,
 }
 
 /// One sampled mesh in the wire contract. `positions` are document-space rig
@@ -673,6 +729,101 @@ impl AnimatorWasm {
             limits,
         })
         .expect("rotation limits envelope serializes")
+    }
+
+    /// Inspect explicit symmetric pairs and resolve one optional target without
+    /// mutation.
+    ///
+    /// The request is `{ target?, suffixes?, candidates?, limit? }` with closed
+    /// members. `limit` bounds the explicit pair list to 1..=256 entries
+    /// (default 64) and reports `total_pairs` plus `truncated`. Each suffix is
+    /// `{ from, to }`; at most 32 suffix pairs and 256 explicit candidate
+    /// references are accepted. When `target` is present its identity must
+    /// resolve in the document, and `resolution` reports `status`, `source`,
+    /// `counterpart` and `candidates`. An explicit pair always wins; otherwise
+    /// `candidates` and suffix-inferred references form one pool filtered to
+    /// existing objects, sorted and deduplicated by `ObjectRef` order, so one
+    /// survivor is `inferred`, two or more are `ambiguous` in deterministic
+    /// order and none is `unpaired`. Read-only: the store, revision and history
+    /// never change.
+    pub fn symmetry_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: SymmetryJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        let limit = request.limit.unwrap_or(DEFAULT_SYMMETRY_LIMIT);
+        if limit == 0 || limit > MAX_SYMMETRY_LIMIT {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("limit must be between 1 and {MAX_SYMMETRY_LIMIT}"),
+                None,
+            );
+        }
+        if request.candidates.len() > MAX_SYMMETRY_CANDIDATES {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("candidates is limited to {MAX_SYMMETRY_CANDIDATES} references"),
+                None,
+            );
+        }
+        if request.suffixes.len() > MAX_SYMMETRY_SUFFIX_PAIRS {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("suffixes is limited to {MAX_SYMMETRY_SUFFIX_PAIRS} pairs"),
+                None,
+            );
+        }
+        let document = store.document();
+        let resolution = if let Some(target) = &request.target {
+            if !target.resolves_in(document) {
+                return failure_json(
+                    revision,
+                    ErrorCode::UnknownId,
+                    format!("unknown {} {}", target.kind().as_str(), target.id()),
+                    None,
+                );
+            }
+            let mut inferred = request.candidates.clone();
+            if !request.suffixes.is_empty() {
+                let suffixes: Vec<(&str, &str)> = request
+                    .suffixes
+                    .iter()
+                    .map(|pair| (pair.from.as_str(), pair.to.as_str()))
+                    .collect();
+                inferred.extend(infer_name_suffix_candidates(document, target, &suffixes));
+            }
+            let index = SymmetryIndex::new(document);
+            Some(symmetry_resolution_wire(index.resolve(target, &inferred)))
+        } else {
+            None
+        };
+        let total_pairs = document.symmetric_pairs.len();
+        let returned = total_pairs.min(limit as usize);
+        let pairs = &document.symmetric_pairs[..returned];
+        serde_json::to_string(&SymmetrySuccess {
+            ok: true,
+            revision,
+            pairs,
+            total_pairs,
+            truncated: returned < total_pairs,
+            target: request.target,
+            resolution,
+        })
+        .expect("symmetry envelope serializes")
     }
 
     /// Resolve every user-defined contact and support point to document space.
@@ -1653,6 +1804,35 @@ fn js_revision(value: f64) -> Result<u64, CommandError> {
         });
     }
     Ok(value as u64)
+}
+
+fn symmetry_resolution_wire(resolution: CounterpartResolution<'_>) -> SymmetryResolutionWire {
+    match resolution {
+        CounterpartResolution::Explicit(target) => SymmetryResolutionWire {
+            status: "explicit",
+            source: Some("explicit"),
+            counterpart: Some(target.clone()),
+            candidates: Vec::new(),
+        },
+        CounterpartResolution::Inferred(target) => SymmetryResolutionWire {
+            status: "inferred",
+            source: Some("inferred"),
+            counterpart: Some(target.clone()),
+            candidates: Vec::new(),
+        },
+        CounterpartResolution::Ambiguous(candidates) => SymmetryResolutionWire {
+            status: "ambiguous",
+            source: None,
+            counterpart: None,
+            candidates: candidates.into_iter().cloned().collect(),
+        },
+        CounterpartResolution::Unpaired => SymmetryResolutionWire {
+            status: "unpaired",
+            source: None,
+            counterpart: None,
+            candidates: Vec::new(),
+        },
+    }
 }
 
 fn not_loaded_json() -> String {

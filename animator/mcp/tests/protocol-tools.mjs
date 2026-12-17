@@ -179,6 +179,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'interp',
     'kinds',
     'locks',
+    'objectRef',
     'offset',
     'optional_locks',
     'parameter_channel',
@@ -235,6 +236,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'update_constraint',
     'move_constraint',
     'delete_constraint',
+    'set_symmetric_pair',
+    'remove_symmetric_pair',
     'set_slot_range_mask',
     'remove_slot_range_mask',
     'set_contact_point',
@@ -857,6 +860,82 @@ test('the slot range mask command variants stay closed, bounded and complete', (
   assert.match(apply.description, /remove_slot_range_mask/);
 });
 
+test('the symmetric pair commands and inspect symmetry mode stay closed and complete', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  for (const tag of ['set_symmetric_pair', 'remove_symmetric_pair']) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.deepEqual(variant.required, ['left', 'right', 'type']);
+    assert.equal(variant.additionalProperties, false);
+    assert.deepEqual(Object.keys(variant.properties).sort(), ['left', 'right', 'type']);
+    assert.deepEqual(variant.properties.left, { $ref: '#/$defs/objectRef' });
+    assert.deepEqual(variant.properties.right, { $ref: '#/$defs/objectRef' });
+  }
+  assert.match(apply.description, /set_symmetric_pair/);
+  assert.match(apply.description, /remove_symmetric_pair/);
+
+  // Every one of the eleven typed object references is a closed variant whose
+  // required fields are exactly its kind tag and stable id field; events carry
+  // their owning clip and textures address an asset.
+  const kinds = [
+    ['node', 'node'],
+    ['slot', 'slot'],
+    ['skin', 'skin'],
+    ['attachment', 'attachment'],
+    ['layer', 'layer'],
+    ['mask', 'mask'],
+    ['constraint', 'constraint'],
+    ['clip', 'clip'],
+    ['pose', 'pose'],
+    ['event', 'event'],
+    ['texture', 'asset'],
+  ];
+  const objectRef = defs.objectRef;
+  assert.equal(objectRef.oneOf.length, kinds.length);
+  for (const [index, [kind, field]] of kinds.entries()) {
+    const variant = objectRef.oneOf[index];
+    assert.equal(variant.additionalProperties, false, kind);
+    assert.equal(variant.properties.kind.const, kind);
+    const required = kind === 'event' ? ['clip', 'event', 'kind'] : ['kind', field];
+    assert.deepEqual(variant.required, required);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [...required].sort());
+    for (const key of required) {
+      if (key === 'kind') continue;
+      assert.equal(variant.properties[key].type, 'string', `${kind}.${key}`);
+    }
+  }
+
+  const inspect = tools.find((tool) => tool.name === 'animator_inspect');
+  assert.deepEqual(inspect.inputSchema.properties.mode.enum, [
+    'summary',
+    'snapshot',
+    'order',
+    'limits',
+    'contact_points',
+    'symmetry',
+  ]);
+  assert.deepEqual(inspect.inputSchema.properties.target, { $ref: '#/$defs/objectRef' });
+  assert.deepEqual(inspect.inputSchema.properties.candidates, {
+    items: { $ref: '#/$defs/objectRef' },
+    maxItems: 256,
+    type: 'array',
+  });
+  assert.equal(inspect.inputSchema.properties.suffixes.maxItems, 32);
+  assert.deepEqual(inspect.inputSchema.properties.suffixes.items, { $ref: '#/$defs/suffixPair' });
+  assert.equal(inspect.inputSchema.$defs.suffixPair.additionalProperties, false);
+  assert.deepEqual(inspect.inputSchema.$defs.suffixPair.required, ['from', 'to']);
+  assert.deepEqual(inspect.inputSchema.properties.limit, {
+    default: 64,
+    maximum: 256,
+    minimum: 1,
+    type: 'integer',
+  });
+  assert.equal(inspect.inputSchema.additionalProperties, false);
+  assert.match(inspect.description, /symmetric pairs/);
+});
+
 test('animator_patch advertises closed build_skeleton anchors and links', () => {
   const patch = tools.find((tool) => tool.name === 'animator_patch');
   assert.ok(patch !== undefined, 'tools.json is missing animator_patch');
@@ -961,15 +1040,15 @@ test('the advertised list stays inside its size budget', () => {
   // carries the slot range mask variants, the reparent command, the switch
   // names, the annotation read kind and patch operations, the jerk threshold,
   // the preview switch and the read-only `animator_inspect` `limits` mode, with
-  // each closed definition kept intact, together with the two closed contact
-  // point commands and the optional two-variant comparison arguments, and
-  // measures 26503 B inside 26 KiB (26624 B, 121 B of headroom) rather than
-  // dropping any of them from discovery. The additive projection stayed inside
-  // 10 KiB by naming the query fields, role/tag annotation narrowing,
-  // revision-bound next_cursor, stale_cursor, the byte-capped mesh page, closed
-  // build_skeleton anchor and link shapes once, and removing repeated
-  // description text; it measures 10137 B (103 B of headroom against 10240 B),
-  // so the next addition there must reclaim bytes.
+  // each closed definition kept intact, now including the two closed symmetric
+  // pair commands, the shared typed `objectRef` definition, the read-only
+  // `symmetry` inspection mode, the two closed contact point commands, the
+  // optional two-variant comparison arguments, and the closed `build_skeleton`
+  // anchor and link shapes. Compact shared descriptions keep the merged list at
+  // 30691 B inside 30 KiB (30720 B, 29 B of headroom), rather than dropping any
+  // definition from discovery; the next addition must reclaim bytes. The
+  // additive projection measures 10137 B inside 10 KiB (103 B of headroom
+  // against 10240 B), so the next addition there must also reclaim bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
@@ -979,19 +1058,25 @@ test('the advertised list stays inside its size budget', () => {
   // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, build_skeleton, preview, analyze threshold, limit-reading and
-  // contact point schemas for the bridge-only tools, measures 47343 B for the
-  // seventeen original names inside 47 KiB (48128 B, 785 B of headroom). Adding
-  // the shared checkpoint entry appends the same 1856 B, so the bridge list is
-  // 49199 B: 47 KiB plus the documented 2 KiB incremental listing cap, not a
-  // raised blanket ceiling. The bridge ceiling keeps main's minimal 47 KiB
-  // increase because the two-variant comparison arguments live in the shared
-  // `animator_apply` definition that the bridge projection repeats verbatim,
-  // alongside the closed contact point commands; the standalone ceiling remains
-  // 26 KiB.
-  const legacyKiB = 26; // 26624 B, 121 B of headroom over 26503 B
+  // annotation, build_skeleton, preview, analyze threshold, limit-reading,
+  // symmetry and contact-point schemas for the bridge-only tools, measures
+  // 51531 B for the seventeen original names inside 51 KiB (52224 B, 693 B of
+  // headroom). Adding the shared checkpoint entry appends the same 1856 B, so
+  // the bridge list is 53387 B: 51 KiB plus the documented 2 KiB incremental
+  // listing cap, not a raised blanket ceiling.
+  //
+  // Measured against main at be55e36, the identical additive and checkpoint
+  // schema groups are unchanged at 10137 B and 1857 B (each with the same
+  // limits, 10 KiB and 2 KiB). The legacy standalone group grows from 26503 B
+  // to 30691 B and the seventeen-name bridge group from 47343 B to 51531 B,
+  // both exactly +4188 B from the symmetric pair and symmetry inspection
+  // surface. Main's 26/47 KiB ceilings cannot hold those additions, so the
+  // required minimal increases are 30 KiB (30720 B, 29 B of headroom) and
+  // 51 KiB (52224 B, 693 B of headroom); no other limit changed and no extra
+  // slack was added.
+  const legacyKiB = 30; // 30720 B, 29 B of headroom over 30691 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 47; // 48128 B, 785 B of headroom over 47343 B
+  const bridgeKiB = 51; // 52224 B, 693 B of headroom over 51531 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

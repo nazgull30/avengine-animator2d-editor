@@ -123,6 +123,37 @@ plain queries for consumers that own a vocabulary. There is no inheritance, no
 hierarchy and no label rename; a changed role is written again through
 `set_object_annotation`.
 
+### Symmetric pairs
+
+Symmetric pairs declare that two existing objects mirror each other. The schema
+owns `SymmetricPair`, its typed `ObjectRef` ends, validation and the resolution
+order; the mutations live here so the store, CLI, WASM adapter and MCP server
+share one edit path. A pair is unordered metadata: it carries no axis, sign,
+weight or transform, and it never creates, renames or deletes an object.
+
+- `set_symmetric_pair { left, right }` — declare that `left` and `right` mirror
+each other. Both ends are typed references of the annotation vocabulary and
+must resolve in the document; an unknown end is `unknown_id`. A self pair and
+an end already paired with a different object are `invalid_argument`, so an
+existing declaration is never silently replaced or dropped. Re-declaring the
+same pair in either order is accepted and leaves one canonical entry: ends
+stored in `ObjectRef` order, pairs kept sorted, one revision stepped over by
+undo and redo.
+- `remove_symmetric_pair { left, right }` — remove the pair joining those two
+objects, in either order. It is an accepted no-op when the pair is absent,
+because the postcondition holds either way, and it still requires both targets
+to resolve.
+
+Reference lifecycle: a pair is metadata, never an owner. Deleting a constraint
+removes a pair naming it in the same revision, and `replace_document` carrying a
+dangling end fails whole-document validation with `invalid_document` and variant
+`UnknownReference`. The store never infers a pair from a name, role or tag:
+`find_symmetric_pair` and `symmetric_counterpart` return only declared pairs,
+and callers that want inference combine the schema's `SymmetryIndex` with their
+own candidates (explicit pairs always win, and a tie is reported as ambiguous
+rather than chosen). Annotations and pairs are independent: neither command
+touches the other list.
+
 ### Contact and support points
 
 User-defined contact and support points are declared by the schema

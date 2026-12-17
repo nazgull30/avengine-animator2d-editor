@@ -23,6 +23,7 @@ pub mod mesh_weight_edit;
 pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 pub mod points;
+pub mod symmetry;
 
 pub use annotations::{
     AnnotationEditError, find_object_annotation, object_roles, object_tags,
@@ -47,6 +48,9 @@ pub use mesh_weights::{MeshWeightNormalizationError, normalize_mesh_weights};
 pub use points::{
     PointEditError, contact_points_of_node, drop_contact_points_of_node, find_contact_point,
     remove_contact_point, set_contact_point,
+};
+pub use symmetry::{
+    find_symmetric_pair, remove_symmetric_pair, set_symmetric_pair, symmetric_counterpart,
 };
 
 use std::cell::RefCell;
@@ -245,6 +249,19 @@ pub enum Command {
     /// untouched. Removing an absent annotation still succeeds, because the
     /// postcondition (no annotation for `target`) holds either way.
     RemoveObjectAnnotation { target: ObjectRef },
+    /// Declare that two existing objects mirror each other, keeping at most one
+    /// explicit pair per object and storing both ends in [`ObjectRef`] order.
+    ///
+    /// The command rejects an unknown end (`unknown_id`), a self pair and an
+    /// end already paired with a different object (`invalid_argument`); it
+    /// never replaces an existing declaration silently. Re-declaring the same
+    /// pair in either order is accepted without changing it. Pairs are
+    /// version-neutral and never upgrade a document.
+    SetSymmetricPair { left: ObjectRef, right: ObjectRef },
+    /// Remove the pair joining two existing objects, in either order, leaving
+    /// both objects untouched. Removing an absent pair still succeeds, because
+    /// the postcondition (these objects are not paired) holds either way.
+    RemoveSymmetricPair { left: ObjectRef, right: ObjectRef },
     /// Insert or replace one user-defined local contact or support point by id.
     ///
     /// `local` is an offset in rig units in `node`'s local frame; the document
@@ -1220,6 +1237,11 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
                 document,
                 |target| matches!(target, ObjectRef::Constraint { constraint } if *constraint == id),
             );
+            // A symmetric pair names the objects it joins, so it goes with them.
+            symmetry::drop_symmetric_pairs(
+                document,
+                |target| matches!(target, ObjectRef::Constraint { constraint } if *constraint == id),
+            );
             Ok(())
         }
         Command::SetObjectAnnotation {
@@ -1235,6 +1257,19 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
         Command::RemoveObjectAnnotation { target } => {
             check_annotation_target(document, &target)?;
             annotations::remove_object_annotation(document, &target);
+            Ok(())
+        }
+        Command::SetSymmetricPair { left, right } => {
+            check_annotation_target(document, &left)?;
+            check_annotation_target(document, &right)?;
+            symmetry::set_symmetric_pair(document, left, right)
+                .map(|_| ())
+                .map_err(|error| CommandError::invalid_argument(error.to_string()))
+        }
+        Command::RemoveSymmetricPair { left, right } => {
+            check_annotation_target(document, &left)?;
+            check_annotation_target(document, &right)?;
+            symmetry::remove_symmetric_pair(document, &left, &right);
             Ok(())
         }
         Command::SetContactPoint {

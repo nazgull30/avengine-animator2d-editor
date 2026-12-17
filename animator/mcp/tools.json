@@ -17,9 +17,211 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts, snapshot, constraint order, rotation limits with acceptance, or resolved contact and support points.",
+    "description": "Inspect: summary counts, snapshot, constraint order, rotation limits with acceptance, explicit symmetric pairs with deterministic counterpart resolution, or resolved contact and support points.",
     "inputSchema": {
       "additionalProperties": false,
+      "$defs": {
+        "objectRef": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "node"
+                },
+                "node": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "node"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "slot"
+                },
+                "slot": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "slot"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "skin"
+                },
+                "skin": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "skin"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "attachment"
+                },
+                "attachment": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "attachment"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "layer"
+                },
+                "layer": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "layer"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "mask"
+                },
+                "mask": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "mask"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "constraint"
+                },
+                "constraint": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "constraint"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "clip"
+                },
+                "clip": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "clip"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "pose"
+                },
+                "pose": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "pose"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "event": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "event"
+                }
+              },
+              "required": [
+                "clip",
+                "event",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "texture"
+                },
+                "asset": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "asset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "suffixPair": {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        }
+      },
       "properties": {
         "mode": {
           "default": "summary",
@@ -28,7 +230,8 @@
             "snapshot",
             "order",
             "limits",
-            "contact_points"
+            "contact_points",
+            "symmetry"
           ],
           "type": "string"
         },
@@ -46,6 +249,29 @@
         },
         "rotation_rad": {
           "type": "number"
+        },
+        "target": {
+          "$ref": "#/$defs/objectRef"
+        },
+        "suffixes": {
+          "items": {
+            "$ref": "#/$defs/suffixPair"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/objectRef"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "limit": {
+          "default": 64,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -53,7 +279,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment and detach_linked_mesh_attachment edit links; mesh deformation keys author per-clip offsets; parameter_driver maps one sampled local channel onto another. set_slot_range_mask and remove_slot_range_mask author or delete a schema v4 bone-anchored polygon clip by id; set_contact_point and remove_contact_point author or delete a local contact or support point by id. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps influence off; switch_two_bone_fk_to_ik pins the target on the FK tip end and steps it on; both refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent preserves world across hierarchy changes. Optional variants and sample compare two batches at requested times.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage; create_linked_mesh_attachment and detach_linked_mesh_attachment edit links; mesh deform keys author per-clip offsets; parameter_driver maps one local channel onto another. set_slot_range_mask and remove_slot_range_mask author or delete a schema v4 bone-anchored polygon clip by id; set_contact_point and remove_contact_point author or delete a local contact or support point by id; set_symmetric_pair and remove_symmetric_pair declare or drop a mirror pair between typed object references. switch_two_bone_ik_to_fk bakes an IK frame into keys; switch_two_bone_fk_to_ik pins the FK tip as the IK target; both refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent preserves world across hierarchy changes. variants and sample compare two batches at requested times.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -395,6 +621,46 @@
               "required": [
                 "type",
                 "id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "left": {
+                  "$ref": "#/$defs/objectRef"
+                },
+                "right": {
+                  "$ref": "#/$defs/objectRef"
+                },
+                "type": {
+                  "const": "set_symmetric_pair"
+                }
+              },
+              "required": [
+                "left",
+                "right",
+                "type"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "left": {
+                  "$ref": "#/$defs/objectRef"
+                },
+                "right": {
+                  "$ref": "#/$defs/objectRef"
+                },
+                "type": {
+                  "const": "remove_symmetric_pair"
+                }
+              },
+              "required": [
+                "left",
+                "right",
+                "type"
               ],
               "type": "object"
             },
@@ -1703,6 +1969,190 @@
           },
           "maxItems": 65536,
           "type": "array"
+        },
+        "objectRef": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "node"
+                },
+                "node": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "node"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "slot"
+                },
+                "slot": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "slot"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "skin"
+                },
+                "skin": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "skin"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "attachment"
+                },
+                "attachment": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "attachment"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "layer"
+                },
+                "layer": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "layer"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "mask"
+                },
+                "mask": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "mask"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "constraint"
+                },
+                "constraint": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "constraint"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "clip"
+                },
+                "clip": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "clip"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "pose"
+                },
+                "pose": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "pose"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "event": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "event"
+                }
+              },
+              "required": [
+                "clip",
+                "event",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "texture"
+                },
+                "asset": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "asset"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "offset": {
           "additionalProperties": false,
