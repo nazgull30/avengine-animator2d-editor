@@ -1284,6 +1284,8 @@ function AnimatorEditor({
               <AudioReferenceControls
                 guide={guideAudio}
                 clipName={clipLabels[clipIndex]}
+                time_s={time_s}
+                duration_s={clip?.duration_s ?? 0}
               />
               {(setup || mode === "Animate") && j && (
                 <ConstraintSetup

@@ -330,6 +330,13 @@
         ]
       },
       {
+        "title": "Read the waveform",
+        "paragraphs": [
+          "The strip under the timing line draws the decoded peaks on the clip’s editor timeline, using the same Offset, Speed and Loop mapping as the sound. **Zoom in waveform** and **Zoom out waveform** change only the scale and **Fit waveform** returns to the whole clip, so a peak stays at the editor time you hear it.",
+          "Scroll the strip sideways to inspect a longer clip; only the visible columns are drawn, and the thin cursor marks the playhead. A loop draws the repeated cycle where the sound repeats it, and a clamped part outside the sound stays silent."
+        ]
+      },
+      {
         "title": "Lifetime and limits",
         "paragraphs": [
           "Reference audio belongs to the open editor, not the document. It is excluded from undo and revision history, from Save JSON and Save RON, and from every exported video and GIF. Reloading the page, opening another project or closing the editor drops the track and closes its audio context, so one project can never hear the previous one.",
