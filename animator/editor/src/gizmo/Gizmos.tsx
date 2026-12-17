@@ -12,6 +12,7 @@ type Props = {
   select: (id: string) => void;
   view: { x: number; y: number; scale: number };
   preview: (sample?: StageSample) => void;
+  pathPoints?: Handle[];
 };
 type Gesture = {
   pointer: number;
@@ -21,11 +22,11 @@ type Gesture = {
   scratch: ReturnType<typeof previewGesture>;
 };
 
-export function Gizmos({ posing, selected, select, base, view, preview }: Props) {
+export function Gizmos({ posing, selected, select, base, view, preview, pathPoints }: Props) {
   const active = useRef<Gesture | null>(null);
   const [hint, setHint] = useState("");
   const [refusal, setRefusal] = useState("");
-  const [draft, setDraft] = useState<{ sample: StageSample; point: Vec2 }>();
+  const [draft, setDraft] = useState<{ sample?: StageSample; point: Vec2 }>();
   const { x, y, scale } = view;
   function cancel() {
     const drag = active.current;
@@ -92,6 +93,20 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
     const point = { x: handle.point.x + dx / scale, y: handle.point.y - dy / scale };
     try {
       const command = handle.command(point);
+      // A direct path point keeps the playhead pose; only the point moves.
+      if (handle.detached) {
+        if (finish) {
+          // Preflight on the scratch session so a refused lock reaches this
+          // gesture's output instead of only the document-level message.
+          drag.scratch.sample(command);
+          cancel();
+          posing.mutate(() => posing.session.apply(posing.snapshot.revision, command));
+        } else {
+          setDraft({ point });
+          setHint(`${handle.label}   ·   ${point.x.toFixed(2)}, ${point.y.toFixed(2)}`);
+        }
+        return;
+      }
       const sample = drag.scratch.sample(command);
       if (finish) {
         cancel();
@@ -107,22 +122,24 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
     }
   }
   const screen = (p: Vec2) => ({ x: x + p.x * scale, y: y - p.y * scale });
-  const { items, curve } = "pathId" in posing
+  const overlay = "pathId" in posing
     ? pathOverlay(posing.pathId, posing.constraint, screen, active.current?.handle.id, draft?.point)
     : { items: handles(posing, draft?.sample ?? base, selected, scale), curve: undefined };
+  const { curve } = overlay;
+  const items = pathPoints?.length ? [...overlay.items, ...pathPoints] : overlay.items;
   return <div className="poseGizmos">
     <svg width="1" height="1">
       {curve && <path className="bonePath" d={curve} fill="none" stroke="#ffbc68" strokeWidth="2" />}
       {items.map(h => {
         const held = active.current?.handle;
-        const dragging = held?.kind === h.kind && held.id === h.id;
+        const dragging = held?.kind === h.kind && held.id === h.id && held.time_s === h.time_s;
         const center = screen(dragging && draft ? draft.point : h.point);
         const link = h.link && screen(h.link);
         const pole = h.kind === "pole";
         const caption = h.kind === "aim" ? "Look at" : h.kind === "lock" ? "Lock" : "Target";
         return <g key={`${h.kind}:${h.id}`} transform={`translate(${center.x} ${center.y})`}
           className={`poseHandle ${h.kind}${dragging ? " dragging" : ""}`}
-          aria-label={h.label} aria-disabled={!!h.blocked} data-node={h.id}
+          aria-label={h.label} aria-disabled={!!h.blocked} data-node={h.id} data-time={h.time_s}
           onPointerDown={e => start(e, h)} onPointerMove={e => move(e, false)}
           onPointerUp={e => move(e, true)} onPointerCancel={interrupt} onLostPointerCapture={interrupt}
           onPointerEnter={() => { if (!active.current) setHint(h.blocked ?? (pole || h.kind === "aim" || h.kind === "lock" ? h.label : "")); }}
@@ -131,6 +148,7 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
           {link && <line x2={link.x - center.x} y2={link.y - center.y} />}
           <circle r={curve ? 9 : 13} fill="transparent" stroke="none" />
           {h.kind === "anchor" ? <rect x="-5" y="-5" width="10" height="10" /> :
+            h.kind === "point" ? <path d="M0 -7 L7 0 0 7 -7 0Z" /> :
             h.kind === "control" ? <circle r="5" /> : h.kind === "joint" ? <path fill="none" d="M-16 0h5 M11 0h5 M0 -16v5 M0 11v5" /> : <>
             {pole ? <path strokeDasharray={h.proposed && !dragging ? "4 2" : undefined}
               d="M0 -10 L10 0 0 10 -10 0Z M-4 0H4 M0 -4V4" /> : <>

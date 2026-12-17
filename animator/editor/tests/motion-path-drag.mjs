@@ -61,11 +61,12 @@ try {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const handle = page.locator('.poseHandle.joint[data-node="arm"]');
   const hint = page.locator(".poseGizmos output");
-  const centre = () =>
-    handle.evaluate((element) => {
+  const centreOf = (locator = handle) =>
+    locator.evaluate((element) => {
       const { e, f } = element.getScreenCTM();
       return { x: e, y: f };
     });
+  const centre = () => centreOf();
   async function save(name) {
     const pending = page.waitForEvent("download");
     await button("Save JSON").click();
@@ -77,19 +78,22 @@ try {
     doc.clips[0].transform_tracks.find((candidate) => candidate.node === "arm")
       .translation;
   const keyAt = (keys, time) => keys.find((key) => key.time_s === time);
-  async function drag(dx, dy) {
-    const start = await centre();
+  async function dragFrom(locator, dx, dy, witness) {
+    const start = await centreOf(locator);
     await page.mouse.move(Math.round(start.x), Math.round(start.y));
     await page.mouse.down();
     await page.mouse.move(Math.round(start.x) + dx, Math.round(start.y) + dy, {
       steps: 6,
     });
     await page.waitForTimeout(50);
-    const live = await centre();
+    const live = await centreOf(locator);
+    // Read a stationary witness before release to catch a previewed pose jump.
+    const witnessed = witness ? await centreOf(witness) : undefined;
     await page.mouse.up();
     await page.waitForTimeout(50);
-    return { start, live, settled: await centre() };
+    return { start, live, witnessed, settled: await centreOf(locator) };
   }
+  const drag = (dx, dy) => dragFrom(handle, dx, dy);
 
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
@@ -187,9 +191,81 @@ try {
     "unlocking the key did not restore the drag",
   );
   assert.notDeepEqual(await save("unlocked-drag"), locked);
+
+  // A direct path point edits an authored key at a time other than the
+  // playhead: the playhead pose, the clock and the neighbouring keys stay.
+  const point = page.locator('.poseHandle.point[data-node="arm"][data-time="0.5"]');
+  await button("Position key at 0s").click();
+  assert.equal(
+    await button("Position key at 0s").getAttribute("aria-pressed"),
+    "true",
+  );
+  await point.waitFor({ state: "attached" });
+  const directBefore = await save("direct-point-before");
+  assert.equal(await keyAt(armTranslation(directBefore), 0.5).time_s, 0.5);
+  const playheadBefore = await centre();
+  const pointStart = await centreOf(point);
+  const direct = await dragFrom(point, 28, 18, handle);
+  assert(
+    Math.abs(direct.live.x - (pointStart.x + 28)) < 1 &&
+      Math.abs(direct.live.y - (pointStart.y + 18)) < 1,
+    "the keyed path point did not follow the pointer",
+  );
+  assert(
+    Math.abs(direct.witnessed.x - playheadBefore.x) < 0.01 &&
+      Math.abs(direct.witnessed.y - playheadBefore.y) < 0.01,
+    "dragging another key moved the playhead pose",
+  );
+  assert(
+    Math.abs(direct.settled.x - (pointStart.x + 28)) < 1 &&
+      Math.abs(direct.settled.y - (pointStart.y + 18)) < 1,
+    "the committed keyed path point lost the drag",
+  );
+  const directAfter = await save("direct-point-after");
+  assert.notDeepEqual(
+    keyAt(armTranslation(directAfter), 0.5),
+    keyAt(armTranslation(directBefore), 0.5),
+  );
+  assert.deepEqual(
+    armTranslation(directAfter).map((key) => key.time_s),
+    [0, 0.5, 1],
+  );
+  for (const time of [0, 1])
+    assert.deepEqual(
+      keyAt(armTranslation(directAfter), time),
+      keyAt(armTranslation(directBefore), time),
+    );
+  assert.deepEqual(
+    await centre(),
+    playheadBefore,
+    "the playhead pose did not stay put after the edit",
+  );
+
+  await button("Undo").click();
+  assert.deepEqual(await save("direct-point-undo"), directBefore);
+  assert(
+    Math.abs((await centre()).x - playheadBefore.x) < 0.01 &&
+      Math.abs((await centre()).y - playheadBefore.y) < 0.01,
+    "undo changed the playhead pose",
+  );
+  await button("Redo").click();
+  assert.deepEqual(await save("direct-point-redo"), directAfter);
+
+  // The same detached point refuses while its own key is locked.
+  await button("Lock Position key at 0.5s").click();
+  const directLocked = await save("direct-point-locked");
+  const directRefused = await dragFrom(point, -24, 12, handle);
+  assert.match(await hint.innerText(), /locked/i);
+  assert.deepEqual(await save("direct-point-refused"), directLocked);
+  assert(
+    Math.abs(directRefused.settled.x - direct.settled.x) < 0.01 &&
+      Math.abs(directRefused.settled.y - direct.settled.y) < 0.01,
+    "a locked keyed path point still moved",
+  );
+  await button("Unlock Position key at 0.5s").click();
   await page.screenshot({ path: `${dir}/motion-path-drag.png` });
   console.log(
-    "Motion path drag: parent-frame world position, neighbours, undo/redo and lock refusal passed",
+    "Motion path drag: keyed playhead drag and detached key point drag with playhead pose, neighbours, undo/redo and lock refusals passed",
   );
   assert.deepEqual(errors, []);
 } finally {
