@@ -427,6 +427,45 @@ against the schema v1 fixture: revision `1` and `2`):
 Empty `influence_tracks` are omitted from snapshots and exports, and
 `animator_apply` failure envelopes carry the unchanged store revision.
 
+### Evaluation order and inspection
+
+An agent reads the effective order from the `animator_inspect` snapshot instead
+of guessing it: `document.constraints` is stored in evaluation order, so its ids
+are the stack order, and the summary mode reports its size as
+`constraint_count`. Every entry also carries its `kind`, `enabled`, `blend` and
+any keyed influence in `clips[].influence_tracks`, which is enough to explain a
+sampled pose without a dedicated order tool.
+
+The stack runs in array order and recomputes forward kinematics before each
+entry, so a later constraint reads the pose an earlier one produced. Moving an
+entry therefore changes the sample when the two write the same channel: a
+`transform` after a `bone_path` can offset a pinned joint, while the same
+`transform` before it is overwritten. `move_constraint` moves one step (`-1`
+earlier, `1` later), commits one revision and clips at either end of the array
+with `invalid_argument` rather than wrapping.
+
+`parameter_driver` entries are the exception: they run before the stack in
+dependency order, never in array order, so a consumer stored before its writer
+still reads the driven value and `move_constraint` changes only the reported
+order. A keyed influence weights a driver exactly like another entry, blending
+from the value the target had before that entry. Sample after each change to
+confirm the measured pose:
+
+```json
+{"base_revision": 2, "command": {"type": "move_constraint", "id": "copy", "direction": -1}}
+```
+
+returns
+
+```json
+{"ok": true, "revision": 3}
+```
+
+and a snapshot then lists the constraints as `copy`, then `path_pin`. A refused
+move — an id already at that end (`invalid_argument`), an unknown id
+(`unknown_id`) or a non-integer direction (`parse_error`) — leaves the revision
+and the array unchanged, so history stays valid.
+
 ## Independent inheritance flags
 
 A node may opt out of its parent's rotation, scale, or both. Translation is
@@ -1210,6 +1249,7 @@ node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constrai
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
+node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
