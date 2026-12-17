@@ -3,6 +3,7 @@ import { Download, Film, X } from "lucide-react";
 import type { Project } from "../ProjectFiles";
 import type { ImageAssets } from "../imageAssets";
 import type { GifTimeline } from "./codec/gif";
+import type { WebpTimeline } from "./codec/webp";
 import type { PreviewPose, VideoOptions } from "./exportVideo";
 import type { SheetInfo } from "./sheet/exportSheet";
 import { MAX_PADDING, MAX_CELL, MIN_CELL } from "./sheet/plan";
@@ -30,6 +31,7 @@ const formats = {
   mp4: "MP4",
   webm: "WebM",
   gif: "GIF",
+  webp: "WebP",
   png: "PNG sequence",
   sheet: "Sprite sheet",
 };
@@ -95,6 +97,7 @@ function VideoDialog({
     url: string;
     bytes: number;
     gif?: GifTimeline;
+    webp?: WebpTimeline;
     png?: { frames: number };
     sheet?: SheetInfo;
   }>();
@@ -216,7 +219,13 @@ function VideoDialog({
         );
       }
       url.current = URL.createObjectURL(blob);
-      setResult({ url: url.current, bytes: blob.size, gif: blob.gif, png: blob.png });
+      setResult({
+        url: url.current,
+        bytes: blob.size,
+        gif: blob.gif,
+        webp: blob.webp,
+        png: blob.png,
+      });
     } catch (reason) {
       if (!signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -467,7 +476,7 @@ function VideoDialog({
               </label>
             </div>
             {format === "mp4" && (
-              <small>For transparency, choose WebM, GIF or PNG sequence.</small>
+              <small>For transparency, choose WebM, GIF, WebP or PNG sequence.</small>
             )}
           </fieldset>
           <div className="videoOutput">
@@ -484,8 +493,11 @@ function VideoDialog({
                   <span>
                     {result.sheet?.width ?? 0}×{result.sheet?.height ?? 0} sprite sheet
                   </span>
-                ) : format === "gif" ? (
-                  <img src={result.url} alt="Exported GIF preview" />
+                ) : format === "gif" || format === "webp" ? (
+                  <img
+                    src={result.url}
+                    alt={format === "gif" ? "Exported GIF preview" : "Exported WebP preview"}
+                  />
                 ) : (
                   <video
                     src={result.url}
@@ -529,11 +541,12 @@ function VideoDialog({
                       {((result.gif.frames * 100) / result.gif.centiseconds).toFixed(2)} fps avg
                     </>
                   )}
-                  {result.png && (
+                  {result.webp && (
                     <>
                       <br />
-                      PNG sequence: {result.png.frames}{" "}
-                      {result.png.frames === 1 ? "frame" : "frames"}
+                      Actual WebP: {result.webp.size}×{result.webp.size} ·{" "}
+                      {result.webp.frames} {result.webp.frames === 1 ? "frame" : "frames"} ·{" "}
+                      {(result.webp.milliseconds / 1000).toFixed(2)} s
                     </>
                   )}
                   {result.sheet && (

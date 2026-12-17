@@ -501,7 +501,7 @@ check(
     for (const field of [
       "clip: string | null",
       "skin: string | null",
-      'format: "mp4" | "webm" | "gif" | "png"',
+      'format: "mp4" | "webm" | "gif" | "webp" | "png"',
       'preset: "compact" | "standard" | "high"',
       "background: string",
       "repeats: number",
