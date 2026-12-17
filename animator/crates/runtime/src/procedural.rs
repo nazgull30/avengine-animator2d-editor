@@ -396,6 +396,22 @@ pub enum ProceduralError {
     InvalidEasing {
         parameter: String,
     },
+    EmptyChannels,
+    TooManyChannels {
+        channels: usize,
+        max: usize,
+    },
+    DuplicateChannelNode {
+        node: NodeId,
+    },
+    InvalidKeyInterval {
+        key_interval_s: f64,
+        duration_s: f64,
+    },
+    TooManyKeys {
+        keys: usize,
+        max: usize,
+    },
     TorsoBobWithoutBinding,
     InvalidResult {
         message: String,
@@ -454,6 +470,27 @@ impl fmt::Display for ProceduralError {
             ),
             Self::InvalidEasing { parameter } => {
                 write!(f, "easing control {parameter} is invalid")
+            }
+            Self::EmptyChannels => write!(f, "at least one noise channel is required"),
+            Self::TooManyChannels { channels, max } => {
+                write!(
+                    f,
+                    "request has {channels} noise channels, at most {max} allowed"
+                )
+            }
+            Self::DuplicateChannelNode { node } => write!(
+                f,
+                "node {node:?} appears more than once in the noise channels"
+            ),
+            Self::InvalidKeyInterval {
+                key_interval_s,
+                duration_s,
+            } => write!(
+                f,
+                "key interval {key_interval_s} must be in {MIN_DURATION_S}..={duration_s} seconds"
+            ),
+            Self::TooManyKeys { keys, max } => {
+                write!(f, "request would author {keys} noise keys, at most {max} allowed")
             }
             Self::TorsoBobWithoutBinding => {
                 write!(f, "torso_bob_units requires a torso binding")
@@ -1148,11 +1185,14 @@ pub fn generate_walk_cycle_clip(
     Ok(clip)
 }
 
-fn node_by_id<'a>(document: &'a AnimDocument, id: &NodeId) -> Option<&'a Node> {
+pub(crate) fn node_by_id<'a>(document: &'a AnimDocument, id: &NodeId) -> Option<&'a Node> {
     document.skeleton.nodes.iter().find(|node| node.id == *id)
 }
 
-fn validate_new_clip_id(document: &AnimDocument, clip: &ClipId) -> Result<(), ProceduralError> {
+pub(crate) fn validate_new_clip_id(
+    document: &AnimDocument,
+    clip: &ClipId,
+) -> Result<(), ProceduralError> {
     if !is_valid_id(clip.as_str()) {
         return Err(ProceduralError::InvalidClipId { clip: clip.clone() });
     }
@@ -1188,7 +1228,7 @@ fn validate_bindings(
     Ok(())
 }
 
-fn validate_duration(duration_s: f64) -> Result<(), ProceduralError> {
+pub(crate) fn validate_duration(duration_s: f64) -> Result<(), ProceduralError> {
     validate_finite("duration_s", duration_s)?;
     if !(MIN_DURATION_S..=MAX_DURATION_S).contains(&duration_s) {
         return Err(ProceduralError::InvalidDuration { duration_s });
@@ -1196,7 +1236,7 @@ fn validate_duration(duration_s: f64) -> Result<(), ProceduralError> {
     Ok(())
 }
 
-fn validate_finite(parameter: &str, value: f64) -> Result<(), ProceduralError> {
+pub(crate) fn validate_finite(parameter: &str, value: f64) -> Result<(), ProceduralError> {
     if !value.is_finite() {
         return Err(ProceduralError::NonFiniteParameter {
             parameter: parameter.to_owned(),
@@ -1218,11 +1258,17 @@ fn validate_magnitude(parameter: &str, value: f64, max: f64) -> Result<(), Proce
     Ok(())
 }
 
-fn validate_rotation_amplitude(parameter: &str, value: f64) -> Result<(), ProceduralError> {
+pub(crate) fn validate_rotation_amplitude(
+    parameter: &str,
+    value: f64,
+) -> Result<(), ProceduralError> {
     validate_magnitude(parameter, value, MAX_ROTATION_AMPLITUDE_RAD)
 }
 
-fn validate_translation_amplitude(parameter: &str, value: Vec2) -> Result<(), ProceduralError> {
+pub(crate) fn validate_translation_amplitude(
+    parameter: &str,
+    value: Vec2,
+) -> Result<(), ProceduralError> {
     validate_magnitude(
         &format!("{parameter}.x"),
         value.x,
@@ -1254,7 +1300,10 @@ fn validate_easing_component(
     Ok(())
 }
 
-fn validate_generated_clip(document: &AnimDocument, clip: &Clip) -> Result<(), ProceduralError> {
+pub(crate) fn validate_generated_clip(
+    document: &AnimDocument,
+    clip: &Clip,
+) -> Result<(), ProceduralError> {
     let mut candidate = document.clone();
     candidate.clips.push(clip.clone());
     validate_document(&candidate).map_err(|error| ProceduralError::InvalidResult {

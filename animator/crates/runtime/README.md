@@ -1422,8 +1422,9 @@ partial-body transfer carries no slots, draw orders, events or clip mask.
 
 ## Procedural clip authoring
 
-`generate_breathing_clip`, `generate_walk_cycle_clip` and
-`generate_periodic_motion_clip` generate new editable looping schema v1 clips
+`generate_breathing_clip`, `generate_walk_cycle_clip`,
+`generate_periodic_motion_clip` and `generate_noise_motion_clip` generate new
+editable looping schema v1 clips
 for arbitrary user rigs. All are pure functions: they validate the input
 document and request, return a `Clip`, and never mutate the document. Bindings are explicit node ids; node names, slot names, scene names,
 game assets and reference data are never inspected or used.
@@ -1553,6 +1554,33 @@ omits that local channel. Invalid periods, non-integral cycle counts,
 non-finite phases or amplitudes, out-of-range amplitudes, unknown or duplicate
 nodes and invalid easing are rejected before any clip is built.
 
+### Noise-motion contract
+
+`generate_noise_motion_clip(&AnimDocument, &NoiseMotionRequest) ->
+Result<Clip, ProceduralError>` authors one independently seeded bounded noise
+channel per explicitly bound node. Each `NoiseChannel` carries its own local
+`translation_units` and `rotation_rad` amplitudes; the generated offset for
+every key is the node's document `local` baseline plus a seeded value in
+`[-amplitude, amplitude]` per component, so keyed and interpolated values stay
+inside the requested bounds. Translation and rotation amplitudes are raw
+magnitudes; signed values simply flip the noise polarity. Zero amplitude omits
+that local channel.
+
+`seed` drives a dependency-free deterministic SplitMix64 stream. Each channel,
+component and rotation uses a separate stream derived from the request seed and
+the channel index, so channel order and zero or absent channels never perturb
+another stream. Identical documents, requests and seeds produce identical
+clips, and a different seed produces different offsets; no random state leaks
+between calls. Keys are authored at time `0`, every whole `key_interval_s`
+inside the open interval and at `duration_s`, with the last value repeating the
+first so the loop seam is exact. `key_interval_s` must be finite and in
+`MIN_NOISE_INTERVAL_S..=duration_s`; a request may author at most
+`MAX_NOISE_KEYS_PER_CHANNEL` keys per channel and at most `MAX_NOISE_CHANNELS`
+channels. Every segment uses `CubicEasing::SMOOTH`, whose control y coordinates
+are `0..=1`, so interpolation cannot exceed the endpoint bounds. Unknown or
+duplicate nodes, non-finite values, out-of-range amplitudes, invalid intervals
+and excessive key counts are rejected before any clip is built.
+
 ### Easing, loop seams and limits
 
 `CubicEasing { control1, control2 }` is serializable and maps directly to
@@ -1568,10 +1596,11 @@ continuity but may have a non-zero endpoint slope.
 
 Numeric ranges are explicit constants: `MIN_DURATION_S = 0.05`,
 `MAX_DURATION_S = 3600.0`, `MAX_ROTATION_AMPLITUDE_RAD = PI`,
-`MAX_TRANSLATION_AMPLITUDE_UNITS = 1_000_000.0`. Rotation amplitudes are raw
-radians; translation/bob amplitudes are rig units per component. Duration must
-be finite and in range; phases must be finite; every numeric field is checked
-before any clip is built.
+`MAX_TRANSLATION_AMPLITUDE_UNITS = 1_000_000.0`, `MIN_NOISE_INTERVAL_S =
+0.05`, `MAX_NOISE_CHANNELS = 64` and `MAX_NOISE_KEYS_PER_CHANNEL = 10_000`.
+Rotation amplitudes are raw radians; translation/bob amplitudes are rig units
+per component. Duration must be finite and in range; phases must be finite;
+every numeric field is checked before any clip is built.
 
 ### Errors
 
@@ -1579,7 +1608,9 @@ before any clip is built.
 `invalid_clip_id`, `duplicate_clip`, `unknown_binding_node`,
 `duplicate_binding` (same node bound to two roles, including torso),
 `non_finite_parameter`, `invalid_duration`, `parameter_out_of_range`,
-`invalid_easing`, `torso_bob_without_binding` and `invalid_result`. Invalid
+`invalid_easing`, `empty_channels`, `too_many_channels`,
+`duplicate_channel_node`, `invalid_key_interval`, `too_many_keys`,
+`torso_bob_without_binding` and `invalid_result`. Invalid
 requests produce no partial clip and leave the document unchanged.
 
 ### Limitations
