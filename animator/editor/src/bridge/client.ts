@@ -31,6 +31,7 @@ import {
   videoToolResult,
 } from "./video";
 import { createAssets, type AssetHost } from "./assets";
+import { executeCheckpoint, type CheckpointStore } from "./checkpoint";
 import { executeLibrary } from "./library";
 import { toolScreenshot } from "./screenshot";
 
@@ -46,6 +47,7 @@ export const TOOL_NAMES = [
   "animator_analyze",
   "animator_export",
   "animator_generate",
+  "animator_checkpoint",
   "animator_preview",
   "animator_export_video",
   "animator_view",
@@ -134,6 +136,12 @@ export type BrowserMcpBridgeOptions = {
   secret: string;
   /** Returns the caller's active session; the client never creates one. */
   getSession: () => AnimatorSession | null;
+  /**
+   * Returns the checkpoint namespace of the loaded document. The editor owns
+   * it and replaces it with every open or reset, so the transport never keeps a
+   * snapshot of a document that is no longer loaded.
+   */
+  getCheckpoints?: () => CheckpointStore | null;
   onView?: (args: Record<string, unknown>) => BridgeEnvelope;
   getSelectedClip?: () => string | null;
   assetHost?: AssetHost;
@@ -499,6 +507,7 @@ type ToolEnvironment = {
   onView?: BrowserMcpBridgeOptions["onView"];
   getSelectedClip?: BrowserMcpBridgeOptions["getSelectedClip"];
   getSession: () => AnimatorSession | null;
+  getCheckpoints?: BrowserMcpBridgeOptions["getCheckpoints"];
   onChange?: (event: BridgeChangeEvent) => void;
   guardOpen?: (request: BridgeOpenRequest) => boolean | Promise<boolean>;
   onPreview?: (request: BridgePreviewRequest) => Promise<string>;
@@ -557,6 +566,23 @@ async function executeTool(
         return toolExport(session, args);
       case "animator_generate":
         return toolGenerate(env, session, args);
+      case "animator_checkpoint": {
+        const store = env.getCheckpoints?.() ?? null;
+        if (store === null) {
+          return failure(
+            currentRevision(session),
+            "invalid_argument",
+            "checkpoint store unavailable",
+          );
+        }
+        const result = executeCheckpoint(session, args, store);
+        if (result.ok && args.operation === "restore" && env.getSession() === session) {
+          // A restore is a real revision; republish the snapshot so the stage,
+          // inspectors and dirty flag follow it like any other apply.
+          notifyChange(env, { type: "apply", revision: result.revision });
+        }
+        return result;
+      }
     }
   } catch (error) {
     return failureFromError(error, currentRevision(session));
@@ -1311,6 +1337,7 @@ export class BrowserMcpBridgeClient {
     this.secret = validateSecret(options.secret);
     this.env = {
       getSession: options.getSession,
+      getCheckpoints: options.getCheckpoints,
       onChange: options.onChange,
       guardOpen: options.guardOpen,
       onPreview: options.onPreview,

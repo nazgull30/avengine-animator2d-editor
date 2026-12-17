@@ -358,6 +358,9 @@ try {
     { ok: true, revision: 1 },
   );
   assert.equal(await rotation.inputValue(), "30");
+  const checkpoint = (operation, name, base_revision) =>
+    tool("checkpoint", { operation, name, base_revision });
+  assert.equal((await checkpoint("save", "agent")).checkpoint.revision, 1);
   assert.equal(await diamonds.count(), initial + 1);
   await assertCanvasChanged(await capture("after"), before, "after");
   assert.notDeepEqual(await previewPng("wave-edited", 1, single), wave);
@@ -381,6 +384,12 @@ try {
     "MCP batch r1 updated canvas, keys and inspector; UI undo r2 restored canvas; UI edit r3 sampled by MCP",
   );
   assert.notDeepEqual(await previewPng("wave-ui-edited", 3, single), wave);
+  assert.equal((await checkpoint("save", "manual")).checkpoint.revision, 3);
+  assert.match((await checkpoint("save", "agent")).error.message, /already exists/);
+  const staleRestore = await checkpoint("restore", "agent", 1);
+  assert.equal(staleRestore.error.code, "stale_revision");
+  assert.equal(staleRestore.revision, 3);
+  assert.deepEqual(await sample(), edited);
   const orbit = JSON.parse(await readFile("demo/orbit.json", "utf8"));
   orbit.skins[0].slots[0].attachments[0].kind = {
     kind: "image",
@@ -455,6 +464,21 @@ try {
   });
   await assertCanvasChanged(await baseline("apply-commit"), stage, "apply-commit");
   console.log("Repeated, stale and invalid apply previews preserved UI, snapshot and redo; bounded diff matched commit");
+  const names = async () => (await checkpoint("list")).checkpoints.map(entry => entry.name);
+  await selectTrack("Root");
+  assert.deepEqual(await names(), ["agent", "manual"]);
+  assert.equal((await checkpoint("restore", "agent", 7)).revision, 8);
+  assert.equal(await rotation.inputValue(), "30");
+  await button("Undo").click();
+  assert.deepEqual((await state()).snapshot.document, committed.snapshot.document);
+  await button("Redo").click();
+  assert.equal((await sample()).revision, 10);
+  assert.equal(await diamonds.count(), initial + 1);
+  assert.equal(await rotation.inputValue(), "30");
+  assert.equal((await checkpoint("restore", "manual", 10)).revision, 11);
+  assert.equal(await rotation.inputValue(), "45");
+  assert.equal((await checkpoint("drop", "agent")).ok, true);
+  assert.deepEqual(await names(), ["manual"]);
   await selectTrack("Pelvis");
   await page.locator(".identity small").filter({ hasText: /^pelvis$/ }).waitFor();
   page.once("dialog", (dialog) => dialog.accept());
@@ -463,6 +487,8 @@ try {
   assert.equal(await page.locator(".identity small").innerText(), "root");
   assert.equal(await rotation.inputValue(), "0");
   assert.equal((await tool("inspect")).summary.name, "Replacement");
+  assert.deepEqual(await names(), []);
+  assert.equal((await checkpoint("save", "replacement")).ok, true);
   await button("Setup").click();
   await page
     .locator('.image-bindings input[type="file"]')
@@ -476,6 +502,8 @@ try {
   const reopened = await tool("open", replacement);
   assert.equal(reopened.ok, true);
   assert.equal(reopened.revision, 0);
+  assert.deepEqual(await names(), []);
+  assert.equal((await checkpoint("save", "before-local-open")).ok, true);
   await button("Setup").click();
   await page.getByText("0 / 1 bound").waitFor();
   await button("Animate").click();
@@ -483,6 +511,7 @@ try {
   await page.getByLabel("Project file").setInputFiles("demo/orbit.json");
   await page.locator(".documentName", { hasText: "Orbit" }).waitFor();
   assert.equal((await tool("inspect")).summary.name, "Orbit");
+  assert.deepEqual(await names(), []);
   console.log(
     "Rejected dirty open preserved r3 and undo/redo; approved open reset selection and assets at r0; local open retargeted MCP",
   );

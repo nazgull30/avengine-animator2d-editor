@@ -634,6 +634,10 @@ export async function createStandalone() {
       return toolText(contractFailure(current, field(envelope, "error")), true);
     }
     const document = field(parseTree(animator.snapshot_json()), "document");
+    // Checkpoints belong to the loaded document: a successful open starts an
+    // empty namespace, so a snapshot can never be restored into another
+    // document. A failed open keeps both the store and its checkpoints.
+    checkpoints.clear();
     const body = emitTree(
       sortedTree(
         object([
@@ -1552,6 +1556,196 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  // --- animator_checkpoint -------------------------------------------------
+
+  // In-session snapshots for recovery. Each checkpoint holds the validated
+  // document text captured at one revision, so restoring it is an ordinary
+  // `replace_document` at the caller's `base_revision`: the store rejects a stale
+  // request without writing, the revision advances and the replaced document
+  // stays in the undo history. Storage is bounded by count, name length and total
+  // text bytes, and a save refuses to overwrite a name without `replace: true`,
+  // so neither the document nor a snapshot is ever replaced implicitly.
+  const CHECKPOINT_LIMIT = 8;
+  const CHECKPOINT_NAME_MAX_CHARS = 64;
+  const CHECKPOINT_BUDGET_BYTES = 4 * 1024 * 1024;
+
+  const checkpoints = new Map();
+
+  const checkpointTotalBytes = () => {
+    let total = 0;
+    for (const entry of checkpoints.values()) total += entry.bytes;
+    return total;
+  };
+
+  const checkpointBody = (entry) =>
+    object([
+      ["name", rawStr(entry.name)],
+      ["revision", num(entry.revision)],
+      ["bytes", num(entry.bytes)],
+    ]);
+
+  const checkpointListBody = () =>
+    array([...checkpoints.keys()].sort().map((name) => checkpointBody(checkpoints.get(name))));
+
+  /// `{ error }` for one rejected checkpoint request. Every rejection before the
+  /// restore write leaves the document, revision and history untouched.
+  const checkpointFailure = (current, message) =>
+    commandFailure(current, simpleError("invalid_argument", message));
+
+  function toolCheckpoint(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let operation;
+    let name;
+    let baseRevision;
+    let replace = false;
+    try {
+      const object = requireObject(args, "CheckpointArgs");
+      rejectUnknownFields(object, ["operation", "name", "base_revision", "replace"]);
+      operation = expectVariant(requireField(object, "operation"), ["save", "list", "restore", "drop"]);
+      if (operation !== "list") {
+        name = expectString(requireField(object, "name"));
+        const length = [...name].length;
+        if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
+        if (length > CHECKPOINT_NAME_MAX_CHARS) {
+          throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
+        }
+      }
+      if (operation === "restore") baseRevision = expectU64(requireField(object, "base_revision"));
+      if (Object.hasOwn(object, "replace") && object.replace !== null) {
+        if (typeof object.replace !== "boolean") {
+          throw new ArgumentError(`invalid type: ${describeJson(object.replace)}, expected a boolean`);
+        }
+        replace = object.replace;
+      }
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+
+    if (operation === "list") {
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("list")],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    const existing = checkpoints.get(name);
+    if (operation === "save") {
+      if (existing !== undefined && !replace) {
+        return toolText(
+          checkpointFailure(current, `checkpoint ${name} already exists; pass replace:true to replace it`),
+          true,
+        );
+      }
+      if (existing === undefined && checkpoints.size >= CHECKPOINT_LIMIT) {
+        return toolText(
+          checkpointFailure(current, `checkpoint limit ${CHECKPOINT_LIMIT} reached; drop a checkpoint first`),
+          true,
+        );
+      }
+      const text = JSON.stringify(JSON.parse(animator.snapshot_json()).document);
+      const bytes = Buffer.byteLength(text, "utf8");
+      const used = checkpointTotalBytes() - (existing?.bytes ?? 0);
+      if (used + bytes > CHECKPOINT_BUDGET_BYTES) {
+        return toolText(
+          checkpointFailure(
+            current,
+            `checkpoint storage is limited to ${CHECKPOINT_BUDGET_BYTES} bytes; drop a checkpoint first`,
+          ),
+          true,
+        );
+      }
+      const entry = { name, revision: current, text, bytes };
+      checkpoints.set(name, entry);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("save")],
+              ["checkpoint", checkpointBody(entry)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    if (existing === undefined) {
+      return toolText(checkpointFailure(current, `unknown checkpoint ${name}`), true);
+    }
+
+    if (operation === "drop") {
+      checkpoints.delete(name);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("drop")],
+              ["checkpoint", checkpointBody(existing)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
+    // restore: one explicit, revisioned `replace_document`, so a stale
+    // `base_revision` is refused by the store and a successful restore is itself
+    // one undo step.
+    const applied = parseTree(
+      animator.apply_command_json(
+        JSON.stringify({
+          base_revision: baseRevision,
+          command: { type: "replace_document", document: JSON.parse(existing.text) },
+        }),
+      ),
+    );
+    if (booleanValue(field(applied, "ok")) !== true) return toolText(emitTree(applied), true);
+    const restoredRevision = numberValue(field(applied, "revision")) ?? baseRevision;
+    return toolText(
+      emitTree(
+        sortedTree(
+          object([
+            ["ok", bool(true)],
+            ["revision", num(restoredRevision)],
+            ["operation", rawStr("restore")],
+            ["checkpoint", checkpointBody(existing)],
+            ["checkpoints", checkpointListBody()],
+            ["limit", num(CHECKPOINT_LIMIT)],
+            ["total_bytes", num(checkpointTotalBytes())],
+          ]),
+        ),
+      ),
+      false,
+    );
+  }
+
   // --- dispatch ------------------------------------------------------------
 
   const handlers = {
@@ -1564,6 +1758,7 @@ export async function createStandalone() {
     animator_analyze: toolAnalyze,
     animator_export: toolExport,
     animator_generate: toolGenerate,
+    animator_checkpoint: toolCheckpoint,
   };
 
   return {

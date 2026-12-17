@@ -40,7 +40,7 @@ unbounded, which is the parity default.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the seventeen `tools/list` definitions, bridge-only tools last |
+| `tools.json` | The single copy of the eighteen `tools/list` definitions, bridge-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -57,16 +57,15 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all seventeen definitions in bridge mode: the nine
-standalone tools, the two additive target tools, then the six bridge-only tools.
-Standalone mode filters the six bridge-only names, so it advertises the eleven
-tools it can actually serve; bridge mode advertises all seventeen and also
-accepts `animator_preview`, `animator_export_video`, `animator_view`,
-`animator_assets`, `animator_library` and `animator_screenshot`. The nine
-standalone tools keep their names, arguments, results and error codes, and the
-additive names are the only addition — no protocol revision changes. The one
-additive argument is `animator_apply`'s optional `preview` switch, which changes
-nothing when it is omitted; see [Previewing a batch](#previewing-a-batch).
+`tools/list` advertises all eighteen definitions. Standalone mode filters the
+six bridge-only names, so it advertises the twelve tools it can actually serve;
+bridge mode advertises all eighteen and also accepts `animator_preview`,
+`animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
+and `animator_screenshot`. The nine standalone tools keep their names, arguments,
+results and error codes, and the additive names and `animator_checkpoint` are the
+only additions — no protocol revision changes. The one additive argument is
+`animator_apply`'s optional `preview` switch, which changes nothing when it is
+omitted; see [Previewing a batch](#previewing-a-batch).
 
 `animator_select` and `animator_patch` are composed in `server.mjs` from the
 legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
@@ -76,6 +75,22 @@ legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
 nothing, and the bridge only ever sees the two legacy calls. The composed calls
 are serialized with every other tool call, so no request can land between the
 read and the write. See [tests/targets.md](tests/targets.md) for the shapes.
+
+`animator_checkpoint` is advertised in both modes, but the two owners keep
+the snapshots in different places. Standalone stdio holds them in the MCP
+process, beside the document store they capture; bridge mode forwards the call
+to the connected editor, which owns one isolated namespace per loaded document
+and clears it on every document open or reset. Both owners apply the same
+bounds (8 snapshots, 64-character names, 4 MiB of document text) and the same
+revision guard: `save` records the revision it captured, and `restore` commits
+the snapshot as one `replace_document` at the caller's `base_revision`, so a
+stale request writes nothing and a successful restore stays one undo step.
+Neither has a local fallback when its owner is missing: standalone reports
+`not_loaded` and bridge mode reports that no editor is connected. A save never
+replaces a name without `replace: true` and never drops another snapshot to make
+room, so a refused save leaves the old snapshot and both history stacks intact.
+room, so a refused save leaves the old snapshot and both history stacks intact.
+
 
 `animator_view` is bridge-only and carries the editor's own live-view schema
 (`animator/editor/src/bridge/view.schema.json`) verbatim: `{}` reads the view,
@@ -143,7 +158,42 @@ Stable error codes match the document store: `stale_revision`,
   payload instead of committing it; see
   [Previewing a batch](#previewing-a-batch).
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
-  bounded history operations that increment the revision monotonically.
+  bounded history operations that increment the revision monotonically. The
+  store keeps the last 64 undo states, so a long editing run can age out the
+  document you started from; `animator_checkpoint` is the way back.
+- `animator_checkpoint { operation, name?, base_revision?, replace? }` —
+  in-session snapshots in both modes. `operation: "save"` captures the
+  validated document text at the current revision under `name` (1 to 64
+  characters); `operation: "list"` reports `{ ok, revision, operation,
+  checkpoints, limit, total_bytes }` with the snapshots sorted by name;
+  `operation: "drop"` returns the removed entry as `checkpoint` and reports
+  only the remaining entries in `checkpoints` and `total_bytes`;
+  `operation: "restore"` commits one snapshot
+  as a single `replace_document` revision. A save never replaces an existing
+  name unless `replace: true`, so nothing is overwritten silently. Storage is
+  bounded to 8 checkpoints and 4 MiB of snapshot text, and both limits are
+  reported by `limit` and `total_bytes`. A restore is an ordinary revision at
+  the caller's `base_revision`: a stale request returns `stale_revision` with
+  `expected` and `actual` and writes nothing, the revision increments, and the
+  replaced document stays in the undo history, so one `animator_undo` returns
+  to it. A missing name is `invalid_argument` with `unknown checkpoint <name>`.
+  Snapshots belong to the loaded document: standalone starts an empty namespace
+  after a successful `animator_open` (a failed open keeps it), and the bridged
+  editor keeps one namespace per mounted document, cleared on every open or
+  reset. Two surfaces never share snapshots, revisions or history. Typical
+  recovery: save `initial` right after `animator_open`, edit freely, then
+  `restore` `initial` at the current `base_revision`. The operations do not
+  ride on `animator_undo` or `animator_redo`: both are legacy parity names
+  whose schemas must stay byte-identical to the previous server. The separate
+  tool is therefore the compatible shape, and its measured incremental cost is
+  1308 B (1307 B of definition plus its list separator) inside a dedicated
+  2 KiB budget instead of a raised legacy or bridge ceiling.
+- Bridge recovery therefore has both paths: the checkpoint tool above, whose
+  snapshots live in the connected editor and never in the MCP process, and the
+  tool-free path where `animator_inspect { mode: "snapshot" }` captures the
+  document text and one `animator_apply` with `replace_document` at the exact
+  `base_revision` restores it as an ordinary revision. Both refuse a stale base
+  without writing and both keep the restored document undoable.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — pure runtime
   sample over the current store. Optional `nodes` filters `sample.nodes` to
   the listed node ids in document order; unknown node ids fail with
@@ -503,17 +553,24 @@ command that preserves sampled worlds and creates compensated keys when only
 ancestors were animated; the two single-frame two-bone IK/FK switch variants
 with their bounds; and the two closed slot range mask command variants that add
 the schema v4 authoring surface. The slot blend mode adds one shared
-`$defs.blendMode` reference to the slot create and update schemas. The merged
+`$defs.blendMode` reference to the slot create and update schemas.
+The merged
 standalone surface including order inspection and the jerk threshold measures
 25975 B, past the old 25 KiB ceiling, so that budget moves to the smallest
 whole KiB above it, 26 KiB (26624 B, 649 B of headroom): the alternative was
-dropping the switch command names, the reparent variant, the mask fields or the
-blend mode reference from discovery. The additive tools keep their 10 KiB
-budget. The bridge projection, which repeats the document, switch and mask
-schemas for the bridge-only tools, measures 46123 B, 43 B past the 45 KiB
-ceiling, so that ceiling moves to the smallest whole KiB above it, 46 KiB
-(47104 B, 981 B of headroom); every closed variant stays discoverable and the
-jerk threshold stays advertised on both surfaces. The
+dropping the switch command names, the reparent variant, the mask fields, the
+annotation operations or the blend mode reference from discovery. The additive
+tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
+`animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
+1309 B alone, 1308 B appended, 739 B of headroom) instead of being folded into
+either mode's ceiling. The bridge projection, which repeats the document,
+switch, mask, annotation, preview and analyze threshold schemas for the
+bridge-only tools, measures 46867 B for its seventeen original names inside
+46 KiB (47104 B, 237 B of headroom); appending the same checkpoint definition
+makes the eighteen-tool list 48175 B, i.e. those 46 KiB plus the documented
+2 KiB incremental listing cap rather than a raised blanket ceiling. Both
+original budgets from the merge are unchanged, every closed variant stays
+discoverable and the jerk threshold stays advertised on both surfaces. The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -1536,6 +1593,7 @@ toolchain. Run them from the project root.
 node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
 node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
+node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, isolation over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
@@ -1602,8 +1660,11 @@ corrective shape variants and their closed `corrective_shape` payload bounded
 to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
 pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
-node, a nullable parent and nothing else, and keeps the three size budgets —
-26 KiB standalone, 10 KiB additive, 46 KiB bridge. When
+node, a nullable parent and nothing else, keeps the annotation patch operations
+closed over their exact fields, and keeps the four size budgets — 26 KiB
+legacy standalone, 10 KiB additive, 2 KiB shared checkpoint and 46 KiB bridge
+for its seventeen original names, plus the documented 2 KiB incremental cap
+that covers the shared checkpoint entry in bridge mode. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the
