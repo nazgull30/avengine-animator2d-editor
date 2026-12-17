@@ -47,6 +47,7 @@ mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod balance;
+mod chain_phase;
 mod loop_seam;
 mod contact;
 mod mass;
@@ -86,6 +87,9 @@ pub use angle::{
 pub use balance::{
     BALANCE_BOUNDARY_EPSILON, BalanceError, BalanceRelation, BalanceReport, evaluate_balance,
     evaluate_balance_at,
+};
+pub use chain_phase::{
+    ChainPhaseError, ChainPhaseRequest, generate_chain_phase_clip,
 };
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
