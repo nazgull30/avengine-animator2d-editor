@@ -98,7 +98,8 @@ pub use mix::{
 };
 pub use motion::{
     ContactSlidingDiagnostic, ContactWindow, DiagnosticIssue, IssueSeverity, JointAngleLimit,
-    JointLimitDiagnostic, LoopPoseGap, MAX_MOTION_ISSUES, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
+    JointLimitDiagnostic, JointLimitViolation, LoopPoseGap, MAX_MOTION_ISSUES,
+    MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES,
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
     MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, Vec2Bounds, diagnose_motion,
 };

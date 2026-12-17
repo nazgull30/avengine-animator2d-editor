@@ -18,10 +18,15 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use avengine_animator_schema::{AnimDocument, ClipId, NodeId, PoseId, SkinId, Vec2};
+use avengine_animator_schema::{
+    AnimDocument, ClipId, ConstraintId, ConstraintKind, NodeId, PoseId, SkinId, Vec2,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::{Affine2, NodeSample, SampleError, SampleRequest, compose_world, sample};
+use crate::{
+    Affine2, NodeSample, SampleError, SampleRequest, compose_world, effective_rotation_limits_at,
+    sample,
+};
 
 /// Minimum uniform sample count: two intervals are needed for acceleration.
 pub const MIN_MOTION_SAMPLES: u32 = 3;
@@ -180,6 +185,13 @@ pub struct ContactWindow {
     pub target: Option<NodeId>,
 }
 
+struct AuthoredJointLimit {
+    constraint: ConstraintId,
+    node: NodeId,
+    min_rad: f64,
+    max_rad: f64,
+}
+
 /// Optional local joint rotation limit for one node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -314,11 +326,26 @@ pub struct ContactSlidingDiagnostic {
     pub exceeds_tolerance: Option<bool>,
 }
 
+/// One sampled frame outside a local joint angle limit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointLimitViolation {
+    /// Sample time on the uniform motion grid, seconds.
+    pub time_s: f64,
+    /// Raw local angle at `time_s`, radians.
+    pub angle_rad: f64,
+    /// Distance outside the inclusive limit at `time_s`, radians.
+    pub deviation_rad: f64,
+}
+
 /// Worst deviation for one configured local joint angle limit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JointLimitDiagnostic {
     pub node: NodeId,
+    /// Source authored constraint id, absent for explicit request limits.
+    #[serde(default)]
+    pub constraint: Option<ConstraintId>,
     pub limit_min_rad: f64,
     pub limit_max_rad: f64,
     /// Maximum distance outside the inclusive limit, radians (0 when inside).
@@ -327,6 +354,10 @@ pub struct JointLimitDiagnostic {
     pub worst_time_s: f64,
     pub worst_angle_rad: f64,
     pub violated: bool,
+    /// Every sampled violation in ascending sample-time order, including the
+    /// worst sample. Empty when the motion stays inside the limit.
+    #[serde(default)]
+    pub violations: Vec<JointLimitViolation>,
 }
 
 /// Complete serializable motion diagnostics report.
@@ -653,6 +684,61 @@ pub fn diagnose_motion(
         None
     };
     let sampling_document = adjusted_document.as_ref().unwrap_or(document);
+    let node_count = document.skeleton.nodes.len();
+
+    // Authored `rotation_limit` entries are diagnosed against the raw local
+    // rotation entering the constraint stack, so an enforced clamp cannot hide
+    // an animation authored outside its own effective limits. Sample a clone
+    // with only rotation-limit constraints disabled; every other constraint
+    // still contributes the incoming local rotation.
+    let mut authored_limits: Vec<AuthoredJointLimit> = Vec::new();
+    let mut authored_by_node: Vec<Vec<usize>> = vec![Vec::new(); node_count];
+    let mut seen_authored = HashSet::new();
+    for constraint in &document.constraints {
+        let ConstraintKind::RotationLimit {
+            node,
+            min_rad,
+            max_rad,
+        } = &constraint.kind
+        else {
+            continue;
+        };
+        if !seen_authored.insert(constraint.id.clone()) {
+            continue;
+        }
+        let Some(node_index) = document
+            .skeleton
+            .nodes
+            .iter()
+            .position(|item| &item.id == node)
+        else {
+            continue;
+        };
+        let limit_index = authored_limits.len();
+        authored_limits.push(AuthoredJointLimit {
+            constraint: constraint.id.clone(),
+            node: node.clone(),
+            min_rad: *min_rad,
+            max_rad: *max_rad,
+        });
+        authored_by_node[node_index].push(limit_index);
+    }
+    let raw_document = if authored_limits.is_empty() {
+        None
+    } else {
+        let mut clone = sampling_document.clone();
+        for constraint in &mut clone.constraints {
+            if matches!(constraint.kind, ConstraintKind::RotationLimit { .. }) {
+                constraint.enabled = false;
+            }
+        }
+        Some(clone)
+    };
+    let mut raw_rotations_by_node = if raw_document.is_some() {
+        vec![vec![0.0; sample_count]; node_count]
+    } else {
+        Vec::new()
+    };
 
     let grid_times: Vec<f64> = (0..sample_count)
         .map(|index| {
@@ -664,7 +750,6 @@ pub fn diagnose_motion(
         })
         .collect();
 
-    let node_count = document.skeleton.nodes.len();
     let mut origins_by_node = vec![vec![Vec2::ZERO; sample_count]; node_count];
     let mut world_transforms_by_node =
         vec![vec![Affine2::IDENTITY; sample_count]; node_count];
@@ -703,6 +788,22 @@ pub fn diagnose_motion(
             }
             if time_index + 1 == sample_count {
                 last_sample_nodes.push(node_sample.clone());
+            }
+        }
+        if let Some(raw_document) = &raw_document {
+            let raw_sample = crate::sample(
+                raw_document,
+                &SampleRequest {
+                    clip: Some(request.clip.clone()),
+                    pose: request.pose.clone(),
+                    skin: request.skin.clone(),
+                    time_s,
+                },
+            )
+            .map_err(map_sample_error)?;
+            for (node_index, node_sample) in raw_sample.nodes.iter().enumerate() {
+                raw_rotations_by_node[node_index][time_index] =
+                    node_sample.local.rotation_rad;
             }
         }
     }
@@ -948,7 +1049,7 @@ pub fn diagnose_motion(
         });
     }
 
-    let mut joint_limits = Vec::with_capacity(request.joint_limits.len());
+    let mut joint_limits = Vec::with_capacity(request.joint_limits.len() + authored_limits.len());
     for limit in &request.joint_limits {
         let node_index = document
             .skeleton
@@ -959,6 +1060,7 @@ pub fn diagnose_motion(
         let mut max_deviation = 0.0;
         let mut worst_time = grid_times[0];
         let mut worst_angle = local_rotations_by_node[node_index][0];
+        let mut violations = Vec::new();
         for (time_index, &time_s) in grid_times.iter().enumerate() {
             let angle = local_rotations_by_node[node_index][time_index];
             let deviation = if angle < limit.min_rad {
@@ -968,6 +1070,13 @@ pub fn diagnose_motion(
             } else {
                 0.0
             };
+            if deviation > 0.0 {
+                violations.push(JointLimitViolation {
+                    time_s,
+                    angle_rad: angle,
+                    deviation_rad: deviation,
+                });
+            }
             if deviation > max_deviation {
                 max_deviation = deviation;
                 worst_time = time_s;
@@ -976,13 +1085,91 @@ pub fn diagnose_motion(
         }
         joint_limits.push(JointLimitDiagnostic {
             node: limit.node.clone(),
+            constraint: None,
             limit_min_rad: limit.min_rad,
             limit_max_rad: limit.max_rad,
             max_deviation_rad: max_deviation,
             worst_time_s: worst_time,
             worst_angle_rad: worst_angle,
             violated: max_deviation > 0.0,
+            violations,
         });
+    }
+
+    if !authored_limits.is_empty() {
+        let mut accents = authored_limits
+            .iter()
+            .map(|limit| {
+                let node_index = document
+                    .skeleton
+                    .nodes
+                    .iter()
+                    .position(|node| node.id == limit.node)
+                    .expect("authored limit node exists");
+                (
+                    0.0,
+                    grid_times[0],
+                    raw_rotations_by_node[node_index][0],
+                    Vec::new(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (time_index, &time_s) in grid_times.iter().enumerate() {
+            for (node_index, limit_indices) in authored_by_node.iter().enumerate() {
+                if limit_indices.is_empty() {
+                    continue;
+                }
+                let node = &document.skeleton.nodes[node_index].id;
+                let effective = effective_rotation_limits_at(
+                    sampling_document,
+                    node,
+                    Some(&request.clip),
+                    time_s,
+                );
+                for (entry, &limit_index) in effective.iter().zip(limit_indices) {
+                    if !entry.enabled || entry.influence <= 0.0 || !entry.span_inside_one_turn {
+                        continue;
+                    }
+                    let angle = raw_rotations_by_node[node_index][time_index];
+                    let deviation = if angle < entry.min_rad {
+                        entry.min_rad - angle
+                    } else if angle > entry.max_rad {
+                        angle - entry.max_rad
+                    } else {
+                        0.0
+                    };
+                    let (max_deviation, worst_time, worst_angle, violations) =
+                        &mut accents[limit_index];
+                    if deviation > 0.0 {
+                        violations.push(JointLimitViolation {
+                            time_s,
+                            angle_rad: angle,
+                            deviation_rad: deviation,
+                        });
+                    }
+                    if deviation > *max_deviation {
+                        *max_deviation = deviation;
+                        *worst_time = time_s;
+                        *worst_angle = angle;
+                    }
+                }
+            }
+        }
+        for (limit, (max_deviation, worst_time, worst_angle, violations)) in
+            authored_limits.into_iter().zip(accents)
+        {
+            joint_limits.push(JointLimitDiagnostic {
+                node: limit.node,
+                constraint: Some(limit.constraint),
+                limit_min_rad: limit.min_rad,
+                limit_max_rad: limit.max_rad,
+                max_deviation_rad: max_deviation,
+                worst_time_s: worst_time,
+                worst_angle_rad: worst_angle,
+                violated: max_deviation > 0.0,
+                violations,
+            });
+        }
     }
 
     let mut candidates: Vec<DiagnosticIssue> = Vec::new();
