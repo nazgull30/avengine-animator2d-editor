@@ -1,5 +1,5 @@
-import { Container, Graphics, Matrix, Mesh, MeshGeometry, Sprite, Texture } from "pixi.js";
-import type { MeshBoneInfluence, MeshBoneWeightLock, MeshDraw } from "./session/types";
+import { BlendModeFilter, Container, Graphics, Matrix, Mesh, MeshGeometry, Sprite, Texture } from "pixi.js";
+import type { BlendMode, MeshBoneInfluence, MeshBoneWeightLock, MeshDraw } from "./session/types";
 import type { AssetId, ImageAssets, ImageRegion } from "./imageAssets";
 
 type Point = { x: number; y: number };
@@ -37,7 +37,7 @@ type Shape =
 export type StageSample = {
   meshes?: readonly MeshDraw[];
   nodes: readonly { id: string; world: Affine }[];
-  slots: readonly { id: string; bone: string; visible: boolean }[];
+  slots: readonly { id: string; bone: string; visible: boolean; blend_mode?: BlendMode }[];
   drawables: readonly {
     slot: string;
     attachment_id: string;
@@ -143,6 +143,11 @@ function meshView(previous: Container | undefined, draw: MeshDraw, texture?: Tex
 export function sampleLayers(art: (index: number) => Graphics) {
   const body = new Container(),
     overlay = new Container();
+  // Pixi's fixed-function multiply loses the source over transparent pixels.
+  // Scale premultiplied source RGB by the backdrop plus its uncovered fraction;
+  // normal source-over then contributes the remaining backdrop exactly once.
+  let multiply: BlendModeFilter | undefined;
+  body.once("destroyed", () => multiply?.destroy());
   const parts = new Map<string, { view: Graphics | Sprite | Mesh; index?: number }>(),
     marks = new Map<string, Graphics>();
   function update(
@@ -191,6 +196,15 @@ export function sampleLayers(art: (index: number) => Graphics) {
         }
         if (!index) geometry(part, d.kind);
       }
+      const mode = slot.blend_mode ?? "normal";
+      if (mode === "multiply") {
+        multiply ??= new BlendModeFilter({
+          gl: { functions: "", main: "finalColor = vec4(front.rgb * (back.rgb + (1.0 - back.a)), front.a);" },
+          gpu: { functions: "", main: "out = vec4<f32>(front.rgb * (back.rgb + vec3<f32>(1.0 - back.a)), front.a);" },
+        });
+        if (part.filters?.[0] !== multiply) part.filters = [multiply];
+      } else if (part.filters?.length) part.filters = null;
+      part.blendMode = mode === "additive" ? "add" : mode === "multiply" ? "normal" : mode;
       part.label = id;
       parts.set(id, { view: part, index });
       if (!mesh) place(part, d.attachment_world, index ? d.pivot.offset : undefined, image?.size);

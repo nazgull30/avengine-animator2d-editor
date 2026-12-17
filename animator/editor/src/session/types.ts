@@ -98,9 +98,7 @@ export type Slot = {
   draw_order: number;
   /**
    * Optional compositing mode; omitted on the wire means `normal` source-over,
-   * which keeps legacy documents and the committed WASM package unchanged.
-   * Additive, multiply and screen are carried for the next renderer pass; this
-   * editor does not blend pixels yet.
+   * which keeps legacy documents unchanged.
    */
   blend_mode?: BlendMode;
 };

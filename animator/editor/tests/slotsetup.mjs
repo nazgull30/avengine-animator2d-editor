@@ -42,6 +42,17 @@ try {
   };
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
+  const orbit = await save("orbit");
+  await click("Setup");
+  await click("Head");
+  await click("Slots · 1");
+  await field("blend").selectOption("screen");
+  await click("Apply slot");
+  const edited = await save("orbit-screen");
+  assert.equal(edited.slots.find((s) => s.bone === "head").blend_mode, "screen");
+  await capture("orbit-screen");
+  await click("Undo");
+  assert.deepEqual(await save("orbit-undo"), orbit);
   const image = await page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = 96;
@@ -85,13 +96,16 @@ try {
     order: "-7",
   }))
     await field(key).fill(value);
+  await field("blend").selectOption("multiply");
   await click("Apply slot");
   const posed = await capture("pivot");
   assert(!posed.equals(bound));
   await click("Undo");
   assert((await capture("undo")).equals(bound));
+  assert.equal(await field("blend").inputValue(), "normal");
   await click("Redo");
   assert((await capture("redo")).equals(posed));
+  assert.equal(await field("blend").inputValue(), "multiply");
   await click("New clip");
   await click("Create clip");
   const rotation = page.getByRole("spinbutton", { name: "Rotation" });
@@ -104,6 +118,7 @@ try {
     art = doc.skins[0].slots[0].attachments[0];
   assert.equal(slot.default_attachment, art.id);
   assert.equal(slot.draw_order, -7);
+  assert.equal(slot.blend_mode, "multiply");
   assert.equal(slot.layer, "base");
   assert.equal(slot.bone, "joint_1");
   assert.deepEqual(art.kind, {

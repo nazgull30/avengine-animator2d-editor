@@ -28,15 +28,29 @@ const rig = {
 };
 
 // Straight RGBA oracle, independent of Pixi and browser compositing.
-function reference(x, y, background) {
-  const f = alpha[y] / 255, b = alpha[x] / 255 * (1 - f);
-  const a = background ? 1 : f + b;
-  const rgb = front.map((v, i) => a ? Math.round((v * f + back[i] * b +
-    (background?.[i] ?? 0) * (1 - f - b)) / a) : 0);
-  return [...rgb, Math.round(255 * a)];
+function reference(mode, x, y, background) {
+  const f = alpha[y] / 255, b = alpha[x] / 255;
+  const a = mode === "additive" ? Math.min(1, f + b) : f + b * (1 - f);
+  const rgb = front.map((v, i) => {
+    const w = back[i];
+    const mixed = mode === "multiply" ? v * w / 255 :
+      mode === "screen" ? v + w - v * w / 255 : v;
+    const c = mode === "additive" ? Math.min(255, v * f + w * b) :
+      mixed * f * b + v * f * (1 - b) + w * b * (1 - f);
+    return Math.round(background ? c + background[i] * (1 - a) : a ? c / a : 0);
+  });
+  return [...rgb, background ? 255 : Math.round(255 * a)];
 }
 
 export async function testOverlap(video) {
+  const captures = {};
+  for (const mode of ["normal", "additive", "multiply", "screen"]) {
+    Object.assign(captures, await testMode(mode, video));
+  }
+  return captures;
+}
+
+async function testMode(mode, video) {
   const app = new Application();
   await app.init({ width: size, height: size, autoStart: false, preference: "webgl", backgroundAlpha: 0 });
   const session = await createAnimatorSession();
@@ -48,25 +62,26 @@ export async function testOverlap(video) {
   function compare(name, source, background, tolerance = 2) {
     ctx.clearRect(0, 0, size, size);
     ctx.drawImage(source, 0, 0, size, size);
+    name += `-${mode}`;
     captures[name] = canvas.toDataURL();
-    let max = 0;
+    let max = [0, 0, 0, 0];
     for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) {
-      const expected = reference(x, y, background);
+      const expected = reference(mode, x, y, background);
       const actual = ctx.getImageData(60 + x * 90, 60 + y * 90, 1, 1).data;
-      max = Math.max(max, ...expected.map((v, i) => Math.abs(actual[i] - v)));
-      if (max > tolerance) throw Error(`${name} ${x},${y}: ${actual} expected ${expected} ±${tolerance}`);
+      max = expected.map((v, i) => Math.max(max[i], Math.abs(actual[i] - v)));
+      if (Math.max(...max) > tolerance) throw Error(`${name} ${x},${y}: ${actual} expected ${expected} ±${tolerance}`);
     }
     console.log(`${name} max RGBA error: ${max}`);
   }
   try {
     const grid = ctx.createImageData(3, 3);
-    for (let i = 0; i < 9; i++) grid.data.set(reference(i % 3, Math.floor(i / 3)), i * 4);
+    for (let i = 0; i < 9; i++) grid.data.set(reference(mode, i % 3, Math.floor(i / 3)), i * 4);
     ctx.putImageData(grid, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(canvas, 0, 0, 3, 3, 0, 0, size, size);
-    captures["overlap-reference"] = canvas.toDataURL();
+    captures[`overlap-reference-${mode}`] = canvas.toDataURL();
     ctx.imageSmoothingEnabled = true;
-    session.loadJson(JSON.stringify(rig));
+    session.loadJson(JSON.stringify({ ...rig, slots: [slots[0], { ...slots[1], blend_mode: mode }] }));
     for (const { id, draw_order } of slots) {
       ctx.clearRect(0, 0, size, size);
       alpha.forEach((a, i) => {
@@ -79,7 +94,13 @@ export async function testOverlap(video) {
     }
     const request = { skin: "default", clip: "hold", pose: null, time_s: 0 };
     const sample = sampleForStage(session, request);
-    scene(app)({ sample, images, preview: true, bones: false, select() {}, camera: { x: 0, y: 0, zoom: 1 } });
+    const draw = scene(app);
+    const props = { images, preview: true, bones: false, select() {}, camera: { x: 0, y: 0, zoom: 1 } };
+    // Reuse the same display objects as when switching modes or undoing an edit.
+    const previous = mode === "multiply" ? "additive" : "multiply";
+    draw({ ...props, sample: { ...sample, slots: sample.slots.map(slot =>
+      slot.id === "front" ? { ...slot, blend_mode: previous } : slot) } });
+    draw({ ...props, sample });
     compare("overlap-preview", app.canvas);
     const stage = await openStage(size, images);
     try {

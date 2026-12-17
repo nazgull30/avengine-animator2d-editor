@@ -86,6 +86,8 @@ In **Animate → Hierarchy → Poses**, name and capture the whole rig or the se
 
 In Animate, toggle **Onion skin** (ghost) to compare poses up to four frames away, or **Motion trail** (curve) to trace the selected joint’s solved world position for up to ten frames each way. Blue is past and pink is future. Both start off, follow the Loop switch, stop at non-looping clip boundaries and stay hidden outside Animate. Neither changes the project. After building, run `node tests/overlays.mjs <capture-dir>` with the same Chromium setup as the live test.
 
+In **Setup → Slots**, choose **Blend mode** and click **Apply slot** (or **Create slot**). The mode applies to every attachment in the slot across skins. Undo and Redo restore it with the other slot properties. **Normal** uses source-over and is omitted when saved. **Additive** adds premultiplied colors and alpha, clamping each channel. **Multiply** darkens overlapping colors; **Screen** lightens them. Both preserve the source over empty pixels. Draw order determines the backdrop. The editor grid and export background are not part of that backdrop.
+
 ## Layers and masks
 
 Open **Layers and masks** next to Redo in the viewport toolbar. Layers draw back to front; select one to rename it, change its order, hide it, lock it or assign a mask. Move its slots in Setup before deleting it. Unlock a layer before changing its slots’ mask membership. Use **New mask** to select explicit joints and slots; **Invert membership** selects their complements. Layer masks filter rendered slots, while the active clip mask filters joint transforms outside Setup. Choose **No mask** on every referencing layer and clip before deleting a mask.
@@ -140,9 +142,18 @@ Run `node tests/files.mjs <capture-dir>` with the same setup to exercise the pro
 
 ### Slot image overlap regression
 
-Run `node tests/images.mjs ../../runs/overlap --video` from `animator/editor` with Playwright and Chromium supporting WebM and H.264 WebCodecs. Omit `--video` to skip those two codecs. The test saves `images-overlap-reference.png` and browser captures. Two synthetic PNG slots cross three back alpha values (columns) with three front values (rows): 0, 128 and 255. Each cell’s interior RGBA is checked against independent source-over arithmetic, including the output background where applicable. Maximum absolute channel errors allowed are 2 for transparent Pixi Preview, the video stage and decoded PNG, and 12 for decoded GIF, WebM and MP4 to allow palette and codec losses.
+Run `node tests/images.mjs ../../runs/overlap --video` from `animator/editor` with Playwright and Chromium supporting WebM and H.264 WebCodecs. Omit `--video` to skip those two codecs. The test saves `images-overlap-reference-<mode>.png` and browser captures for each mode. Two synthetic PNG slots cross three back alpha values (columns) with three front values (rows): 0, 128 and 255. Each cell’s interior RGBA is checked against independent straight-alpha blend arithmetic, including the output background where applicable. Maximum absolute channel errors allowed are 2 for transparent Pixi Preview, the video stage and decoded PNG, and 12 for decoded GIF, WebM and MP4 to allow palette and codec losses.
 
-This covers normal source-over only. Schema `Slot` has no blend mode and runtime `resolve_slots` cannot carry one into `SlotSample`. Additional modes need a backward-compatible field and corresponding runtime and editor session types before renderer comparisons. Encoded exports here use an opaque background; edge filtering and transparent codec output are not tested.
+Measured maximum absolute errors (R/G/B/A, 8-bit) in Chromium 160.0.8195.19 across the nine cells per mode:
+
+| Mode | Preview and video stage | PNG and GIF | WebM | MP4 |
+| --- | --- | --- | --- | --- |
+| Normal | 1/1/1/0 | 0/0/0/0 | 2/1/2/0 | 2/1/2/0 |
+| Additive | 1/1/1/0 | 1/1/1/0 | 2/1/2/0 | 2/1/3/0 |
+| Multiply | 1/1/1/0 | 0/0/0/0 | 2/1/2/0 | 2/1/3/0 |
+| Screen | 1/1/1/0 | 0/0/0/0 | 2/1/2/0 | 2/1/3/0 |
+
+Preview and the video stage use transparent canvases. Decoded exports here use an opaque background; edge filtering, transparent codec output and other GPU or codec implementations are not tested. Multiply needs an extra WebGL backdrop pass. `node tests/slotsetup.mjs ../../runs/blend-setup` checks the Orbit Head slot, saved JSON and history after a production build.
 
 ## Export Video
 
