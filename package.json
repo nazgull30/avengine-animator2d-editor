@@ -15,9 +15,10 @@
     "test:animator-launcher": "node --test animator/launcher/server.test.mjs",
     "test:animator-export": "node --test animator/launcher/export.test.mjs",
     "test:launcher": "node --test animator/launcher/start.test.mjs animator/launcher/server.test.mjs animator/launcher/export.test.mjs",
-    "test:animator-bench": "node --test animator/bench/tests/project.test.mjs animator/bench/tests/mesh-consistency.test.mjs",
+    "test:animator-bench": "node --test animator/bench/tests/project.test.mjs animator/bench/tests/mesh-consistency.test.mjs animator/bench/tests/skinning-workload.test.mjs",
     "bench:animator-project": "node animator/bench/run.mjs",
     "bench:animator-browser": "node animator/bench/browser-metrics.mjs",
-    "bench:animator-sample": "node animator/bench/sample-isolation.mjs"
+    "bench:animator-sample": "node animator/bench/sample-isolation.mjs",
+    "bench:animator-skinning": "node animator/bench/skinning-match.mjs"
   }
 }

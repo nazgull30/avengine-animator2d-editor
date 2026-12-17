@@ -44,6 +44,14 @@ node animator/bench/sample-isolation.mjs             # frame-cost split, Node
 node animator/bench/sample-isolation.mjs --json --frames 120
 ```
 
+The matched skinning comparison needs the same Playwright install and hardware
+Chromium, and writes nothing:
+
+```sh
+node animator/bench/skinning-match.mjs
+node animator/bench/skinning-match.mjs --vertices 9216 --frames 40 --json
+```
+
 `PLAYWRIGHT_MODULE` overrides where Playwright is resolved from. The script
 serves `animator/editor/dist` for the app and a read-only repository server for
 the WebAssembly harness page, both on loopback with ephemeral ports.
@@ -73,6 +81,7 @@ shared mesh's deformed vertices byte-identical. No timing is asserted.
 | `browser-metrics.mjs` app | open to first stage paint, presented `requestAnimationFrame` intervals over three playback runs, rotation edit to store commit and to painted frames, JS heap used and reserved, RSS of the whole Chromium process tree, canvas renderer string |
 | `browser-metrics.mjs` wasm | in-Chromium load time, frame sampling, store edits, snapshot serialization, exact reserved capacity before and after load and edits, capacity and per-state cost at history depths 8 and 64, memory still held after undoing every state |
 | `browser-metrics.mjs --mesh-loads` | one row per representative mesh load: Rust sampling cost from `run.mjs`, presented intervals without tracing, then the same playback under a DevTools trace split into renderer-main and GPU-process task time per frame, plus whether `EXT_disjoint_timer_query_webgl2` ever returned a value |
+| `skinning-match.mjs` | the same two-bone skinning workload on a CPU reference loop and a WebGL2 transform-feedback pass: microseconds per vertex from a two-size fit, fixed submission and readback cost, timer-query availability, and a vertex-by-vertex difference between the GPU buffer and the CPU reference |
 | `sample-isolation.mjs` | the same frame grid in Node: `sample_json` and `JSON.parse` separately, `mesh_json`, deformation-track, pose-track and weighted-blending controls, envelope composition (deformed positions against UVs, triangles and the duplicated slot geometry), `diagnose` as a pose-plus-skinning upper bound, and the document serializer's byte rate |
 
 Memory is read from the module export itself
@@ -334,16 +343,18 @@ MiB (49%), and the rest is slot metadata and nodes. The same shares hold at
 slice changes per frame; the UVs, triangles and slot copies are invariant.
 
 Serialization and skinning cannot be separated through this API: every store
-call returns a JSON string, so there is no call that skins without serializing.
-The bound uses the fastest JSON rate this crate reached on the same load, its
-document serializer: 167-245 MiB/s for 16-17 MiB documents. Assuming the
-envelope is not emitted faster than 245 MiB/s, serialization is at least 8.1 ms
-of the 8.89 ms call at 9216 vertices and at least 32 ms of the 36 ms call at
-36864, which leaves at most 0.8 ms and 3.9 ms for pose and skinning. The bound
-only errs upward for that residual: the envelope would have to serialize about
-1.7 times faster than the document snapshot for pose and skinning to reach 4 ms
-at 9216 vertices, and the envelope is serialized from a borrowed sample rather
-than a cloned document, so it may well be faster.
+call returns a JSON string, so there is no call that skins without serializing,
+no call that isolates allocation or copying, and no way to tell base geometry
+evaluation from envelope serialization by removing tracks. What the controls do
+establish is a ceiling on the parts they remove: deformation tracks at most
+0.15 ms, pose tracks within noise, and weighted blending at most 1.37 ms of the
+call. The rest of the call — pose evaluation, base geometry evaluation,
+skinning, allocation, copying and serialization — is reported here as one
+combined cost and is not apportioned. An earlier revision of this note divided
+it with a serialization floor derived from the document serializer's byte rate;
+that floor is withdrawn because it assumed a rate for a payload the crate never
+measured, so no per-part serialization or skinning figure follows from these
+numbers.
 
 Budget at 60 fps, 16.67 ms per frame. The pace column is the measured
 `requestAnimationFrame` median for the matching load from the hardware sweep,
@@ -361,6 +372,52 @@ The transport alone crosses the 60 fps budget between 4608 and 9216 vertices,
 which is why `dense` misses deadlines while `wide` is marginal. Vsync masks
 everything below roughly 14 ms per frame, so pacing only separates the loads
 above that point.
+
+### CPU against GPU on a matched skinning workload
+
+`node animator/bench/skinning-match.mjs` runs one small skinning problem through
+both sides: two weighted bones over an affine transform, the same vertices, the
+same weights and the same matrices, with the GPU pass in a WebGL2
+transform-feedback vertex shader on ANGLE Metal and the CPU pass as a JavaScript
+loop in the same page. The CPU loop is the reference: its output is compared
+vertex by vertex with the buffer the GPU wrote.
+
+Timing this driver honestly needed three measurement decisions, all of them
+recorded because each was found by probing:
+
+- timer queries are advertised on this driver and never resolve, so they are
+  counted and not used;
+- a completion fence returned immediately for 124 million vertices, so
+  completion is forced with a readback of the transform-feedback buffer instead;
+- repeated draws inside one transform feedback pass do not execute on this
+  driver: a 512-iteration shader cost 10 ms for one draw and 12.6 ms for 256
+  identical draws. Each measurement therefore draws one vertex set per pass, and
+  the vertex set is repeated to two sizes so a two-point fit separates the
+  per-vertex cost from the fixed cost of submission and readback.
+
+Measured 2026-12-17 at 1-minute load average 3.18, 20 frames per point, medians
+of those frames:
+
+| Load | Vertex sets measured | CPU us/vertex | GPU us/vertex | CPU/GPU | Fixed cost per pass | Max vertex difference |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1152 | 262656 / 1049472 | 0.00208 | 0.00102 | 2.05 | 0.43 ms | 7.6e-6 |
+| 9216 | 267264 / 1050624 | 0.00209 | 0.00102 | 2.05 | 0.43 ms | 7.6e-6 |
+| 36864 | 294912 / 1069056 | 0.00212 | 0.00090 | 2.35 | 0.53 ms | 7.6e-6 |
+
+The GPU is about twice as fast per vertex as this CPU loop, so the whole
+skinning difference at the fixture's largest load is about 40 us per frame. The fixed
+cost per measured pass, 0.43-0.53 ms, is the readback synchronisation and
+submission, not vertex work, and it is the floor this harness can resolve.
+
+Limits of that experiment: the CPU side is a JavaScript loop, not the Rust
+sampler, so it shows how much the math costs in the same language and hardware
+class rather than what the editor pays; the vertices are repeated to reach a
+measurable batch, so memory locality differs from a real mesh; buffers are
+uploaded once, so a renderer's per-frame upload is excluded; one transform
+feedback pass is not a renderer, which adds state, blending, textures and buffer
+management; and headless ANGLE is not a headed browser. It is a bounded
+comparison of the skinning math, not a GPU skinning benchmark for the editor.
+
 ### Frame consistency
 
 The comparison is only valid if a heavier load leaves earlier frames unchanged.
@@ -374,29 +431,34 @@ passes all 20 checks.
 
 ### Recommendation on GPU skinning
 
-Keep CPU skinning as the default, and do not read that as a verdict on GPU
-acceleration. No CPU-versus-GPU skinning comparison was run here: the harness
-could not measure GPU execution time, so nothing in these numbers says a GPU
-skinning path would be slow or fast. What the measurements do say is where the
-frame goes. At 9216 deforming vertices a frame costs 17.46 ms, of which at
-least 8.6 ms is the JavaScript parse of the envelope and at least 8.1 ms is
-Rust serialization; at most 0.8 ms is skinning and pose. At 36864 vertices the
-frame is 74.70 ms with at least 32 ms of serialization and at most 3.9 ms of
-skinning and pose. A GPU skinning path would replace only that residual, unless
-it also removed the per-frame envelope, which is 88% invariant geometry at
-every load.
+Keep CPU skinning as the default. That is a decision about where the frame goes,
+not a verdict on GPU acceleration: this benchmark does not apportion the sampler
+and cannot measure GPU execution, so nothing here says a GPU skinning path would
+be slow or fast. What the numbers do say is where the frame goes. At 9216
+deforming vertices a frame is 17.46 ms, and the parts the controls can remove
+(weighted blending, track sampling) account for under 1 ms of it, so the frame
+is dominated by the combined pose, geometry, skinning and serialization cost,
+plus 8.6 ms of `JSON.parse`. At 36864 vertices the frame is 74.70 ms with 38.7
+ms of parse and the same combined cost on the other side. A GPU skinning path
+would replace only the skinning part of that combined cost, unless it also
+removed the per-frame envelope, which is 88% invariant geometry at every load.
 
-Threshold for further investigation: measure a GPU skinning path when a project
-really has more than roughly 40000 deforming rest vertices per frame, the point
-where the residual compute bound reaches 4 ms, one quarter of the 60 fps
-budget, at the measured 0.1 us per vertex residual. Below that the frame is
-bounded by transport and does not need GPU work to explain it; the transport
-crosses the whole budget between 4608 and 9216 vertices, which is a payload and
-format question, not a skinning question. Any such evaluation has to measure GPU
-execution rather than GPU-process task time, for example with a WebGPU or WebGL
-timestamp query on a browser and driver where queries resolve, and it has to
-carry the same payload the renderer would consume, otherwise the comparison
-answers a question this renderer does not ask.
+A separate bounded experiment asks how much skinning math is even there (see
+[CPU against GPU on a matched skinning workload](#cpu-against-gpu-on-a-matched-skinning-workload)):
+the same two-bone skin costs about 2.1 ns per vertex in a CPU loop and about
+1.0 ns per vertex on the GPU, so at 36864 vertices the entire skinning
+difference between the two paths is roughly 40 us. That is two orders of
+magnitude below the 74.70 ms frame, which is why a GPU skinning change cannot be
+justified by this evidence. It is also why no vertex-count threshold is
+published here: the transport crosses the whole 60 fps budget between 4608 and
+9216 vertices, and a skinning threshold derived from an unmeasured split would
+be a guess.
+
+What would settle the question, and is still open, is a measurement of the Rust
+sampler without its envelope, for example a store export that returns a sample
+without serializing it, plus a renderer-shaped GPU skinning path timed with
+resolved GPU timestamps rather than the matched microbenchmark. Neither exists
+in this tree.
 
 Cheaper options to evaluate before any renderer change keep the sampler's
 output identical: caching rest-pose transform blocks, dropping the duplicated
@@ -434,10 +496,19 @@ or moving only the vertex loop to a worker.
   returned no canvas, so its row is a raster bound rather than a full matched
   set.
 - Skinning is not separable from serialization through the public store API.
-  Every call returns a JSON string, so the split in this note comes from
-  matched controls, the payload composition and the document serializer's own
-  byte rate, and the compute figure is a bound, not a measurement. A store
-  export that returns a sample without serializing it would settle the split.
+  Every call returns a JSON string, so the split in this note comes from matched
+  controls and the payload composition, the residual is reported as one combined
+  cost, and no per-part serialization or skinning figure is claimed for the
+  sampler. A store export that returns a sample without serializing it would
+  settle the split.
+- The matched skinning comparison measures a JavaScript CPU loop, not the Rust
+  sampler, and it resolves no GPU execution time: the per-vertex GPU figure comes
+  from readback-forced completion on a two-size fit, so it includes submission and
+  the two-point fit only keeps the fixed cost out. Timer queries are advertised
+  and never resolve, a completion fence returned immediately for 124 million
+  vertices, and repeated draws inside one transform feedback pass do not execute
+  on this driver; those three observations are why the method looks the way it
+  does, and they are also why this is not a renderer benchmark.
 - The isolation numbers are Node measurements on the committed WebAssembly
   package at load 3.69, 120 frames. The `-1.92 ms` pose-track entry at 36864
   vertices is noise from separate stores and is reported as it came out rather
