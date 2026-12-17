@@ -7,7 +7,8 @@
 // runtime through `animator/crates/wasm/tests/frame_parity.rs`, and this check
 // samples them again through the committed browser WebAssembly package. Node
 // loads exactly the module the React editor loads, so no browser or Cargo build
-// is needed; only the compiled target differs.
+// is needed; only the compiled target differs. `frame_parity_browser.mjs` runs
+// the same comparison in real Chromium.
 //
 // Regenerate the native snapshot after an intended runtime change with:
 //
@@ -20,13 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 
-/** Absolute tolerance for every sampled number, in rig units or radians.
- *
- * Both targets run the same `f64` runtime, so the only expected divergence is
- * the platform libm behind `sin`, `cos` and `atan2`, whose results may differ
- * by a few ulps on large-world rigs. A nanometre-scale bound stays far below
- * the smallest authored distance while still allowing that last-bit noise. */
-const TOLERANCE = 1e-9;
+import { compareFrames, frameOf } from "./frame_parity_support.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../../..");
@@ -42,17 +37,15 @@ const wasm = await import(pathToFileURL(glue).href);
 wasm.initSync({ module: bytes });
 
 /** Load one fixture document through the adapter's own validation. */
-function openDocument(document) {
-  const text = readFile(join(repoRoot, document.path), "utf8");
-  return Promise.resolve(text).then((body) => {
-    const animator = new wasm.Animator();
-    const envelope = JSON.parse(
-      document.format === "ron" ? animator.load_ron(body) : animator.load_json(body),
-    );
-    assert.equal(envelope.ok, true, `${document.id}: ${JSON.stringify(envelope.error)}`);
-    assert.equal(envelope.revision, 0);
-    return animator;
-  });
+async function openDocument(document) {
+  const text = await readFile(join(repoRoot, document.path), "utf8");
+  const animator = new wasm.Animator();
+  const envelope = JSON.parse(
+    document.format === "ron" ? animator.load_ron(text) : animator.load_json(text),
+  );
+  assert.equal(envelope.ok, true, `${document.id}: ${JSON.stringify(envelope.error)}`);
+  assert.equal(envelope.revision, 0);
+  return animator;
 }
 
 /** The adapter accepts only its own request members, never the fixture id. */
@@ -63,78 +56,12 @@ function wireRequest(request) {
   return JSON.stringify(body);
 }
 
-function vec2(value) {
-  return { x: value.x, y: value.y };
-}
-
-function frameOf(request, animator) {
-  const envelope = JSON.parse(animator.sample_json(wireRequest(request)));
-  assert.equal(envelope.ok, true, `${request.id}: ${JSON.stringify(envelope.error)}`);
-  const sampled = envelope.sample;
+function frameFromAdapter(request, animator) {
+  const sampled = JSON.parse(animator.sample_json(wireRequest(request)));
+  assert.equal(sampled.ok, true, `${request.id}: ${JSON.stringify(sampled.error)}`);
   const meshes = JSON.parse(animator.mesh_json(wireRequest(request)));
   assert.equal(meshes.ok, true, `${request.id}: ${JSON.stringify(meshes.error)}`);
-  return {
-    id: request.id,
-    document: request.document,
-    clip: request.clip ?? null,
-    pose: request.pose ?? null,
-    skin: request.skin,
-    time_s: request.time_s,
-    nodes: sampled.nodes.map((node) => ({
-      id: node.id,
-      parent: node.parent,
-      local: {
-        translation: vec2(node.local.translation),
-        rotation_rad: node.local.rotation_rad,
-        scale: vec2(node.local.scale),
-      },
-      world: {
-        m11: node.world.m11,
-        m12: node.world.m12,
-        m21: node.world.m21,
-        m22: node.world.m22,
-        tx: node.world.tx,
-        ty: node.world.ty,
-      },
-    })),
-    meshes: meshes.meshes.map((mesh) => ({
-      slot: mesh.slot,
-      attachment: mesh.attachment,
-      source_attachment: mesh.source_attachment,
-      layer: mesh.layer,
-      draw_order: mesh.draw_order,
-      asset: mesh.asset,
-      region: mesh.region,
-      positions: mesh.positions.map(vec2),
-      uvs: mesh.uvs.map(vec2),
-      indices: mesh.indices,
-    })),
-  };
-}
-
-/** Recursively compare numbers with TOLERANCE and track the worst difference. */
-function compare(left, right, path, worst) {
-  if (typeof left === "number" && typeof right === "number") {
-    const difference = Math.abs(left - right);
-    if (difference > worst.value) worst.value = difference, worst.path = path;
-    assert.ok(
-      difference <= TOLERANCE,
-      `${path}: ${left} vs ${right} differs by ${difference} > ${TOLERANCE}`,
-    );
-    return;
-  }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    assert.ok(Array.isArray(left) && Array.isArray(right), `${path}: array shape differs`);
-    assert.equal(left.length, right.length, `${path}: array lengths differ`);
-    left.forEach((entry, index) => compare(entry, right[index], `${path}[${index}]`, worst));
-    return;
-  }
-  if (left && right && typeof left === "object") {
-    assert.deepEqual(Object.keys(left).sort(), Object.keys(right).sort(), `${path}: keys differ`);
-    for (const key of Object.keys(left)) compare(left[key], right[key], `${path}.${key}`, worst);
-    return;
-  }
-  assert.deepEqual(left, right, `${path}: value differs`);
+  return frameOf(request, sampled.sample, meshes.meshes);
 }
 
 test("browser WebAssembly frames match the native snapshot", async (t) => {
@@ -148,20 +75,17 @@ test("browser WebAssembly frames match the native snapshot", async (t) => {
   for (const document of fixture.documents) documents.set(document.id, await openDocument(document));
 
   const mismatches = [];
+  const worst = { value: 0, path: "$" };
   for (const [index, request] of fixture.requests.entries()) {
     const animator = documents.get(request.document);
     assert.ok(animator, `${request.id}: document ${request.document} is loaded`);
-    const actual = frameOf(request, animator);
-    assert.deepEqual(actual, frameOf(request, animator), `${request.id}: sampling is not deterministic`);
+    const actual = frameFromAdapter(request, animator);
+    assert.deepEqual(actual, frameFromAdapter(request, animator), `${request.id}: sampling is not deterministic`);
 
-    const worst = { value: 0, path: "$" };
-    try {
-      compare(expected.frames[index], actual, `frames[${index}]`, worst);
-    } catch (error) {
-      mismatches.push(`${request.id}: ${error.message}`);
-      continue;
-    }
-    t.diagnostic(`${request.id}: worst difference ${worst.value} at ${worst.path}`);
+    const frame = compareFrames(expected.frames[index], actual);
+    if (frame.worst.value > worst.value) Object.assign(worst, frame.worst);
+    mismatches.push(...frame.mismatches.map((message) => `${request.id}: ${message}`));
   }
+  t.diagnostic(`maximum numeric difference ${worst.value} at ${worst.path}`);
   assert.deepEqual(mismatches, [], `WASM/native frame mismatches:\n${mismatches.join("\n")}`);
 });
