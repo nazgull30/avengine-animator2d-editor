@@ -22,6 +22,19 @@ assert(dir, "Usage: node tests/psd-import.mjs <capture-dir>");
 await mkdir(dir, { recursive: true });
 
 const CANVAS = { width: 40, height: 32 };
+
+/** A transparent layer with an opaque border; it anchors the canvas on stage. */
+function ring(width, height, thickness, [r, g, b]) {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const edge =
+        x < thickness || y < thickness ||
+        x >= width - thickness || y >= height - thickness;
+      rgba.set([r, g, b, edge ? 255 : 0], (y * width + x) * 4);
+    }
+  return rgba;
+}
 const layers = [
   // Bottom-most first, the order the importer reports and draws.
   { name: "Back", left: 2, top: 4, width: 12, height: 10, rgba: solid(12, 10, [220, 30, 40]), opacity: 255, blendKey: "norm" },
@@ -186,7 +199,158 @@ try {
   );
   await page.screenshot({ path: join(dir, "1280x720-reopened.png") });
 
-  // 6. A PSD without raster layers is refused by name and changes nothing.
+  // 6. The rendered stage puts every layer where its PSD bounds say.
+  // The canvas-sized ring layer anchors the mapping: its box is the canvas the
+  // PSD declares, so no fitted camera value is assumed. Translucent layers are
+  // compared against the layer colour composited over the empty stage backdrop,
+  // which also proves their opacity reached the pixels on screen.
+  const STAGE = { width: 48, height: 36 };
+  const stageLayers = [
+    { name: "Frame", left: 0, top: 0, width: 48, height: 36, rgba: ring(48, 36, 2, [255, 255, 0]), opacity: 255, blendKey: "norm" },
+    { name: "Base", left: 2, top: 22, width: 12, height: 9, rgba: solid(12, 9, [220, 30, 40]), opacity: 255, blendKey: "norm" },
+    { name: "Glass", left: 26, top: 4, width: 11, height: 8, rgba: solid(11, 8, [30, 200, 60]), opacity: 128, blendKey: "norm", rle: true },
+    { name: "Plate", left: 30, top: 8, width: 6, height: 4, rgba: solid(6, 4, [20, 40, 230]), opacity: 255, blendKey: "norm" },
+    { name: "Spark", left: 6, top: 6, width: 4, height: 3, rgba: solid(4, 3, [240, 20, 200]), opacity: 64, blendKey: "norm" },
+  ];
+  const stagePath = join(dir, "stage.psd");
+  await writeFile(
+    stagePath,
+    buildPsd({ width: STAGE.width, height: STAGE.height, layers: stageLayers }),
+  );
+
+  const delta = (one, two) =>
+    Math.max(...one.map((value, channel) => Math.abs(value - two[channel])));
+
+  /** Colour boxes and canvas-relative samples of the live stage canvas. */
+  async function measureStage() {
+    // Skeleton markers would sit on top of the artwork.
+    const skeleton = button("Show skeleton");
+    if ((await skeleton.getAttribute("aria-pressed")) === "true") await skeleton.click();
+    await page.waitForTimeout(250);
+    const capture = await page.locator(".stage canvas").screenshot();
+    return page.evaluate(async (encoded) => {
+      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const surface = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const context = surface.getContext("2d");
+      context.drawImage(bitmap, 0, 0);
+      const { data, width, height } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+      bitmap.close();
+      const pixel = (x, y) => {
+        const at = (Math.min(height - 1, Math.max(0, Math.round(y))) * width +
+          Math.min(width - 1, Math.max(0, Math.round(x)))) * 4;
+        return [data[at], data[at + 1], data[at + 2]];
+      };
+      const within = (one, two, tolerance) =>
+        Math.max(...one.map((value, channel) => Math.abs(value - two[channel]))) <= tolerance;
+      const box = (colour, tolerance) => {
+        let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
+        for (let y = 0; y < height; y++)
+          for (let x = 0; x < width; x++)
+            if (within(pixel(x, y), colour, tolerance)) {
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+            }
+        return maxX < 0 ? null : [minX, minY, maxX - minX + 1, maxY - minY + 1];
+      };
+      const frame = box([255, 255, 0], 12);
+      // Away from the artwork the stage renders nothing, so that pixel is the
+      // backdrop a translucent layer is composited over.
+      const background = frame ? pixel(frame[0] / 2, frame[1] / 2) : pixel(2, 2);
+      const blend = (source, alpha) =>
+        source.map((value, channel) =>
+          Math.round((value * alpha + background[channel] * (255 - alpha)) / 255));
+      const glass = blend([30, 200, 60], 128);
+      const spark = blend([240, 20, 200], 64);
+      const scale = frame ? frame[2] / 48 : 0;
+      const at = (x, y) => pixel(frame[0] + x * scale, frame[1] + y * scale);
+      return {
+        size: [width, height],
+        background,
+        scale,
+        boxes: {
+          frame,
+          base: box([220, 30, 40], 12),
+          glass: box(glass, 6),
+          plate: box([20, 40, 230], 12),
+          spark: box(spark, 6),
+        },
+        blends: { glass, spark },
+        samples: {
+          frame: at(1, 1),
+          // Inside Glass only; Plate starts at y 8 and ends at x 36.
+          glass: at(28, 6),
+          plate: at(33, 10),
+          spark: at(8, 7.5),
+        },
+      };
+    }, capture.toString("base64"));
+  }
+
+  const canvasBox = (layer, scale) => [
+    layer.left * scale,
+    layer.top * scale,
+    layer.width * scale,
+    layer.height * scale,
+  ];
+  await choose("Import PSD layers…", stagePath);
+  await page.waitForFunction(
+    () => document.querySelector(".documentName")?.title === "stage.psd",
+  );
+  await page.getByText(/Imported 5 raster layers/).waitFor();
+  const staged = await measureStage();
+  const S = staged.scale;
+  assert.ok(S > 1, `stage scale ${S}`);
+  const frame = staged.boxes.frame;
+  assert.ok(frame, "canvas anchor layer rendered");
+  // The anchor keeps the PSD aspect and its own canvas-sized extent.
+  assert.ok(Math.abs(frame[3] - STAGE.height * S) <= 2, `canvas height ${frame[3]}`);
+  const offset = (box) => [
+    box[0] - frame[0],
+    box[1] - frame[1],
+    box[2],
+    box[3],
+  ];
+  const near = (actual, wanted, label) => {
+    assert.ok(actual, `${label} rendered`);
+    actual.forEach((value, index) =>
+      assert.ok(
+        Math.abs(value - wanted[index]) <= 2,
+        `${label}[${index}] ${value} vs ${wanted[index]}`,
+      ),
+    );
+  };
+  // Right and down from the canvas origin, so a mirrored or swapped axis shows.
+  near(offset(staged.boxes.base), canvasBox(stageLayers[1], S), "Base");
+  near(offset(staged.boxes.plate), canvasBox(stageLayers[3], S), "Plate");
+  near(offset(staged.boxes.glass), canvasBox(stageLayers[2], S), "Glass");
+  near(offset(staged.boxes.spark), canvasBox(stageLayers[4], S), "Spark");
+  assert.ok(delta(staged.samples.frame, [255, 255, 0]) <= 8, "canvas ring colour");
+  // Layer opacity reached the stage pixels, and Plate still draws over Glass.
+  assert.ok(delta(staged.samples.glass, staged.blends.glass) <= 4, "glass blend");
+  assert.ok(delta(staged.samples.spark, staged.blends.spark) <= 4, "spark blend");
+  assert.ok(delta(staged.samples.plate, [20, 40, 230]) <= 4, "plate over glass");
+  assert.ok(delta(staged.blends.glass, [30, 200, 60]) > 30, "glass is translucent");
+
+  // Saving the package and reopening it renders the same pixels in the same
+  // places, so nothing about the mapping is editor-session state.
+  const stagedArchive = page.waitForEvent("download");
+  await button("Project").click();
+  await page.getByRole("menuitem", { name: "Export Package ZIP" }).click();
+  const archiveFile = await stagedArchive;
+  const stagedZip = join(dir, "stage.zip");
+  await archiveFile.saveAs(stagedZip);
+  await choose("Open Package", stagedZip);
+  await page.waitForFunction(
+    () => document.querySelector(".documentName")?.title === "animator.ron",
+  );
+  const restaged = await measureStage();
+  assert.deepEqual(restaged.boxes, staged.boxes);
+  assert.deepEqual(restaged.samples, staged.samples);
+
+  // 7. A PSD without raster layers is refused by name and changes nothing.
   const flatPath = join(dir, "flat.psd");
   await writeFile(flatPath, buildPsd({ width: 8, height: 8, layers: [] }));
   await choose("Import PSD layers…", flatPath);
@@ -199,7 +363,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PSD import kept three raster layers, stacking, offsets, sizes, opacity and blend modes, and the saved package reopened with every texture bound.",
+    "PSD import kept three raster layers, stacking, offsets, sizes, opacity and blend modes, and the saved package reopened with every texture bound. The stage drew all five anchor-checked layers at their PSD bounds with their opacity, over the right stacking, before and after a package round trip.",
   );
 } finally {
   await browser?.close();
