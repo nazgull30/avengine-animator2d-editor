@@ -3,7 +3,7 @@ import type { StackCommand } from "../session/commands";
 import type { StackIntent } from "./Stack";
 import { modifierLabels } from "./defaults";
 
-type Mutation = Extract<StackIntent, { type: "add" | "patch" | "move" | "delete" | "setKey" | "removeKey" | "bake" }>;
+type Mutation = Extract<StackIntent, { type: "add" | "patch" | "move" | "delete" | "setKey" | "removeKey" | "bake" | "matchPose" }>;
 
 export function addConstraint(entries: readonly Constraint[], kind: Constraint["kind"], name: string, blend: number): StackCommand {
   const ids = new Set(entries.map(c => c.id));
@@ -14,6 +14,10 @@ export function addConstraint(entries: readonly Constraint[], kind: Constraint["
 
 export function stackCommand(entries: readonly Constraint[], intent: Mutation): StackCommand {
   switch (intent.type) {
+    case "matchPose": return {
+      type: intent.to === "fk" ? "switch_two_bone_ik_to_fk" : "switch_two_bone_fk_to_ik",
+      clip: intent.clipId, constraint: intent.id, time_s: intent.time_s,
+    };
     case "bake": return { type: "bake_modifiers", clip: intent.clipId, fps: intent.fps };
     case "add": return addConstraint(entries, intent.kind, modifierLabels[intent.kind.kind], 1);
     case "patch": return { type: "update_constraint", id: intent.id, ...intent.changes };
