@@ -67,6 +67,7 @@ mod playback;
 mod procedural;
 mod retarget;
 mod rotation_limit;
+mod secondary_motion;
 
 pub use alpha_contours::{
     AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
@@ -166,6 +167,10 @@ pub use retarget::{
 pub use rotation_limit::{
     EffectiveRotationLimit, effective_rotation_limits, effective_rotation_limits_at,
     rotation_limit_accepts,
+};
+pub use secondary_motion::{
+    MAX_AMPLITUDE_GAIN, SecondaryChannel, SecondaryMotionError, SecondaryMotionRequest,
+    generate_secondary_motion_clip,
 };
 
 /// Deterministic bisection tolerance on the Bezier parameter `s`.
@@ -2328,7 +2333,7 @@ fn last_key_at_or_before<'a, K>(
     result
 }
 
-fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
+pub(crate) fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
     if time_s < keys[0].time_s {
         return keys[0].value;
     }
@@ -2348,7 +2353,7 @@ fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
     left.value + (right.value - left.value) * eased
 }
 
-fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
+pub(crate) fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
     if time_s < keys[0].time_s {
         return keys[0].value;
     }
