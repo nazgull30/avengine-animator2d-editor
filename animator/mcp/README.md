@@ -180,8 +180,9 @@ Stable error codes match the document store: `stale_revision`,
   (`max_turn_rad`, radians) and its earliest vertex time, the sum of all changes
   (`total_turn_rad`, radians, not wrapped) and the dimensionless
   `corner_ratio = max_turn_rad / total_turn_rad` (`0` when the path never
-  turns). The summary `path_turn_peak` repeats the same fields for the node with
-  the largest maximum turn. Stationary or repeated positions are skipped rather
+  turns). The summary `path_turn_peak` identifies the `node` with the largest
+  maximum turn and reports its turn metrics, using `time_s` for the full
+  report’s `max_turn_time_s`. Stationary or repeated positions are skipped rather
   than adding a turn or a `NaN`, and the loop seam is not folded in. A polyline
   corner aligned with a sample reports its full authored angle at any sample
   rate; a smooth arc spreads the same total across its steps, so for a uniformly
