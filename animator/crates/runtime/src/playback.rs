@@ -11,6 +11,7 @@ use std::fmt;
 
 use avengine_animator_schema::{AnimDocument, Clip, ClipId, EventId, EventKey};
 use serde::{Deserialize, Serialize};
+use crate::clip_time::source_to_playback;
 
 /// Maximum number of events one playback call may emit.
 ///
@@ -134,8 +135,9 @@ pub fn start_events(
         .events
         .iter()
         .enumerate()
-        .filter(|(_, event)| event.time_s == 0.0)
-        .map(|(index, event)| emit(event, index, 0.0))
+        .map(|(index, event)| (index, event, source_to_playback(clip, event.time_s)))
+        .filter(|(_, _, playback_s)| *playback_s == 0.0)
+        .map(|(index, event, playback_s)| emit(event, index, playback_s))
         .collect();
     if events.len() > MAX_PLAYBACK_EVENTS {
         return Err(PlaybackError::EventLimitExceeded {
@@ -239,7 +241,8 @@ fn advance_non_looping(clip: &Clip, from_s: f64, to_s: f64) -> Result<EventBatch
     let mut events = Vec::new();
     if effective_from < effective_to {
         for (index, event) in clip.events.iter().enumerate() {
-            if event.time_s > effective_from && event.time_s <= effective_to {
+            let playback_s = source_to_playback(clip, event.time_s);
+            if playback_s > effective_from && playback_s <= effective_to {
                 if events.len() == MAX_PLAYBACK_EVENTS {
                     return Err(PlaybackError::AdvanceTooLarge {
                         from_s,
@@ -247,7 +250,7 @@ fn advance_non_looping(clip: &Clip, from_s: f64, to_s: f64) -> Result<EventBatch
                         max_events: MAX_PLAYBACK_EVENTS,
                     });
                 }
-                events.push(emit(event, index, event.time_s));
+                events.push(emit(event, index, playback_s));
             }
         }
     }
@@ -272,7 +275,7 @@ fn advance_looping(clip: &Clip, from_s: f64, to_s: f64) -> Result<EventBatch, Pl
     let mut plan: Vec<(usize, f64, usize)> = Vec::new();
     let mut total = 0usize;
     for (index, event) in clip.events.iter().enumerate() {
-        let clip_time = event.time_s;
+        let clip_time = source_to_playback(clip, event.time_s);
         let raw_first = ((from_s - clip_time) / duration).floor() + 1.0;
         let raw_last = ((to_s - clip_time) / duration).floor();
 
@@ -355,7 +358,7 @@ fn advance_looping(clip: &Clip, from_s: f64, to_s: f64) -> Result<EventBatch, Pl
         let event = &clip.events[index];
         for offset in 0..count {
             let loop_index = first + offset as f64;
-            let occurrence_s = event.time_s + loop_index * duration;
+            let occurrence_s = source_to_playback(clip, event.time_s) + loop_index * duration;
             if !occurrence_s.is_finite() {
                 return Err(PlaybackError::AdvanceTooLarge {
                     from_s,

@@ -214,6 +214,7 @@ fn clip_fixture() -> AnimDocument {
         duration_s: 1.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![
             NodeTransformTrack {
                 node: "root".into(),

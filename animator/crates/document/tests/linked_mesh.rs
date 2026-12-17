@@ -150,6 +150,7 @@ fn with_switch_clip(document: &AnimDocument) -> AnimDocument {
         duration_s: 1.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![],
         attachment_tracks: vec![AttachmentTrack {
             slot: SlotId::from("body"),
@@ -700,6 +701,7 @@ fn v3_documents_keep_running_v2_commands_without_a_version_downgrade() {
         duration_s: 1.0,
         looping: false,
         mask: None,
+        time_map: None,
         transform_tracks: vec![],
         attachment_tracks: vec![],
         draw_order_tracks: vec![],

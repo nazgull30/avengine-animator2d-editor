@@ -331,6 +331,7 @@ pub fn generate_periodic_motion_clip(
         duration_s: request.duration_s,
         looping: true,
         mask: None,
+        time_map: None,
         transform_tracks,
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),

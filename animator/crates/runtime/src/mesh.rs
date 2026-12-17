@@ -26,7 +26,7 @@ use avengine_animator_schema::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    angle::smoothstep, compose_world, eased_parameter, normalize_time, Affine2, Sample, SlotSample,
+    angle::smoothstep, compose_world, eased_parameter, source_time, Affine2, Sample, SlotSample,
 };
 
 /// Failure to resolve one mesh slot for binding.
@@ -173,7 +173,7 @@ pub fn sample_mesh_deform_offsets(clip: Option<&Clip>, time_s: f64) -> Vec<MeshD
     let Some(clip) = clip else {
         return Vec::new();
     };
-    let time_s = normalize_time(Some(clip), time_s);
+    let time_s = source_time(Some(clip), time_s);
     clip.mesh_deform_tracks
         .iter()
         .map(|track| MeshDeformSample {
@@ -196,6 +196,24 @@ pub fn clip_mesh_deform_offsets(
     vertex_count: usize,
     time_s: f64,
 ) -> Option<Vec<Vec2>> {
+    clip_mesh_deform_offsets_at_source_time(
+        clip,
+        attachment,
+        vertex_count,
+        source_time(Some(clip), time_s),
+    )
+}
+
+/// [`clip_mesh_deform_offsets`] for a caller that already holds the clip's
+/// source key time, such as a mixed layer. `source_time_s` is used as-is and
+/// is never remapped again.
+#[must_use]
+pub(crate) fn clip_mesh_deform_offsets_at_source_time(
+    clip: &Clip,
+    attachment: &AttachmentId,
+    vertex_count: usize,
+    source_time_s: f64,
+) -> Option<Vec<Vec2>> {
     let track = clip
         .mesh_deform_tracks
         .iter()
@@ -203,7 +221,7 @@ pub fn clip_mesh_deform_offsets(
     Some(interpolate_track_offsets(
         track,
         vertex_count.max(track.geometry.vertices.len()),
-        normalize_time(Some(clip), time_s),
+        source_time_s,
     ))
 }
 

@@ -212,6 +212,7 @@ fn clip_with(
         duration_s,
         looping,
         mask: None,
+        time_map: None,
         transform_tracks: vec![],
         attachment_tracks: vec![],
         draw_order_tracks: vec![],

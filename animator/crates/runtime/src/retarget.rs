@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, AttachmentKey, AttachmentTrack, Clip, ClipId, ConstraintId,
-    DrawOrderKey, DrawOrderTrack, EventKey, InfluenceTrack, Interpolation, MaskId, Node, NodeId,
-    NodeTransformTrack, SCHEMA_VERSION_V2, ScalarKey, SlotId, Transform2d, Vec2, Vec2Key,
-    is_valid_id, validate::validate_document,
+    is_valid_id, validate::validate_document, AnimDocument, AttachmentId, AttachmentKey,
+    AttachmentTrack, Clip, ClipId, ClipTimeMap, ClipTimePoint, ConstraintId, DrawOrderKey,
+    DrawOrderTrack, EventKey, InfluenceTrack, Interpolation, MaskId, Node, NodeId,
+    NodeTransformTrack, ScalarKey, SlotId, Transform2d, Vec2, Vec2Key, SCHEMA_VERSION_V2,
+    SCHEMA_VERSION_V5,
 };
 use serde::{Deserialize, Serialize};
 
@@ -272,6 +273,9 @@ pub enum RetargetError {
         node: NodeId,
         channel: String,
     },
+    UnsupportedTimeMap {
+        message: String,
+    },
     InvalidResult {
         message: String,
     },
@@ -413,6 +417,9 @@ impl fmt::Display for RetargetError {
                 f,
                 "retargeting node {node:?} produced a non-finite {channel} value"
             ),
+            Self::UnsupportedTimeMap { message } => {
+                write!(f, "clip time map cannot be retargeted: {message}")
+            }
             Self::InvalidResult { message } => {
                 write!(f, "retargeted clip failed target validation: {message}")
             }
@@ -674,9 +681,55 @@ impl MotionOptions {
         time_s / self.speed
     }
 
+    /// Converts a playback-to-source time map together with the clip duration.
+    ///
+    /// A map is authored on the source playback clock, so an unchanged
+    /// duration keeps its points verbatim. A speed change scales *both* axes by
+    /// the same factor as every key time and duration: the old map tied
+    /// playback `p` to source `s`, and the new map ties `p / speed` to
+    /// `s / speed`, so authored keys keep sampling exactly as before at the
+    /// retargeted clip's playback times. A conversion that would no longer
+    /// form a finite, strictly increasing full-range map is rejected instead
+    /// of being written or dropped.
+    fn scale_time_map(
+        &self,
+        time_map: Option<&ClipTimeMap>,
+        duration_s: f64,
+    ) -> Result<Option<ClipTimeMap>, RetargetError> {
+        let Some(map) = time_map else {
+            return Ok(None);
+        };
+        if self.speed == 1.0 {
+            return Ok(Some(map.clone()));
+        }
+        let points: Vec<ClipTimePoint> = map
+            .points
+            .iter()
+            .map(|point| ClipTimePoint {
+                playback_s: self.scale_time(point.playback_s),
+                source_s: self.scale_time(point.source_s),
+            })
+            .collect();
+        let scaled = ClipTimeMap { points };
+        if !scaled.is_well_formed(duration_s) {
+            return Err(RetargetError::UnsupportedTimeMap {
+                message: format!(
+                    "scaling by speed {} no longer yields a finite, strictly increasing \
+map spanning playback and source 0..={duration_s}",
+                    self.speed
+                ),
+            });
+        }
+        Ok(Some(scaled))
+    }
+
     /// Applies the horizontal mirror sign flip to a horizontal delta.
     fn horizontal(&self, delta: f64) -> f64 {
-        if self.mirror { -delta } else { delta }
+        if self.mirror {
+            -delta
+        } else {
+            delta
+        }
     }
 }
 
@@ -1090,12 +1143,18 @@ pub fn retarget_clip(
             })
             .collect()
     };
+    // A time map is authored on the source playback clock. Preserve it (and
+    // scale both axes with a speed change) instead of silently dropping it,
+    // which would change which authored key plays at each playback time.
+    let duration_s = options.scale_time(source_clip.duration_s);
+    let time_map = options.scale_time_map(source_clip.time_map.as_ref(), duration_s)?;
     let result = Clip {
         id: request.target_clip.clone(),
         name: source_clip.name.clone(),
-        duration_s: options.scale_time(source_clip.duration_s),
+        duration_s,
         looping: source_clip.looping,
         mask,
+        time_map,
         transform_tracks,
         attachment_tracks,
         draw_order_tracks,
@@ -1120,6 +1179,11 @@ pub fn retarget_clip(
     if !result.influence_tracks.is_empty() && staged.schema_version < SCHEMA_VERSION_V2 {
         staged.schema_version = SCHEMA_VERSION_V2;
     }
+    // A time map is schema v5 content, so a legacy target is staged at the
+    // version that can actually carry the preserved map.
+    if result.time_map.is_some() && staged.schema_version < SCHEMA_VERSION_V5 {
+        staged.schema_version = SCHEMA_VERSION_V5;
+    }
     validate_document(&staged).map_err(|error| RetargetError::InvalidResult {
         message: error.to_string(),
     })?;
@@ -1134,11 +1198,14 @@ pub fn retarget_clip(
 /// declare at least this version, otherwise the clip is version-restricted
 /// content in a v1 document and validation fails.
 pub fn required_schema_version(target: &AnimDocument, clip: &Clip) -> u32 {
-    if clip.influence_tracks.is_empty() {
-        target.schema_version
-    } else {
-        target.schema_version.max(SCHEMA_VERSION_V2)
+    let mut version = target.schema_version;
+    if !clip.influence_tracks.is_empty() {
+        version = version.max(SCHEMA_VERSION_V2);
     }
+    if clip.time_map.is_some() {
+        version = version.max(SCHEMA_VERSION_V5);
+    }
+    version
 }
 
 /// One zero-valued linear influence key per target constraint id, or nothing

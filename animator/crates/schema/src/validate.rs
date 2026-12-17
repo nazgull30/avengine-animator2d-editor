@@ -17,7 +17,7 @@ use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
 use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -2110,6 +2110,24 @@ fn validate_clips(
                 message: "must be greater than zero".to_owned(),
             });
         }
+        if let Some(map) = &clip.time_map {
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V5,
+                &format!("{path}.time_map"),
+                "clip time map",
+            )?;
+            if !map.is_well_formed(clip.duration_s) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.time_map.points"),
+                    message: format!(
+                        "must be finite, strictly increasing and span playback and \
+source 0..={}",
+                        clip.duration_s
+                    ),
+                });
+            }
+        }
         if let Some(mask) = &clip.mask {
             check_reference(
                 "mask",
@@ -2839,7 +2857,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V4,
+            supported: SCHEMA_VERSION_V5,
         });
     }
     let version = doc.schema_version;

@@ -244,6 +244,8 @@ Example packs and standalone clips are optional. The first visit indexes the cli
 
 **Save current clip** stores the whole source document as a browser-local RON snapshot together with the selected clip ID, so the joint IDs the clip references stay resolvable. Choose the clip, label and category; the category starts from the clip ID and the label must be unique in this library regardless of case. Limits: the snapshot lives only in this browser’s IndexedDB (`avengine.animator.motion-library.default` by default), not in the project file, not in a download and not in another browser, profile or machine. Personal snapshots do not include image files. Snapshots are capped at 8 MiB, and deleting asks for confirmation. Copying a personal entry into a project still goes through Transfer.
 
+**Search motions** filters the saved and bundled motions of the current source by label or clip ID across every category. The field comes before the category buttons in the shelf, so Tab runs from the heading through the search and then into the matching motions, with the categories or the library source in between when they are shown.
+
 Hover or focus a motion to preview it; otherwise the selected motion plays. ZIP previews use the original PNG/WebP files named by the source document’s `textures` map. Bundled motions use their own pack art when available. Missing, unreadable or oversized art falls back to joints, as do personal snapshots; a ZIP texture header is bounded before the browser decodes it (8192 per axis and 16 megapixels per image, matching image bindings). The preview runs in a private session at up to 30 fps with framing fitted over 25 poses. Reduced motion freezes it at time zero. Stopping the preview releases its session and temporary image URLs.
 
 ### Automatic joint mapping
@@ -265,6 +267,7 @@ From `animator/editor`:
 node --test tests/joint-map.mjs
 NODE_PATH=<playwright-modules> CHROMIUM_PATH=<chromium> node --test tests/motion-store.mjs
 node --test tests/rehearsal-clock.mjs
+node --experimental-strip-types --test tests/reference-audio.mjs
 node --test tests/key-batch.mjs
 node --test tests/mesh-stage.mjs
 node --test tests/linked-mesh.mjs
@@ -273,7 +276,7 @@ node tests/retarget.mjs <capture-dir>
 node tests/motion-library.mjs <capture-dir>
 ```
 
-`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v4 and still refusing unknown versions. `tests/motion-library.mjs` covers saving a personal motion, search across categories, compatible and incompatible rigs, the preserved document on refusal and the single undo after insert. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
+`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v5 and still refusing unknown versions. `tests/motion-library.mjs` covers saving a personal motion, search across categories, compatible and incompatible rigs, the preserved document on refusal and the single undo after insert. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
 
 ## Preview clip mixer
 
@@ -297,6 +300,17 @@ For a video, the shown source time is `editor time × Speed + Offset`, clamped t
 The reference is excluded from the project, undo history and revision, from Save JSON and Save RON, and from every exported video, GIF and [MCP preview](#local-mcp-connection). Loading or hiding one changes neither the downloaded document nor exported frames.
 
 Run `node --experimental-strip-types --test tests/reference-media.mjs` from this directory for the type, timeline and seek-follower checks; it needs no browser or build. After `npm run build`, run `node tests/reference-ui.mjs <capture-dir> <still-image> <video-at-least-2-seconds> [dist-dir]` with `CHROMIUM_PATH` (and `NODE_PATH` for an external Playwright install). It covers loading both kinds, scrub and playback sync, keyboard visibility, pointer pan, removal, a new project and exact URL release counts, and compares Save JSON and GIF bytes with and without a loaded reference.
+
+## Reference audio
+
+Choose **Choose audio** in the **Reference audio** panel of the Inspector to load a local sound file for the selected clip: WAV, MP3, OGG, Opus, M4A, AAC, FLAC or WebM audio. The panel shows the file name, the decoded duration, the channel count and the live timing readout, and it can replace, mute or remove the track. Each clip keeps at most one track, and only the selected clip is audible.
+
+The sound is decoded once into [session-only samples](src/audio/reference.ts) and played through one Web Audio buffer source. The mapping from playhead seconds to source seconds is `editor time × Speed + Offset`, the same helper the ghost video uses, clamped to the sound duration or wrapped when **Loop audio** is on. Every frame reconciles the running source with the playhead: a drift inside 50 ms is left alone, and a larger jump, a direction change or a loop-mode change restarts the source exactly on the mapped time. Pause, stop, frame stepping and scrubbing therefore land the sound on the playhead rather than near it, and a looping playhead restarts the sound on each cycle.
+
+The decoded samples, the mapping and the transport live in [src/audio/](src/audio), with no document, revision or portable-format involvement, so a waveform or cue layer can reuse them unchanged. The track is not saved, not undone and not exported: a page reload, another project or unmount drops it and closes its audio context, so no two projects can share one context.
+
+Run `node --experimental-strip-types --test tests/reference-audio.mjs` from this directory for the type, mapping, drift and transport checks; it needs no browser. After `npm run build`, run `node tests/audio-reference.mjs <capture-dir>` with `CHROMIUM_PATH` (and `NODE_PATH` for an external Playwright install). It generates a three second synthetic WAV, loads it in real Chromium and asserts the measured sound position against the playhead for playback, forward and backward seeks, pause and resume, mute and a loop wrap, plus the session-only reload and explicit removal.
+
 
 ## Local MCP connection
 
