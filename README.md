@@ -44,6 +44,11 @@ npm run build:pages
 
 Serve the contents of `animator/editor/dist/` over HTTP or HTTPS, including `.nojekyll`. The Pages build type-checks the editor, uses relative asset URLs (`./`) and omits the MCP connection controls and bridge startup. No application server is needed.
 
+To package that build as a versioned static ZIP for a nested path such as
+`/releases/v0.1.0/`, run `node scripts/pack-web.mjs`; the archive carries the
+third-party notices and the exact `license.txt` of every licensed example pack.
+Use `docs/releasing.md` for the release procedure.
+
 ### Run it without Rust or npm
 
 [`scripts/pack-editor.mjs`](scripts/portable.md) turns a built checkout into one portable ZIP folder that runs offline with Node 22.12 alone: no `npm install`, no Rust toolchain, no registry or network access.
