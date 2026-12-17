@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary counts, snapshot, constraint order, rotation limits with acceptance, explicit symmetric pairs with deterministic counterpart resolution, or resolved contact and support points.",
+    "description": "Inspect: summary counts, snapshot, constraint order, rotation limits, symmetric pairs with counterpart resolution, contact and support points, or a bounded rig summary.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -231,7 +231,8 @@
             "order",
             "limits",
             "contact_points",
-            "symmetry"
+            "symmetry",
+            "rig"
           ],
           "type": "string"
         },

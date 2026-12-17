@@ -22,6 +22,7 @@ import type {
   MotionDiagnosticsResult,
   EffectiveRotationLimitsEnvelope,
   MoveKeyframeCommand,
+  RigSummaryEnvelope,
   MoveKeyframeTarget,
   MutationEnvelope,
   PlaybackEnvelope,
@@ -55,6 +56,8 @@ import type {
   AnimDocument,
   EffectiveRotationLimits,
   EffectiveRotationLimitsRequest,
+  RigSummary,
+  RigSummaryRequest,
   ExportFormat,
   ExportResult,
   MeshDraw,
@@ -403,6 +406,31 @@ export class AnimatorSession {
       time_s: response.time_s,
       rotation_rad: response.rotation_rad,
       limits: response.limits,
+    };
+  }
+
+  /**
+   * Compact deterministic rig summary: sorted role assignments, explicit
+   * symmetric pairs, kinematic chains and unannotated skeleton nodes, each
+   * bounded by `limit`. Read-only; reuses the WASM adapter's ordering.
+   */
+  rigSummary(request: RigSummaryRequest = {}): RigSummary {
+    const backend = this.alive();
+    const response = parseEnvelope<RigSummaryEnvelope>(
+      backend.rig_summary_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      roles: response.roles,
+      total_roles: response.total_roles,
+      symmetric_pairs: response.symmetric_pairs,
+      total_symmetric_pairs: response.total_symmetric_pairs,
+      chains: response.chains,
+      total_chains: response.total_chains,
+      unknown: response.unknown,
+      total_unknown: response.total_unknown,
+      truncated: response.truncated,
     };
   }
 

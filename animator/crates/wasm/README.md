@@ -144,6 +144,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
 | `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `symmetry_json(request)` | `{ ok: true, revision, pairs, total_pairs, truncated, target?, resolution? }` for explicit symmetric pairs and optional deterministic counterpart resolution; read-only |
+| `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
 | `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
@@ -194,6 +195,13 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   Unknown targets return `unknown_id`, malformed requests `parse_error` and
   oversized requests `invalid_argument` at the unchanged revision. Read-only:
   the document, revision and history stay unchanged.
+- `rig_summary_json` takes closed `{ limit? }` (1..=256, default 64) and returns
+  each list bounded by `limit` with its complete total and one shared
+  `truncated` flag: `roles` as `{ role, target }` assignments sorted by role
+  label then `ObjectRef`, `symmetric_pairs` in document order, maximal
+  root-to-leaf `chains` in depth-first skeleton sibling order and `unknown`
+  skeleton nodes without an annotation role in skeleton array order. It never
+  mutates the document, revision or history.
 - `contact_points_json` takes `{ clip?, time_s? }` and returns every point in
   `document.contact_points` order as `{ id, node, kind, local, world }`.
   `world` is `node.world * local` from the shared authored sampler (before the
@@ -523,7 +531,9 @@ thresholds: exact runtime member names, old requests without `thresholds`, the
 `issues`/`truncated` report fields, unknown threshold members and invalid
 threshold values. They also cover the pairing commands and `symmetry_json`'s
 bounded pair listing, explicit/inferred/ambiguous/unpaired resolutions,
-deterministic candidate order and closed request errors. The browser module can
+deterministic candidate order and closed request errors, plus the rig summary's
+role ordering, unnamed branching chains, unknown nodes, truncation and closed
+request validation. The browser module can
 be exercised in Node after the
 build above:
 

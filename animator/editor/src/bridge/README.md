@@ -151,8 +151,12 @@ ever sees these legacy calls:
 - `animator_open { content }` — format is detected by content (JSON starts
   with `{`, otherwise RON); success resets the session to revision `0` and
   returns `{ ok, revision, format, summary }`.
-- `animator_inspect { mode? }` — `summary` (default), `snapshot`, `order` or
-  `limits`; never returns the document body for summary. `order` returns
+- `animator_inspect { mode? }` — `summary` (default), `snapshot`, `order`,
+  `limits` or `rig`; never returns the document body for summary. `rig` accepts
+  an optional `limit` (1..=256, default 64) and returns bounded deterministic
+  `roles`, explicit `symmetric_pairs`, maximal root-to-leaf `chains` and
+  `unknown` skeleton nodes with their complete totals and one `truncated` flag,
+  read-only from the same WASM adapter as standalone mode. `order` returns
   `{ ok, revision, order }` with the runtime's dependency-ordered
   `driver_prepass` and the document-ordered `constraint_stack`, read-only.
   `limits` requires `node` and accepts `clip`/`time_s` together plus an

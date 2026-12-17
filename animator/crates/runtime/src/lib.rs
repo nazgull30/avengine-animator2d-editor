@@ -47,6 +47,7 @@ mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod balance;
+mod loop_seam;
 mod contact;
 mod mass;
 mod mesh;
@@ -57,6 +58,7 @@ mod contact_drift;
 mod modifier;
 mod motion;
 mod motion_filter;
+mod motion_simplify;
 mod parameter;
 mod path;
 mod playback;
@@ -86,6 +88,9 @@ pub use balance::{
 };
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
+};
+pub use loop_seam::{
+    LOOP_SEAM_TOLERANCE, MIN_LOOP_SEAM_KEYS, RepairedLoopSeam, repair_clip_loop_seam,
 };
 pub use mass::{CenterOfMass, CenterOfMassError, SegmentCenterOfMass, evaluate_center_of_mass};
 pub use mesh::{
@@ -123,6 +128,11 @@ pub use motion_filter::{
     DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH, DEFAULT_MOTION_FILTER_TOLERANCE,
     FilteredMotion, MIN_MOTION_FILTER_SEGMENT_KEYS, MotionFilterError, MotionFilterOptions,
     filter_clip_motion,
+};
+pub use motion_simplify::{
+    DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN, DEFAULT_MOTION_SIMPLIFY_TOLERANCE,
+    MAX_MOTION_SIMPLIFY_SAMPLES_PER_SPAN, MotionSimplifyError, MotionSimplifyOptions,
+    SimplifiedMotion, simplify_clip_motion,
 };
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
