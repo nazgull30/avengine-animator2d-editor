@@ -8,7 +8,7 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 | --- | :---: | :---: |
 | Rigging, posing and keyframe editing | ✅ | ✅ |
 | Orbit example and in-app Help | ✅ | ✅ |
-| Project files, GIF, video and PNG sequence export | ✅ | ✅ |
+| Project files, GIF, video, PNG sequence and sprite sheet export | ✅ | ✅ |
 | MCP and AI assistant control | ❌ | ✅ |
 
 GitHub Pages serves static files without the local MCP bridge, so every MCP tool — the live editor view, asset and motion-library transfers, stage captures and previews included — needs a [local run](#quick-start).
@@ -101,7 +101,7 @@ Try [changing the first curve in Reach](examples/README.md) to make the hand mov
 
 - **Set up the rig.** Choose **New**, add joints in **Setup** and attach artwork in slots. Use skins to swap parts while keeping the same skeleton.
 - **Shape the motion.** Create a clip, set keyframes and adjust easing in **Graph**. Use inverse kinematics to guide a limb or add spring motion to a chain of joints.
-- **Share a preview.** Export a GIF or choose a video format supported by your browser. For compositing or frame-by-frame work, export a PNG sequence as one ZIP with transparent RGBA frames. Available video encoders vary by browser and device.
+- **Share a preview.** Export a GIF or choose a video format supported by your browser. For compositing or frame-by-frame work, export a PNG sequence as one ZIP with transparent RGBA frames, or a sprite sheet as one padded PNG grid of the same frames. Available video encoders vary by browser and device.
 
 ### Save the editable project
 
