@@ -93,6 +93,13 @@ export function installTooltips(root: HTMLElement) {
     active = undefined;
   }
 
+  function dismiss() {
+    // A panel can restore its own scroll offset just after a hover began.
+    // Only a visible hint is stale by then: show() measures the button again
+    // when the remaining delay expires, so a pending hint must stay pending.
+    if (tip.isConnected) hide();
+  }
+
   function show() {
     const button = active;
     if (!button?.isConnected || !button.getClientRects().length) return hide();
@@ -205,8 +212,8 @@ export function installTooltips(root: HTMLElement) {
     true,
   );
   window.addEventListener("click", hide, true);
-  window.addEventListener("scroll", hide, true);
-  window.addEventListener("resize", hide);
+  window.addEventListener("scroll", dismiss, true);
+  window.addEventListener("resize", dismiss);
   window.addEventListener("blur", hide);
   window.addEventListener("animator-help-language", (e) => {
     language = (e as CustomEvent).detail === "ru" ? "ru" : "en";
