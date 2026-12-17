@@ -1,9 +1,10 @@
-// Typed mirror of the animator schema v1/v2 wire documents and runtime samples.
+// Typed mirror of the animator schema v1–v3 wire documents and runtime samples.
 // These types describe JSON produced by avengine-animator-wasm; they do not
 // duplicate validation, storage, forward kinematics or sampling.
 
 import type { ImageRegion } from "../imageAssets";
 import type { ModifierKind } from "../modifiers/types";
+export type { ParameterChannel, ParameterDriver } from "../modifiers/types";
 import type { StageSample } from "../sampleStage";
 
 export type NodeId = string;
@@ -46,7 +47,7 @@ export type Affine2 = {
 };
 
 export type AnimDocument = {
-  schema_version: 1 | 2;
+  schema_version: 1 | 2 | 3;
   name: string;
   units: Units;
   skeleton: Skeleton;

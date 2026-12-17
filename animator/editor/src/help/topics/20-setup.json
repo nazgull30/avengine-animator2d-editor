@@ -168,11 +168,23 @@
         ]
       },
       {
+        "title": "Drive one local channel from another",
+        "steps": [
+          "Open **Modifier stack**, choose **Parameter driver** under **Modifier type**, click **+** and expand the new entry. Adding it upgrades the project to schema v3.",
+          "Choose a **Driver** joint and channel. Set distinct **Driver from** and **Driver to** values. Choose the **Target** joint and channel and set its two endpoints. Rotation fields use degrees. Press Enter or leave each field to commit.",
+          "For example, in Orbit’s Wave clip, map Pelvis rotation from −2° to 2° to Head scale X from 0.5 to 1.5. Scrub in **Animate**. At 0° the head has normal width. Beyond either endpoint the width holds instead of extrapolating."
+        ],
+        "tips": [
+          "A driver reads sampled local values, including keys. Reverse either range to invert the response. Adjust **Base influence %** or key influence to blend with the original value.",
+          "Two different channels of one joint are allowed. Each target channel can have only one driver. A link that creates a cycle is rejected without changing the document."
+        ]
+      },
+      {
         "title": "Ordering, toggling and deleting",
         "paragraphs": [
-          "The constraint list follows evaluation order and the engine evaluates it in that order. A chain that depends on an earlier solve therefore behaves predictably, and reordering the list changes the result.",
-          "Check or clear a constraint to enable or disable it. Only IK constraints can be created, edited or deleted here, while every listed constraint can be toggled.",
-          "Applying an IK, toggling a constraint or deleting one is a single undo step. Collapse the **Constraints** section to return to joint and slot editing."
+          "Parameter drivers run first, each before any driver that reads its output. Other modifiers then run in list order, so moving them can change the result.",
+          "Check or clear an entry to enable or disable it. Expand an entry to edit or delete it.",
+          "Applying an IK, toggling a constraint or deleting one is a single undo step. Collapse **Modifier stack** to return to joint and slot editing."
         ]
       },
       {

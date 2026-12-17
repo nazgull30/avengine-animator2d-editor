@@ -9,7 +9,7 @@ authoritative revision.
 
 ## Files
 
-- `types.ts` — schema v1 document, track, sample and wire result types. `Sample`
+- `types.ts` — schema v1–v3 document, track, sample and wire result types, including `ParameterDriver` and `ParameterChannel` (rotation bounds in radians). `Sample`
   is structurally compatible with `StageSample` from
   [`../sampleStage.ts`](../sampleStage.ts); `toStageSample(sample)` is a typed
   identity helper for the existing stage.
