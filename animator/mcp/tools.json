@@ -235,6 +235,30 @@
               "type": "object"
             },
             {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "node",
+                "inherit_rotation",
+                "inherit_scale"
+              ],
+              "properties": {
+                "inherit_rotation": {
+                  "type": "boolean"
+                },
+                "inherit_scale": {
+                  "type": "boolean"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "set_node_inheritance"
+                }
+              }
+            },
+            {
               "additionalProperties": false,
               "properties": {
                 "blend": {
@@ -2568,6 +2592,16 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
         },
+        "blendMode": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "additive",
+            "multiply",
+            "screen"
+          ],
+          "description": "Source compositing for the slot: normal is the default source-over mode and is stored by omission."
+        },
         "clipCreate": {
           "type": "object",
           "additionalProperties": false,
@@ -2734,6 +2768,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },
@@ -2763,6 +2803,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "inherit_rotation": {
+              "type": "boolean"
+            },
+            "inherit_scale": {
+              "type": "boolean"
             }
           }
         },
@@ -2801,6 +2847,9 @@
             },
             "draw_order": {
               "type": "integer"
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blendMode"
             }
           }
         },
@@ -2823,6 +2872,9 @@
             },
             "draw_order": {
               "type": "integer"
+            },
+            "blend_mode": {
+              "$ref": "#/$defs/blendMode"
             }
           }
         },

@@ -109,6 +109,19 @@ pub enum Command {
         #[serde(default)]
         interpolation: Interpolation,
     },
+    /// Replace one node's independent transform inheritance flags.
+    ///
+    /// `inherit_rotation` and `inherit_scale` are set together in one atomic,
+    /// revisioned edit, because a solver reads both at once and a half-written
+    /// pair would sample a pose that no command ever requested. `false` stops
+    /// the node composing that component of its parent's world transform;
+    /// translation is always inherited. Both default to `true` in the schema,
+    /// and a legacy document that omits them samples the exact legacy world.
+    SetNodeInheritance {
+        node: NodeId,
+        inherit_rotation: bool,
+        inherit_scale: bool,
+    },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -961,6 +974,22 @@ fn apply_command(document: &mut AnimDocument, command: Command) -> Result<(), Co
                 TransformChannel::Translation => remove_vec2_key(&mut track.translation, time_s),
                 TransformChannel::Scale => remove_vec2_key(&mut track.scale, time_s),
             }
+        }
+        Command::SetNodeInheritance {
+            node,
+            inherit_rotation,
+            inherit_scale,
+        } => {
+            check_node_exists(document, &node)?;
+            let entry = document
+                .skeleton
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .expect("node existence was checked above");
+            entry.inherit_rotation = inherit_rotation;
+            entry.inherit_scale = inherit_scale;
+            Ok(())
         }
         Command::AddConstraint {
             id,

@@ -124,19 +124,48 @@ export function deletionBlock(doc: AnimDocument, { id, parent }: Node) {
     return "Used by a constraint.";
 }
 
+// Runtime decomposition puts handedness on scale Y. After a world reflection,
+// rotation-only frames need a local Y flip, scale-only frames already flip Y,
+// and full inheritance carries the entire reflection (including shear).
+function mirrorRig(nodes: Node[], pose: readonly Pick<NodeSample, "id" | "world">[], axis: "x" | "y") {
+  const collapsed = new Set(pose.filter(({ world }) => world.m11 === 0 && world.m21 === 0).map(n => n.id));
+  return nodes.map(node => {
+    const { parent, local, inherit_rotation = true, inherit_scale = true } = node;
+    if (parent !== null && inherit_rotation && inherit_scale) return node;
+    let x = axis === "x" ? -1 : 1;
+    let y = -x;
+    // With no X basis the runtime uses zero rotation and unsigned Y length.
+    if (parent !== null && !collapsed.has(parent)) {
+      if (inherit_rotation) [x, y] = [1, -1];
+      else if (inherit_scale) y = -y;
+    }
+    if (x === 1 && y === 1) return node;
+    return { ...node, local: {
+      translation: { x: x * local.translation.x, y: y * local.translation.y },
+      rotation_rad: x * y * local.rotation_rad,
+      scale: { x: x * local.scale.x, y: y * local.scale.y },
+    } };
+  });
+}
+
 export function RigSetup({
   doc,
+  pose,
   node,
   nextNumber,
+  setInheritance,
   commit,
 }: {
   doc: AnimDocument;
   node: Node;
+  pose: readonly Pick<NodeSample, "id" | "world">[];
   nextNumber: () => number;
+  setInheritance: (rotation: boolean, scale: boolean) => void;
   commit: (nodes: Node[], selected: string) => void;
 }) {
   const { nodes } = doc.skeleton;
   const { id, parent, local } = node;
+  const { inherit_rotation: rotation = true, inherit_scale: scale = true } = node;
   const blocked = deletionBlock(doc, node);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   function validParent(candidate: Node) {
@@ -178,7 +207,25 @@ export function RigSetup({
           Add child
         </button>
       </h3>
+      <div className="inheritance">
+        <button onClick={() => commit(mirrorRig(nodes, pose, "x"), id)}>Mirror rig X</button>
+        <button onClick={() => commit(mirrorRig(nodes, pose, "y"), id)}>Mirror rig Y</button>
+      </div>
+      <small>Flip the entire base pose about the origin. Rest and keys stay unchanged.</small>
+      <div className="inheritance">
+        <label>
+          <input type="checkbox" disabled={parent === null} checked={rotation}
+            onChange={(e) => setInheritance(e.target.checked, scale)} />
+          Inherit rotation
+        </label>
+        <label>
+          <input type="checkbox" disabled={parent === null} checked={scale}
+            onChange={(e) => setInheritance(rotation, e.target.checked)} />
+          Inherit scale
+        </label>
+      </div>
       <form
+        key={JSON.stringify([id, node.name, parent, local, node.rest, node.length])}
         onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);

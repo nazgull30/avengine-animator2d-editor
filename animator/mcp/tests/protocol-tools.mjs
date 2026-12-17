@@ -196,6 +196,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_keyframe',
     'move_keyframe',
     'remove_keyframe',
+    'set_node_inheritance',
     'add_constraint',
     'update_constraint',
     'move_constraint',
@@ -227,6 +228,32 @@ test('animator_apply advertises the document command and constraint shapes', () 
     assert.equal(variant.type, 'object', 'command variants must be objects');
     assert.equal(variant.additionalProperties, false, 'command variants must be closed');
     assert.ok(variant.required.includes('type'), 'every command variant requires type');
+  }
+
+  // Independent rotation and scale inheritance are one discoverable, closed
+  // command: both booleans are required so a solve never sees a half-written
+  // pair, and the patch tool exposes the same two fields on nodes.
+  const inheritance = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_node_inheritance',
+  );
+  assert.deepEqual(inheritance.required, [
+    'type',
+    'node',
+    'inherit_rotation',
+    'inherit_scale',
+  ]);
+  assert.deepEqual(Object.keys(inheritance.properties).sort(), [
+    'inherit_rotation',
+    'inherit_scale',
+    'node',
+    'type',
+  ]);
+  assert.deepEqual(inheritance.properties.inherit_rotation, { type: 'boolean' });
+  assert.deepEqual(inheritance.properties.inherit_scale, { type: 'boolean' });
+  const patchDefs = tools.find((tool) => tool.name === 'animator_patch').inputSchema.$defs;
+  for (const name of ['nodeCreate', 'nodeFields']) {
+    assert.deepEqual(patchDefs[name].properties.inherit_rotation, { type: 'boolean' }, name);
+    assert.deepEqual(patchDefs[name].properties.inherit_scale, { type: 'boolean' }, name);
   }
 
   // The alpha command is discoverable: its description names the explicit
@@ -708,21 +735,22 @@ test('the advertised list stays inside its size budget', () => {
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
-  // triangle diagnostic, bone path constraint, authored path, pose
-  // corrective shape and schema v3 parameter driver families together with the
-  // optional two-bone IK stretch and squash limits. That measures 23366 B. The
-  // parameter driver adds a closed nine-field kind that reuses one channel enum
-  // on both sides; its behaviour description is what makes the mapping and the
-  // dependency order discoverable, so neither it nor a closed variant is
-  // dropped. The surface therefore moves to the smallest whole KiB that holds
-  // it, 23 KiB (23552 B), leaving 186 B of headroom. The additive projection
-  // stays inside 10 KiB (measured 8692 B) and the bridge projection moves to
-  // 42 KiB (43008 B) for the same shapes in the bridge-only tools (measured
-  // 42852 B, 156 B of headroom). The additive patch schema declares its
-  // nullable animator ID reference once as `$defs.idOrNull` and reuses it for
-  // the parent, mask and default-attachment fields.
-  const standaloneKiB = 23; // 23552 B, 186 B of headroom
-  const bridgeKiB = 42; // 43008 B, 156 B of headroom
+  // triangle diagnostic, bone path constraint, authored path, pose corrective
+  // shape families, the schema v3 parameter driver family and the independent
+  // rotation/scale inheritance flags, together with the optional two-bone IK
+  // stretch and squash limits. After the merge of both branches the closed
+  // `set_node_inheritance` command, the patch node flags and the driver's
+  // nine-field kind measure 23628 B. No safe compaction was left: the repeated
+  // inline shapes are 51-67 B each, so hoisting one into `$defs` costs as much
+  // as it saves, and trimming the descriptions would drop command names and
+  // the driver's dependency-order note from discovery. The ceiling therefore
+  // moves to the smallest whole KiB that holds the merged surface, 24 KiB
+  // (24576 B, 948 B of headroom). The additive projection stays inside 10 KiB
+  // (9116 B after the slot blend mode reference) and the bridge projection
+  // moves to 43 KiB (44032 B) for the same shapes in the bridge-only tools,
+  // where the inheritance command is not repeated and measures 43538 B.
+  const standaloneKiB = 24; // 24576 B, 948 B of headroom
+  const bridgeKiB = 43; // 44032 B, 494 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

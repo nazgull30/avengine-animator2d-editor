@@ -386,17 +386,22 @@ with its authored path, pose corrective shape and schema v3 parameter driver
 surface no longer fits the
 original 17 KiB standalone projection. Sharing every repeated shape,
 shortening the internal definition names and tightening the descriptions paid
-for most of that growth; the merged surface measures 23366 B. The driver adds a
-closed nine-field kind that reuses one channel enum on both sides, and its
-behaviour description is what makes the mapping and the dependency order
-discoverable, so neither the variant nor that description is dropped: the
-ceiling moves to the next whole KiB, 23 KiB (23552 B), leaving 186 B of
-headroom. The additive tools keep their 10 KiB budget (measured 8692 B) and
-the bridge projection moves to 42 KiB (43008 B) around the merged surface
-(measured 42852 B, 156 B of headroom). The additive patch schema declares the
-nullable animator ID reference once as `$defs.idOrNull` and reuses it for the
-parent, mask and default-attachment fields instead of repeating that `anyOf`
-eight times.
+for most of that growth. The merged surface carries both branches: the schema v3
+parameter driver kind, which reuses one channel enum on both sides and keeps its
+behaviour description because that is what makes the mapping and the dependency
+order discoverable, and the closed `set_node_inheritance` command with the two
+inheritance boolean fields it shares with `animator_patch`. Together they
+measure 23628 B, past the 23 KiB ceiling each branch reached separately, so the
+ceiling moves to the next whole KiB, 24 KiB (24576 B, 948 B of headroom): the
+alternative was dropping the rotation/scale independence or the driver's order
+and mapping description from discovery. The slot blend mode adds one shared
+`$defs.blendMode` reference to the slot create and update schemas. The additive
+tools keep their 10 KiB budget (measured 9116 B) and the bridge projection moves
+to 43 KiB (44032 B) for the same shapes in the bridge-only tools (measured
+43538 B, 494 B of headroom). The additive patch schema declares the nullable
+animator ID reference
+once as `$defs.idOrNull` and reuses it for the parent, mask and
+default-attachment fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -421,6 +426,48 @@ against the schema v1 fixture: revision `1` and `2`):
 
 Empty `influence_tracks` are omitted from snapshots and exports, and
 `animator_apply` failure envelopes carry the unchanged store revision.
+
+## Independent inheritance flags
+
+A node may opt out of its parent's rotation, scale, or both. Translation is
+always inherited, so the node origin stays on the parent's world origin, and a
+legacy document that omits both flags samples the exact legacy world. The flags
+are schema fields `inherit_rotation` and `inherit_scale` on each skeleton node;
+the schema omits either while it is `true`, which is what keeps older documents
+byte-compatible.
+
+The typed command sets both flags atomically in one revision, so no solve ever
+sees a half-written pair; an unknown node is `unknown_id`:
+
+```json
+{"base_revision": 3, "command": {"type": "set_node_inheritance", "node": "forearm", "inherit_rotation": false, "inherit_scale": true}}
+```
+
+`animator_select` node targets report the resolved flags as booleans
+(`inherit_rotation`, `inherit_scale`), so an omitted flag reads back as `true`
+instead of disappearing. `animator_patch` accepts the same two booleans on node
+`create` and `update` fields and writes them canonically: `false` is stored,
+`true` removes the field again. The runtime semantics — the filtered parent
+frame shared by the sampler, constraint solvers, bind and rest hierarchies —
+are specified in
+[`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Slot blend modes
+
+A slot may combine its source pixels with the framebuffer using `normal`
+(legacy source-over, the default), `additive`, `multiply` or `screen`. The mode
+is the schema field `Slot::blend_mode`; the schema omits `normal`, so a legacy
+document keeps its exact RON and JSON bytes. Sampling carries the mode on each
+resolved slot and drawable and omits it while it is `normal`; compositing the
+pixels belongs to the renderer.
+
+`animator_select` slot targets report the resolved mode as `blend_mode`
+(`"normal"` when omitted), and `animator_sample` reports it on `slots` and
+`drawables`. `animator_patch` accepts the same string on slot `create` and
+`update` fields and writes it canonically: a non-default mode is stored,
+`normal` removes the field again. Any other value is refused as
+`invalid_value` before a revision is written, and the schema parser rejects it
+in a whole-document replacement as well.
 
 ## Mesh weight commands
 
@@ -1101,6 +1148,8 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
+node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
@@ -1146,7 +1195,7 @@ closed path, positive spacing and a finite start, the parameter driver closed
 over its two channels and four finite bounds, keeps the corrective shape
 variants and their closed `corrective_shape` payload bounded to the authored
 degree range and the `u16` offset ceiling, and keeps the three size budgets —
-23 KiB standalone, 10 KiB additive, 42 KiB bridge. When
+24 KiB standalone, 10 KiB additive, 43 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the

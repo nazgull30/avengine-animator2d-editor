@@ -59,6 +59,16 @@ RON:
   key, preserving value and interpolation; moving onto another key is
   `invalid_argument`.
 - `remove_keyframe { clip, node, channel, time_s }`.
+- `set_node_inheritance { node, inherit_rotation, inherit_scale }` — set both
+  independent transform inheritance flags of one skeleton node in a single
+  atomic revision. `false` stops the node composing that part of its parent's
+  world transform: `inherit_rotation` drops the parent's rotation from the
+  node's own orientation, and `inherit_scale` drops its scale (including a
+  reflected determinant). Translation is always inherited, so the node origin
+  stays on the parent's world origin. Both flag values are required so no solve
+  observes a half-written pair; an unknown node is `unknown_id`. The schema
+  defaults both to `true` and omits them while true, so a legacy document that
+  never set them keeps its exact world transform and byte-compatible form.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch.
 
@@ -566,6 +576,13 @@ have one row per selected bone and one column per mesh vertex.
 rest hierarchies and non-finite rest points are rejected before any output is
 returned. `Ok` output satisfies the schema's weight range and sum tolerance
 when stored on the mesh.
+- Automatic weighting accumulates `Node::rest` with the shared runtime
+  composition (`compose_world`, which applies the per-node `inherit_rotation`
+  and `inherit_scale` flags and reduces to the legacy `parent_world * local`
+  product when both are true). Weight assignment therefore agrees with the
+  runtime rest pose and the mesh bind chain on rigs that disable parent rotation
+  or scale; `document/tests/auto_weights.rs` covers the flagged rest hierarchy,
+  its full-inheritance control and the unchanged default behaviour.
 
 ### Deterministic mesh weight smoothing
 

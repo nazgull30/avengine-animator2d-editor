@@ -62,6 +62,8 @@ fn node(id: &str, parent: Option<&str>, rest: Transform2d, length: Option<f64>) 
         parent: parent.map(NodeId::from),
         rest,
         local: Transform2d::IDENTITY,
+        inherit_rotation: true,
+        inherit_scale: true,
         length,
     }
 }
@@ -699,4 +701,103 @@ fn assigned_influences_validate_as_a_normalized_mesh_document() {
     ];
     doc.validate()
         .expect("automatic weights satisfy whole-document mesh validation");
+}
+
+fn trs(tx: f64, ty: f64, rotation: f64, sx: f64, sy: f64) -> Transform2d {
+    Transform2d {
+        translation: Vec2::new(tx, ty),
+        rotation_rad: rotation,
+        scale: Vec2::new(sx, sy),
+    }
+}
+
+/// Rest hierarchy used by the inheritance tests: a rotated, non-uniformly
+/// scaled root at `(10, 0)`, a `body` child at local `(1, 0)` with one unit of
+/// length, and a `marker` child whose full-inheritance rest point is
+/// `(11, 0)` on document axes (both compose exactly in binary).
+fn flagged_rest_rig(inherit_rotation: bool, inherit_scale: bool) -> AnimDocument {
+    let mut body = node("body", Some("root"), at(1.0, 0.0), Some(1.0));
+    body.inherit_rotation = inherit_rotation;
+    body.inherit_scale = inherit_scale;
+    document(
+        vec![
+            node(
+                "root",
+                None,
+                trs(10.0, 0.0, std::f64::consts::FRAC_PI_2, 2.0, 4.0),
+                None,
+            ),
+            body,
+            node("marker", Some("root"), at(0.0, -0.25), None),
+        ],
+        "root",
+        Pivot::ZERO,
+        vec![
+            Vec2::new(0.0, -0.5),
+            Vec2::new(0.5, 0.0),
+            Vec2::new(0.0, 0.0),
+        ],
+    )
+}
+
+#[test]
+fn automatic_weights_resolve_rest_hierarchy_through_independent_flags() {
+    // Vertex 0 sits at document `(12, 0)` through the root's rest world.
+    // `body` opts out of both parent rotation and scale, so its rest segment
+    // runs from `T(10, 0) * (1, 0) = (11, 0)` to `(12, 0)` and the vertex is on
+    // its tip, while the `marker` point sits a full unit away at `(11, 0)`.
+    let filtered = assign_automatic_mesh_weights(
+        &flagged_rest_rig(false, false),
+        &slot(),
+        &"body_mesh".into(),
+        &[bone("body"), bone("marker")],
+        &unlocked(2, 3),
+    )
+    .expect("weights assign");
+    approx(weights(&filtered)[0][0], 1.0);
+    approx(weights(&filtered)[1][0], 0.0);
+    assert_normalized(&filtered, 3);
+
+    // Control: full inheritance puts the body segment at `(10, 2)`..`(10, 4)`,
+    // whose nearest end is `2*sqrt(2)` away, so the one-unit marker takes most of
+    // the mass: `1:8` inverse-square split.
+    let inherited = assign_automatic_mesh_weights(
+        &flagged_rest_rig(true, true),
+        &slot(),
+        &"body_mesh".into(),
+        &[bone("body"), bone("marker")],
+        &unlocked(2, 3),
+    )
+    .expect("weights assign");
+    approx(weights(&inherited)[0][0], 1.0 / 9.0);
+    approx(weights(&inherited)[1][0], 8.0 / 9.0);
+    assert_normalized(&inherited, 3);
+}
+
+#[test]
+fn automatic_weights_keep_the_default_inheritance_behaviour() {
+    let flagged = flagged_rest_rig(true, true);
+    // A legacy document cannot spell the flags at all; setting them explicitly
+    // to their default must not move a single weight.
+    assert!(!flagged.to_ron().unwrap().contains("inherit_"));
+    let explicit =
+        AnimDocument::from_ron(&flagged.to_ron().expect("serializes")).expect("round trip parses");
+
+    let from_flagged = assign_automatic_mesh_weights(
+        &flagged,
+        &slot(),
+        &"body_mesh".into(),
+        &[bone("body"), bone("marker")],
+        &unlocked(2, 3),
+    )
+    .expect("weights assign");
+    let from_explicit = assign_automatic_mesh_weights(
+        &explicit,
+        &slot(),
+        &"body_mesh".into(),
+        &[bone("body"), bone("marker")],
+        &unlocked(2, 3),
+    )
+    .expect("weights assign");
+    assert_eq!(weights(&from_flagged), weights(&from_explicit));
 }
