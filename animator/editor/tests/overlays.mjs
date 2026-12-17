@@ -32,11 +32,114 @@ try {
     await page.screenshot({ path: `${dir}/${name}.png` });
     return canvas.screenshot({ path: `${dir}/${name}-canvas.png` });
   };
+  // Decode captures in the page and attribute every pixel a ghost changed to the
+  // past or future tint, so a translucent neighbour pose can be told apart from
+  // the active pose and from the frame that ghost comes from.
+  const ghostReport = (off, onionImage, pastRef, futureRef) =>
+    page.evaluate(
+      async ({ captures, tints }) => {
+        const decode = async (encoded) => {
+          const blob = await (await fetch(`data:image/png;base64,${encoded}`)).blob();
+          const bitmap = await createImageBitmap(blob);
+          const surface = new OffscreenCanvas(bitmap.width, bitmap.height);
+          const context = surface.getContext("2d");
+          context.drawImage(bitmap, 0, 0);
+          const image = context.getImageData(0, 0, bitmap.width, bitmap.height);
+          bitmap.close();
+          return image;
+        };
+        const [off, onionImage, pastRef, futureRef] = await Promise.all(
+          captures.map(decode),
+        );
+        const { data } = off;
+        const moved = (image) => {
+          const mask = new Uint8Array(data.length / 4);
+          for (let at = 0; at < data.length; at += 4)
+            if (
+              Math.abs(image.data[at] - data[at]) +
+                Math.abs(image.data[at + 1] - data[at + 1]) +
+                Math.abs(image.data[at + 2] - data[at + 2]) >
+              6
+            )
+              mask[at / 4] = 1;
+          return mask;
+        };
+        const changes = { past: moved(pastRef), future: moved(futureRef) };
+        // A pixel all three poses render alike cannot show a ghost: the ghost of
+        // a neighbouring frame only covers what that frame changes.
+        const stable = new Uint8Array(data.length / 4);
+        for (let at = 0; at < data.length; at += 4)
+          if (
+            data[at] === pastRef.data[at] &&
+            data[at] === futureRef.data[at] &&
+            data[at + 1] === pastRef.data[at + 1] &&
+            data[at + 1] === futureRef.data[at + 1] &&
+            data[at + 2] === pastRef.data[at + 2] &&
+            data[at + 2] === futureRef.data[at + 2]
+          )
+            stable[at / 4] = 1;
+        const sides = {
+          past: { count: 0, colour: [0, 0, 0], delta: [0, 0, 0], covered: 0 },
+          future: { count: 0, colour: [0, 0, 0], delta: [0, 0, 0], covered: 0 },
+        };
+        let changed = 0,
+          neutral = 0,
+          onStable = 0;
+        for (let at = 0; at < data.length; at += 4) {
+          const delta = [
+            onionImage.data[at] - data[at],
+            onionImage.data[at + 1] - data[at + 1],
+            onionImage.data[at + 2] - data[at + 2],
+          ];
+          if (Math.abs(delta[0]) + Math.abs(delta[1]) + Math.abs(delta[2]) < 12)
+            continue;
+          changed++;
+          if (stable[at / 4]) onStable++;
+          const pull = (tint) =>
+            (tint[0] - data[at]) * delta[0] +
+            (tint[1] - data[at + 1]) * delta[1] +
+            (tint[2] - data[at + 2]) * delta[2];
+          const past = pull(tints.past),
+            future = pull(tints.future);
+          if (Math.max(past, future) <= 0) {
+            neutral++;
+            continue;
+          }
+          const side = past >= future ? "past" : "future";
+          const entry = sides[side];
+          entry.count++;
+          for (const channel of [0, 1, 2]) {
+            entry.colour[channel] += onionImage.data[at + channel];
+            entry.delta[channel] += delta[channel];
+          }
+          if (changes[side][at / 4]) entry.covered++;
+        }
+        const summary = {};
+        for (const [name, entry] of Object.entries(sides))
+          summary[name] = {
+            count: entry.count,
+            colour: entry.colour.map((value) =>
+              Math.round(value / Math.max(1, entry.count)),
+            ),
+            delta: entry.delta.map((value) =>
+              Math.round(value / Math.max(1, entry.count)),
+            ),
+            covered: entry.covered,
+          };
+        return { changed, neutral, onStable, sides: summary };
+      },
+      {
+        captures: [off, onionImage, pastRef, futureRef].map((buffer) =>
+          buffer.toString("base64"),
+        ),
+        tints: { past: [0x56, 0xca, 0xff], future: [0xff, 0x79, 0x9e] },
+      },
+    );
   await page.goto(server.resolvedUrls.local[0]);
   await canvas.waitFor();
-  for (const [prefix, joint] of [
-    ["orbit", "Forearm.R"],
-    ["ik", "Arm"],
+  for (const [prefix, joint, startFrame] of [
+    ["orbit", "Forearm.R", 8],
+    ["ik", "Arm", 6],
   ]) {
     if (prefix === "ik") {
       const picker = page.waitForEvent("filechooser");
@@ -46,6 +149,8 @@ try {
       ).setFiles("../crates/schema/tests/fixtures/rig_v1.json");
     }
     await page.locator(".tree").getByText(joint, { exact: true }).click();
+    // Stand where the pose moves on both sides, so both ghosts have content.
+    for (let index = 0; index < startFrame; index++) await click("Next frame");
     for (const label of [onion, trail])
       assert.equal(await button(label).getAttribute("aria-pressed"), "false");
     const status = async () =>
@@ -59,6 +164,53 @@ try {
     await click(onion);
     const ghosts = await shot(`${prefix}-onion`);
     assert(!off.equals(ghosts), `${prefix}: ghosts missing`);
+    // Each ghost must render the pose of the frame it steps from, tinted apart
+    // from the other side and translucent, while the active pose stays as it was.
+    await click(onion);
+    for (let index = 0; index < 4; index++) await click("Previous frame");
+    const pastRef = await shot(`${prefix}-past-reference`);
+    for (let index = 0; index < 8; index++) await click("Next frame");
+    const futureRef = await shot(`${prefix}-future-reference`);
+    for (let index = 0; index < 4; index++) await click("Previous frame");
+    await click(onion);
+    const report = await ghostReport(off, ghosts, pastRef, futureRef);
+    const tints = { past: [0x56, 0xca, 0xff], future: [0xff, 0x79, 0x9e] };
+    for (const side of ["past", "future"]) {
+      const ghost = report.sides[side];
+      assert(
+        ghost.count >= 200,
+        `${prefix}: no ${side} ghost (${JSON.stringify(report.sides)})`,
+      );
+      assert(
+        ghost.covered / ghost.count >= 0.9,
+        `${prefix}: ${side} ghost is not the neighbouring pose (${JSON.stringify(ghost)})`,
+      );
+      // Ghosts blend a tint over the stage instead of painting a pose over it.
+      const tint = tints[side];
+      const strength =
+        Math.hypot(...ghost.delta) /
+        Math.hypot(...tint.map((value, index) => value - ghost.colour[index]));
+      assert(
+        strength > 0.02 && strength < 0.8,
+        `${prefix}: ${side} ghost opacity ${strength.toFixed(3)} is not translucent`,
+      );
+    }
+    assert(
+      report.sides.future.colour[0] - report.sides.past.colour[0] >= 10 &&
+        report.sides.past.colour[2] - report.sides.future.colour[2] >= 10,
+      `${prefix}: past and future ghosts are not tinted apart (${JSON.stringify(report.sides)})`,
+    );
+    // One anti-aliased pixel can stay unstable between captures; anything more
+    // means a ghost painted where no neighbouring frame differs.
+    assert(
+      report.onStable <= 1,
+      `${prefix}: ghosts reached ${report.onStable} pixels no neighbour frame changes`,
+    );
+    console.log(
+      prefix,
+      `ghosts past ${report.sides.past.count} future ${report.sides.future.count}`,
+      `stable ${report.onStable} neutral ${report.neutral}`,
+    );
     await click(trail);
     const both = await shot(`${prefix}-both`);
     assert(!ghosts.equals(both), `${prefix}: trail missing`);
