@@ -12,6 +12,7 @@ import {
   type GuideSettings,
 } from "./reference";
 import "../reference/reference.css";
+import { AudioWaveform } from "./waveform";
 
 type Entry = { samples: GuideSamples; settings: GuideSettings; muted: boolean };
 
@@ -182,12 +183,18 @@ export function useReferenceAudio(input: {
 export type AudioReferenceControlsProps = {
   guide: AudioGuide;
   clipName: string | undefined;
+  /** Editor time of the playhead, for the waveform cursor. */
+  time_s: number;
+  /** Clip duration; the waveform spans exactly this much editor time. */
+  duration_s: number;
 };
 
 const ms = (value: number) => `${Math.round(value * 1000)} ms`;
 
 /** Load, replace, mute and remove the reference track of the selected clip. */
-export function AudioReferenceControls({ guide, clipName }: AudioReferenceControlsProps) {
+export function AudioReferenceControls({
+  guide, clipName, time_s, duration_s,
+}: AudioReferenceControlsProps) {
   const picker = useRef<HTMLInputElement>(null);
   const { track, error, busy, readout } = guide;
   const { settings, muted, samples } = track ?? { settings: guideDefaults, muted: false, samples: undefined };
@@ -251,6 +258,8 @@ export function AudioReferenceControls({ guide, clipName }: AudioReferenceContro
         <span className="audioReadout">
           {`pos ${readout.position.toFixed(3)} s · playhead ${readout.playhead.toFixed(3)} s · Δ ${ms(readout.drift)} · ctx ${readout.state}`}
         </span>
+        <AudioWaveform samples={samples} settings={settings}
+          time_s={time_s} duration_s={duration_s} />
       </>}
       <small>
         {clipName ? `Clip “${clipName}” · ` : ""}Session only · Not saved or exported

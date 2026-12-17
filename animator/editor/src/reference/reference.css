@@ -74,3 +74,18 @@
 .ghostRow span { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
 .ghostControls small { color: var(--muted); font-size: 11px; }
 .ghostControls [role="alert"] { color: #ffaba1; }
+.audioWave { display: grid; gap: 6px; }
+.audioWaveScale { display: flex; align-items: center; gap: 6px; }
+.audioWaveScale code { flex: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
+.audioWaveScroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 60px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #12151b;
+}
+.audioWaveContent { position: relative; height: 48px; }
+.audioWaveContent svg { display: block; }
+.audioWaveContent rect { fill: #73e5c4; opacity: 0.72; }
+.audioWaveHead { position: absolute; top: 0; bottom: 0; width: 1px; background: #ffd166; pointer-events: none; }
