@@ -86,6 +86,22 @@ RON:
   named poses, and clips whose mask excludes the moved node are not re-solved,
   so an animated new parent can still drift between reference frames. Undo and
   redo cover the parent, `local`, `rest` and key writes as one step.
+- `set_locked_bones { nodes }` — replace the whole top-level `locked_bones` list
+  with stable `NodeId` references. Every id must name an existing node and may
+  appear at most once; an empty list unlocks every bone. The list is
+  version-neutral and omitted while empty, so documents without locks keep
+  their exact bytes. Every other command is checked against it: changing a
+  protected bone's `Node` record, its transform track in any clip or its entry
+  in any named pose is rejected atomically as `invalid_argument` naming the
+  bone, with the document, revision and both history stacks unchanged. Because
+  the check compares the staged clone with the state before the command, a
+  clip-wide correction, `bake_modifiers`, `bake_procedural_motion`, a parent
+  move that compensates ancestor keys or a whole `replace_document` cannot
+  bypass it; a bake that rewrites no protected key is accepted because the
+  compared state does not change. `set_locked_bones` is the explicit unlock
+  path and is never refused by an existing lock, and a batch applies its
+  commands in order on one clone, so `set_locked_bones []`, an edit and a
+  re-lock commit as one undo step while an edit before the unlock is rejected.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one

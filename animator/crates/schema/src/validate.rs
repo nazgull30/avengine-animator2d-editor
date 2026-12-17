@@ -2479,6 +2479,40 @@ fn validate_symmetric_pairs(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_bones` list.
+///
+/// Bone locks are version-neutral: every supported schema version may carry
+/// them, the field is skipped while empty, and a legacy rig keeps validating.
+/// Each entry must name an existing skeleton node, at most once; the list order
+/// is the authored order and is not normalized because the lock list is
+/// replaced as a whole by `set_locked_bones`.
+fn validate_locked_bones(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let node_ids: HashSet<&str> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, node) in doc.locked_bones.iter().enumerate() {
+        let path = format!("locked_bones[{i}]");
+        check_reference(
+            "node",
+            &path,
+            node.as_str(),
+            node_ids.contains(node.as_str()),
+        )?;
+        if !seen.insert(node.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked bone",
+                path: "locked_bones".to_owned(),
+                target: node.0.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `contact_points` list.
 ///
 /// Contact and support points are version-neutral: every supported schema
@@ -2651,5 +2685,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_annotations(doc)?;
     validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
+    validate_locked_bones(doc)?;
     Ok(())
 }

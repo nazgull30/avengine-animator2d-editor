@@ -15,6 +15,7 @@ pub mod annotations;
 pub mod auto_weights;
 mod contact_drift_edit;
 pub mod image_mesh;
+pub mod lock;
 pub mod mass;
 pub mod mesh_corrective_edit;
 pub mod mesh_deform_edit;
@@ -34,6 +35,9 @@ pub use auto_weights::{AutomaticWeightError, assign_automatic_mesh_weights};
 pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
+};
+pub use lock::{
+    LockedBoneState, ensure_locked_bones_unchanged, is_locked_bone, snapshot_locked_bones,
 };
 pub use mass::{
     SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
@@ -190,6 +194,26 @@ pub enum Command {
         node: NodeId,
         parent: Option<NodeId>,
     },
+    /// Replace the whole list of authoring-locked bones.
+    ///
+    /// Every id must name an existing node and may appear at most once. The
+    /// list answers one question: which bones are protected from authored
+    /// edits. An empty list unlocks every bone, so locking never traps a
+    /// document; this command is the only path that may change the list and is
+    /// never refused by an existing lock, which keeps explicit unlocking
+    /// possible.
+    ///
+    /// While a bone is listed, any command that changes its authored state is
+    /// rejected atomically as `invalid_argument`: its `Node` record (name,
+    /// parent, `rest`, `local`, inheritance flags, length), its transform track
+    /// in any clip (including creating or removing one) and its transform entry
+    /// in any named pose. The check applies to every kind of edit, so a clip
+    /// correction, a bake, a parent move that compensates ancestor keys or a
+    /// whole `replace_document` cannot bypass it. A batch is checked command by
+    /// command on the same staged clone, so unlocking, editing and re-locking in
+    /// one batch does not survive a rejected step. The list is version-neutral
+    /// and omitted from the document while empty.
+    SetLockedBones { nodes: Vec<NodeId> },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -1229,6 +1253,28 @@ fn apply_command(
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
 ) -> Result<(), CommandError> {
+    // The lock list itself and a batch are exempt: a batch guards each of its
+    // commands on the same staged clone, after any earlier command in it has
+    // already applied. Every other command is compared against the protected
+    // state captured before it runs, so no command can change a locked bone by
+    // a side effect or through a whole-document replacement.
+    let guard = !matches!(
+        command,
+        Command::SetLockedBones { .. } | Command::Batch { .. }
+    );
+    let before = guard.then(|| snapshot_locked_bones(document));
+    apply_command_unlocked(document, command, metrics)?;
+    if let Some(before) = before {
+        ensure_locked_bones_unchanged(document, &before)?;
+    }
+    Ok(())
+}
+
+fn apply_command_unlocked(
+    document: &mut AnimDocument,
+    command: Command,
+    metrics: &mut Vec<CommandMetricDetail>,
+) -> Result<(), CommandError> {
     match command {
         Command::ReplaceDocument {
             document: replacement,
@@ -1766,6 +1812,7 @@ fn apply_command(
             });
             Ok(())
         }
+        Command::SetLockedBones { nodes } => crate::lock::set_locked_bones(document, nodes),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;
@@ -3126,7 +3173,7 @@ fn find_or_create_influence_track<'a>(
         .expect("influence track was just pushed")
 }
 
-fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Result<(), CommandError> {
+pub(crate) fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Result<(), CommandError> {
     if document
         .skeleton
         .nodes
