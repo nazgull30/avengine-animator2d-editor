@@ -50,6 +50,7 @@ mod contact;
 mod mass;
 mod mesh;
 mod mesh_diagnostics;
+mod mesh_self_intersections;
 mod mix;
 mod modifier;
 mod motion;
@@ -91,6 +92,10 @@ pub use mesh_diagnostics::{
     MeshSlotTriangleDiagnostic, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest, MeshTriangleGeometry, MeshTriangleIssue, MeshTriangleIssueKind,
     MeshTriangleThresholds, diagnose_mesh_triangles, evaluate_mesh_triangles, triangle_signed_area,
+};
+pub use mesh_self_intersections::{
+    MESH_INTERSECTION_EPSILON, MeshIntersectingTriangle, MeshSelfIntersection,
+    MeshSelfIntersectionOptions, mesh_self_intersections,
 };
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
