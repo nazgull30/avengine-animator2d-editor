@@ -129,6 +129,25 @@ export type RangeMaskCommand =
   | ({ type: "set_slot_range_mask" } & Omit<SlotRangeMask, "range"> & SlotRange)
   | { type: "remove_slot_range_mask"; id: ClipMaskId };
 
+export type AnnotationCommand =
+  | ({ type: "set_object_annotation" } & ObjectAnnotation)
+  | { type: "remove_object_annotation"; target: ObjectRef };
+
+export type SymmetryCommand =
+  | { type: "set_symmetric_pair"; left: ObjectRef; right: ObjectRef }
+  | { type: "remove_symmetric_pair"; left: ObjectRef; right: ObjectRef };
+
+export type ContactPointCommand =
+  | {
+      type: "set_contact_point";
+      id: string;
+      name?: string;
+      node: NodeId;
+      kind: "contact" | "support";
+      local: Vec2;
+    }
+  | { type: "remove_contact_point"; id: string };
+
 export type Command =
   | RangeMaskCommand
   | MeshCorrectiveCommand
@@ -137,8 +156,9 @@ export type Command =
   | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand
-  | ({ type: "set_object_annotation" } & ObjectAnnotation)
-  | { type: "remove_object_annotation"; target: ObjectRef }
+  | AnnotationCommand
+  | SymmetryCommand
+  | ContactPointCommand
   | { type: "set_node_parent"; node: NodeId; parent: NodeId | null }
   | { type: "set_node_inheritance"; node: NodeId; inherit_rotation: boolean; inherit_scale: boolean }
   | SetKeyframeCommand

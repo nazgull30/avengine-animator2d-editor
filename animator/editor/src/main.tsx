@@ -59,6 +59,7 @@ import type { StageSample } from "./sampleStage";
 import { angleForStage, sampleForStage } from "./sampleForStage";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
+import { RigSemantics } from "./RigSemantics";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
 import { requiredImageIds } from "./assets/ImageBindings";
@@ -1227,6 +1228,12 @@ function AnimatorEditor({
                         search("");
                         fold([]);
                       })}
+                    />
+                    <RigSemantics
+                      key={`${selected}:${revision}`}
+                      doc={doc}
+                      selected={selected}
+                      apply={(command) => mutate(() => session.apply(revision, command))}
                     />
                   </SlotSetup>}
                 </ConstraintSetup>

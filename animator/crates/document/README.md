@@ -495,6 +495,30 @@ Because the bake writes per-clip influence tracks, it upgrades a v1 document to
 `schema_version: 2` in the same revision; undo restores the previous v1
 document byte for byte.
 
+### Baking procedural motion
+
+- `bake_procedural_motion { clip, start_s, end_s, tolerance?, samples_per_span? }`
+  — replace one selected clip interval's cubic motion with ordinary editable
+  `linear` keys measured within `tolerance`, as one atomic revision. It needs no
+  modifier stack, so it bakes clips authored by the procedural generators in
+  place. `tolerance` defaults to `DEFAULT_PROCEDURAL_BAKE_TOLERANCE` and
+  `samples_per_span` to `DEFAULT_PROCEDURAL_BAKE_SAMPLES_PER_SPAN`.
+
+Cubic-Bezier segments overlapping `start_s..=end_s` are subdivided until every
+probe inside each resulting segment is within `tolerance`. Stepped holds and
+linear segments keep their interpolation exactly, keys outside the interval
+keep their authored time, value and interpolation, and boundary keys are
+sampled from the original clip. Rotation error uses the shortest wrapped angle;
+translation and scale use Euclidean distance. The successful apply reports
+`keys_before`, `keys_after` and the measured `max_error`.
+
+An unknown clip is `unknown_id`. A non-finite, non-positive or inverted
+interval, an interval beyond the clip duration, an invalid tolerance or probe
+count, an exceeded key budget or a segment that cannot reach tolerance is
+`invalid_argument`, and nothing is committed. The command is version-neutral:
+it leaves `schema_version` and every clipped-modifier field untouched, and it
+never edits another clip.
+
 ### Switching a two-bone chain between IK and FK
 
 `switch_two_bone_ik_to_fk { clip, constraint, time_s }` and

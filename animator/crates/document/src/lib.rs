@@ -65,9 +65,11 @@ use std::rc::Rc;
 use avengine_animator_runtime::{
     Affine2, DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH,
     DEFAULT_MOTION_FILTER_TOLERANCE, DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN,
-    DEFAULT_MOTION_SIMPLIFY_TOLERANCE, MotionFilterOptions, MotionSimplifyOptions, NodeSample,
-    Sample, SampleError, SampleRequest, clip_mask_allows_node, compose_world, filter_clip_motion,
-    repair_clip_loop_seam, reparent_local, rest_skeleton, sample_skeleton, simplify_clip_motion,
+    DEFAULT_MOTION_SIMPLIFY_TOLERANCE, DEFAULT_PROCEDURAL_BAKE_SAMPLES_PER_SPAN,
+    DEFAULT_PROCEDURAL_BAKE_TOLERANCE, MotionFilterOptions, MotionSimplifyOptions, NodeSample,
+    ProceduralBakeOptions, Sample, SampleError, SampleRequest, bake_procedural_motion,
+    clip_mask_allows_node, compose_world, filter_clip_motion, repair_clip_loop_seam,
+    reparent_local, rest_skeleton, sample_skeleton, simplify_clip_motion,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
@@ -356,6 +358,25 @@ pub enum Command {
     /// this clip so the solved pose is never re-modified. This introduces
     /// per-clip influence tracks, so it upgrades a v1 document to schema v2.
     BakeModifiers { clip: ClipId, fps: u32 },
+    /// Re-author one selected clip interval of procedural motion as ordinary
+    /// editable transform keys within a measured channel tolerance.
+    ///
+    /// Cubic-Bezier segments overlapping `start_s..=end_s` are replaced by
+    /// `linear` keys whose probed error stays within `tolerance`. Stepped holds
+    /// and linear segments keep their interpolation, keys outside the interval
+    /// keep their authored time, value and interpolation, and boundary keys are
+    /// sampled exactly from the original clip. The command is atomic and needs
+    /// no modifier stack, so it bakes generated procedural clips in place. It is
+    /// version-neutral and never edits another clip.
+    BakeProceduralMotion {
+        clip: ClipId,
+        start_s: f64,
+        end_s: f64,
+        #[serde(default = "procedural_bake_default_tolerance")]
+        tolerance: f64,
+        #[serde(default = "procedural_bake_default_samples_per_span")]
+        samples_per_span: u32,
+    },
     /// Switch a two-bone IK chain to FK at one frame, preserving world joints.
     ///
     /// The chain is sampled at the clip-local `time_s` with its current stack,
@@ -771,6 +792,13 @@ pub enum CommandMetricDetail {
     },
     /// Number of boundary transform keys rewritten at the loop seam.
     RepairClipLoopSeam { repaired_keys: usize },
+    /// Transform keys before and after a procedural bake plus the worst sampled
+    /// channel error inside the baked interval.
+    BakeProceduralMotion {
+        keys_before: usize,
+        keys_after: usize,
+        max_error: f64,
+    },
     /// Contact drift measured at the interval endpoints before and after the
     /// persistent translation-key bake, with the number of interval keys
     /// written.
@@ -806,6 +834,14 @@ fn motion_simplify_default_tolerance() -> f64 {
 
 fn motion_simplify_default_samples_per_span() -> u32 {
     DEFAULT_MOTION_SIMPLIFY_SAMPLES_PER_SPAN
+}
+
+fn procedural_bake_default_tolerance() -> f64 {
+    DEFAULT_PROCEDURAL_BAKE_TOLERANCE
+}
+
+fn procedural_bake_default_samples_per_span() -> u32 {
+    DEFAULT_PROCEDURAL_BAKE_SAMPLES_PER_SPAN
 }
 
 /// Command failure carried by Rust results and the JSON failure envelope.
@@ -1784,6 +1820,36 @@ fn apply_command_unlocked(
             Ok(())
         }
         Command::BakeModifiers { clip, fps } => bake_modifiers(document, &clip, fps),
+        Command::BakeProceduralMotion {
+            clip,
+            start_s,
+            end_s,
+            tolerance,
+            samples_per_span,
+        } => {
+            let index = document
+                .clips
+                .iter()
+                .position(|entry| entry.id == clip)
+                .ok_or_else(|| CommandError::unknown_id("clip", clip.as_str()))?;
+            let baked = bake_procedural_motion(
+                &document.clips[index],
+                &ProceduralBakeOptions {
+                    start_s,
+                    end_s,
+                    tolerance,
+                    samples_per_span,
+                },
+            )
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+            metrics.push(CommandMetricDetail::BakeProceduralMotion {
+                keys_before: baked.keys_before,
+                keys_after: baked.keys_after,
+                max_error: baked.max_error,
+            });
+            document.clips[index] = baked.clip;
+            Ok(())
+        }
         Command::SwitchTwoBoneIkToFk {
             clip,
             constraint,
