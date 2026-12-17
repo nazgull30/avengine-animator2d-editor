@@ -150,6 +150,66 @@ try {
   assert((await save("v2-target")).clips[0].transform_tracks.some(t => t.node === "ik_target"));
   await button("Undo").click();
   assert.deepEqual(await save("v2-target-undo"), second);
+  // Equal horizontal links give an analytic oracle for the live elbow and tip.
+  const bend = structuredClone(v2);
+  bend.skeleton.nodes[2].length = null; // Solve to the tip origin.
+  bend.clips[0].transform_tracks = [];
+  bend.constraints.length = 1;
+  const links = bend.skeleton.nodes;
+  links[3].parent = null;
+  links[0].parent = links[4].parent = "reflected";
+  links[3].local = structuredClone(links[3].rest);
+  for (const pose of ["rest", "local"]) {
+    links[1][pose].translation = { x: 1, y: 0 };
+    links[2][pose].translation = { x: 1, y: 0 };
+    links[4][pose].translation = { x: 1.5, y: 0 };
+  }
+  const kind = bend.constraints[0].kind;
+  kind.stretch_limit = 0.25;
+  for (const [poleY, side] of [[1, 1], [-1, -1], [-1e-11, 1]]) {
+    // An almost collinear negative pole must keep the straight input's positive tie.
+    kind.pole = { x: 1, y: poleY };
+    await page.reload();
+    await open(bend);
+    await tree("Root");
+    const origin = await position(joint);
+    const start = await position(target);
+    const unit = (start.x - origin.x) / 1.5;
+    assert(unit > 2, "Need enough pixels to drag past the stretch limit");
+    await tree("Body");
+    const checkChain = async () => {
+      const goal = ((await position(target)).x - origin.x) / unit;
+      const half = Math.min(goal, 2.5) / 2;
+      const mid = await position(joint);
+      // The target's line points back to the solved tip, even during capture.
+      const tip = await target.locator("line").evaluate(line => {
+        const p = new DOMPoint(line.x2.baseVal.value, line.y2.baseVal.value);
+        const { x, y } = p.matrixTransform(line.getScreenCTM());
+        return { x, y };
+      });
+      close((tip.x - origin.x) / unit, 2 * half);
+      close((tip.y - origin.y) / unit, 0);
+      close((mid.x - origin.x) / unit, half);
+      close((origin.y - mid.y) / unit, side * Math.sqrt(Math.max(0, 1 - half ** 2)));
+    };
+    await checkChain();
+    await page.mouse.move(Math.round(start.x), Math.round(start.y));
+    await page.mouse.down();
+    for (const distance of [1.9, 2, 2.25, 3, 2, 1.5]) {
+      const dx = Math.round((distance - 1.5) * unit);
+      await page.mouse.move(Math.round(start.x) + dx, Math.round(start.y));
+      await page.waitForFunction(x =>
+        Math.abs(document.querySelector(".poseHandle.target").getScreenCTM().e - x) < 0.001,
+        start.x + dx);
+      await checkChain();
+    }
+    await page.mouse.up();
+    await tree("Arm");
+    const tip = await position(joint);
+    close(tip.x, start.x);
+    close(tip.y, start.y);
+    console.log("Live extension and return", { poleY, side, unit, tip });
+  }
   const singular = structuredClone(rig);
   singular.skeleton.nodes[3].local.scale.x = 1e-18;
   await page.reload();
