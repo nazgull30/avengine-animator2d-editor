@@ -1440,19 +1440,33 @@ fn clamp_rotation_magnitude(rotation_rad: f64, max_angle_rad: f64) -> f64 {
     rotation_rad + (wrapped.signum() * max_angle_rad - wrapped)
 }
 
+/// Whether a raw local rotation has a `2*pi`-equivalent inside
+/// `min_rad..=max_rad`.
+///
+/// A span that is not finite or is at least one full turn accepts every angle:
+/// the solver skips such an entry rather than clamping it.
+pub(crate) fn rotation_limit_contains(min_rad: f64, max_rad: f64, rotation_rad: f64) -> bool {
+    let full_turn = std::f64::consts::TAU;
+    let span = max_rad - min_rad;
+    if !span.is_finite() || span >= full_turn {
+        return true;
+    }
+    (rotation_rad - min_rad).rem_euclid(full_turn) <= span
+}
+
 /// Clamp a raw local rotation into `min_rad..=max_rad` with wrap handling.
 fn clamp_local_rotation(rotation_rad: f64, min_rad: f64, max_rad: f64) -> f64 {
     let full_turn = std::f64::consts::TAU;
-    let span = max_rad - min_rad;
-    let relative = (rotation_rad - min_rad).rem_euclid(full_turn);
-    if relative <= span {
+    if rotation_limit_contains(min_rad, max_rad, rotation_rad) {
         // Already inside an allowed equivalent; keep the exact raw value.
         return rotation_rad;
     }
+    let span = max_rad - min_rad;
+    let relative = (rotation_rad - min_rad).rem_euclid(full_turn);
     // Outside: clamp to whichever endpoint is a smaller angular change away.
-    // `above` is `rotation_rad` itself in unwrapped terms, so the distance down
-    // to `max_rad` is `relative - span` and the distance forward through the
-    // turn to `min_rad` is `full_turn - relative`.
+    // `relative` is the angle above `min_rad` in unwrapped terms, so the
+    // distance down to `max_rad` is `relative - span` and the distance forward
+    // through the turn to `min_rad` is `full_turn - relative`.
     let upward = relative - span;
     let downward = full_turn - relative;
     let bound = if upward <= downward { max_rad } else { min_rad };

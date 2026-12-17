@@ -23,7 +23,7 @@
 
 import { readFile } from "node:fs/promises";
 
-import { diffDocuments } from "./preview.mjs";
+import { diffDocuments, summarizeDocumentDiff } from "./preview.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -673,10 +673,30 @@ export async function createStandalone() {
   function toolInspect(args) {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
     let mode = "summary";
+    let node;
+    let clip = null;
+    let clipProvided = false;
+    let timeS;
+    let rotationRad;
     try {
-      rejectUnknownFields(requireObject(args, "InspectArgs"), ["mode"]);
+      rejectUnknownFields(requireObject(args, "InspectArgs"), [
+        "mode",
+        "node",
+        "clip",
+        "time_s",
+        "rotation_rad",
+      ]);
       if (Object.hasOwn(args, "mode")) {
-        mode = expectVariant(args.mode, ["summary", "snapshot", "order"]);
+        mode = expectVariant(args.mode, ["summary", "snapshot", "order", "limits"]);
+      }
+      if (mode === "limits") {
+        node = expectString(requireField(args, "node"));
+        if (Object.hasOwn(args, "clip")) {
+          clip = expectOptionalId(args.clip);
+          clipProvided = clip !== null;
+        }
+        if (Object.hasOwn(args, "time_s")) timeS = expectF64(args.time_s);
+        if (Object.hasOwn(args, "rotation_rad")) rotationRad = expectF64(args.rotation_rad);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -690,6 +710,22 @@ export async function createStandalone() {
       // The adapter resolves the sampler's own dependency plan, so the reported
       // pre-pass order cannot drift from the order a sample applies.
       const envelope = parseTree(animator.evaluation_order_json());
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "limits") {
+      if (clipProvided !== (timeS !== undefined)) {
+        return toolText(
+          commandFailure(current, simpleError("invalid_argument", "clip and time_s must be provided together")),
+          true,
+        );
+      }
+      // The adapter reads the sampler's own intervals and acceptance predicate,
+      // so the reported limits and `accepts` verdicts cannot drift from a sample.
+      const request = { node };
+      if (clipProvided) request.clip = clip;
+      if (timeS !== undefined) request.time_s = timeS;
+      if (rotationRad !== undefined) request.rotation_rad = rotationRad;
+      const envelope = parseTree(animator.rotation_limits_json(JSON.stringify(request)));
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "snapshot") {
@@ -863,6 +899,20 @@ export async function createStandalone() {
     entries.push(["change", str(change.change)]);
     entries.push(["path", str(change.path)]);
     return object(entries);
+  }
+
+  /// One `clips` entry in a checkpoint comparison: the affected clip, its
+  /// changed time span (null when only an untimed whole track changed) and the
+  /// bounded node ids that changed inside it.
+  function compareClipTree() {
+    return (clip) =>
+      object([
+        ["clip", str(clip.clip)],
+        ["first_time_s", clip.first_time_s === null ? { kind: "null" } : num(clip.first_time_s)],
+        ["last_time_s", clip.last_time_s === null ? { kind: "null" } : num(clip.last_time_s)],
+        ["change_count", num(clip.change_count)],
+        ["node_ids", array(clip.node_ids.map((id) => str(id)))],
+      ]);
   }
 
   const BOUNDED_MESSAGE_CHARS = 512;
@@ -1596,15 +1646,25 @@ export async function createStandalone() {
     if (!isLoaded()) return toolText(NOT_LOADED(), true);
     let operation;
     let name;
+    let against;
     let baseRevision;
     let replace = false;
     try {
       const object = requireObject(args, "CheckpointArgs");
-      rejectUnknownFields(object, ["operation", "name", "base_revision", "replace"]);
-      operation = expectVariant(requireField(object, "operation"), ["save", "list", "restore", "drop"]);
+      rejectUnknownFields(object, ["operation", "name", "against", "base_revision", "replace"]);
+      operation = expectVariant(requireField(object, "operation"), ["save", "list", "restore", "drop", "compare"]);
       if (operation !== "list") {
         name = expectString(requireField(object, "name"));
         const length = [...name].length;
+        if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
+        if (length > CHECKPOINT_NAME_MAX_CHARS) {
+          throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
+        }
+      }
+      if (Object.hasOwn(object, "against") && object.against !== null) {
+        if (operation !== "compare") throw new ArgumentError("against is only valid for compare");
+        against = expectString(object.against);
+        const length = [...against].length;
         if (length === 0) throw new ArgumentError("checkpoint name must not be empty");
         if (length > CHECKPOINT_NAME_MAX_CHARS) {
           throw new ArgumentError(`checkpoint name must be at most ${CHECKPOINT_NAME_MAX_CHARS} characters`);
@@ -1646,6 +1706,53 @@ export async function createStandalone() {
     }
 
     const existing = checkpoints.get(name);
+    if (operation === "compare") {
+      if (existing === undefined) {
+        return toolText(checkpointFailure(current, `unknown checkpoint ${name}`), true);
+      }
+      let targetRevision = current;
+      let targetName = null;
+      let targetDocument = plainValue(field(parseTree(animator.snapshot_json()), "document"));
+      if (against !== undefined) {
+        const other = checkpoints.get(against);
+        if (other === undefined) {
+          return toolText(checkpointFailure(current, `unknown checkpoint ${against}`), true);
+        }
+        targetRevision = other.revision;
+        targetName = other.name;
+        targetDocument = JSON.parse(other.text);
+      }
+      const diff = diffDocuments(JSON.parse(existing.text), targetDocument);
+      const summary = summarizeDocumentDiff(diff);
+      const targetEntries = [
+        ["kind", rawStr(targetName === null ? "document" : "checkpoint")],
+        ["revision", num(targetRevision)],
+      ];
+      if (targetName !== null) targetEntries.push(["name", rawStr(targetName)]);
+      return toolText(
+        emitTree(
+          sortedTree(
+            object([
+              ["ok", bool(true)],
+              ["revision", num(current)],
+              ["operation", rawStr("compare")],
+              ["checkpoint", checkpointBody(existing)],
+              ["target", object(targetEntries)],
+              ["checkpoints", checkpointListBody()],
+              ["limit", num(CHECKPOINT_LIMIT)],
+              ["total_bytes", num(checkpointTotalBytes())],
+              ["change_count", num(diff.change_count)],
+              ["truncated", bool(summary.truncated)],
+              ["changed_node_ids", array(summary.changed_node_ids.map((id) => str(id)))],
+              ["clips", array(summary.clips.map(compareClipTree()))],
+              ["changes", array(diff.changes.map(changeTree))],
+            ]),
+          ),
+        ),
+        false,
+      );
+    }
+
     if (operation === "save") {
       if (existing !== undefined && !replace) {
         return toolText(

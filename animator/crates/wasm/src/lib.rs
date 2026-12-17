@@ -21,10 +21,11 @@ use avengine_animator_runtime::{
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, PlaybackError,
     ProceduralError, RetargetError, RetargetRequest, Sample, SampleAngleError, SampleRequest,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events, crossfade,
-    crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion, evaluation_order,
-    generate_breathing_clip, generate_walk_cycle_clip, mesh_drawables_with_deform, mix,
-    mix_with_mesh_deform, required_schema_version, retarget_clip, sample, sample_angle_modifier,
-    start_events,
+    crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion, effective_rotation_limits,
+    effective_rotation_limits_at, evaluation_order, generate_breathing_clip,
+    generate_walk_cycle_clip, mesh_drawables_with_deform, mix, mix_with_mesh_deform,
+    required_schema_version, retarget_clip, rotation_limit_accepts, sample,
+    sample_angle_modifier, start_events,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, LayerId, MaskId, NodeId,
@@ -77,6 +78,39 @@ struct EvaluationOrderSuccess<'a> {
     ok: bool,
     revision: u64,
     order: &'a ConstraintEvaluationOrder,
+}
+
+/// One `rotation_limits_json` request.
+///
+/// `clip` and `time_s` are optional and must be supplied together: with both,
+/// the reader resolves a keyed influence at that clip-local time; with neither,
+/// it reports the static influence a sample without a clip resolves. `rotation_rad`
+/// is the optional raw authored local angle to test against every reported
+/// interval; the answer comes from the sampler's own predicate.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RotationLimitsJsonRequest {
+    node: NodeId,
+    #[serde(default)]
+    clip: Option<ClipId>,
+    #[serde(default)]
+    time_s: Option<f64>,
+    #[serde(default)]
+    rotation_rad: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct RotationLimitsSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    node: &'a NodeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<&'a ClipId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation_rad: Option<f64>,
+    limits: Vec<serde_json::Value>,
 }
 
 /// One sampled mesh in the wire contract. `positions` are document-space rig
@@ -532,6 +566,92 @@ impl AnimatorWasm {
                 .expect("evaluation order failure envelope serializes")
             }
         }
+    }
+
+    /// Return a node's effective `rotation_limit` entries without sampling or
+    /// mutating anything.
+    ///
+    /// The request is `{ node, clip?, time_s?, rotation_rad? }`. `clip` and
+    /// `time_s` must appear together and select the clip-local time whose keyed
+    /// influence applies; omitting both reports the static influence a sample
+    /// without a clip resolves. `rotation_rad` is an optional raw authored local
+    /// angle: when present every entry reports `accepts`, the sampler's own
+    /// full-turn-aware verdict for that angle, so a caller never reimplements
+    /// the predicate.
+    ///
+    /// Success returns `{ ok, revision, node, clip?, time_s?, rotation_rad?,
+    /// limits }` where each entry carries the authored `min_rad..=max_rad` in
+    /// radians, `document_index`, `enabled`, the resolved `influence`, `keyed`,
+    /// `span_inside_one_turn` and `enforced`. Read-only: the store, revision and
+    /// history are unchanged. An unknown node yields an empty `limits` list,
+    /// and a request that names only one of `clip`/`time_s` fails with
+    /// `invalid_argument` at the unchanged revision.
+    pub fn rotation_limits_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: RotationLimitsJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        let document = store.document();
+        let effective = match (request.clip.as_ref(), request.time_s) {
+            (Some(clip), Some(time_s)) => {
+                effective_rotation_limits_at(document, &request.node, Some(clip), time_s)
+            }
+            (None, None) => effective_rotation_limits(document, &request.node),
+            (Some(_), None) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::InvalidArgument,
+                    "clip and time_s must be provided together".to_owned(),
+                    None,
+                );
+            }
+            (None, Some(_)) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::InvalidArgument,
+                    "clip and time_s must be provided together".to_owned(),
+                    None,
+                );
+            }
+        };
+        let limits = effective
+            .iter()
+            .map(|entry| {
+                let mut value =
+                    serde_json::to_value(entry).expect("effective rotation limit serializes");
+                if let Some(rotation_rad) = request.rotation_rad {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "accepts".into(),
+                            rotation_limit_accepts(entry.min_rad, entry.max_rad, rotation_rad)
+                                .into(),
+                        );
+                    }
+                }
+                value
+            })
+            .collect();
+        serde_json::to_string(&RotationLimitsSuccess {
+            ok: true,
+            revision,
+            node: &request.node,
+            clip: request.clip.as_ref(),
+            time_s: request.time_s,
+            rotation_rad: request.rotation_rad,
+            limits,
+        })
+        .expect("rotation limits envelope serializes")
     }
 
     /// Apply `{ base_revision, command }` JSON through the shared store.

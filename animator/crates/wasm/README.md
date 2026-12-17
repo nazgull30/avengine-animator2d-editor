@@ -142,6 +142,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `load_json(text)` / `load_ron(text)` | `{ ok: true, revision: 0 }` |
 | `snapshot_json()` | `{ ok: true, revision, document }` |
 | `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
+| `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
 | `sample_json(request)` | `{ ok: true, revision, sample }` |
@@ -165,6 +166,18 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 - `load_json` / `load_ron` parse and validate through the schema crate and
   replace the store at revision `0`. A parse or validation failure keeps the
   previous document and revision.
+- `rotation_limits_json` takes `{ node, clip?, time_s?, rotation_rad? }` and
+  answers with the sampler's own reading of that node's `rotation_limit`
+  entries, in `document.constraints` order: `constraint`, `document_index`,
+  `min_rad`/`max_rad` in authored radians, `enabled`, the resolved `influence`,
+  `keyed`, `span_inside_one_turn` and `enforced`. `clip` and `time_s` must be
+  supplied together and select the clip-local time whose keyed influence
+  curve applies; omitting both is the static reading a sample without a clip
+  resolves. An optional `rotation_rad` is a raw authored local angle, and each
+  entry then also reports `accepts` from the runtime's own full-turn-aware
+  predicate, so a caller never reimplements the clamp. An unknown node yields
+  an empty `limits` list. Read-only: the document, revision and history stay
+  unchanged.
 - `apply_command_json` takes the canonical document wire request
   `{ base_revision, command }` (see `animator/README.md`). Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return

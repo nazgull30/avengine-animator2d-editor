@@ -1465,6 +1465,39 @@ test("checkpoint envelopes carry the bounded snapshot list and refuse malformed 
   );
   assert.equal((await removal.pending).isError, false);
 
+  const compared = {
+    ok: true,
+    revision: 3,
+    operation: "compare",
+    checkpoint: entry,
+    target: { kind: "checkpoint", revision: 2, name: "edited" },
+    checkpoints: [entry],
+    limit: 8,
+    total_bytes: 128,
+    change_count: 1,
+    truncated: false,
+    changed_node_ids: ["root"],
+    clips: [
+      { clip: "wave", first_time_s: 0.25, last_time_s: 0.5, change_count: 1, node_ids: ["root"] },
+    ],
+    changes: [
+      {
+        path: "/clips/wave/transform_tracks/root/rotation/0.25/value",
+        change: "changed",
+        before: "0",
+        after: "1",
+      },
+    ],
+  };
+  const comparison = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "compare", name: entry.name, against: "edited" },
+    textResult(compared),
+  );
+  assert.equal((await comparison.pending).isError, false);
+
   const tooMany = Array.from({ length: 9 }, (_, index) => ({
     name: `c${index}`,
     revision: 0,
@@ -1523,6 +1556,22 @@ test("checkpoint envelopes carry the bounded snapshot list and refuse malformed 
     [
       "failure carrying extra fields",
       { ok: false, revision: 2, error: { code: "invalid_argument", message: "x" }, checkpoints: [] },
+    ],
+    [
+      "compare without a target",
+      { ...compared, target: undefined },
+    ],
+    [
+      "compare with more than 32 changed node ids",
+      { ...compared, changed_node_ids: Array.from({ length: 33 }, (_, index) => `n${index}`) },
+    ],
+    [
+      "compare with a non-finite clip time",
+      { ...compared, clips: [{ ...compared.clips[0], first_time_s: null, last_time_s: "0.5" }] },
+    ],
+    [
+      "compare with a malformed change entry",
+      { ...compared, changes: [{ path: "/x", change: "moved", after: "1" }] },
     ],
   ];
   for (const [label, value] of cases) {

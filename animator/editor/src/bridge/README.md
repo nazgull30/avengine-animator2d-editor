@@ -151,10 +151,15 @@ ever sees these legacy calls:
 - `animator_open { content }` — format is detected by content (JSON starts
   with `{`, otherwise RON); success resets the session to revision `0` and
   returns `{ ok, revision, format, summary }`.
-- `animator_inspect { mode? }` — `summary` (default), `snapshot` or `order`;
-  never returns the document body for summary. `order` returns
+- `animator_inspect { mode? }` — `summary` (default), `snapshot`, `order` or
+  `limits`; never returns the document body for summary. `order` returns
   `{ ok, revision, order }` with the runtime's dependency-ordered
   `driver_prepass` and the document-ordered `constraint_stack`, read-only.
+  `limits` requires `node` and accepts `clip`/`time_s` together plus an
+  optional `rotation_rad`, returning `{ ok, revision, node, clip?, time_s?,
+  rotation_rad?, limits }` from `session.effectiveRotationLimits`; it resolves a
+  keyed influence at a clip-local time, reports the sampler's own `accepts`
+  verdict per entry, and never changes the revision.
 - `animator_apply { base_revision, command? | commands?, preview? }` — one
   command or an atomic `commands` batch; stale bases and failed batches preserve
   the revision and document. With `preview: true` the client calls

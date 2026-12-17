@@ -494,6 +494,42 @@ export class Animator {
         return ret;
     }
     /**
+     * Return a node's effective `rotation_limit` entries without sampling or
+     * mutating anything.
+     *
+     * The request is `{ node, clip?, time_s?, rotation_rad? }`. `clip` and
+     * `time_s` must appear together and select the clip-local time whose keyed
+     * influence applies; omitting both reports the static influence a sample
+     * without a clip resolves. `rotation_rad` is an optional raw authored local
+     * angle: when present every entry reports `accepts`, the sampler's own
+     * full-turn-aware verdict for that angle, so a caller never reimplements
+     * the predicate.
+     *
+     * Success returns `{ ok, revision, node, clip?, time_s?, rotation_rad?,
+     * limits }` where each entry carries the authored `min_rad..=max_rad` in
+     * radians, `document_index`, `enabled`, the resolved `influence`, `keyed`,
+     * `span_inside_one_turn` and `enforced`. Read-only: the store, revision and
+     * history are unchanged. An unknown node yields an empty `limits` list,
+     * and a request that names only one of `clip`/`time_s` fails with
+     * `invalid_argument` at the unchanged revision.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    rotation_limits_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_rotation_limits_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Sample the current document and apply one standalone additive pose-angle
      * modifier preset with a `{ sample, preset, angle_deg }` JSON request.
      *
