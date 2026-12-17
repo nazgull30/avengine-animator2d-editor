@@ -39,7 +39,9 @@ pub use image_mesh::{
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
 };
 pub use lock::{
-    LockedBoneState, ensure_locked_bones_unchanged, is_locked_bone, snapshot_locked_bones,
+    LockedBoneState, LockedTrackState, ensure_locked_bones_unchanged,
+    ensure_locked_tracks_unchanged, is_locked_bone, is_locked_track, snapshot_locked_bones,
+    snapshot_locked_tracks,
 };
 pub use mass::{
     SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
@@ -76,9 +78,10 @@ use avengine_animator_runtime::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
-    DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, ObjectRef, Pivot,
-    PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId,
-    SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedTrack, NodeId, NodeTransformTrack,
+    ObjectRef, Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
+    SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
+    ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -216,6 +219,22 @@ pub enum Command {
     /// one batch does not survive a rejected step. The list is version-neutral
     /// and omitted from the document while empty.
     SetLockedBones { nodes: Vec<NodeId> },
+    /// Replace the whole list of authoring-locked animation tracks.
+    ///
+    /// Each entry names one existing clip and node whose transform track in
+    /// that clip is protected from authored edits, including the future
+    /// creation of a track that does not exist yet. A pair may appear at most
+    /// once. An empty list unlocks every track; this command is never refused
+    /// by an existing lock, which keeps explicit unlocking possible.
+    ///
+    /// While a pair is listed, any command that changes that specific track is
+    /// rejected atomically as `invalid_argument`: setting, moving or removing
+    /// one of its keys, a bulk bake, a clip-wide correction or a whole
+    /// `replace_document`. Editing another node's track in the same clip, or
+    /// the same node's track in another clip, stays possible. A bone lock
+    /// still protects every track of a locked bone independently. The list is
+    /// version-neutral and omitted from the document while empty.
+    SetLockedTracks { tracks: Vec<LockedTrack> },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -1315,19 +1334,24 @@ fn apply_command(
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
 ) -> Result<(), CommandError> {
-    // The lock list itself and a batch are exempt: a batch guards each of its
-    // commands on the same staged clone, after any earlier command in it has
-    // already applied. Every other command is compared against the protected
-    // state captured before it runs, so no command can change a locked bone by
-    // a side effect or through a whole-document replacement.
+    // The lock lists themselves and a batch are exempt: a batch guards each of
+    // its commands on the same staged clone, after any earlier command in it
+    // has already applied. Every other command is compared against the
+    // protected state captured before it runs, so no command can change a
+    // locked bone or track by a side effect or through a whole-document
+    // replacement.
     let guard = !matches!(
         command,
-        Command::SetLockedBones { .. } | Command::Batch { .. }
+        Command::SetLockedBones { .. } | Command::SetLockedTracks { .. } | Command::Batch { .. }
     );
-    let before = guard.then(|| snapshot_locked_bones(document));
+    let bones = guard.then(|| snapshot_locked_bones(document));
+    let tracks = guard.then(|| snapshot_locked_tracks(document));
     apply_command_unlocked(document, command, metrics)?;
-    if let Some(before) = before {
+    if let Some(before) = bones {
         ensure_locked_bones_unchanged(document, &before)?;
+    }
+    if let Some(before) = tracks {
+        ensure_locked_tracks_unchanged(document, &before)?;
     }
     Ok(())
 }
@@ -1875,6 +1899,7 @@ fn apply_command_unlocked(
             Ok(())
         }
         Command::SetLockedBones { nodes } => crate::lock::set_locked_bones(document, nodes),
+        Command::SetLockedTracks { tracks } => crate::lock::set_locked_tracks(document, tracks),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;

@@ -1,6 +1,8 @@
-//! Authoring locks that protect skeleton bones from document commands.
+//! Authoring locks that protect skeleton bones and their animation tracks from
+//! document commands.
 //!
-//! A document lists the bones it protects in [`AnimDocument::locked_bones`].
+//! A document lists the bones it protects in [`AnimDocument::locked_bones`] and
+//! the individual clip tracks it protects in [`AnimDocument::locked_tracks`].
 //! Every command is applied to a staged clone of the document; before the clone
 //! is validated this module compares each protected bone's authored state with
 //! the state it had before the command. A bone is protected as a whole:
@@ -22,11 +24,17 @@
 //! lock/unlock path and is never blocked: it replaces the list as a whole and an
 //! empty list unlocks every bone. Locking therefore never traps a document, and
 //! a caller can unlock a bone, edit it and re-lock it in one atomic batch.
+//!
+//! A track lock protects only one [`NodeTransformTrack`] pair of clip and node,
+//! including the absence of that track, so editing another node in the same clip
+//! or the same node in another clip stays possible. [`Command::SetLockedTracks`]
+//! (crate::Command::SetLockedTracks) is its explicit unlock path, exactly like
+//! the bone lock command.
 
 use std::collections::BTreeMap;
 
 use avengine_animator_schema::{
-    AnimDocument, ClipId, Node, NodeId, NodeTransformTrack, PoseId, Transform2d,
+    AnimDocument, ClipId, LockedTrack, Node, NodeId, NodeTransformTrack, PoseId, Transform2d,
 };
 
 use crate::{check_node_exists, CommandError};
@@ -106,6 +114,108 @@ pub(crate) fn set_locked_bones(
     }
     document.locked_bones = nodes;
     Ok(())
+}
+
+/// Authored state of one protected transform track.
+///
+/// `track` is `None` when the clip has no track for the node, so creating that
+/// track differs from the captured state and is rejected like a modification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockedTrackState {
+    clip: ClipId,
+    node: NodeId,
+    track: Option<NodeTransformTrack>,
+}
+
+/// Whether `(clip, node)` is currently protected by the document's track list.
+#[must_use]
+pub fn is_locked_track(document: &AnimDocument, clip: &ClipId, node: &NodeId) -> bool {
+    document
+        .locked_tracks
+        .iter()
+        .any(|entry| &entry.clip == clip && &entry.node == node)
+}
+
+/// Capture the authored state of every protected track before a command runs.
+#[must_use]
+pub fn snapshot_locked_tracks(document: &AnimDocument) -> Vec<LockedTrackState> {
+    document
+        .locked_tracks
+        .iter()
+        .map(|entry| locked_track_state(document, entry))
+        .collect()
+}
+
+/// Reject the staged command when it changed any protected track.
+///
+/// The error names the first changed clip and node in lock-list order and is
+/// `invalid_argument`, matching the bone-lock refusal.
+pub fn ensure_locked_tracks_unchanged(
+    document: &AnimDocument,
+    before: &[LockedTrackState],
+) -> Result<(), CommandError> {
+    for captured in before {
+        if locked_track_state(
+            document,
+            &LockedTrack {
+                clip: captured.clip.clone(),
+                node: captured.node.clone(),
+            },
+        ) != *captured
+        {
+            return Err(CommandError::invalid_argument(format!(
+                "track {:?} of clip {:?} is locked; unlock it with set_locked_tracks before editing",
+                captured.node.as_str(),
+                captured.clip.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Replace the whole track lock list.
+///
+/// Every entry must name an existing clip and node and may appear only once.
+/// An empty list unlocks every track; supplied order is kept.
+pub(crate) fn set_locked_tracks(
+    document: &mut AnimDocument,
+    tracks: Vec<LockedTrack>,
+) -> Result<(), CommandError> {
+    let mut seen = Vec::with_capacity(tracks.len());
+    for track in &tracks {
+        if !document.clips.iter().any(|clip| clip.id == track.clip) {
+            return Err(CommandError::unknown_id("clip", track.clip.as_str()));
+        }
+        check_node_exists(document, &track.node)?;
+        if seen.contains(&track) {
+            return Err(CommandError::invalid_argument(format!(
+                "set_locked_tracks repeats node {:?} in clip {:?}",
+                track.node.as_str(),
+                track.clip.as_str()
+            )));
+        }
+        seen.push(track);
+    }
+    document.locked_tracks = tracks;
+    Ok(())
+}
+
+fn locked_track_state(document: &AnimDocument, track: &LockedTrack) -> LockedTrackState {
+    let found = document
+        .clips
+        .iter()
+        .find(|clip| clip.id == track.clip)
+        .and_then(|clip| {
+            clip.transform_tracks
+                .iter()
+                .find(|entry| entry.node == track.node)
+        })
+        .cloned();
+    LockedTrackState {
+        clip: track.clip.clone(),
+        node: track.node.clone(),
+        track: found,
+    }
 }
 
 fn locked_bone_state(document: &AnimDocument, node: &NodeId) -> LockedBoneState {

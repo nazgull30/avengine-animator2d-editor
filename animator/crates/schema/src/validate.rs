@@ -2513,6 +2513,49 @@ fn validate_locked_bones(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_tracks` list.
+///
+/// Track locks are version-neutral: every supported schema version may carry
+/// them, the field is skipped while empty, and a legacy rig keeps validating.
+/// Each entry must name an existing clip and skeleton node, at most once per
+/// `(clip, node)` pair. A pair without a track yet is valid and protects the
+/// future creation of that track. The list order is the authored order and is
+/// not normalized because the lock list is replaced as a whole by
+/// `set_locked_tracks`.
+fn validate_locked_tracks(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let node_ids: HashSet<&str> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    let clip_ids: HashSet<&str> = doc.clips.iter().map(|clip| clip.id.as_str()).collect();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for (i, track) in doc.locked_tracks.iter().enumerate() {
+        let path = format!("locked_tracks[{i}]");
+        check_reference(
+            "clip",
+            &format!("{path}.clip"),
+            track.clip.as_str(),
+            clip_ids.contains(track.clip.as_str()),
+        )?;
+        check_reference(
+            "node",
+            &format!("{path}.node"),
+            track.node.as_str(),
+            node_ids.contains(track.node.as_str()),
+        )?;
+        if !seen.insert((track.clip.as_str(), track.node.as_str())) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked track",
+                path: "locked_tracks".to_owned(),
+                target: format!("{}:{}", track.clip.as_str(), track.node.as_str()),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `contact_points` list.
 ///
 /// Contact and support points are version-neutral: every supported schema
@@ -2686,5 +2729,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
     validate_locked_bones(doc)?;
+    validate_locked_tracks(doc)?;
     Ok(())
 }

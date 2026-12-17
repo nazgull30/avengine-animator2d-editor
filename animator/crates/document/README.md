@@ -114,6 +114,18 @@ RON:
   path and is never refused by an existing lock, and a batch applies its
   commands in order on one clone, so `set_locked_bones []`, an edit and a
   re-lock commit as one undo step while an edit before the unlock is rejected.
+- `set_locked_tracks { tracks }` — replace the whole top-level `locked_tracks`
+  list with `LockedTrack { clip, node }` pairs of stable ids. Every pair must
+  name an existing clip and node and may appear at most once; an empty list
+  unlocks every track. A lock protects only the `NodeTransformTrack` for that
+  node in that clip, including creating or removing it, so editing another
+  node in the same clip or the same node in another clip still works. The
+  guard compares the staged clone with the state before each command, so
+  direct key edits, `bake_modifiers`, `bake_procedural_motion`, clip-wide
+  corrections, batches and a whole `replace_document` cannot bypass it. The
+  command is never refused by an existing lock, and a batch can unlock, edit
+  and re-lock as one attributed undo step. See `animator/README.md`
+  ("Track locks").
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one
