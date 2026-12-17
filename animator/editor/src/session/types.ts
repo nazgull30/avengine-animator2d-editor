@@ -46,7 +46,28 @@ export type Affine2 = {
   ty: number;
 };
 
+// Document references use kind-specific keys, unlike MCP patch targets.
+export type ObjectRef =
+  | { kind: "node"; node: NodeId }
+  | { kind: "slot"; slot: SlotId }
+  | { kind: "skin"; skin: SkinId }
+  | { kind: "attachment"; attachment: AttachmentId }
+  | { kind: "layer"; layer: LayerId }
+  | { kind: "mask"; mask: MaskId }
+  | { kind: "constraint"; constraint: ConstraintId }
+  | { kind: "clip"; clip: ClipId }
+  | { kind: "pose"; pose: PoseId }
+  | { kind: "event"; clip: ClipId; event: EventId }
+  | { kind: "texture"; asset: AssetId };
+
+export type ObjectAnnotation = {
+  target: ObjectRef;
+  roles?: string[];
+  tags?: string[];
+};
+
 export type AnimDocument = {
+  annotations?: ObjectAnnotation[];
   schema_version: 1 | 2 | 3;
   name: string;
   units: Units;

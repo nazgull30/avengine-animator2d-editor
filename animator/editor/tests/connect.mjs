@@ -91,7 +91,12 @@ try {
   send({ method: "notifications/initialized" });
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    args: [
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      `--unsafely-treat-insecure-origin-as-secure=${origin}`,
+      `--ip-address-space-overrides=${host}:${port}=public,${host}:${bridgePort}=public`,
+    ],
   });
   const page = await browser.newPage({
     viewport: { width: 1280, height: 720 },
@@ -464,6 +469,58 @@ try {
     { frame: held.frame, time: held.time },
     { frame: scrubbed.frame, time: scrubbed.time },
   );
+  // Use only MCP and visible controls, including the actual downloaded file.
+  const annotations = [
+    { target: { kind: "node", id: "root" }, roles: ["origin"], tags: ["hero"] },
+    { target: { kind: "slot", id: "slot.thigh.L" }, roles: ["contact"], tags: ["hero"] },
+    { target: { kind: "clip", id: "wave" }, roles: ["contact"], tags: ["gesture"] },
+  ];
+  const select = async (filters = {}) => {
+    const result = await tool("select", { kinds: ["annotation"], ...filters });
+    assert(result.ok, JSON.stringify(result.error));
+    return result.targets.map(({ target: { kind, id }, roles, tags }) => ({
+      target: { kind, id }, roles, tags,
+    }));
+  };
+  const patched = await tool("patch", {
+    base_revision: 0,
+    operations: annotations.map((entry) => ({ op: "set_annotation", ...entry })),
+  });
+  assert.equal(patched.revision, 1, JSON.stringify(patched));
+  assert.deepEqual(await select({ role: "contact" }), annotations.slice(1));
+  assert.deepEqual(await select({ tag: "hero" }), annotations.slice(0, 2));
+  assert.deepEqual(await select({ role: "contact", tag: "hero" }), [annotations[1]]);
+  await button("Setup").click();
+  await button("Head").click();
+  const inherit = page.getByLabel("Inherit rotation", { exact: true });
+  await inherit.uncheck();
+  assert.deepEqual(await select(), annotations);
+  await button("Undo").click();
+  assert(await inherit.isChecked());
+  assert.deepEqual(await select(), annotations);
+  await button("Redo").click();
+  assert(!(await inherit.isChecked()));
+  assert.deepEqual(await select(), annotations);
+  const download = page.waitForEvent("download");
+  await button("Save RON").click();
+  const saved = join(dir, "annotated.ron");
+  await (await download).saveAs(saved);
+  const removed = await tool("patch", {
+    base_revision: 4,
+    operations: [{ op: "remove_annotation", target: annotations[1].target }],
+  });
+  assert.equal(removed.revision, 5, JSON.stringify(removed));
+  assert.deepEqual(await select(), [annotations[0], annotations[2]]);
+  await button("Undo").click();
+  assert.deepEqual(await select(), annotations);
+  await button("Redo").click();
+  assert.deepEqual(await select(), [annotations[0], annotations[2]]);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByLabel("Project file").setInputFiles(saved);
+  await page.locator(".rigSetup").waitFor({ state: "hidden" });
+  assert.equal((await tool("inspect")).revision, 0);
+  assert.deepEqual(await select(), annotations);
+  console.log("Orbit annotations survived Setup, history and Save RON/reopen");
   await page
     .getByLabel("Project file")
     .setInputFiles("../crates/schema/tests/fixtures/rig_v1.json");
