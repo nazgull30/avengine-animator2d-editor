@@ -41,13 +41,15 @@ export type PoseOpsErrorCode =
   | "masked_node"
   | "key_collision";
 
+export type StampChannel = "translation" | "rotation" | "scale";
+
 export type PoseOpsErrorDetails = {
   pose?: PoseId;
   clip?: ClipId;
   name?: string;
   node?: NodeId;
   nodes?: NodeId[];
-  channel?: "translation" | "rotation" | "scale";
+  channel?: StampChannel;
   time_s?: number;
   constraints?: ConstraintId[];
 };
@@ -113,6 +115,11 @@ export type StampPoseInput = {
    * `skip` stamps only the unmasked nodes.
    */
   maskedNodes?: "reject" | "skip";
+  /**
+   * Transform channels to key. Omit or pass null for all three. Channels left
+   * out keep their existing keys and values untouched.
+   */
+  channels?: readonly StampChannel[] | null;
 };
 
 const MAX_ID_LEN = 128;
@@ -460,7 +467,35 @@ export function deletePose(
   };
 }
 
-type StampChannel = "translation" | "rotation" | "scale";
+type StampChannels = readonly StampChannel[];
+
+const ALL_STAMP_CHANNELS: StampChannels = [
+  "translation",
+  "rotation",
+  "scale",
+];
+
+function stampChannels(input: StampPoseInput): StampChannels {
+  if (!input.channels) return ALL_STAMP_CHANNELS;
+  const chosen: StampChannel[] = [];
+  for (const channel of input.channels) {
+    if (!ALL_STAMP_CHANNELS.includes(channel)) {
+      fail(
+        "invalid_argument",
+        `Unknown stamp channel "${String(channel)}".`,
+        { pose: input.pose, clip: input.clip },
+      );
+    }
+    if (!chosen.includes(channel)) chosen.push(channel);
+  }
+  if (chosen.length === 0) {
+    fail("invalid_argument", "Stamp needs at least one channel.", {
+      pose: input.pose,
+      clip: input.clip,
+    });
+  }
+  return chosen;
+}
 
 function collisionDetails(
   input: StampPoseInput,
@@ -566,6 +601,8 @@ function stampVec2(
  * Stamp a named pose into a clip as editable local transform keys at the exact
  * playhead. Keys at other times and their interpolation are preserved.
  * Node transforms masked out by the clip are rejected or skipped explicitly.
+ * Only the requested channels are keyed, so a partly selected stamp leaves the
+ * other channels of the same track as they were.
  */
 export function stampPose(
   document: AnimDocument,
@@ -588,6 +625,12 @@ export function stampPose(
   }
   const interpolation = input.interpolation ?? { mode: "stepped" };
   assertInterpolation(interpolation);
+  const channels = stampChannels(input);
+  const writes = {
+    translation: channels.includes("translation"),
+    rotation: channels.includes("rotation"),
+    scale: channels.includes("scale"),
+  };
 
   const poseNodes = pose.nodes.map((entry) => entry.node);
   let nodes: NodeId[];
@@ -645,30 +688,33 @@ export function stampPose(
       tracks.push(track);
       trackByNode.set(node, track);
     }
-    stampVec2(
-      track.translation,
-      input,
-      node,
-      "translation",
-      transform.translation,
-      interpolation,
-    );
-    stampScalar(
-      track.rotation,
-      input,
-      node,
-      "rotation",
-      transform.rotation_rad,
-      interpolation,
-    );
-    stampVec2(
-      track.scale,
-      input,
-      node,
-      "scale",
-      transform.scale,
-      interpolation,
-    );
+    if (writes.translation)
+      stampVec2(
+        track.translation,
+        input,
+        node,
+        "translation",
+        transform.translation,
+        interpolation,
+      );
+    if (writes.rotation)
+      stampScalar(
+        track.rotation,
+        input,
+        node,
+        "rotation",
+        transform.rotation_rad,
+        interpolation,
+      );
+    if (writes.scale)
+      stampVec2(
+        track.scale,
+        input,
+        node,
+        "scale",
+        transform.scale,
+        interpolation,
+      );
   }
 
   const nextClip: Clip = { ...clip, transform_tracks: tracks };

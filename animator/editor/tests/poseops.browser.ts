@@ -447,6 +447,84 @@ export async function test(orbitText: string, rigText: string) {
     "subset stamp writes selected node",
   );
 
+  // ---- Channel subset stamping preserves the other channels ----
+  const channelStamped = stampPose(subsetPose, {
+    pose: "body_arm",
+    clip: "idle",
+    time_s: 0.55,
+    nodes: ["arm"],
+    channels: ["rotation"],
+  });
+  const channelArm = track(channelStamped, "idle", "arm");
+  check(channelArm, "channel subset arm track");
+  check(
+    channelArm.rotation.some((key) => key.time_s === 0.55),
+    "channel subset stamps the selected channel",
+  );
+  check(
+    channelArm.translation.every((key) => key.time_s !== 0.55),
+    "channel subset preserves translation",
+  );
+  check(
+    channelArm.scale.every((key) => key.time_s !== 0.55),
+    "channel subset preserves scale",
+  );
+  const deduped = stampPose(subsetPose, {
+    pose: "body_arm",
+    clip: "idle",
+    time_s: 0.55,
+    nodes: ["arm"],
+    channels: ["rotation", "rotation"],
+  });
+  check(
+    track(deduped, "idle", "arm")!.rotation.filter(
+      (key) => key.time_s === 0.55,
+    ).length === 1,
+    "a repeated channel is stamped once",
+  );
+  const allChannels = stampPose(subsetPose, {
+    pose: "body_arm",
+    clip: "idle",
+    time_s: 0.55,
+    nodes: ["arm"],
+    channels: null,
+  });
+  for (const channel of ["translation", "rotation", "scale"] as const)
+    check(
+      track(allChannels, "idle", "arm")![channel].some(
+        (key) => key.time_s === 0.55,
+      ),
+      `null channels stamps ${channel}`,
+    );
+  expectPoseError(
+    () =>
+      stampPose(subsetPose, {
+        pose: "body_arm",
+        clip: "idle",
+        time_s: 0.55,
+        channels: [],
+      }),
+    "invalid_argument",
+  );
+  expectPoseError(
+    () =>
+      stampPose(subsetPose, {
+        pose: "body_arm",
+        clip: "idle",
+        time_s: 0.55,
+        channels: ["shear"] as never,
+      }),
+    "invalid_argument",
+  );
+  const channelApplied = apply(rig, channelStamped);
+  check(channelApplied === 6, "channel subset applies once");
+  check(
+    track(rig.snapshot().document, "idle", "arm")!.rotation.some(
+      (key) => key.time_s === 0.55,
+    ),
+    "channel subset stamp persisted",
+  );
+
   // ---- Time, id, interpolation and mask guards ----
   expectPoseError(
     () => stampPose(rig.snapshot().document, { pose: "aim", clip: "idle", time_s: -0.1 }),
@@ -565,7 +643,12 @@ export async function test(orbitText: string, rigText: string) {
     rig,
     deletePose(rig.snapshot().document, { pose: "aim" }),
   );
-  check(deletedApplied === 6, "delete applies once");
+  check(deletedApplied === 7, "delete applies once");
+  const prunedApplied = apply(
+    rig,
+    deletePose(rig.snapshot().document, { pose: "body_arm" }),
+  );
+  check(prunedApplied === 8, "prune applies once");
   check(rig.snapshot().document.poses.length === 1, "delete persisted");
 
   // ---- RON reopen keeps the edited document ----
