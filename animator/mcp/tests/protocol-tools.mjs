@@ -845,7 +845,7 @@ test('the advertised list stays inside its size budget', () => {
   // intact, measures 25928 B, so the standalone ceiling moves from 24 KiB to
   // 26 KiB (26624 B, 696 B of headroom) rather than dropping the mask variants,
   // the reparent command, the switch names or the preview switch from
-  // discovery. The additive projection measures 9116 B inside 10 KiB. The
+  // discovery. The additive projection stays inside its 10 KiB ceiling. The
   // bridge projection, which repeats the document, switch, mask and preview
   // schemas for the bridge-only tools, measures 45747 B, past the 44 KiB
   // ceiling by 691 B; reclaiming that from the closed variants was not possible

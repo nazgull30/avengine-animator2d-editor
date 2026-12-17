@@ -479,14 +479,13 @@ standalone surface including order inspection measures 25842 B, past the old
 whole KiB above it, 26 KiB (26624 B, 782 B of headroom): the alternative was
 dropping the switch command names, the reparent variant, the mask fields or the
 blend mode reference from discovery. The additive tools keep their 10 KiB
-budget (measured 9116 B after the slot blend mode reference). The bridge
-projection, which repeats the document, switch and mask schemas for the
-bridge-only tools, measures 45661 B, 605 B past its current 44 KiB ceiling, so
-that ceiling also moves to the smallest whole KiB, 45 KiB (46080 B, 419 B of
-headroom); every closed variant stays discoverable. The additive patch schema
-declares the nullable animator ID reference once as `$defs.idOrNull` and
-reuses it for the parent, mask and default-attachment fields instead of
-repeating that `anyOf` eight times.
+budget. The bridge projection, which repeats the document, switch and mask
+schemas for the bridge-only tools, measures 45661 B, 605 B past its current
+44 KiB ceiling, so that ceiling also moves to the smallest whole KiB, 45 KiB
+(46080 B, 419 B of headroom); every closed variant stays discoverable. The
+additive patch schema declares the nullable animator ID reference once as
+`$defs.idOrNull` and reuses it for the parent, mask and default-attachment
+fields instead of repeating that `anyOf` eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
