@@ -79,7 +79,7 @@
         "title": "Toolbar and project buttons",
         "paragraphs": [
           "The top toolbar holds the project buttons and the view controls. **New** and **Open** replace the workspace, **Save RON** and **Save JSON** download the current project, and **Undo** and **Redo** walk the edit history. The mode switch sits beside them.",
-          "The right side of the toolbar holds the skin selector, the hand tool for panning, **Zoom out** and **Zoom in** around a readout of the current zoom percentage, **Fit**, the **Show grid** toggle, the **Show skeleton** toggle, **Onion skin**, **Motion trail**, the **Help** button and the **MCP** button."
+          "The right side of the toolbar holds the skin selector, the hand tool for panning, **Zoom out** and **Zoom in** around a readout of the current zoom percentage, **Fit**, the **Show grid** toggle, the **Show skeleton** toggle, **Onion skin**, **Motion trail**, **Motion path**, the **Help** button and the **MCP** button."
         ]
       },
       {

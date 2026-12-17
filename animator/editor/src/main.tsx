@@ -18,6 +18,7 @@ import {
   Crosshair,
   Diamond,
   Focus,
+  Gauge,
   Grid2X2,
   Ghost,
   Spline,
@@ -44,7 +45,8 @@ import {
 import { Stage, zoomBy, type Camera } from "./Stage";
 import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
 import { fps, modes, type Mode } from "./model";
-import { overlaySampler } from "./overlays";
+import { overlaySampler, speedPathSampler } from "./overlays";
+import { formatSpeed, speedGradientCss } from "./motionPath";
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
 import type { StageSample } from "./sampleStage";
@@ -264,6 +266,7 @@ function AnimatorEditor({
     [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
     [trail, setTrail] = useState(false),
+    [speedOn, setSpeedOn] = useState(false),
     [pan, setPan] = useState(false);
   const [left, setLeft] = useState(249),
     [right, setRight] = useState(267),
@@ -357,13 +360,31 @@ function AnimatorEditor({
     () => clip && overlaySampler(session, clip, skin),
     [session, snapshot, clip, skin],
   );
-  const overlays = React.useMemo(
-    () =>
-      mode === "Animate" && (onion || trail) && sample
-        ? neighbors?.(frame, loop, onion, trail)
-        : undefined,
-    [mode, onion, trail, sample, neighbors, frame, loop],
-  );
+  const speedPath = React.useMemo(() => {
+    if (mode !== "Animate" || !speedOn || !clip || sampleError)
+      return undefined;
+    try {
+      return speedPathSampler(session, clip, skin)(selected);
+    } catch (error) {
+      return {
+        points: [],
+        min_speed_units_per_s: 0,
+        max_speed_units_per_s: 0,
+        peak_time_s: 0,
+        stationary: true,
+        error: `Motion path: ${String(error)}`,
+      };
+    }
+  }, [mode, speedOn, clip, skin, selected, session, snapshot, sampleError]);
+  const overlays = React.useMemo(() => {
+    if (mode !== "Animate" || !sample) return undefined;
+    const base =
+      onion || trail ? neighbors?.(frame, loop, onion, trail) : undefined;
+    const result = base ?? (speedPath
+      ? { past: [], future: [], onion, trail }
+      : undefined);
+    return speedPath && result ? { ...result, path: speedPath } : result;
+  }, [mode, onion, trail, sample, neighbors, frame, loop, speedPath]);
   const weighted = React.useMemo(() => influenceTargets(doc, skin), [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
   const influenceMesh = !preview && influence ? target : undefined;
@@ -857,6 +878,12 @@ function AnimatorEditor({
                       active={trail}
                       onClick={() => setTrail(!trail)}
                     />
+                    <Tool
+                      label="Motion path"
+                      icon={Gauge}
+                      active={speedOn}
+                      onClick={() => setSpeedOn(!speedOn)}
+                    />
                   </>
                 )}
               </>
@@ -971,6 +998,31 @@ function AnimatorEditor({
             />
           ) : (
             <p role="alert">{sampleError}</p>
+          )}
+          {!preview && j && speedPath && (
+            <div
+              className="speedLegend"
+              role="group"
+              aria-label="Motion path speed"
+            >
+              <strong>{j.name} · Speed</strong>
+              {speedPath.error ? (
+                <span role="alert">{speedPath.error}</span>
+              ) : speedPath.stationary ? (
+                <span>Stationary · 0 u/s</span>
+              ) : (
+                <>
+                  <span>0 u/s</span>
+                  <i
+                    aria-hidden="true"
+                    style={{ background: speedGradientCss }}
+                  />
+                  <span>
+                    {formatSpeed(speedPath.max_speed_units_per_s)} u/s
+                  </span>
+                </>
+              )}
+            </div>
           )}
           {!preview && j && (
             <div className="legend">

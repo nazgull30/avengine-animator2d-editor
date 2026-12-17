@@ -86,8 +86,8 @@
   },
   {
     "id": "onion-skin-and-trails",
-    "title": "Onion skin and motion trails",
-    "summary": "Two read only overlays for judging spacing and arcs, and the frames and boundaries they respect.",
+    "title": "Onion skin, trails and motion paths",
+    "summary": "Read only overlays for judging spacing, arcs and speed, and the frames, colors and measurements they use.",
     "sections": [
       {
         "title": "Onion skin",
@@ -104,10 +104,18 @@
         ]
       },
       {
+        "title": "Motion path",
+        "paragraphs": [
+          "**Motion path** traces the selected joint's solved world position across the whole active clip. Segments and sample dots are colored from blue at low speed through mint and amber to coral at the fastest sample.",
+          "A legend in the stage corner shows the joint, **0 u/s** at the low end and the measured peak speed in world units per second at the high end. The path samples the frame grid and uses one-sided differences at the clip ends and central differences between neighbors, so the peak matches **Motion analysis** when its sample count is the frame count plus one.",
+          "When every sample stays at the same world position, the legend reads **Stationary · 0 u/s** instead of inventing a range."
+        ]
+      },
+      {
         "title": "Shared rules and limits",
         "paragraphs": [
-          "Both overlays start off, both follow the transport **Loop** switch, and both stop at the boundary of a non-looping clip. Neither is visible outside **Animate**.",
-          "Neither overlay changes the project. Turning them on is a view decision, so no undo step is created and no saved file changes."
+          "All three overlays start off and stay hidden outside **Animate**. **Onion skin** and **Motion trail** follow the transport **Loop** switch and stop at the boundary of a non-looping clip; **Motion path** always covers the active clip from start to end.",
+          "None of the overlays change the project. Turning them on is a view decision, so no undo step is created and no saved file changes."
         ]
       }
     ]
