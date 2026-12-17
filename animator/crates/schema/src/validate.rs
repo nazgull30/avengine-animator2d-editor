@@ -9,7 +9,7 @@ use crate::document::{
     FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
     MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
     MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, ParameterChannel,
-    Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+    Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
@@ -2513,6 +2513,84 @@ fn validate_locked_bones(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_keys` list.
+///
+/// Key locks are version-neutral: every supported schema version may carry
+/// them, the field is skipped while empty, and a legacy rig keeps validating.
+/// Each entry must name an existing clip, an existing skeleton node and an
+/// existing key at that clip, node, channel and exact time; the same key may
+/// appear only once. The list order is the authored order and is not normalized
+/// because the lock list is replaced as a whole by `set_locked_keys`.
+fn validate_locked_keys(doc: &AnimDocument) -> Result<(), ValidationError> {
+    if doc.locked_keys.is_empty() {
+        return Ok(());
+    }
+    let node_ids: HashSet<&str> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    let mut seen: HashSet<(&str, &str, TransformChannel, u64)> = HashSet::new();
+    for (i, key) in doc.locked_keys.iter().enumerate() {
+        let path = format!("locked_keys[{i}]");
+        let Some(clip) = doc.clips.iter().find(|clip| clip.id == key.clip) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "clip",
+                from: format!("{path}.clip"),
+                target: key.clip.0.clone(),
+            });
+        };
+        check_reference(
+            "node",
+            &format!("{path}.node"),
+            key.node.as_str(),
+            node_ids.contains(key.node.as_str()),
+        )?;
+        validate_time(key.time_s, &path, clip.duration_s)?;
+        let track = clip
+            .transform_tracks
+            .iter()
+            .find(|track| track.node == key.node);
+        let exists = track.is_some_and(|track| match key.channel {
+            TransformChannel::Translation => track
+                .translation
+                .iter()
+                .any(|entry| entry.time_s == key.time_s),
+            TransformChannel::Rotation => track
+                .rotation
+                .iter()
+                .any(|entry| entry.time_s == key.time_s),
+            TransformChannel::Scale => track.scale.iter().any(|entry| entry.time_s == key.time_s),
+        });
+        if !exists {
+            return Err(ValidationError::InvalidValue {
+                path,
+                message: "no transform key exists at this clip, node, channel and time".to_owned(),
+            });
+        }
+        if !seen.insert((
+            key.clip.as_str(),
+            key.node.as_str(),
+            key.channel,
+            key.time_s.to_bits(),
+        )) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked key",
+                path: format!("locked_keys[{i}]"),
+                target: format!(
+                    "{}:{}:{:?}@{}",
+                    key.clip.as_str(),
+                    key.node.as_str(),
+                    key.channel,
+                    key.time_s
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `contact_points` list.
 ///
 /// Contact and support points are version-neutral: every supported schema
@@ -2686,5 +2764,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
     validate_locked_bones(doc)?;
+    validate_locked_keys(doc)?;
     Ok(())
 }

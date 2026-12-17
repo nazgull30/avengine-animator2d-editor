@@ -189,6 +189,17 @@ pub struct AnimDocument {
     /// `animator/README.md` ("Bone locks").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_bones: Vec<NodeId>,
+    /// Optional per-key authoring locks for transform keyframes.
+    ///
+    /// Each entry names one existing transform key at an exact `time_s` in one
+    /// channel (`translation`, `rotation` or `scale`) of one node inside one
+    /// clip, and protects that key's value and interpolation from document
+    /// commands. Other keys of the same track and channel stay editable. The
+    /// list is version-neutral and omitted while empty, so documents without
+    /// key locks keep their exact RON and JSON bytes and legacy rigs keep
+    /// validating. See `animator/README.md` ("Key locks").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_keys: Vec<LockedKey>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the
@@ -853,6 +864,30 @@ pub struct Vec2Key {
     pub value: Vec2,
     #[serde(default)]
     pub interpolation: Interpolation,
+}
+
+/// Transform channel addressed by keyframe locks and commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformChannel {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+/// One transform keyframe protected from authored edits.
+///
+/// A key is identified by its clip, node, channel and exact `time_s`, which is
+/// the same address a keyframe command uses. Naming a channel and time rather
+/// than a value keeps a lock value-free: the document's current key is the
+/// locked key, so no duplicate state can drift.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedKey {
+    pub clip: ClipId,
+    pub node: NodeId,
+    pub channel: TransformChannel,
+    pub time_s: f64,
 }
 
 /// Keyed transform channels for one node. Empty channel vectors leave that

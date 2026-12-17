@@ -266,14 +266,15 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are five deliberate exceptions: `textures`
+  versions they do not know. There are six deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
   `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)),
   `contact_points` (see [Contact and support points](#contact-and-support-points))
-  and `locked_bones` (see [Bone locks](#bone-locks)).
-  All six are optional fields accepted at every supported version and skipped
+  and `locked_bones` / `locked_keys` (see [Bone locks](#bone-locks) and
+  [Key locks](#key-locks)).
+  All seven are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -791,6 +792,41 @@ references, never skeleton array indices, and its order is the authored order:
   does not stop a constraint from posing the bone, and does not protect slot,
   attachment or annotation metadata that merely references the bone. Individual
   key and track protection are separate authoring locks.
+
+### Key locks
+
+`locked_keys` is an optional top-level list of individual transform keyframes
+protected from document commands. Each entry addresses one key by `clip`,
+`node`, `channel` (`translation`, `rotation` or `scale`) and exact `time_s`, the
+same address a keyframe command uses; it stores no value, so the document's
+current key is the locked key. The order is the authored order: `set_locked_keys`
+replaces the whole list and an empty list unlocks every key.
+
+```json
+{ "locked_keys": [{ "clip": "wave", "node": "chest", "channel": "rotation", "time_s": 0.5 }] }
+```
+
+- Any command that overwrites the key's value or interpolation, moves it or
+  removes it is rejected atomically as `invalid_argument` naming the clip, node,
+  channel and time, and the document, revision and both history stacks stay
+  untouched. Other keys of the same channel and other channels of the same
+  track stay editable.
+- The check compares key state before and after each command on the staged
+  clone, so a `bake_procedural_motion` that rewrites the key and a whole
+  `replace_document` cannot bypass it. A replacement that also clears the list
+  is the same bypass and is rejected.
+- Unlocking is always possible because `set_locked_keys` is the one command the
+  key guard never refuses. A batch guards each command against the staged clone,
+  so `set_locked_keys []`, an edit and `set_locked_keys [key]` commit as one
+  revision, while an edit followed by an unlock in the same batch is rejected.
+- Validation rejects a lock naming a missing clip, node or key
+  (`UnknownReference`), a non-finite or out-of-range time (`InvalidNumber` /
+  `InvalidValue`) and a repeated key (`DuplicateReference { kind: "locked key",
+  .. }`).
+- The list is version-neutral, omitted while empty, and a document without key
+  locks round-trips exactly, so legacy rigs keep validating and keep their
+  bytes. A locked bone already protects its whole track; the two locks are
+  independent.
 
 ### Constraints, IK and the modifier stack
 
