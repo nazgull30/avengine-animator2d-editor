@@ -30,6 +30,8 @@ The meaning of each tool, its arguments, its envelopes, its error codes and the 
 2. Send one atomic request. Prefer `commands` for related edits so they commit as a single revision and one undo step; use `command` for a lone change. Add `preview: true` to see the proposed diff first: it returns `{ ok, revision, next_revision, change_count, truncated, changes }` with JSON Pointer paths and bounded before/after text, and writes nothing — no revision, document, UI or history change. Preview works in both a standalone session and a live bridge session.
 3. Read the returned `revision` and use it as the next `base_revision`.
 
+A worked round trip from rig inspection through preview, commit and rollback runs on the repository's Orbit fixture in [Inspecting, previewing, committing and rolling back](../../../animator/mcp/README.md#inspecting-previewing-committing-and-rolling-back).
+
 Because `animator_open` resets the revision and history, use it to load a document into a private session or when the request explicitly replaces the project. In a live session it discards the user's open project and its history — the editor asks them to confirm, so never send one to "reopen" or "refresh" a live project.
 
 A `stale_revision` error carries `expected` and `actual` and leaves the store untouched. Re-read the revision, re-check that your intended edit still applies to the changed document, and resend with the current value. Never retry the same `base_revision` in a loop, and never "fix" staleness with `replace_document` of a whole snapshot — that discards work the user or another client committed in between.
