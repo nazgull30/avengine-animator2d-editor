@@ -6,6 +6,7 @@ import {
   TransferOptions,
 } from "./motionLibrary/TransferOptions";
 import { needsSourceBake, TransferStack } from "./TransferStack";
+import { supportedSchemaVersion } from "./bridge/schemaVersions";
 import "./retargetDialog.css";
 import { MotionLibrary } from "./motionLibrary/MotionLibrary";
 import type { MotionSource } from "./motionLibrary/catalog";
@@ -388,8 +389,8 @@ function Transfer({
         mask_map: baking ? {} : map("Mask"),
       });
       const candidate = transfer.clip;
-      const version = Math.max(doc.schema_version, transfer.schema_version);
-      if (version !== 1 && version !== 2)
+      const version = Math.max(doc.schema_version, transfer.schema_version) as AnimDocument["schema_version"];
+      if (!supportedSchemaVersion(version))
         throw Error("Unsupported transfer schema version.");
       source.scratch.loadJson(
         JSON.stringify({ ...doc, schema_version: version, clips: [...doc.clips, candidate] }),
