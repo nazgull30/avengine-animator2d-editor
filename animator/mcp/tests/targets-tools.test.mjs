@@ -386,7 +386,18 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
   }
   const patch = advertisedTools.find((tool) => tool.name === 'animator_patch');
   assert.deepEqual(patch.inputSchema.required, ['base_revision', 'operations']);
+  // The nullable animator ID reference is declared once and reused by the
+  // parent, mask and default-attachment fields, and only the tool that
+  // references it ships it.
+  assert.deepEqual(patch.inputSchema.$defs.idOrNull, {
+    anyOf: [{ $ref: '#/$defs/animatorId' }, { type: 'null' }],
+  });
+  assert.equal(
+    JSON.stringify(patch.inputSchema).split('"$ref":"#/$defs/idOrNull"').length - 1,
+    8,
+  );
   const select = advertisedTools.find((tool) => tool.name === 'animator_select');
+  assert.equal(Object.hasOwn(select.inputSchema.$defs, 'idOrNull'), false);
   assert.equal(Object.hasOwn(select.inputSchema, 'required'), false);
   for (const name of TARGET_TOOL_NAMES) {
     const tool = advertisedTools.find((entry) => entry.name === name);

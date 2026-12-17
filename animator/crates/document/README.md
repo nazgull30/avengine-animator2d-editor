@@ -320,6 +320,32 @@ switch frame or on the FK -> IK round trip. Both commands write only the
 requested frame; every other frame keeps its authored keys and its sampled
 value, and only frames after the switch follow the new mode.
 
+Neither command re-solves a neighbouring frame, which bounds what each mode
+change means between keys. A sample strictly before `time_s` keeps its exact
+previous value, and the chain stays continuous across the switch: in the
+`aim_cycle` fixture, whose `arm` rotation is keyed only at `0.0` and `1.0`, the
+frames at `0.1`, `0.2`, `0.3` and `0.35` s move `0` rig units, and a sample
+`1e-6` s past the switch frame moves `8.2e-6` rig units. After IK -> FK the
+chain follows its baked keys and interpolates toward the next authored key
+instead of tracking the target, so the later samples leave the IK solve by
+1.59 rig units at `0.6` s and 3.47 rig units at `0.9` s. After FK -> IK the
+target holds the one pinned point, so every later frame keeps the tip bone end
+on it (measured within `1.3e-15` rig units) while the clip's authored rotation
+keeps advancing, leaving the FK pose the clip would have taken by 0.21 rig
+units at `0.6` s and 0.52 rig units at `0.9` s. Author a key on the following
+frame, or bake the range, when that gap matters.
+
+A chain at exact full extension cannot take an FK -> IK switch: the analytic
+two-link solve has a singular triangle there, so re-solving the baked pose
+returns an elbow that differs by `2.6e-8` rig units, above the `1e-9`
+tolerance, and the command is refused with the measured distance instead of
+nudging or flipping the chain. This holds with an on-line pole, a bent pole and
+no pole at all; it is the extension, not the pole choice. A folded chain whose
+pole sits exactly on the root-to-target line does round trip through both
+directions, because the tolerant bend selection keeps the side the baked pose
+already had. Back the target off the reach, or key the return switch on a
+bent frame, to avoid the singular case.
+
 Measured preservation (see `tests/two_bone_switch.rs`): an IK -> FK bake
 reproduces the switched frame bit for bit (`0` rig units) for straight, bent,
 unreachable and degenerate poses, including rotated and scaled parents, and for

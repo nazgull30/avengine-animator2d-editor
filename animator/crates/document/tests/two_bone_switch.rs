@@ -5,7 +5,7 @@
 //! and measures the chain's world root, mid and tip origins plus the tip bone
 //! end before and after the edit.
 
-use avengine_animator_document::{Command, DocumentStore, ErrorCode};
+use avengine_animator_document::{Command, CommandError, DocumentStore, ErrorCode};
 use avengine_animator_runtime::{constraint_influence_at, sample, Affine2, Sample, SampleRequest};
 use avengine_animator_schema::{
     AnimDocument, ClipId, ConstraintId, ConstraintKind, Interpolation, Node, NodeId, Vec2,
@@ -776,4 +776,219 @@ fn bounded_squash_round_trips_and_preserves_sampled_scale() {
         (restored.x - squashed.x).abs() <= 2e-9 && (restored.y - squashed.y).abs() <= 2e-9,
         "the squashed sampled scale survives the round trip, got {restored:?} from {squashed:?}"
     );
+}
+
+/// Distance between two chain points.
+fn point_delta(left: Vec2, right: Vec2) -> f64 {
+    (right.x - left.x).hypot(right.y - left.y)
+}
+
+#[test]
+fn neighbouring_frames_keep_their_own_mode_beyond_the_authored_keys() {
+    // The clip keys `arm` rotation only at 0.0 and 1.0, so 0.1..0.9 are frames
+    // the switch never authors. Each direction is measured on both sides of the
+    // switch frame, at key locations and between them.
+    const SWITCH_S: f64 = 0.4;
+    let between = [0.1, 0.2, 0.3, 0.35];
+
+    // IK -> FK: frames before the switch keep the IK solve, frames after it
+    // follow the baked pose interpolated toward the next authored key.
+    let mut document = base_document();
+    place_target(&mut document, Vec2::new(1.6, 0.7));
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(0, two_bone_constraint(true, 1.0))
+        .expect("constraint accepted");
+    let before = store.document().clone();
+    let earlier_before: Vec<f64> = between
+        .iter()
+        .map(|time_s| point_delta(
+            chain_points(&before, &sample_at(&before, *time_s))[3],
+            chain_points(&before, &sample_at(&before, SWITCH_S))[3],
+        ))
+        .collect();
+    let later_ik: Vec<[Vec2; 4]> = [0.6, 0.9]
+        .iter()
+        .map(|time_s| chain_points(&before, &sample_at(&before, *time_s)))
+        .collect();
+    let switch_before = chain_points(&before, &sample_at(&before, SWITCH_S));
+
+    assert_eq!(store.apply(1, ik_to_fk(SWITCH_S)).unwrap(), 2);
+    let after = store.document().clone();
+
+    // Every sample strictly before the switch is bit-identical.
+    for (time_s, reached) in between.iter().zip(earlier_before.iter()) {
+        let after_points = chain_points(&after, &sample_at(&after, *time_s));
+        let before_points = chain_points(&before, &sample_at(&before, *time_s));
+        let moved = max_joint_delta(&before_points, &after_points);
+        assert!(
+            moved <= MEASURED_TOLERANCE,
+            "IK -> FK changed the sample at {time_s} ({reached} rig units before the switch frame) by {moved}"
+        );
+    }
+    // The switched frame is preserved and the pose is continuous across it.
+    let switch_after = chain_points(&after, &sample_at(&after, SWITCH_S));
+    assert!(max_joint_delta(&switch_before, &switch_after) <= MEASURED_TOLERANCE);
+    let just_after = chain_points(&after, &sample_at(&after, SWITCH_S + 1e-6));
+    let continuity = max_joint_delta(&switch_after, &just_after);
+    eprintln!("ik_to_fk continuity 1e-6 s past the switch frame: {continuity:e} rig units");
+    assert!(
+        continuity <= 1e-5,
+        "IK -> FK jumps by {continuity} rig units immediately after the switch"
+    );
+    // Frames after the switch do follow FK, so they leave the IK solve and are
+    // bounded by the next authored key rather than by the target.
+    let mut expected_divergence: Vec<f64> = Vec::new();
+    for (time_s, ik_points) in [0.6, 0.9].iter().zip(later_ik.iter()) {
+        let fk_points = chain_points(&after, &sample_at(&after, *time_s));
+        let moved = max_joint_delta(ik_points, &fk_points);
+        eprintln!("ik_to_fk at {time_s}: FK differs from IK by {moved:e} rig units");
+        assert!(
+            moved > 1e-6 && moved.is_finite(),
+            "IK -> FK left the frame at {time_s} on the IK solve ({moved})"
+        );
+        expected_divergence.push(moved);
+    }
+    assert!(
+        expected_divergence[1] > expected_divergence[0],
+        "the FK/IK gap grows toward the next authored key: {expected_divergence:?}"
+    );
+
+    // FK -> IK: frames before the switch stay on the FK pose, frames after it
+    // are pulled onto the pinned target while the clip keeps rotating the arm.
+    let mut document = base_document();
+    place_target(&mut document, Vec2::new(1.6, 0.7));
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(0, two_bone_constraint(true, 1.0))
+        .expect("constraint accepted");
+    store
+        .apply(1, set_influence(0.0, 0.0, Interpolation::Stepped))
+        .expect("inert influence accepted");
+    let before = store.document().clone();
+    let switch_before = chain_points(&before, &sample_at(&before, SWITCH_S));
+    let later_fk: Vec<[Vec2; 4]> = [0.6, 0.9]
+        .iter()
+        .map(|time_s| chain_points(&before, &sample_at(&before, *time_s)))
+        .collect();
+    // The switch keys the target node origin onto the FK tip bone end, so that
+    // point is what the IK solve holds from the switch frame onwards.
+    let target_point = switch_before[3];
+
+    assert_eq!(store.apply(2, fk_to_ik(SWITCH_S)).unwrap(), 3);
+    let after = store.document().clone();
+
+    for time_s in between {
+        let moved = max_joint_delta(
+            &chain_points(&before, &sample_at(&before, time_s)),
+            &chain_points(&after, &sample_at(&after, time_s)),
+        );
+        assert!(
+            moved <= MEASURED_TOLERANCE,
+            "FK -> IK changed the sample at {time_s} by {moved}"
+        );
+    }
+    let switch_after = chain_points(&after, &sample_at(&after, SWITCH_S));
+    assert!(max_joint_delta(&switch_before, &switch_after) <= MEASURED_TOLERANCE);
+    let mut pinned = 0.0f64;
+    for time_s in [0.6, 0.9] {
+        let points = chain_points(&after, &sample_at(&after, time_s));
+        let reach = point_delta(points[3], target_point);
+        eprintln!("fk_to_ik at {time_s}: tip end is {reach:e} rig units from the pinned target");
+        assert!(
+            reach <= 1e-9,
+            "the switched chain drifts {reach} rig units off the pinned target at {time_s}"
+        );
+        pinned = pinned.max(reach);
+    }
+    // The pinned pose is where the FK clip would not have gone: the authored
+    // rotation keeps advancing, so the two modes genuinely diverge afterwards.
+    for (time_s, fk_points) in [0.6, 0.9].iter().zip(later_fk.iter()) {
+        let moved = max_joint_delta(fk_points, &chain_points(&after, &sample_at(&after, *time_s)));
+        eprintln!("fk_to_ik at {time_s}: IK differs from FK by {moved:e} rig units");
+        assert!(
+            moved > 1e-6 && moved.is_finite(),
+            "FK -> IK left the frame at {time_s} on the FK pose ({moved}); pinned at {pinned}"
+        );
+    }
+}
+
+/// Build one store for the switch-through-bend case with a chosen target and
+/// pole, then run IK -> FK at 0.4 and report the FK -> IK result.
+fn switch_round_trip(
+    target: Vec2,
+    pole: Option<Vec2>,
+) -> (Result<u64, CommandError>, Result<u64, CommandError>, [Vec2; 4]) {
+    let mut document = base_document();
+    place_target(&mut document, target);
+    // The FK -> IK direction keys the target node in this clip.
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::AddConstraint {
+                id: ConstraintId::from(CONSTRAINT),
+                name: CONSTRAINT.to_owned(),
+                enabled: true,
+                blend: 1.0,
+                kind: ConstraintKind::TwoBoneIk {
+                    root: NodeId::from("body"),
+                    mid: NodeId::from("arm"),
+                    tip: NodeId::from("forearm"),
+                    target: NodeId::from("ik_target"),
+                    pole,
+                    stretch_limit: None,
+                    squash_limit: None,
+                },
+            },
+        )
+        .expect("constraint accepted");
+    let solved = store.document().clone();
+    let before = chain_points(&solved, &sample_at(&solved, 0.4));
+    let bake = store.apply(1, ik_to_fk(0.4));
+    let restore = store.apply(2, fk_to_ik(0.4));
+    (bake, restore, before)
+}
+
+#[test]
+fn on_line_pole_round_trips_through_both_switches() {
+    // The fixture chain reaches 2.890569... rig units from the body origin.
+    let reach = Vec2::new(0.75, 0.25).x.hypot(0.25) + 1.2 + 0.9;
+    // A pole exactly on the root-to-target line is the degenerate case the
+    // tolerant bend selection handles: the solve keeps the side it already had
+    // instead of flipping, so a switch has a stable pose to bake and restore.
+    let (bake, restore, before) = switch_round_trip(
+        Vec2::new(0.99 * reach, 1.5),
+        Some(Vec2::new(0.495 * reach, 1.5)),
+    );
+    assert_eq!(bake.expect("the on-line folded bake is accepted"), 2);
+    assert_eq!(restore.expect("the on-line folded restore is accepted"), 3);
+    eprintln!("on-line pole round trip through both switches: accepted");
+    assert_eq!(before[0].y, 1.5);
+}
+
+#[test]
+fn full_extension_is_refused_on_the_return_switch() {
+    // An exactly extended chain is the singular triangle of the analytic solve:
+    // re-solving it returns an elbow that differs from the baked pose by more
+    // than the documented switch tolerance, so the return switch is refused
+    // instead of silently flipping or nudging the chain.
+    let reach = Vec2::new(0.75, 0.25).x.hypot(0.25) + 1.2 + 0.9;
+    for (label, pole) in [
+        ("on-line pole", Some(Vec2::new(0.5 * reach, 1.5))),
+        ("off-line pole", Some(Vec2::new(0.4 * reach, 3.0))),
+        ("no pole", None),
+    ] {
+        let (bake, restore, _) = switch_round_trip(Vec2::new(reach + 0.05, 1.5), pole);
+        assert_eq!(bake.expect("the extended bake is accepted"), 2, "{label}");
+        let error = restore.expect_err("the extended return switch is refused");
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{label}");
+        assert!(
+            error.message.contains("mid origin") && error.message.contains("tolerance"),
+            "{label}: the refusal names the moved joint and the tolerance, got {}",
+            error.message
+        );
+    }
 }

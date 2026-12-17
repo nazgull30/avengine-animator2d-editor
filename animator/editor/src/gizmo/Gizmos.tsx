@@ -116,12 +116,13 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
         const center = screen(dragging && draft ? draft.point : h.point);
         const link = h.link && screen(h.link);
         const pole = h.kind === "pole";
+        const caption = h.kind === "aim" ? "Look at" : h.kind === "lock" ? "Lock" : "Target";
         return <g key={`${h.kind}:${h.id}`} transform={`translate(${center.x} ${center.y})`}
           className={`poseHandle ${h.kind}${dragging ? " dragging" : ""}`}
           aria-label={h.label} aria-disabled={!!h.blocked} data-node={h.id}
           onPointerDown={e => start(e, h)} onPointerMove={e => move(e, false)}
           onPointerUp={e => move(e, true)} onPointerCancel={interrupt} onLostPointerCapture={interrupt}
-          onPointerEnter={() => { if (!active.current) setHint(h.blocked ?? (pole ? h.label : "")); }}
+          onPointerEnter={() => { if (!active.current) setHint(h.blocked ?? (pole || h.kind === "aim" || h.kind === "lock" ? h.label : "")); }}
           onPointerLeave={() => { if (!active.current) setHint(""); }}>
           <title>{h.blocked || h.label}</title>
           {link && <line x2={link.x - center.x} y2={link.y - center.y} />}
@@ -135,7 +136,7 @@ export function Gizmos({ posing, selected, select, base, view, preview }: Props)
               <circle r="2" fill="currentColor" />
             </>}
             <rect x={pole ? -52 : 14} y="-9" width={pole ? 38 : 48} height="18" rx="5" strokeWidth="1" />
-            <text x={pole ? -33 : 38} y="3.5" textAnchor="middle">{pole ? (h.proposed && !dragging ? "+ Pole" : "Pole") : "Target"}</text>
+            <text x={pole ? -33 : 38} y="3.5" textAnchor="middle">{pole ? (h.proposed && !dragging ? "+ Pole" : "Pole") : caption}</text>
           </>}
         </g>;
       })}

@@ -578,8 +578,10 @@ All constraint math is deterministic and platform independent.
   the incoming locals before blend. When `pole` is present, the elbow branch is
   selected on the document-space pole side of the base-target line (inverse-
   transformed into base parent space); otherwise the incoming elbow side is
-  preserved, with a deterministic positive-side tie. Ineligible or singular
-  chains fall back to CCD.
+  preserved, with a deterministic positive-side tie and the same `1e-9` on-line
+  tolerance as the `two_bone_ik` solve: a pole within rounding noise of the line
+  is treated as on it, so it cannot pick a branch from its own float error.
+  Ineligible or singular chains fall back to CCD.
 - **CCD fallback and iterations.** One CCD iteration is one pass rotating chain
   joints from tip to root. For each joint, the current end and target points are
   converted into the joint's parent space with the inverse parent world matrix,
@@ -669,7 +671,15 @@ All constraint math is deterministic and platform independent.
   + atan2(...)`. Inside the reachable annulus the solve is exact. The elbow
   branch follows the document-space `pole` side of the root-target line when a
   pole off that line exists, otherwise the incoming elbow side with a
-  deterministic positive-side tie. Solved rotations are placed on the nearest
+  deterministic positive-side tie. "Off that line" is a sine-based test: a
+  pole whose perpendicular distance from the root-target line stays within
+  `1e-9` of `|root-target|` times its own distance from the root counts as on
+  the line, so rounding noise in a near-collinear pole cannot pick a branch.
+  The same tolerance applies to the incoming elbow, and because both rules use
+  it, a pole on the line behaves exactly like no pole at all. At full extension
+  and at the tightest fold the elbow collapses onto that line, so the tip still
+  reaches the target but the chosen side has no visible effect until the target
+  leaves the line again. Solved rotations are placed on the nearest
   `2*pi`-equivalent branch to the incoming locals and both candidates are
   blended from the pre-entry locals by the entry's influence. A singular parent
   world, a non-uniform local scale on the root or mid joint, and degenerate
@@ -701,10 +711,9 @@ All constraint math is deterministic and platform independent.
   on. Both re-sample the requested frame with the shared sampler and reject the
   edit when the chain's world root, mid and tip origins or the tip bone end
   move more than the document crate's `TWO_BONE_SWITCH_TOLERANCE`, so the
-  documented tolerance is enforced, not merely asserted. See the
-  A bounded stretch or squash target still bakes the sampled scale, and a
-  switch writes only the requested frame, so neighbouring frames keep
-  their samples.
+  documented tolerance is enforced, not merely asserted. A bounded stretch or
+  squash target still bakes the sampled scale, and a switch writes only the
+  requested frame, so neighbouring frames keep their samples. See the
   [document crate guide](../document/README.md) for the full command contract.
 - **Foot lock.** `foot_lock` holds a node's world origin at the document-space
   `anchor` while the sampled clip-local time falls inside a half-open
@@ -1556,7 +1565,11 @@ IK reach from a
 rest and from rotated uniform and non-uniform parents, the world-space
 reach staying exact while link lengths follow the parent distortion, a
 non-uniform local chain scale skipping the solve, pole-side and
-preserved-incoming-bend selection, out-of-reach extension and too-close
+preserved-incoming-bend selection in both directions while approaching,
+reaching and retracting from full extension, a bounded stretch across reach,
+rotated uniform and sheared parents keeping the document-space pole side, a
+pole on or within rounding noise of the base-target line falling back to the
+incoming elbow side, out-of-reach extension and too-close
 folding without length change,
 partial blend, disabled/zero-influence no-ops and degenerate/singular
 two-bone chains, foot-lock window pinning, half-open start/end boundaries,

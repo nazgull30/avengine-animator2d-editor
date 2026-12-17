@@ -375,9 +375,12 @@ the descriptions paid for most of that growth; the merged surface measures
 23065 B, 537 B over the 22 KiB ceiling the corrective shape, authored path and
 bounded IK documentation had reached. Deleting the schema documentation to win
 those bytes would make a command undiscoverable, so the ceiling moves to the
-next whole KiB, 23 KiB (23552 B), leaving 487 B of headroom. The additive tools
-keep their 10 KiB budget (measured 8863 B) and the bridge projection moves to
-42 KiB (43008 B) around the merged surface (measured 42722 B).
+next whole KiB, 23 KiB (23552 B), leaving 487 B of headroom. The additive patch
+schema declares the nullable animator ID reference once as `$defs.idOrNull`
+and reuses it for the parent, mask and default-attachment fields instead of
+repeating that `anyOf` eight times, so the additive tools keep their 10 KiB
+budget (measured 8692 B). The bridge projection moves to 42 KiB (43008 B)
+around the merged surface (measured 42551 B, 457 B of headroom).
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -730,6 +733,18 @@ write only that frame, so every other frame keeps its authored samples; a frame
 before the switch still samples the old state and only later frames follow the
 new one.
 
+Neither command re-solves a neighbouring frame, so the mode change is visible
+between keys too. An IK to FK switch leaves the chain on its baked keys and
+interpolates them toward the next authored key instead of tracking the target,
+measured 1.59 rig units off the IK solve 0.2 s after the switch and 3.47 rig
+units at 0.9 s in the `aim_cycle` fixture; an FK to IK switch pins the target
+once, so every later frame holds that point (within `1.3e-15` rig units) while
+the clip's own rotation keeps advancing, measured 0.21 and 0.52 rig units away
+from the FK pose the clip would have taken. Samples strictly before the switch
+keep their exact previous value, and a sample `1e-6` s past it moves `8.2e-6`
+rig units, so each side is continuous. Key the following frame, or bake the
+range, when that gap matters.
+
 Refusals are `invalid_argument` with the revision and history untouched:
 
 | refusal | cause |
@@ -745,6 +760,12 @@ Refusals are `invalid_argument` with the revision and history untouched:
 | `overwrite ... translation key` | an existing target key at `time_s` maps elsewhere |
 | `moved ... above the ... tolerance` | the re-sampled world joints move more than `1e-9` rig units |
 
+An exactly fully extended chain refuses the FK to IK direction for that last
+reason: the re-solved elbow differs from the baked pose by `2.6e-8` rig units,
+so the switch reports the measured distance instead of nudging the chain. A
+folded chain with an on-line pole still round trips, and the neighbouring
+frames on each side stay continuous.
+
 A refused switch spends no revision and leaves the history entry count
 unchanged, so the client can fix the influence or the mask and retry with the
 same `base_revision`.
@@ -759,7 +780,6 @@ stretch and a bounded squash constraint, measures the world root, mid and tip
 origins and the tip bone end across the switch at the documented tolerance,
 proves only the switch frame gains keys, and covers the mask, easing and stale
 revision refusals together with undo, redo and a snapshot reopen.
-
 ## Optional browser bridge transport
 
 The default process stays standalone offline stdio with a private in-process
