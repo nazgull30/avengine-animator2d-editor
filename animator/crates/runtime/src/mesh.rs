@@ -524,6 +524,15 @@ pub fn skin_mesh_slot_with_deform(
             .clip
             .as_ref()
             .and_then(|id| document.clips.iter().find(|clip| &clip.id == id))
+            // A clip mask removes this slot's deformation exactly as it removes
+            // the clip's discrete tracks, matching the layered path's clip mask.
+            .filter(|clip| {
+                let mask = clip
+                    .mask
+                    .as_ref()
+                    .and_then(|id| document.masks.iter().find(|mask| &mask.id == id));
+                crate::mask_allows_slot(mask, slot_id)
+            })
             .and_then(|clip| {
                 clip_mesh_deform_offsets(clip, geometry.source, vertices.len(), sample.time_s)
             }),
