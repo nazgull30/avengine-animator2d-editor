@@ -36,6 +36,7 @@ fn make_doc() -> AnimDocument {
         textures: Default::default(),
         annotations: Vec::new(),
         contact_points: Vec::new(),
+        segment_masses: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![

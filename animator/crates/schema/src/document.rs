@@ -10,6 +10,7 @@ use crate::id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
+use crate::mass::SegmentMass;
 use crate::path::PathSpec;
 use crate::point::ContactPoint;
 
@@ -154,6 +155,15 @@ pub struct AnimDocument {
     /// validating. See `animator/README.md` ("Contact and support points").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contact_points: Vec<ContactPoint>,
+    /// Optional per-segment mass assignments (one positive finite mass per
+    /// existing skeleton node).
+    ///
+    /// The list is version-neutral and omitted while empty, so documents
+    /// without masses keep their exact RON and JSON bytes. Validation rejects
+    /// unknown or duplicate nodes and non-positive or non-finite masses. See
+    /// `animator/README.md` ("Segment masses").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segment_masses: Vec<SegmentMass>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the

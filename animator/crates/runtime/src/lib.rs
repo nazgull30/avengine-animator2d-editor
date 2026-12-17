@@ -47,6 +47,7 @@ mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod contact;
+mod mass;
 mod mesh;
 mod mesh_diagnostics;
 mod mix;
@@ -78,6 +79,7 @@ pub use angle::{
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
 };
+pub use mass::{CenterOfMass, CenterOfMassError, SegmentCenterOfMass, evaluate_center_of_mass};
 pub use mesh::{
     MeshBindingError, MeshDeformOverride, MeshDeformSample, MeshDraw, clip_mesh_deform_offsets,
     corrective_shape_weight_deg, mesh_drawables, mesh_drawables_with_deform,

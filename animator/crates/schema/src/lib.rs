@@ -17,6 +17,7 @@ pub mod annotation;
 pub mod document;
 pub mod geometry;
 pub mod id;
+pub mod mass;
 pub mod path;
 pub mod point;
 pub mod validate;
@@ -41,6 +42,7 @@ pub use id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, ContactPointId, CorrectiveShapeId,
     EventId, LayerId, MAX_ID_LEN, MaskId, NodeId, PoseId, SkinId, SlotId, is_valid_id,
 };
+pub use mass::SegmentMass;
 pub use path::{MAX_PATH_SEGMENTS, PathSegment, PathSpec};
 pub use point::{ContactPoint, ContactPointKind};
 pub use validate::ValidationError;
