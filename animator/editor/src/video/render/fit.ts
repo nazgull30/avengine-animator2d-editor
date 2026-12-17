@@ -1,14 +1,19 @@
 /**
  * Pure framing math for the video adapter: union of the visible sprite corners
  * over every measured sample, plus the fixed camera that fits that union into
- * one square frame with padding. No DOM, no Pixi.
+ * one frame with padding. Cells may be square or rectangular. No DOM, no Pixi.
  */
 
 export type BoundsRect = { x: number; y: number; width: number; height: number };
 
 /** Stage-space padding around the fitted artwork, in output pixels. */
 export function padding(size: number): number {
-  return Math.max(8, Math.round(size / 32));
+  return paddingFor(size, size);
+}
+
+/** Padding for a rectangular output, keyed to its shorter side. */
+export function paddingFor(width: number, height: number): number {
+  return Math.max(8, Math.round(Math.min(width, height) / 32));
 }
 
 function finite(rect: BoundsRect): boolean {
@@ -55,10 +60,21 @@ export type CameraFit = { center: { x: number; y: number }; zoom: number };
  * by zero, and the padding never collapses the usable area.
  */
 export function fitCamera(bounds: BoundsRect | null, size: number): CameraFit {
+  return fitCameraIn(bounds, size, size);
+}
+
+/** Same fit into a rectangular frame, e.g. one non-square sheet cell. */
+export function fitCameraIn(
+  bounds: BoundsRect | null,
+  width: number,
+  height: number,
+): CameraFit {
   if (!bounds || !finite(bounds)) return { center: { x: 0, y: 0 }, zoom: 1 };
-  const usable = Math.max(1, size - padding(size) * 2);
-  const zoomX = bounds.width > 0 ? usable / bounds.width : Number.POSITIVE_INFINITY;
-  const zoomY = bounds.height > 0 ? usable / bounds.height : Number.POSITIVE_INFINITY;
+  const inset = paddingFor(width, height) * 2;
+  const usableX = Math.max(1, width - inset);
+  const usableY = Math.max(1, height - inset);
+  const zoomX = bounds.width > 0 ? usableX / bounds.width : Number.POSITIVE_INFINITY;
+  const zoomY = bounds.height > 0 ? usableY / bounds.height : Number.POSITIVE_INFINITY;
   const zoom = Math.min(zoomX, zoomY);
   return {
     center: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
