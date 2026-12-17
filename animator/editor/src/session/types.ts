@@ -494,6 +494,13 @@ export type LoopPoseGap = {
   world_scale: number;
 };
 
+export type PathTurnDiagnostic = {
+  max_turn_rad: number;
+  max_turn_time_s: number;
+  total_turn_rad: number;
+  corner_ratio: number;
+};
+
 export type NodeMotionDiagnostic = {
   node: NodeId;
   velocity_peak_units_per_s: number;
@@ -505,6 +512,8 @@ export type NodeMotionDiagnostic = {
   jerk_peak_units_per_s3: number;
   jerk_peak_time_s: number;
   loop_gap: LoopPoseGap | null;
+  /** Discrete world-origin path turns over the same uniform samples. */
+  path_turn: PathTurnDiagnostic;
 };
 
 export type ContactWindow = {

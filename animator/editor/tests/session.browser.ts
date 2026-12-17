@@ -460,6 +460,15 @@ export async function test(orbitText: string, rigText: string) {
     "motion peaks, bounds and loop gap",
   );
   check(
+    headMotion.path_turn.max_turn_rad >= 0 &&
+      headMotion.path_turn.max_turn_time_s >= 0 &&
+      headMotion.path_turn.total_turn_rad >=
+        headMotion.path_turn.max_turn_rad &&
+      headMotion.path_turn.corner_ratio >= 0 &&
+      headMotion.path_turn.corner_ratio <= 1,
+    "motion path turn diagnostic",
+  );
+  check(
     motion.report.contacts.length === 1 &&
       motion.report.contacts[0].node === "forearm.R" &&
       motion.report.contacts[0].window_index === 0 &&

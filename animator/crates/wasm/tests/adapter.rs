@@ -620,6 +620,10 @@ fn motion_diagnostics_envelopes_peaks_bounds_contacts_limits_and_no_history() {
         .expect("forearm.R diagnostic");
     assert!(forearm["velocity_peak_units_per_s"].as_f64().unwrap() > 0.0);
     assert!(forearm["acceleration_peak_units_per_s2"].as_f64().unwrap() >= 0.0);
+    let path_turn = &forearm["path_turn"];
+    assert!(path_turn["max_turn_rad"].as_f64().unwrap() >= 0.0);
+    assert!(path_turn["total_turn_rad"].as_f64().unwrap() >= 0.0);
+    assert!((0.0..=1.0).contains(&path_turn["corner_ratio"].as_f64().unwrap()));
     let velocity_bounds = &forearm["velocity_bounds_units_per_s"];
     assert!(
         velocity_bounds["min_x"].as_f64().unwrap() <= velocity_bounds["max_x"].as_f64().unwrap()

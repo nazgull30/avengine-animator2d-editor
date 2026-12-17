@@ -167,15 +167,36 @@ Stable error codes match the document store: `stale_revision`,
   `invalid_threshold`, `triangle_budget_exceeded`).
 
   `target: "motion"` reports the clip header, node count, worst velocity,
-  acceleration and jerk peaks, loop-gap count and worst gap, contact and
-  joint-limit counts and worst slide/deviation, plus `issue_count`,
-  `issue_error_count`, `issue_warning_count` and `issues_truncated`; the full
-  report adds per-node peaks/bounds/loop gaps, contact sliding and joint-angle
-  diagnostics, and the bounded `issues` list with its `truncated` flag.
+  acceleration and jerk peaks, worst path-turn peak, loop-gap count and worst
+  gap, contact and joint-limit counts and worst slide/deviation, plus
+  `issue_count`, `issue_error_count`, `issue_warning_count` and
+  `issues_truncated`; the full report adds per-node peaks/bounds/jerk values
+  and `path_turn`, loop gaps, contact sliding and joint-angle diagnostics, and
+  the bounded `issues` list with its `truncated` flag.
+
   `jerk_peak` carries `node`, `units_per_s3` in rig units per second cubed and
   `time_s`; the reported time is a grid sample and is only accurate to one
   sample interval, because a velocity kink produces a two-lobe jerk signature
   on either side of the kink.
+
+  Path turns come from the same uniform grid as velocity and acceleration, with
+  no extra sampling: consecutive nonzero world-origin displacements define a
+  direction, and `path_turn` reports the largest single-vertex change
+  (`max_turn_rad`, radians) and its earliest vertex time, the sum of all changes
+  (`total_turn_rad`, radians, not wrapped) and the dimensionless
+  `corner_ratio = max_turn_rad / total_turn_rad` (`0` when the path never
+  turns). The summary `path_turn_peak` identifies the `node` with the largest
+  maximum turn and reports its turn metrics, using `time_s` for the full
+  report’s `max_turn_time_s`. Stationary or repeated positions are skipped rather
+  than adding a turn or a `NaN`, and the loop seam is not folded in. A polyline
+  corner aligned with a sample reports its full authored angle at any sample
+  rate; a smooth arc spreads the same total across its steps, so for a uniformly
+  sampled arc `corner_ratio` is about `1 / (sample_count - 2)` while
+  `max_turn_rad` is rate-dependent. Angles survive translation and uniform
+  scale but shift under non-uniform scale, and an off-sample corner
+  under-reports the maximum; only world-origin paths are measured, not node
+  rotation or scale. Path turns add no issue threshold and stay out of
+  `issues`.
 
   `target: "mesh"` reports complete evaluation counts (samples, triangle
   evaluations, skipped triangles, collapsed and inverted evaluations) and one

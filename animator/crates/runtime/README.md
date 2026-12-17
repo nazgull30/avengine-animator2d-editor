@@ -501,6 +501,25 @@ let report = diagnose_motion(&document, &request)?;
   reported peak time is grid-relative and carries one sample interval of
   timing uncertainty; read it as the spike's neighbourhood rather than an
   exact event time.
+- **Path turns.** From the same sampled world origins each node reports
+  `path_turn`: the largest single-vertex direction change (`max_turn_rad`,
+  radians) and its earliest vertex time, the sum of all single-vertex changes
+  (`total_turn_rad`, radians, not wrapped), and
+  `corner_ratio = max_turn_rad / total_turn_rad` (dimensionless, `0` when the
+  path never turns). Directions come from consecutive nonzero displacements, so
+  stationary samples and repeated positions are skipped instead of adding a
+  turn or producing `NaN`. A polyline corner aligned with a sample reports its
+  full authored angle at any sample rate, while a smooth arc spreads the same
+  total turn across its steps; for a uniformly sampled arc the ratio is about
+  `1 / (sample_count - 2)`, which makes it the sampling-robust discriminator and
+  `max_turn_rad` alone rate-dependent. Angles are invariant under translation
+  and uniform scale, but non-uniform scale or a corner falling between samples
+  changes the measured maximum. The loop seam is not folded in, so a looping
+  path gets no artificial turn at the seam. Only world-origin paths are
+  measured, not node rotation or scale, and the minimum three-sample grid has a
+  single turn, so max and ratio cannot separate a corner from an arc there. A
+  report serialized before this field existed still parses with a zero
+  `path_turn`.
 - **Loop gaps.** For looping clips the same uniform samples are taken over the
   authored timeline `[0, duration_s]` without wrapping: a private clone of the
   document with only the diagnosed clip's `looping` flag disabled lets the
@@ -1784,8 +1803,10 @@ mismatch against the authored end, speed and rotation peaks with exact times,
 jerk diagnostics: a smooth constant-velocity control, an isolated velocity
 kink located by node and grid time, independent per-node spikes with
 deterministic ordering, frame-rate scaling of the finite-difference peak
-(`2 / dt^2`) and short-grid/edge behaviour, floor tests requiring explicit
-nodes and a floor, deterministic ordering and
+(`2 / dt^2`) and short-grid/edge behaviour, path turns over an L-shaped corner
+and a quarter-circle arc at five sample rates, straight/stationary/repeated
+positions, uniform-scale invariance and legacy reports without the field, floor
+tests requiring explicit nodes and a floor, deterministic ordering and
 `MAX_MOTION_ISSUES` truncation, invalid threshold rejection and legacy
 request/report JSON parsing; retargeting: identity preservation of tracks/timing/easing/
 events/masks with sampling equivalence, distinct proportion rigs with explicit

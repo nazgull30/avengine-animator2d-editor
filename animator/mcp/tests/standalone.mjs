@@ -937,6 +937,113 @@ describe("standalone surface", () => {
     }
   });
 
+  // Path turns come from the same uniform samples as velocity and acceleration.
+  // A polyline corner and a smooth arc with the same total turn must separate on
+  // the summary surface without asking silently for more samples.
+  test("analyze path turns separate a polyline corner from an arc", async () => {
+    const turnRon = (name, keys) => `(
+      schema_version: 1,
+      name: "${name}",
+      units: (pixels_per_unit: 1.0),
+      skeleton: (nodes: [(
+        id: "root", name: "Root", parent: None,
+        rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+        length: None,
+      )]),
+      slots: [],
+      skins: [(id: "default", name: "Default", slots: [])],
+      default_skin: "default",
+      layers: [],
+      clips: [(id: "move", name: "Move", duration_s: 1.0, looping: false${keys === null ? "" : `,
+        transform_tracks: [(
+          node: "root",
+          translation: [${keys
+            .map(([t, x, y]) => `(time_s: ${t.toFixed(6)}, value: (x: ${x.toFixed(6)}, y: ${y.toFixed(6)}))`)
+            .join(", ")}],
+        )]`})],
+    )`;
+    const corner = turnRon("turn_corner", [
+      [0.0, 0.0, 0.0],
+      [0.5, 1.0, 0.0],
+      [1.0, 1.0, 1.0],
+    ]);
+    const arcKeys = Array.from({ length: 65 }, (_, index) => {
+      const fraction = index / 64;
+      const angle = -Math.PI / 2 + fraction * (Math.PI / 2);
+      return [fraction, Math.cos(angle), Math.sin(angle)];
+    });
+    const arc = turnRon("turn_arc", arcKeys);
+    const close = (actual, expected, epsilon = 1e-9) =>
+      assert.ok(Math.abs(actual - expected) < epsilon, `expected ${expected}, got ${actual}`);
+
+    const open = async (content) => {
+      const opened = envelope(await tools.call("animator_open", { content }));
+      assert.equal(opened.ok, true);
+      return opened.revision;
+    };
+    const analyzeTurn = async (node) => {
+      const full = envelope(await tools.call("animator_analyze", {
+        clip: "move", skin: "default", sample_count: 9, mode: "full",
+      }));
+      const reportNode = full.report.nodes.find((item) => item.node === node);
+      return { full, turn: reportNode.path_turn };
+    };
+
+    const cornerRevision = await open(corner);
+    const cornerResult = await analyzeTurn("root");
+    close(cornerResult.turn.max_turn_rad, Math.PI / 2);
+    close(cornerResult.turn.total_turn_rad, Math.PI / 2);
+    close(cornerResult.turn.corner_ratio, 1.0);
+    close(cornerResult.turn.max_turn_time_s, 0.5);
+    const cornerSummary = envelope(await tools.call("animator_analyze", {
+      clip: "move", skin: "default", sample_count: 9,
+    }));
+    assert.equal(cornerSummary.revision, cornerRevision);
+    assert.equal(cornerSummary.summary.samples_evaluated, cornerResult.full.report.samples_evaluated);
+    assert.equal(cornerSummary.summary.path_turn_peak.node, "root");
+    close(cornerSummary.summary.path_turn_peak.max_turn_rad, Math.PI / 2);
+    close(cornerSummary.summary.path_turn_peak.corner_ratio, 1.0);
+
+    const arcRevision = await open(arc);
+    const arcResult = await analyzeTurn("root");
+    close(arcResult.turn.max_turn_rad, Math.PI / 2 / 8, 1e-5);
+    close(arcResult.turn.total_turn_rad, (Math.PI / 2) * (7 / 8), 1e-5);
+    close(arcResult.turn.corner_ratio, 1 / 7, 1e-5);
+    const arcSummary = envelope(await tools.call("animator_analyze", {
+      clip: "move", skin: "default", sample_count: 9,
+    }));
+    assert.equal(arcSummary.revision, arcRevision);
+    close(arcSummary.summary.path_turn_peak.max_turn_rad, Math.PI / 2 / 8, 1e-5);
+    close(arcSummary.summary.path_turn_peak.corner_ratio, 1 / 7, 1e-5);
+
+    // Stationary and legacy documents without a motion track report a zero turn
+    // rather than omitting the field or producing NaN.
+    const stillRevision = await open(turnRon("turn_still", [
+      [0.0, 0.5, -0.5],
+      [0.5, 0.5, -0.5],
+      [1.0, 0.5, -0.5],
+    ]));
+    const still = await analyzeTurn("root");
+    assert.deepEqual(still.turn, {
+      max_turn_rad: 0, max_turn_time_s: 0, total_turn_rad: 0, corner_ratio: 0,
+    });
+    const stillSummary = envelope(await tools.call("animator_analyze", {
+      clip: "move", skin: "default", sample_count: 9,
+    }));
+    assert.equal(stillSummary.revision, stillRevision);
+    assert.equal(stillSummary.summary.path_turn_peak.max_turn_rad, 0);
+    assert.equal(stillSummary.summary.path_turn_peak.corner_ratio, 0);
+
+    // A legacy clip with no transform tracks keeps its old summary shape and
+    // still reports a zero turn on the added field.
+    await open(turnRon("turn_legacy", null));
+    const legacy = await analyzeTurn("root");
+    assert.deepEqual(legacy.turn, {
+      max_turn_rad: 0, max_turn_time_s: 0, total_turn_rad: 0, corner_ratio: 0,
+    });
+  });
+
   // Regression: the adapter deserialises the analyze request itself, so a
   // rejected nested member used to reach the client as the adapter's own
   // `parse request: ... at line 1 column N` text. The Rust server answers
