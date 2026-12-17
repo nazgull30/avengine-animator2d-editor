@@ -11,6 +11,7 @@ import {
   type ConnectionState,
 } from "./bridge/managed";
 import type { AssetHost } from "./bridge/assets";
+import type { CheckpointStore } from "./bridge/checkpoint";
 import type { ImageAssets } from "./imageAssets";
 import { renderPreview } from "./preview";
 import type { AnimatorSession } from "./session";
@@ -24,6 +25,7 @@ export type ActiveEditor = {
   dirty: boolean;
   view: EditorView;
   assets: AssetHost;
+  checkpoints: CheckpointStore;
   changed: (event: BridgeChangeEvent) => void;
 };
 
@@ -88,6 +90,8 @@ export function useConnection() {
         secret,
         getSession: () =>
           client.current === peer ? (active.current?.session ?? null) : null,
+        getCheckpoints: () =>
+          client.current === peer ? (active.current?.checkpoints ?? null) : null,
         // Setup previews rest pose but retains the selected library clip.
         getSelectedClip: () => active.current?.view.state.clip ?? null,
         guardOpen: ({ session }) => {

@@ -3,20 +3,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::annotation::is_valid_annotation_label;
 use crate::document::{
     AnimDocument, Attachment, AttachmentKind, Clip, Constraint, ConstraintKind, CopyCoefficients,
     FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
     MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
     MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, ParameterChannel,
-    Pose, ScalarKey,
-    Skin, Slot, SpringHistory, Vec2Key,
+    Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
 use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
 use crate::{
-    MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, SUPPORTED_SCHEMA_VERSIONS,
+    MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
+    SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -483,6 +483,86 @@ fn validate_layer(
             mask.as_str(),
             mask_ids.contains(mask.as_str()),
         )?;
+    }
+    Ok(())
+}
+
+/// Validate the v4 slot range clipping masks.
+///
+/// A mask names an existing bone, carries at least three finite polygon points
+/// and clips one inclusive, non-reversed slot range. Ranges may not overlap, so
+/// each slot is clipped by at most one mask and draw order never decides which
+/// clip wins.
+fn validate_slot_range_masks(
+    doc: &AnimDocument,
+    version: u32,
+    node_ids: &HashSet<&str>,
+    slot_ids: &HashSet<&str>,
+) -> Result<(), ValidationError> {
+    let slot_position: HashMap<&str, usize> = doc
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(i, slot)| (slot.id.as_str(), i))
+        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut covered: HashMap<usize, usize> = HashMap::new();
+    for (i, mask) in doc.slot_range_masks.iter().enumerate() {
+        let path = format!("slot_range_masks[{i}]");
+        require_version_at(
+            version,
+            SCHEMA_VERSION_V4,
+            &path,
+            "slot range clipping mask",
+        )?;
+        check_id("clip_mask", mask.id.as_str())?;
+        check_unique("clip_mask", &mut seen, mask.id.as_str())?;
+        check_reference(
+            "node",
+            &format!("{path}.bone"),
+            mask.bone.as_str(),
+            node_ids.contains(mask.bone.as_str()),
+        )?;
+        if mask.polygon.len() < 3 {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.polygon"),
+                message: "slot range mask needs at least three points".to_owned(),
+            });
+        }
+        for (j, point) in mask.polygon.iter().enumerate() {
+            check_vec2(&format!("{path}.polygon[{j}]"), *point)?;
+        }
+        check_reference(
+            "slot",
+            &format!("{path}.range.first"),
+            mask.range.first.as_str(),
+            slot_ids.contains(mask.range.first.as_str()),
+        )?;
+        check_reference(
+            "slot",
+            &format!("{path}.range.last"),
+            mask.range.last.as_str(),
+            slot_ids.contains(mask.range.last.as_str()),
+        )?;
+        let first = slot_position[mask.range.first.as_str()];
+        let last = slot_position[mask.range.last.as_str()];
+        if first > last {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.range"),
+                message: "range.first must not follow range.last in slot order".to_owned(),
+            });
+        }
+        for position in first..=last {
+            if let Some(previous) = covered.insert(position, i) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.range"),
+                    message: format!(
+                        "overlaps slot_range_masks[{previous}] on slot {:?}",
+                        doc.slots[position].id.as_str()
+                    ),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -1181,9 +1261,7 @@ fn driver_source(
     else {
         return None;
     };
-    writers
-        .get(&(driver.0.clone(), *driver_channel))
-        .copied()
+    writers.get(&(driver.0.clone(), *driver_channel)).copied()
 }
 
 /// `driver -> target` label pair used in cycle messages.
@@ -1500,8 +1578,7 @@ fn validate_constraint<'a>(
                 if !(0.0..1.0).contains(limit) {
                     return Err(ValidationError::InvalidValue {
                         path: format!("{path}.kind.squash_limit"),
-                        message: "two_bone_ik squash_limit must be within 0..1"
-                            .to_owned(),
+                        message: "two_bone_ik squash_limit must be within 0..1".to_owned(),
                     });
                 }
             }
@@ -1631,7 +1708,10 @@ fn validate_bone_path_chain(
     if chain.len() > MAX_BONE_PATH_CHAIN {
         return Err(ValidationError::InvalidValue {
             path: path.to_owned(),
-            message: format!("holds {} nodes but at most {MAX_BONE_PATH_CHAIN} are supported", chain.len()),
+            message: format!(
+                "holds {} nodes but at most {MAX_BONE_PATH_CHAIN} are supported",
+                chain.len()
+            ),
         });
     }
     let mut seen = HashSet::new();
@@ -2249,6 +2329,70 @@ fn validate_clip_shape<'a>(
     check_unique("clip", seen, clip.id.as_str())
 }
 
+/// Validate one annotation's label list.
+fn validate_annotation_labels(
+    path: &str,
+    field: &str,
+    labels: &[String],
+) -> Result<(), ValidationError> {
+    let mut seen = HashSet::new();
+    for (j, label) in labels.iter().enumerate() {
+        if !is_valid_annotation_label(label) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.{field}[{j}]"),
+                message: format!(
+                    "annotation label must be 1..={} bytes with no leading, trailing or control whitespace",
+                    crate::annotation::MAX_ANNOTATION_LABEL_LEN
+                ),
+            });
+        }
+        if !seen.insert(label.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "annotation label",
+                path: format!("{path}.{field}"),
+                target: label.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate the optional top-level `annotations` list.
+///
+/// Annotations are version-neutral: every supported schema version may carry
+/// them, and a document without any keeps its exact bytes because the field is
+/// skipped while empty. Each entry must name one existing object through a
+/// typed reference and must not repeat another entry's target, and each label
+/// must satisfy [`is_valid_annotation_label`].
+fn validate_annotations(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, annotation) in doc.annotations.iter().enumerate() {
+        let path = format!("annotations[{i}]");
+        let target = &annotation.target;
+        check_id(target.kind().as_str(), target.id())?;
+        if let Some(clip) = target.owning_clip() {
+            check_id("clip", clip.as_str())?;
+        }
+        if !target.resolves_in(doc) {
+            return Err(ValidationError::UnknownReference {
+                kind: target.kind().as_str(),
+                from: format!("{path}.target"),
+                target: target.id().to_owned(),
+            });
+        }
+        if !seen.insert(target.label()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "annotation",
+                path: "annotations".to_owned(),
+                target: target.label(),
+            });
+        }
+        validate_annotation_labels(&path, "roles", &annotation.roles)?;
+        validate_annotation_labels(&path, "tags", &annotation.tags)?;
+    }
+    Ok(())
+}
+
 fn validate_poses(doc: &AnimDocument, node_ids: &HashSet<&str>) -> Result<(), ValidationError> {
     let mut seen = HashSet::new();
     for (i, pose) in doc.poses.iter().enumerate() {
@@ -2296,7 +2440,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V3,
+            supported: SCHEMA_VERSION_V4,
         });
     }
     let version = doc.schema_version;
@@ -2320,6 +2464,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         }
     }
 
+    validate_slot_range_masks(doc, version, &node_ids, &slot_ids)?;
     let summary = validate_skins(doc, &slot_ids, &node_ids)?;
     validate_slot_defaults(doc, &summary)?;
     let attachment_ids: HashSet<&str> = summary
@@ -2356,5 +2501,6 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
         },
     )?;
     validate_poses(doc, &node_ids)?;
+    validate_annotations(doc)?;
     Ok(())
 }

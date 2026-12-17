@@ -92,6 +92,10 @@ define_id!(
     MaskId
 );
 define_id!(
+    /// Slot range clipping mask identifier.
+    ClipMaskId
+);
+define_id!(
     /// Constraint identifier.
     ConstraintId
 );

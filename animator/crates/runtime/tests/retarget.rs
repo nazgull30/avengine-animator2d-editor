@@ -511,13 +511,13 @@ fn invalid_maps_and_unmatched_data_are_structured_rejections() {
 
     // Invalid input documents are structured rejections.
     let mut bad_source = fixture_without_constraints();
-    bad_source.schema_version = 4;
+    bad_source.schema_version = 5;
     assert!(matches!(
         retarget_clip(&bad_source, &target, &base_request()).unwrap_err(),
         RetargetError::InvalidSourceDocument { .. }
     ));
     let mut bad_target = fixture_without_constraints();
-    bad_target.schema_version = 4;
+    bad_target.schema_version = 5;
     assert!(matches!(
         retarget_clip(&source, &bad_target, &base_request()).unwrap_err(),
         RetargetError::InvalidTargetDocument { .. }

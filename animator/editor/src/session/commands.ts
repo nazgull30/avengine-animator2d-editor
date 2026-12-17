@@ -5,6 +5,7 @@ import type {
   AttachmentId,
   Clip,
   ClipId,
+  ClipMaskId,
   Constraint,
   ConstraintId,
   ContactWindow,
@@ -19,10 +20,14 @@ import type {
   MeshVertexOffset,
   MotionDiagnosticsReport,
   NodeId,
+  ObjectAnnotation,
+  ObjectRef,
   PoseId,
   Sample,
   SkinId,
   SlotId,
+  SlotRange,
+  SlotRangeMask,
   Vec2,
 } from "./types";
 
@@ -119,13 +124,20 @@ export type MeshCorrectiveCommand =
   | { type: "set_mesh_corrective_shape"; attachment: AttachmentId; shape: MeshCorrectiveShape }
   | { type: "remove_mesh_corrective_shape"; attachment: AttachmentId; shape: CorrectiveShapeId };
 
+export type RangeMaskCommand =
+  | ({ type: "set_slot_range_mask" } & Omit<SlotRangeMask, "range"> & SlotRange)
+  | { type: "remove_slot_range_mask"; id: ClipMaskId };
+
 export type Command =
+  | RangeMaskCommand
   | MeshCorrectiveCommand
   | MeshKeyCommand
   | MeshVertexCommand
   | SetMeshVertexWeights
   | StackCommand
   | ReplaceDocumentCommand
+  | ({ type: "set_object_annotation" } & ObjectAnnotation)
+  | { type: "remove_object_annotation"; target: ObjectRef }
   | { type: "set_node_parent"; node: NodeId; parent: NodeId | null }
   | { type: "set_node_inheritance"; node: NodeId; inherit_rotation: boolean; inherit_scale: boolean }
   | SetKeyframeCommand

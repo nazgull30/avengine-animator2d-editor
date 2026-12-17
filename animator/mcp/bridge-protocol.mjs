@@ -44,6 +44,13 @@ export const LIBRARY_TOOL_NAME = "animator_library";
 /** Bridge-only live editor view tool name; standalone stdio never advertises it. */
 export const VIEW_TOOL_NAME = "animator_view";
 
+export const CHECKPOINT_TOOL_NAME = "animator_checkpoint";
+
+/** Checkpoint namespace bounds shared with the advertised schema. */
+export const MAX_CHECKPOINTS = 8;
+export const MAX_CHECKPOINT_NAME_CHARS = 64;
+export const MAX_CHECKPOINT_BYTES = 4 * 1024 * 1024;
+
 /** Maximum decoded-side length of one stage screenshot, in pixels. */
 export const MAX_SCREENSHOT_SIDE_PX = 1024;
 /**

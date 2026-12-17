@@ -225,7 +225,7 @@ suites live in `animator/mcp/tests` and are listed in the
   module over the store and sampler, with one Rust store per JS `Animator`.
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
   standalone WebAssembly store and an optional loopback browser bridge, plus its
-  test suites and the seventeen `tools/list` definitions.
+  test suites and the eighteen `tools/list` definitions.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.
@@ -241,9 +241,10 @@ suites live in `animator/mcp/tests` and are listed in the
   absent options and internally tagged enums (`kind` for attachment/constraint
   kinds, `mode` for interpolation).
 - `schema_version` is an integer. `1` is the default and legacy version; `2`
-  is the opt-in extension version and `3` adds linked mesh attachments; any
-  other value is rejected (`ValidationError::UnsupportedVersion`). Unknown
-  fields on document structs are rejected (`deny_unknown_fields`).
+  is the opt-in extension version, `3` adds linked mesh attachments and `4`
+  adds slot range clipping masks; any other value is rejected
+  (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
+  are rejected (`deny_unknown_fields`).
 - v1 is preserved unchanged: every v1 document parses, validates and serializes
   as before, and v2-only fields are omitted from v1 output rather than emitted
   empty. Leaving `schema_version` at `1` is therefore never a lossy round trip.
@@ -259,12 +260,18 @@ suites live in `animator/mcp/tests` and are listed in the
   document keeps parsing, validating and serializing unchanged, and a document
   declaring `schema_version: 1` or `2` that carries either construct is
   rejected with the same `VersionRestricted { minimum_version: 3, .. }`.
+- v4 is strictly additive over v1, v2 and v3 and adds the optional
+  `slot_range_masks` list described under [Layers and masks](#layers-and-masks).
+  It is skipped when empty, so every earlier document serializes byte-
+  compatibly, and an older document that carries a mask is rejected with
+  `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are two deliberate exceptions: `textures`
-  (see [Texture references](#texture-references)) and `Slot::blend_mode` (see
-  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)).
-  Both are optional fields accepted at every supported version and skipped at
-  their default, so older documents keep their exact bytes and a version bump
+  versions they do not know. There are three deliberate exceptions: `textures`
+  (see [Texture references](#texture-references)), `Slot::blend_mode` (see
+  [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)) and
+  `annotations` (see [Object annotations](#object-annotations)).
+  All three are optional fields accepted at every supported version and skipped
+  at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
   Serialization helpers (`to_ron`, `to_json`) do not mutate the document.
@@ -301,8 +308,9 @@ suites live in `animator/mcp/tests` and are listed in the
 ### Document, skeleton and pose
 
 `AnimDocument` contains `schema_version`, `name`, `units`, `skeleton`, `slots`,
-`skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses` and
-the optional `textures` map described next.
+`skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses`, the
+optional v4 `slot_range_masks` list and the optional `textures` map described
+next.
 
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
@@ -560,6 +568,56 @@ references only.
 - Consumers resolve paths against the document root and must never read an
   absolute path or fetch the reference over a network.
 
+### Object annotations
+
+`annotations` is an optional top-level list that attaches caller-owned semantic
+roles and free-form tags to arbitrary project objects. It is deliberately
+semantic-neutral: a role is an opaque caller string such as `socket` or
+`root_motion`, a tag is an opaque caller label such as `phase_one`, and the
+schema stores them without knowing what either means. Vocabularies therefore
+live in the projects and tools that own them instead of in the document format,
+and nothing in the schema assumes a game, character or rig convention.
+
+```json
+{
+  "annotations": [
+    { "target": { "kind": "node", "node": "chest" },
+      "roles": ["socket"], "tags": ["upper_body"] },
+    { "target": { "kind": "event", "clip": "walk", "event": "footstep" },
+      "roles": ["contact"], "tags": ["left_side"] }
+  ]
+}
+```
+
+- A target is a stable typed reference, never an array index: `node`, `slot`,
+  `skin`, `attachment`, `layer`, `mask`, `constraint`, `clip`, `pose`, `event`
+  (addressed by owning `clip` plus `event` id) and `texture` (an `AssetId`
+  declared in `textures`). Each variant carries that kind's id newtype, so a
+  reference to one kind can never be read as another; two object kinds may
+  share a spelling without colliding.
+- Annotations are version-neutral and additive: every supported
+  `schema_version` may carry them, the field is omitted while empty, and a
+  legacy document without annotations serializes exactly as before.
+- Each role and tag must be 1–64 bytes, with no leading or trailing whitespace
+  and no control characters; spaces inside a label are allowed and labels are
+  case-sensitive. An empty or over-long label fails validation with
+  `ValidationError::InvalidValue`, and a repeated label inside one list fails
+  with `DuplicateReference { kind: "annotation label", .. }`.
+- At most one annotation may address a given target; a second entry fails with
+  `DuplicateReference { kind: "annotation", .. }`. A target that does not exist
+  in the document fails with `ValidationError::UnknownReference`, so an
+  annotation cannot describe an object that was removed.
+- The list is declarative: sampling, validation and the editor core never
+  interpret a role or tag. Consumers query it themselves (the Rust document
+  crate offers `find_object_annotation`, `object_roles`, `object_tags`,
+  `targets_with_role` and `targets_with_tag`) and must tolerate roles they do
+  not recognize.
+- Limitations: there is no hierarchical or null-safe role path, no inherited
+  role, no uniqueness constraint on a role across objects, no per-role value
+  payload, and no rename of a label — a role that must change is written again
+  through `set_object_annotation`. Annotations are metadata, never an owner:
+  removing an object removes its annotation, and no object is kept alive by one.
+
 ### Constraints, IK and the modifier stack
 
 `constraints` is the modifier stack. It is evaluated in array order — array
@@ -681,6 +739,19 @@ Per-clip influence (v2):
   membership.
 - `Clip.mask` selects nodes/slots the clip may animate. A layer's `mask`
   restricts which slots render on that layer.
+- A v4 `SlotRangeMask { id: ClipMaskId, name, bone: NodeId, polygon: Vec<Vec2>,
+  range: SlotRange { first: SlotId, last: SlotId }, invert }` clips drawing of
+  one contiguous slot run. `polygon` holds at least three finite points in rig
+  units relative to `bone`; `first` and `last` name existing slots and must not
+  be reversed in `slots` array order. Ranges of different masks may not overlap,
+  so one slot is clipped by at most one mask. Clipping is a rendering concern,
+  not visibility: clipped slots stay resolved and drawn, and only the covered
+  area changes. Masks and ranges are unrelated to the node/slot selection
+  `Mask` used by clips and layers. They are authored with the typed
+  [`set_slot_range_mask` and `remove_slot_range_mask`](crates/document/README.md#commands)
+  commands, which upgrade the document to schema v4 in one revision; the mask
+  bone's own `inherit_rotation` and `inherit_scale` flags shape the resolved
+  outline, as for any other node.
 
 ### Clips, keys, events and discrete tracks
 
@@ -955,7 +1026,14 @@ pose_id?, time_s)` and must not mutate the document.
    `<= t` selection.
 10. **Output.** A sampled result exposes per-node local and world transforms,
    per-slot resolved `{ attachment_id: Option<AttachmentId>, layer, draw_order,
-   pivot, kind }`, and normalized sample time, serializable for WASM/MCP.
+   pivot, kind, clip_mask: Option<ClipMaskId> }`, the same optional `clip_mask`
+   on every drawable, resolved `slot_clips` (mask outline already transformed
+   into document space by the mask bone's sampled world matrix), and normalized
+   sample time, serializable for WASM/MCP. `slot_clips` is omitted when empty,
+   so samples of older documents serialize exactly as before. Preview and video
+   export must apply each drawable's `clip_mask` outline as a clip path; the
+   exporter observes the same sampled drawables as the preview, so both need the
+   same renderer-side clip application and no separate sampling path.
 
 ## Atomic command/revision contract
 
@@ -1043,7 +1121,8 @@ store.subscribe(listener) -> Subscription
 ```
 
 `Command` is a serde-tagged enum (`type` field) with `replace_document`,
-`set_keyframe`, `move_keyframe`, `remove_keyframe` and `batch`. Whole-document
+`set_keyframe`, `move_keyframe`, `remove_keyframe`, `set_object_annotation`,
+`remove_object_annotation` and `batch`. Whole-document
 edits go through `replace_document` until typed commands exist. Every command
 is validated by the same schema `validate_document`; no caller may bypass it.
 Command definitions belong below this schema crate or in a later schema version

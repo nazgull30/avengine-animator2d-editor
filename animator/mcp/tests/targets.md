@@ -16,7 +16,7 @@ Two entry points, one error type:
 | `TargetsError` | `error.code`, `error.details` | every refusal; nothing is mutated before it throws |
 | `SELECT_TARGETS_INPUT_SCHEMA`, `PATCH_TARGETS_INPUT_SCHEMA` | draft 2020-12 | `tools/list` input schemas |
 | `TARGETS_SCHEMA_FRAGMENTS` | shared `$defs`, kinds, error codes | hoist into another tool's `$defs` |
-| `TARGET_KINDS`, `TARGET_KIND_ALIASES`, `DEFAULT_TARGET_LIMIT`, `MAX_TARGET_LIMIT` | constants | server-side defaults |
+| `TARGET_KINDS`, `SELECT_KINDS`, `OBJECT_KINDS`, `ANNOTATION_KIND`, `TARGET_KIND_ALIASES`, `DEFAULT_TARGET_LIMIT`, `MAX_TARGET_LIMIT` | constants | server-side defaults and closed kind lists |
 
 `document` is the object under `animator_inspect`'s `snapshot` result
 (`animator.snapshot_json().document`), i.e. the schema-v1/v2 JSON form of
@@ -27,6 +27,13 @@ document on `replace_document`.
 ## Kinds and addressed ids
 
 `node` (alias `joint`, `bone`), `clip`, `slot`, `layer`, `event`.
+
+`annotation` is a read-only kind: `selectTargets` returns one annotation entry
+per annotated object, while `patchTargets` writes annotations through the two
+annotation operations below. An annotation target names one of the eleven
+closed object kinds — `node`, `slot`, `skin`, `attachment`, `layer`, `mask`,
+`constraint`, `clip`, `pose`, `event` and `texture` — by `kind` plus stable
+`id`, and an event target also carries its owning `clip`.
 
 `event` is clip-scoped: it needs `clip` plus the event's own `id`. Ids must match
 the schema rule `^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$` (ASCII, max 128 bytes).
@@ -54,22 +61,32 @@ selectTargets(document, { kinds: ["node", "clip"], ids: ["pelvis", "wave"] });
 
 Query fields (all optional, unknown fields are refused):
 
-- `kinds`: any of `node`, `clip`, `slot`, `layer`, `event`; default is
-  `["node","clip","slot","layer"]`. Requesting `event` requires `clip`.
+- `kinds`: any of `node`, `clip`, `slot`, `layer`, `event` and the read-only
+  `annotation`; default is `["node","clip","slot","layer"]`. Requesting
+  `event` requires `clip`.
+- `role` / `tag`: narrow an annotation page to one stored role or tag; only
+  valid together with `kinds: ["annotation"]`, and the two combine as AND.
 - `ids`: addressed lookup. Each id must resolve to exactly one target; an id
   that exists in two kinds is `ambiguous_id`, an unknown one is `not_found`.
 - `clip`: clip id for `event` targets; refused without `kind: event`.
 - `limit`: integer `1..512`, default `64`; `truncated` reports a cut.
+- `cursor`: opaque string returned as `next_cursor` by a cut page. It resumes
+  after the last returned target at the revision it names; mesh fields cannot be
+  combined with it.
 
 `counts` are document totals for the requested kinds; `returned` and `targets`
 are the (possibly filtered and truncated) page. A slot target carries the
 attachment ids that any skin offers for that slot; a layer target carries its
-`slot_count`.
+`slot_count`. A cut page returns `next_cursor`; a page whose last target
+reaches the end returns `next_cursor: null`. A malformed or wrong-kind cursor is
+`invalid_cursor`; a cursor for a removed target or another revision is
+`stale_cursor`. `MAX_TARGET_PAGE_BYTES` (64 KiB) bounds the serialized `targets`
+as well as `limit`, and a single target larger than that is still returned once.
 
-A query naming `slot`, `attachment`, `vertices` or `cursor` is a mesh weight
-page instead of a target list: `attachment` is required, `slot` narrows it to
-the owning group, `vertices` filters to ascending indices, `cursor` continues a
-page and `limit` bounds the vertices. The reply is
+A query naming `slot`, `attachment`, `vertices` or an integer `cursor` is a mesh
+weight page instead of a target list: `attachment` is required, `slot` narrows it
+to the owning group, `vertices` filters to ascending indices, an integer `cursor`
+continues a page and `limit` bounds the vertices. The reply is
 `{ok:true,kinds:[],counts:{},returned,truncated,targets:[],mesh}` where `mesh`
 carries `slot`, `attachment`, `linked`, `source`, `vertex_count`, `bone_count`,
 `locked_cell_count`, the vertex rows with one `{bone,weight,locked}` cell per
@@ -80,6 +97,12 @@ concrete `source`, which it names in `source`; the link's own id in
 `invalid_value`.
 
 Events are returned as `{kind:"event", id, clip, index, time_s, payload}`.
+
+Annotations are returned in canonical `ObjectRef` order as
+`{kind:"annotation", id, target:{kind, id, clip}, roles, tags}`, where `target`
+is the flat form an annotation operation accepts and `clip` is `null` outside an
+event. A page is always bounded by `limit`; the list is never materialized
+beyond that bound.
 
 ## `patchTargets`
 
@@ -97,6 +120,11 @@ const { document: next, counts } = patchTargets(document, [
   { op: "update", kind: "layer", id: "fx", fields: { visible: false } },
   { op: "update", kind: "event", clip: "idle", id: "breath", fields: { time_s: 1.0 } },
   { op: "delete", kind: "event", clip: "idle", id: "breath" },
+  { op: "set_annotation", target: { kind: "node", id: "pelvis" },
+    roles: ["socket"], tags: ["upper_body"] },
+  { op: "set_annotation", target: { kind: "event", clip: "idle", id: "breath" },
+    roles: ["contact"] },
+  { op: "remove_annotation", target: { kind: "texture", id: "atlas" } },
 ]);
 
 const applied = await animator_apply({
@@ -113,6 +141,8 @@ Operation keys (unknown keys are refused everywhere):
 | `update` | `kind`, `id`, `fields`, `clip` (event only) | `fields` = flat, allow-listed, at least one key |
 | `delete` | `kind`, `id`, `clip` (event only) | refuses when something still references it |
 | `duplicate` | `kind: "clip"`, `id`, `newId?`, `name?` | deep copy; `newId` defaults to `<id>-copy` |
+| `set_annotation` | `target`, `roles?`, `tags?` | replaces one object's labels; an empty pair removes the entry |
+| `remove_annotation` | `target` | drops the entry, never the object |
 
 Flat field sets (no deep paths):
 
@@ -132,7 +162,19 @@ Missing optional collections are created on first write; a missing collection
 reads as empty.
 
 `applied` echoes each operation with `{index, op, kind, id}`; `duplicate` adds
-`newId`, `delete slot` adds `skin` and `skin_groups_removed`.
+`newId`, `delete slot` adds `skin` and `skin_groups_removed`, and an annotation
+operation reports the target's object `kind`/`id` plus `stored` (`set_annotation`)
+or `removed` (`remove_annotation`).
+
+Annotation `target` is `{kind, id, clip?}`: `kind` is one of the eleven object
+kinds, `id` is that kind's stable id, and `clip` is required for `event` and
+refused for every other kind. A target that does not resolve is
+`dangling_reference`. Roles and tags share the schema grammar: 1..64 UTF-8
+bytes, no leading, trailing or control whitespace, case sensitive, at most one
+occurrence of each label per list. Entries are kept in canonical `ObjectRef`
+order, an empty pair or `remove_annotation` deletes the entry, and a patch that
+deletes an annotated object drops its annotation in the same document, so the
+result is never dangling.
 
 ### Guarantees
 
@@ -172,10 +214,10 @@ The two helpers are live as the additive MCP tools `animator_select` and
 change. `server.mjs` composes them above the transport:
 
 ```
-call(animator_select, {base_revision?, kinds?, ids?, clip?, limit?})
+call(animator_select, {base_revision?, kinds?, ids?, clip?, limit?, cursor?})
   -> owner.call("animator_inspect", {mode:"snapshot"})   # one read
-  -> selectTargets(document, query)                       # pure
-  -> {ok:true, revision, kinds, counts, returned, truncated, targets}
+  -> selectTargets(document, query, {revision})           # pure
+  -> {ok:true, revision, kinds, counts, returned, truncated, next_cursor, targets}
 
 call(animator_patch, {base_revision, operations})
   -> owner.call("animator_inspect", {mode:"snapshot"})   # one read
@@ -210,6 +252,7 @@ list stays byte-comparable with the previous server.
 ```sh
 TMPDIR=<t7 temp> node --test animator/mcp/tests/targets.test.mjs
 TMPDIR=<t7 temp> node --test animator/mcp/tests/targets-tools.test.mjs
+TMPDIR=<t7 temp> node --test animator/mcp/tests/standalone-annotations.mjs
 ```
 
 The first suite covers the pure helper against Orbit, the schema v2 fixture and a
@@ -225,3 +268,8 @@ recording owner, argument and revision refusals before any write, the advertised
 select, valid patch, refused patch, stale patch, undo), and the loopback bridge
 with a simulated browser peer that confirms only `animator_inspect` and
 `animator_apply` cross the wire, in order, at the revision the read reported.
+
+The annotation suite drives the real WebAssembly store through
+`createStandalone()` and covers all eleven object kinds, legacy omission,
+persistence across a reopen, role/tag/id/limit narrowing, invalid targets and
+labels, deletion cleanup, atomicity with structural operations, and undo/redo.

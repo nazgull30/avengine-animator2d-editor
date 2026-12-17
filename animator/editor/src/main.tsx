@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Connection, useConnection } from "./Connection";
+import { CheckpointStore } from "./bridge/checkpoint";
 import { installTooltips } from "./tooltips";
 import "./autoKey.css";
 import { KeyToolbar, useMultiKeys } from "./MultiKeys";
@@ -188,6 +189,11 @@ function AnimatorEditor({
   const { session } = project;
   const portableGuard = useRef<PortableGuard>(null);
   const media = useReferenceMedia();
+  // One checkpoint namespace per mounted editor, and this editor remounts on
+  // every document open or reset. A snapshot therefore cannot outlive the
+  // document it was captured from, even when the same session is reloaded in
+  // place at revision zero.
+  const [checkpoints] = useState(() => new CheckpointStore());
   function invalidateAssets() { assetEpoch.current++; }
   const ghost = {
     ...media,
@@ -384,6 +390,7 @@ function AnimatorEditor({
       clip: setup ? null : clip?.id ?? null,
       skin,
       dirty,
+      checkpoints,
       assets: {
         current() {
           if (!portableGuard.current || portableGuard.current.busy() || images.loading)
@@ -1060,6 +1067,7 @@ function AnimatorEditor({
                     revision={revision}
                     images={images}
                     imageIds={imageIds}
+                    applyMask={(command) => mutate(() => session.apply(revision, command))}
                     commit={(document, done, active = skin) => mutate(() => {
                       session.apply(revision, { type: "replace_document", document });
                       setSkin(active);

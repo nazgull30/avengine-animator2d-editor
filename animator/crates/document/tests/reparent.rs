@@ -497,3 +497,50 @@ fn reparent_survives_json_and_ron_persistence() {
         );
     }
 }
+
+const MASK_FIXTURE: &str = include_str!("../../schema/tests/fixtures/slot_range_masks_v4.ron");
+
+fn assert_vec_close(actual: Vec2, expected: Vec2, context: &str) {
+    let error = ((actual.x - expected.x).powi(2) + (actual.y - expected.y).powi(2)).sqrt();
+    assert!(
+        error <= 1e-9,
+        "{context}: expected {expected:?} but got {actual:?}"
+    );
+}
+
+fn mask_outline(document: &AnimDocument) -> Vec<Vec2> {
+    let request = SampleRequest {
+        clip: None,
+        pose: None,
+        skin: document.default_skin.clone(),
+        time_s: 0.0,
+    };
+    let sampled = sample(document, &request).expect("sample succeeds");
+    assert_eq!(sampled.slot_clips.len(), 1, "one range mask sampled");
+    sampled.slot_clips[0].polygon.clone()
+}
+
+#[test]
+fn reparent_keeps_a_mask_bound_to_its_moved_bone() {
+    let document = AnimDocument::from_ron(MASK_FIXTURE).expect("v4 mask fixture valid");
+    let before = mask_outline(&document);
+    // The fixture square rides clip_bone at world (2, 0), so its first point
+    // lands at world (2, 0) instead of at the bone-local origin.
+    assert_vec_close(before[0], Vec2::new(2.0, 0.0), "outline before reparent");
+
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetNodeParent {
+                node: NodeId::from("clip_bone"),
+                parent: Some(NodeId::from("arm")),
+            },
+        )
+        .expect("reparenting the mask bone succeeds");
+    let after = mask_outline(store.document());
+    assert_eq!(after.len(), before.len(), "outline keeps its point count");
+    for (index, (moved, original)) in after.iter().zip(before.iter()).enumerate() {
+        assert_vec_close(*moved, *original, &format!("mask point {index} after reparent"));
+    }
+}

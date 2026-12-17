@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Plus, Trash2 } from "lucide-react";
+import { RangeMasks } from "./RangeMasks";
+import type { RangeMaskCommand } from "./session/commands";
 import { SkinPreview } from "./SkinPreview";
 import { SkinSetup, type Commit } from "./SkinSetup";
 import { ImageBindings } from "./assets/ImageBindings";
@@ -7,6 +9,8 @@ import type { ImageAssets } from "./imageAssets";
 import type { AnimDocument, Attachment, Slot } from "./session/types";
 
 function removalBlock(doc: AnimDocument, slot: Slot) {
+  if (doc.slot_range_masks?.some(({ range }) => range.first === slot.id || range.last === slot.id))
+    return "Change the range mask endpoint before removing this slot.";
   const uses = doc.skins.flatMap((s) =>
     s.slots.filter((g) => g.slot === slot.id),
   );
@@ -36,6 +40,7 @@ type Props = {
   imageIds: readonly string[];
   skinId: string;
   commit: Commit;
+  applyMask: (command: RangeMaskCommand) => void;
   children: ReactNode;
 };
 
@@ -47,6 +52,7 @@ export function SlotSetup({
   revision,
   images,
   imageIds,
+  applyMask,
   commit,
 }: Props) {
   const [editing, edit] = useState(false);
@@ -153,6 +159,10 @@ export function SlotSetup({
         children
       ) : (
         <section className="properties slotSetup">
+          <details>
+            <summary>Range masks · {doc.slot_range_masks?.length ?? 0}</summary>
+            <RangeMasks key={revision} doc={doc} bone={bone} apply={applyMask} />
+          </details>
           <SkinSetup
             key={JSON.stringify([revision, skinId])}
             {...{ doc, skin, commit }}

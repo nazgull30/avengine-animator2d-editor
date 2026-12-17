@@ -101,6 +101,12 @@ In **Setup → Slots**, choose **Blend mode** and click **Apply slot** (or **Cre
 
 ## Layers and masks
 
+Schema v4 projects can also contain `slot_range_masks`. These clip pixels, not joint motion or slot visibility. The polygon follows its bone; the first and last slots are included. An inverted mask hides the polygon interior. The stage, PNG previews and video exports use the sampled outline and slot tags, so other slots retain their draw order and remain unclipped. Export cameras fit the full artwork before clipping, which can leave margins. Use simple polygons; self-intersecting outlines have no guaranteed fill. Skeleton markers and editing overlays are not clipped.
+
+In **Setup → Slots → Range masks**, choose **Add range mask** or edit an existing entry. Choose the bone and enter at least three bone-local points, one `x, y` pair per line. Start and end are inclusive in document slot order across all joints, not animated draw order. A single slot is valid; ranges cannot overlap. Check **Invert** to hide the interior instead. **Apply range mask** updates the stage and upgrades older projects to [schema v4](../README.md). **Cancel** discards the draft. Reopen an entry to **Remove range mask**. Apply and removal each support Undo and Redo; save JSON or RON to keep changes. **New mask** below edits membership instead.
+
+From `animator/editor` with Playwright and Chromium installed, run `node --test tests/slot-clips.mjs`. It exercises Setup edits, reload, Orbit and a moving transformed mask. It checks stage and PNG pixels for a mesh/image fixture and compares each static pose with a decoded 360×360 WebM frame. After a RON reload it also compares all three frames of a moving mask at 24 fps with the matching stage samples, checking multiply and screen inside the range and the backing and additive stripe outside it. Chromium decodes the exported WebM blocks with WebCodecs. Each frame allows mean absolute RGB error ≤4 and at most 3% of pixels with any channel error above 32 to accommodate lossy edges. Other codecs are not covered by this mask test.
+
 Open **Layers and masks** next to Redo in the viewport toolbar. Layers draw back to front; select one to rename it, change its order, hide it, lock it or assign a mask. Move its slots in Setup before deleting it. Unlock a layer before changing its slots’ mask membership. Use **New mask** to select explicit joints and slots; **Invert membership** selects their complements. Layer masks filter rendered slots, while the active clip mask filters joint transforms outside Setup. Choose **No mask** on every referencing layer and clip before deleting a mask.
 
 Save a name or mask draft before switching items or making another edit: each successful action is one undo step and a new revision resets drafts. Escape closes the manager. After a production build, run `node tests/layerui.mjs <capture-dir>` with the same external Chromium setup as the stage test.
@@ -235,10 +241,11 @@ node --test tests/rehearsal-clock.mjs
 node --test tests/key-batch.mjs
 node --test tests/mesh-stage.mjs
 node --test tests/linked-mesh.mjs
+node --test tests/schema-versions.mjs
 node tests/retarget.mjs <capture-dir>
 ```
 
-`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
+`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v4 and still refusing unknown versions. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
 
 ## Preview clip mixer
 
@@ -264,13 +271,28 @@ Run `node --experimental-strip-types --test tests/reference-media.mjs` from this
 
 ## Local MCP connection
 
+Use [object annotations](../mcp/README.md#object-annotations) over the connected bridge to assign roles and tags with `animator_patch` (`set_annotation` or `remove_annotation`). For example, `animator_select` with `{"kinds":["annotation"],"role":"contact","tag":"hero"}` returns entries matching both labels. The editor has no dedicated role or tag controls. Annotations share the project's undo history and survive unrelated Setup edits and a Save RON round trip.
+
+The `tests/connect.mjs` check below exercises this workflow on Orbit nodes, slots and clips. It edits Head inheritance, checks Undo and Redo for both local and remote edits, and reopens the downloaded `annotated.ron` through the project file input.
+
 Start the [stdio MCP server in bridge mode](../mcp/README.md#optional-browser-bridge-transport) with the exact editor origin, a loopback port and a fresh random secret; `node animator/mcp/server.mjs` needs only Node 22.12+, because its document store is the prebuilt WebAssembly package. In the editor click **MCP**, enter the same port and secret, then **Connect**. Only grant access to a trusted server: it can read, export and change the active project. The editor connects only to `127.0.0.1`, clears the masked field on submission or dismissal and never saves the secret. The mint dot indicates a connected peer. Click **MCP → Disconnect** to stop sharing without closing the project.
 
 The [bridge](src/bridge/README.md) uses the editor’s current session, revision and undo history. Remote edits pause playback and discard uncommitted inspector drafts. An incoming open asks before discarding unsaved changes; cancelling preserves the project and history. Replacement starts at revision zero with fresh selection and image bindings. Opening a local project while connected shares that project instead. Disconnect before opening private work.
 
+`animator_apply { preview: true }` proposes a command or an atomic batch and answers with a bounded diff instead of a revision change. The editor loads the live snapshot into a throwaway WASM store, applies the proposal there and diffs the two documents, so the proposal faces the same Rust validation, stale-revision check and batch rollback as a commit while the live document, revision, UI, undo stack and any staged redo entry stay untouched. `node --experimental-strip-types --test tests/preview-apply.mjs` checks that reported-versus-committed diff, stale and invalid-late-command refusals, repeatability, a surviving staged redo and parity with the Node diff under every bound; it needs only the committed WASM package and no browser.
+
 `animator_preview` shares a [PNG preview](src/preview/README.md) of the current project, including locally bound images. It renders authored project samples only: the [Ghost reference](#ghost-reference) and the editor’s Preview pose overrides, including **Use Preview** in Export Video, do not affect it. Pass `{"times_s":[0]}` for one frame or up to 12 times for a contact sheet. The active clip and skin are used unless overridden; `"bones":true` includes the skeleton. Rendering is offscreen and does not seek, change selection or add history. If the project or revision changes during capture, request a fresh preview.
 
 After `npm run build`, run `node tests/connect.mjs <capture-dir>` with the browser setup below; it starts the bundled Node MCP server by default, and `AVENGINE_ANIMATOR_MCP_BIN` replaces it with an external custom bridge binary. It uses ephemeral loopback ports, a temporary in-memory secret and the production preview. It checks bidirectional edits, shared history, guarded replacement, image reset and disconnect, and saves both editor screenshots and decoded MCP PNGs for the example clip, skeleton overlays, edits, image bindings and the IK fixture. The playhead is read from the Frame slider and the transport readout and must show a real frame and time before and after every preview; canvas assertions decode both captures, require the two control reads of the untouched pre-preview canvas to be bit-identical, and then require the post-preview capture to match them exactly, tolerating only a single one-step pixel at a site the control itself recorded as unstable in that run.
+
+The same test previews a 40-key `animator_apply` batch twice, checks stale and invalid requests, and verifies that the Orbit stage, Pelvis selection, playhead, snapshot, revision and pending redo survive. It compares the 32-entry truncated diff with the actual commit. Chromium gets local network access only for the test's ephemeral editor origin. From `animator/editor`, including on Node 22 versions that require explicit TypeScript stripping:
+
+```sh
+npm run build
+npm install --prefix ../../runs playwright@1.66.0
+../../runs/node_modules/.bin/playwright install chromium
+NODE_PATH="$PWD/../../runs/node_modules" node --experimental-strip-types tests/connect.mjs ../../runs/apply-preview
+```
 
 ## Mesh vertices in Setup
 
@@ -291,6 +313,8 @@ Click a vertex on the wireframe, choose **Add offset**, then enter attachment-lo
 After building, run `node tests/mesh-vertices.mjs <capture-dir>` with Playwright and Chromium. It checks vertex edits, diagonal flips, undo/redo and concave rejection, measures corrective displacement on a saved and reopened bent strip at four angles, and exercises vertex and corrective edits on a temporary copy of Orbit.
 
 `node tests/mesh-bridge.mjs` exercises mesh deformation through the real loopback MCP bridge instead of a simulated peer. It serves the editor with Vite, starts the MCP server on an isolated loopback port, opens `tests/bridge.browser.ts` in Chromium and applies, moves and removes a sparse mesh deform key. Set `NODE_PATH` to a Playwright installation and `CHROMIUM_PATH` to a Chromium or headless-shell executable. Recent Chromium blocks WebSocket connections to loopback under Local Network Access, so the test grants the browser permission for this run's Vite origin and marks only the two test ports public with `--ip-address-space-overrides`; browser security stays enabled and production permissions are unchanged. The check is not part of the default suite because Playwright and Chromium are external.
+
+`CHROMIUM_PATH=<chromium-headless-shell> node --test tests/checkpoint-bridge.mjs` checks the editor-owned `animator_checkpoint` namespace without any server: save, list, drop, a stale restore, a refused overwrite, the 4 MiB refusal with the earlier snapshot still restorable, one undo step per restore and per-document isolation. It builds only [the checkpoint module](src/bridge/checkpoint.ts) and the WASM session, so no running editor is needed.
 
 `node tests/inspect-order-bridge.mjs` covers effective constraint order over the same real bridge setup. It loads a schema v3 rig whose stored constraints place a second parameter-driver hop before its writer, reads `animator_inspect { mode: "order" }` twice to confirm the multi-hop dependency order and an unchanged revision, moves a stack entry with `move_constraint`, and reads the swapped stack order at the new revision before checking the sampled driven pose. Install Playwright 1.66 under the gitignored `runs/` directory and point `NODE_PATH` at its `node_modules`; `CHROMIUM_PATH` takes the matching Chromium executable.
 

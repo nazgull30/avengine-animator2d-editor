@@ -32,7 +32,7 @@ import { isDirectInvocation } from '../server.mjs';
 import {
   BRIDGE_ONLY_TOOL_NAMES,
   LATEST_PROTOCOL_VERSION,
-  STANDALONE_ONLY_TOOL_NAMES,
+  CHECKPOINT_TOOL_NAMES,
   createSession,
   redactSecrets,
   SUPPORTED_PROTOCOL_VERSIONS,
@@ -224,18 +224,31 @@ test('a present null id still gets a response and ids are echoed verbatim', asyn
   );
 });
 
-test('tools/list advertises the mode list and tools/call validates its params', async () => {
+test('tools/list advertises the mode list including the shared checkpoint tool and tools/call validates its params', async () => {
   const standalone = await run({ parts: [request(2, 'tools/list', {})] });
   assert.deepEqual(
     standalone.messages[0].result.tools.map((tool) => tool.name),
     TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
   );
+  assert.ok(
+    CHECKPOINT_TOOL_NAMES.every((name) =>
+      standalone.messages[0].result.tools.some((tool) => tool.name === name),
+    ),
+    'the shared checkpoint tool must be advertised in standalone mode',
+  );
 
   const bridge = await run({ parts: [request(2, 'tools/list')], bridge: true });
   assert.deepEqual(
     bridge.messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+    TOOLS.map((tool) => tool.name),
   );
+
+  const select = standalone.messages[0].result.tools.find((tool) => tool.name === 'animator_select');
+  assert.ok(select, 'animator_select must be advertised');
+  assert.deepEqual(select.inputSchema.properties.cursor.oneOf, [
+    { type: 'integer', minimum: 0 },
+    { type: 'string', minLength: 1, maxLength: 512 },
+  ]);
 
   const cases = [
     [JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: [] }), 'Invalid params: tools/call params must be an object'],
@@ -303,6 +316,61 @@ test('tools/call forwards a CallToolResult and defaults isError to false', async
   });
   assert.equal(broken.messages[0].error.code, -32603);
   assert.equal(broken.messages[0].error.message, 'Internal error: animator_undo returned no content items');
+});
+
+test('a preview argument reaches the owner unchanged', async () => {
+  const preview = {
+    ok: true,
+    revision: 3,
+    next_revision: 4,
+    preview: true,
+    change_count: 1,
+    truncated: false,
+    changes: [{ path: '/clips/wave/name', change: 'changed', before: '"Wave"', after: '"Waving"' }],
+  };
+  const outcome = await run({
+    parts: [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: 'animator_apply', arguments: { base_revision: 3, commands: [], preview: true } },
+      }),
+    ],
+    owner: stubOwner({
+      call: () => ({ content: [{ type: 'text', text: JSON.stringify(preview) }], isError: false }),
+    }),
+  });
+  // The transport neither strips the switch nor repairs the envelope: the
+  // document owner sees the exact proposal and preview body.
+  assert.deepEqual(outcome.owner.calls[0], [
+    'animator_apply',
+    { base_revision: 3, commands: [], preview: true },
+  ]);
+  assert.deepEqual(JSON.parse(outcome.messages[0].result.content[0].text), preview);
+  assert.equal(outcome.messages[0].result.isError, false);
+});
+
+test('tools/call forwards an opaque target cursor unchanged', async () => {
+  const cursor = 'WyIxIiw3LCJub2RlIiwicm9vdCJd';
+  const result = await run({
+    parts: [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'animator_select', arguments: { kinds: ['node'], cursor, limit: 4 } },
+      }),
+    ],
+    owner: stubOwner({
+      call: () => ({ content: [{ type: 'text', text: JSON.stringify({ ok: true }) }], isError: false }),
+    }),
+  });
+  assert.deepEqual(result.owner.calls[0], [
+    'animator_select',
+    { kinds: ['node'], cursor, limit: 4 },
+  ]);
+  assert.equal(result.messages[0].result.isError, false);
 });
 
 test('a throwing owner becomes one internal error with the secret redacted', async () => {
@@ -513,7 +581,7 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises seventeen tools and returns image content items', () => {
+test('bridge mode advertises eighteen tools and returns image content items', () => {
   const result = spawnFixture({
     scenario: 'bridge',
     env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },
@@ -530,7 +598,13 @@ test('bridge mode advertises seventeen tools and returns image content items', (
     .map((line) => JSON.parse(line));
   assert.deepEqual(
     messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+    TOOLS.map((tool) => tool.name),
+  );
+  assert.ok(
+    CHECKPOINT_TOOL_NAMES.every((name) =>
+      messages[0].result.tools.some((tool) => tool.name === name),
+    ),
+    'the shared checkpoint tool must be advertised in bridge mode',
   );
   assert.equal(messages[1].result.isError, false);
   assert.deepEqual(messages[1].result.content[1], {

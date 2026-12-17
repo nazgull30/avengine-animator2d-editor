@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::ObjectAnnotation;
 use crate::geometry::{Pivot, Transform2d, Units, Vec2};
 use crate::id::{
-    AssetId, AttachmentId, ClipId, ConstraintId, CorrectiveShapeId, EventId, LayerId, MaskId,
-    NodeId, PoseId, SkinId, SlotId,
+    AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
+    MaskId, NodeId, PoseId, SkinId, SlotId,
 };
 use crate::path::PathSpec;
 
@@ -34,9 +35,20 @@ pub const SCHEMA_VERSION_V2: u32 = 2;
 /// may carry a [`AttachmentKind::LinkedMesh`] attachment.
 pub const SCHEMA_VERSION_V3: u32 = 3;
 
+/// Opt-in slot range clipping schema version.
+///
+/// v4 is strictly additive over v1, v2 and v3: every earlier document keeps
+/// parsing, validating and serializing byte-compatibly, and only a v4 document
+/// may carry a [`SlotRangeMask`].
+pub const SCHEMA_VERSION_V4: u32 = 4;
+
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 3] =
-    [SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3];
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 4] = [
+    SCHEMA_VERSION,
+    SCHEMA_VERSION_V2,
+    SCHEMA_VERSION_V3,
+    SCHEMA_VERSION_V4,
+];
 
 /// Smallest accepted `SpringHistory::capacity`.
 pub const MIN_SPRING_HISTORY_CAPACITY: u32 = 1;
@@ -89,6 +101,13 @@ pub struct AnimDocument {
     pub layers: Vec<Layer>,
     #[serde(default)]
     pub masks: Vec<Mask>,
+    /// Optional contiguous slot range clipping masks (schema v4 only).
+    ///
+    /// Omitted when empty, so documents without clipping serialize exactly as
+    /// before. Each entry clips the drawables of one inclusive slot range with
+    /// one mask polygon; slots outside every range are unaffected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_range_masks: Vec<SlotRangeMask>,
     #[serde(default)]
     pub clips: Vec<Clip>,
     #[serde(default)]
@@ -106,6 +125,18 @@ pub struct AnimDocument {
     /// texture references serialize exactly as before.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub textures: BTreeMap<AssetId, String>,
+    /// Optional custom semantic roles and tags per project object.
+    ///
+    /// Each entry names one object through a typed [`ObjectRef`](crate::ObjectRef)
+    /// and carries caller-owned `roles` and `tags` that the schema stores but
+    /// never interprets. References are validated against the document, so an
+    /// entry can only describe an object that exists; commands that remove an
+    /// object drop its entry in the same revision. The list is optional at
+    /// every supported schema version, omitted while empty, and its order is
+    /// preserved by both encodings, so documents without annotations keep their
+    /// exact RON and JSON bytes. See `animator/README.md` ("Object annotations").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<ObjectAnnotation>,
 }
 
 /// Skeleton node list. Serialization order is not the hierarchy order; the
@@ -426,6 +457,36 @@ pub struct Mask {
     pub name: String,
     pub nodes: Vec<NodeId>,
     pub slots: Vec<SlotId>,
+    pub invert: bool,
+}
+
+/// Inclusive range of slots in `AnimDocument::slots` array order.
+///
+/// `first` and `last` name existing slots; `first` must not appear after `last`
+/// in the document slot list. The range is inclusive at both ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotRange {
+    pub first: SlotId,
+    pub last: SlotId,
+}
+
+/// Clipping mask over one contiguous slot range (schema v4 only).
+///
+/// `polygon` is the mask outline in rig units relative to `bone`; the runtime
+/// transforms it by the bone's sampled world matrix. Every drawable whose slot
+/// falls inside `range` is clipped by that polygon, while slots outside every
+/// declared range draw unclipped. `invert` clips to the outside of the polygon.
+/// Mask ranges may not overlap, so a slot is clipped by at most one mask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotRangeMask {
+    pub id: ClipMaskId,
+    #[serde(default)]
+    pub name: String,
+    pub bone: NodeId,
+    pub polygon: Vec<Vec2>,
+    pub range: SlotRange,
     pub invert: bool,
 }
 

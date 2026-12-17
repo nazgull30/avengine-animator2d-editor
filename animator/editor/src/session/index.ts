@@ -6,6 +6,16 @@ export {
   type SessionErrorCode,
   type SessionErrorDetails,
 } from "./session";
+export {
+  PREVIEW_LIMITS,
+  diffDocuments,
+  previewCommand,
+  sortedValue,
+  type PreviewChange,
+  type PreviewDiff,
+  type PreviewEnvelope,
+  type PreviewLimits,
+} from "./preview";
 export type {
   AdvanceEventsRequest,
   ApplyRequest,
@@ -103,6 +113,8 @@ export {
   type Node,
   type NodeMotionDiagnostic,
   type NodeId,
+  type ObjectAnnotation,
+  type ObjectRef,
   type NodeSample,
   type NodeTransformTrack,
   type Pivot,
@@ -118,6 +130,10 @@ export {
   type SkinId,
   type Slot,
   type SlotId,
+  type ClipMaskId,
+  type SlotClip,
+  type SlotRange,
+  type SlotRangeMask,
   type SlotSample,
   type SlotSkin,
   type Snapshot,

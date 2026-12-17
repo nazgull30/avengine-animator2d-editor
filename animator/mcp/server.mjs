@@ -27,7 +27,7 @@ import { createSession, redactSecrets, SERVER_NAME, TARGET_TOOL_NAMES } from './
 import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 
-/** Advertised tool definitions, all seventeen with the bridge-only ones last. */
+/** Advertised tool definitions, all eighteen with the bridge-only ones last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
 const FACTORY_MODULES = {
@@ -189,7 +189,19 @@ export function composeTargets(owner) {
     // accepts: target filters plus the mesh weight page fields.
     const allowed = patch
       ? ['base_revision', 'operations']
-      : ['attachment', 'base_revision', 'clip', 'cursor', 'ids', 'kinds', 'limit', 'slot', 'vertices'];
+      : [
+          'attachment',
+          'base_revision',
+          'clip',
+          'cursor',
+          'ids',
+          'kinds',
+          'limit',
+          'role',
+          'slot',
+          'tag',
+          'vertices',
+        ];
     for (const key of Object.keys(args)) {
       if (!allowed.includes(key)) {
         return {
@@ -262,7 +274,7 @@ export function composeTargets(owner) {
     }
     let selection;
     try {
-      selection = selectTargets(document, parsed.rest);
+      selection = selectTargets(document, parsed.rest, { revision });
     } catch (error) {
       return helperFailure(error, revision);
     }

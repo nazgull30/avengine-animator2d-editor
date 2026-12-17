@@ -7,8 +7,9 @@
 //! encoding and validation only; the schema never resolves or draws anything.
 
 use avengine_animator_schema::{
-    AnimDocument, Attachment, AttachmentId, AttachmentKind, ContractError, Pivot, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, Slot, SlotId, SlotSkin, ValidationError, Vec2,
+    AnimDocument, Attachment, AttachmentId, AttachmentKind, ContractError, Pivot,
+    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, Slot, SlotId, SlotSkin,
+    ValidationError, Vec2,
 };
 
 const LINKED_RON: &str = r#"(
@@ -180,10 +181,13 @@ fn versions_below_three_reject_linked_mesh() {
         other => panic!("v2 must reject a linked mesh, got {other:?}"),
     }
 
-    let v4 = LINKED_RON.replacen("schema_version: 3", "schema_version: 4", 1);
-    match AnimDocument::from_ron(&v4) {
-        Err(ContractError::Validation(ValidationError::UnsupportedVersion { found, supported })) => {
-            assert_eq!((found, supported), (4, SCHEMA_VERSION_V3));
+    let v5 = LINKED_RON.replacen("schema_version: 3", "schema_version: 5", 1);
+    match AnimDocument::from_ron(&v5) {
+        Err(ContractError::Validation(ValidationError::UnsupportedVersion {
+            found,
+            supported,
+        })) => {
+            assert_eq!((found, supported), (5, SCHEMA_VERSION_V4));
         }
         other => panic!("unknown versions must be rejected, got {other:?}"),
     }

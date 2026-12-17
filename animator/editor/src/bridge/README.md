@@ -128,6 +128,8 @@ Callbacks:
 
 - `getSession()` returns the active `AnimatorSession` (or `null`); it is called
   per tool request so a workspace may replace its session between calls.
+- `getCheckpoints()` returns the checkpoint namespace of the loaded document,
+  or `null` when the host owns none; the transport calls it per request.
 - `getSelectedClip()` supplies the live selection for library saves without an
   explicit clip, including the retained selection in Setup.
 - `onChange(event)` fires after a successful open, apply, undo, redo, generation
@@ -153,9 +155,17 @@ ever sees these legacy calls:
   never returns the document body for summary. `order` returns
   `{ ok, revision, order }` with the runtime's dependency-ordered
   `driver_prepass` and the document-ordered `constraint_stack`, read-only.
-- `animator_apply { base_revision, command? | commands? }` — one command or an
-  atomic `commands` batch; stale bases and failed batches preserve the revision
-  and document.
+- `animator_apply { base_revision, command? | commands?, preview? }` — one
+  command or an atomic `commands` batch; stale bases and failed batches preserve
+  the revision and document. With `preview: true` the client calls
+  `session.preview` instead of `session.apply`: the proposal runs on a throwaway
+  WASM store loaded from the live snapshot, so it reuses the same validation,
+  revision check and batch rollback while the live document, revision, UI and
+  both history stacks stay untouched. It returns
+  `{ ok, revision, next_revision, preview, change_count, truncated, changes }`
+  with the same bounded diff and JSON Pointer paths as standalone mode; a
+  refusal is the store's own error body at the live revision and fires no
+  `onChange`.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }`.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — optional `nodes`
   filters in document order and rejects unknown node ids with `unknown_id`.
@@ -205,6 +215,33 @@ ever sees these legacy calls:
   `role`, `node`, `first`, `second`, `parameter`, `value`, `min`, `max`,
   `duration_s`). Every rejection leaves the browser document, revision and
   undo/redo history untouched, so one undo removes one generated clip.
+
+### Checkpoint snapshots
+
+`animator_checkpoint { operation, name?, base_revision?, replace? }` is the
+editor-side owner of the shared checkpoint contract
+([schema and envelopes](../../../mcp/README.md#tools)). The editor keeps one
+`CheckpointStore` per mounted document, passed as `getCheckpoints()`; the
+workspace remounts the editor on every open or reset, so an old snapshot can
+never be restored into a document that replaced it. A store holds at most 8
+snapshots, names of 1 to 64 characters and 4 MiB of document text; `save`
+refuses to overwrite a name without `replace: true` and refuses to grow past the
+budget, so a refused save leaves both the stored snapshots and the document
+untouched. `list` and `drop` never write; `restore` commits the snapshot as one
+`session.apply` `replace_document` at the caller's `base_revision`, so a stale
+base returns `stale_revision` (`expected`/`actual`) without writing, the
+revision advances and the restored document stays one undo step. Omitting
+`getCheckpoints` makes the tool fail with `invalid_argument` instead of
+touching the document.
+
+`tests/checkpoint-bridge.mjs` builds only this module and the WASM session, then
+checks save/list/restore/drop, the stale restore, a refused overwrite, the 4 MiB
+refusal with the earlier snapshot still restorable, per-document isolation and
+the undo step:
+
+```sh
+CHROMIUM_PATH=<chromium-headless-shell> node --test tests/checkpoint-bridge.mjs
+```
 
 The bridge additionally accepts `animator_preview { clip?, skin?, times_s,
 cell_width?, cell_height?, columns?, bones? }`. Invalid arguments return a

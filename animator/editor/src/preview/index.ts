@@ -68,7 +68,8 @@ export async function renderPreview(
     const bounds = new Bounds();
     const camera: Camera = { x: 0, y: 0, zoom: 1 };
     for (const { sample } of poses) {
-      draw({ ...props, camera, sample, bones: false });
+      // Fit unclipped artwork: inverse stencils don't bound the visible pixels.
+      draw({ ...props, camera, sample: { ...sample, slot_clips: undefined }, bones: false });
       const art = app.stage.getLocalBounds();
       if (art.isValid) bounds.addBounds(art);
       for (const { world } of sample.nodes) {

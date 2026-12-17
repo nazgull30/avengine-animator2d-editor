@@ -36,7 +36,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent re-solves the moved node at its base, bind and clip reference frames so its world survives the hierarchy change, creating keys when only ancestors were animated.",
+    "description": "Apply one revisioned command or atomic batch; a failed batch rolls back. convert_image_attachment_to_mesh needs alpha coverage, create_linked_mesh_attachment and detach_linked_mesh_attachment edit links, the mesh deformation key commands author per-clip offsets, and a parameter_driver kind maps one sampled local channel onto another. set_slot_range_mask authors a schema v4 inclusive slot range clip over one bone-anchored polygon, remove_slot_range_mask deletes it by id. switch_two_bone_ik_to_fk bakes the sampled IK pose into root and mid keys and steps the influence off; switch_two_bone_fk_to_ik pins the IK target on the FK tip end and steps it on. Both write only the requested frame and refuse unknown, disabled, wrong-kind or easing-state entries. set_node_parent re-solves the moved node at its base, bind and clip reference frames so its world survives the hierarchy change, creating keys when only ancestors were animated.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -373,6 +373,66 @@
                 },
                 "type": {
                   "const": "delete_constraint"
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bone": {
+                  "type": "string"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "invert": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "polygon": {
+                  "items": {
+                    "$ref": "#/$defs/vec2"
+                  },
+                  "maxItems": 65536,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "set_slot_range_mask"
+                }
+              },
+              "required": [
+                "type",
+                "bone",
+                "first",
+                "id",
+                "last"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "remove_slot_range_mask"
                 }
               },
               "required": [
@@ -1795,6 +1855,10 @@
             "$ref": "#/$defs/command"
           },
           "type": "array"
+        },
+        "preview": {
+          "description": "Return a bounded diff and write nothing.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -2209,29 +2273,38 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
+    "description": "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, cursor and role/tag to narrow the annotation page. next_cursor resumes a target-list page after its last target at the same revision; a cursor from another revision or for a removed target is stale_cursor. A slot, attachment, vertices or integer cursor query returns one byte-capped mesh page. Optional base_revision refuses a stale read.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "attachment": {
-          "$ref": "#/$defs/animatorId"
+          "$ref": "#/$defs/id"
         },
         "base_revision": {
           "minimum": 0,
           "type": "integer"
         },
         "clip": {
-          "$ref": "#/$defs/animatorId"
+          "$ref": "#/$defs/id"
         },
         "cursor": {
-          "type": "integer",
-          "minimum": 0
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          ]
         },
         "ids": {
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/animatorId"
+            "$ref": "#/$defs/id"
           }
         },
         "kinds": {
@@ -2247,8 +2320,14 @@
           "minimum": 1,
           "maximum": 512
         },
+        "role": {
+          "$ref": "#/$defs/annotationLabel"
+        },
         "slot": {
-          "$ref": "#/$defs/animatorId"
+          "$ref": "#/$defs/id"
+        },
+        "tag": {
+          "$ref": "#/$defs/annotationLabel"
         },
         "vertices": {
           "type": "array",
@@ -2263,7 +2342,13 @@
       },
       "type": "object",
       "$defs": {
-        "animatorId": {
+        "annotationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "1..64 UTF-8 bytes, no edge or control whitespace."
+        },
+        "id": {
           "type": "string",
           "maxLength": 128,
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
@@ -2275,7 +2360,8 @@
             "clip",
             "slot",
             "layer",
-            "event"
+            "event",
+            "annotation"
           ]
         }
       }
@@ -2283,7 +2369,7 @@
   },
   {
     "name": "animator_patch",
-    "description": "Apply targeted node, clip, slot, layer and event operations atomically as one replace_document at base_revision. Returns {ok:true,revision,base_revision,applied,counts} or the canonical {ok:false,revision,error} envelope; a refused operation leaves the document untouched.",
+    "description": "Apply targeted node, clip, slot, layer, event and annotation operations atomically as one replace_document at base_revision; deleting an annotated object drops its annotation. Returns {ok:true,revision,base_revision,applied,counts} or {ok:false,revision,error}; a refused operation leaves the document untouched.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2394,7 +2480,7 @@
                     "const": "event"
                   },
                   "clip": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "value": {
                     "$ref": "#/$defs/eventCreate"
@@ -2417,7 +2503,7 @@
                     "const": "node"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/nodeFields"
@@ -2440,7 +2526,7 @@
                     "const": "clip"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/clipFields"
@@ -2463,7 +2549,7 @@
                     "const": "slot"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/slotFields"
@@ -2486,7 +2572,7 @@
                     "const": "layer"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/layerFields"
@@ -2510,10 +2596,10 @@
                     "const": "event"
                   },
                   "clip": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "fields": {
                     "$ref": "#/$defs/eventFields"
@@ -2536,7 +2622,7 @@
                     "const": "node"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2556,7 +2642,7 @@
                     "const": "clip"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2576,7 +2662,7 @@
                     "const": "slot"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2596,7 +2682,7 @@
                     "const": "layer"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   }
                 }
               },
@@ -2617,10 +2703,50 @@
                     "const": "event"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "clip": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "set object annotation",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "target"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "set_annotation"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/annotationTarget"
+                  },
+                  "roles": {
+                    "$ref": "#/$defs/annotationLabels"
+                  },
+                  "tags": {
+                    "$ref": "#/$defs/annotationLabels"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "remove object annotation",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "target"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "remove_annotation"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/annotationTarget"
                   }
                 }
               },
@@ -2640,10 +2766,10 @@
                     "const": "clip"
                   },
                   "id": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "newId": {
-                    "$ref": "#/$defs/animatorId"
+                    "$ref": "#/$defs/id"
                   },
                   "name": {
                     "type": "string"
@@ -2660,10 +2786,39 @@
       ],
       "type": "object",
       "$defs": {
-        "animatorId": {
+        "annotationLabel": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "1..64 UTF-8 bytes, no edge or control whitespace."
+        },
+        "annotationLabels": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/annotationLabel"
+          }
+        },
+        "annotationTarget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "Object addressed by kind and stable id; event also carries clip.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/objectKind"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "clip": {
+              "$ref": "#/$defs/id"
+            }
+          }
         },
         "blendMode": {
           "type": "string",
@@ -2683,7 +2838,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string"
@@ -2729,7 +2884,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "time_s": {
               "type": "number",
@@ -2754,10 +2909,15 @@
             }
           }
         },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+        },
         "idOrNull": {
           "anyOf": [
             {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             {
               "type": "null"
@@ -2773,7 +2933,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string",
@@ -2818,7 +2978,7 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string"
@@ -2885,6 +3045,22 @@
             }
           }
         },
+        "objectKind": {
+          "type": "string",
+          "enum": [
+            "node",
+            "slot",
+            "skin",
+            "attachment",
+            "layer",
+            "mask",
+            "constraint",
+            "clip",
+            "pose",
+            "event",
+            "texture"
+          ]
+        },
         "payload": {
           "type": "object",
           "propertyNames": {
@@ -2904,16 +3080,16 @@
           ],
           "properties": {
             "id": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "name": {
               "type": "string"
             },
             "bone": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "layer": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "default_attachment": {
               "$ref": "#/$defs/idOrNull"
@@ -2935,10 +3111,10 @@
               "type": "string"
             },
             "bone": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "layer": {
-              "$ref": "#/$defs/animatorId"
+              "$ref": "#/$defs/id"
             },
             "default_attachment": {
               "$ref": "#/$defs/idOrNull"
@@ -2992,7 +3168,7 @@
   },
   {
     "name": "animator_checkpoint",
-    "description": "Standalone-only in-session snapshots for recovering the loaded document. save captures the validated document at the current revision and refuses to overwrite an existing name unless replace is true; storage is bounded to 8 checkpoints, 64-character names and 4 MiB of snapshot text, and a successful animator_open starts an empty namespace so a snapshot never crosses into another document. restore, given a name and base_revision, commits the snapshot as one replace_document revision: a stale base_revision returns stale_revision and writes nothing, the revision increments and the replaced document stays undoable. restore and drop never happen implicitly, and list and drop keep the revision. Returns {ok:true,revision,operation,checkpoint,checkpoints,limit,total_bytes} with snapshots sorted by name.",
+    "description": "In-session snapshots for recovering the loaded document. save captures the validated document at the current revision and refuses to overwrite an existing name unless replace is true; storage is bounded to 8 checkpoints, 64-character names and 4 MiB of snapshot text. Standalone keeps the snapshots beside the MCP document store and a successful animator_open starts an empty namespace; bridge mode forwards the call to the connected editor, which keeps one namespace per loaded document and clears it whenever that document is opened or reset. restore, given a name and base_revision, commits the snapshot as one replace_document revision: a stale base_revision returns stale_revision and writes nothing, the revision increments and the replaced document stays undoable. restore and drop never happen implicitly, and list and drop keep the revision. Returns {ok:true,revision,operation,checkpoint,checkpoints,limit,total_bytes} with snapshots sorted by name.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3026,7 +3202,7 @@
   },
   {
     "name": "animator_preview",
-    "description": "Bridge-only preview render. The connected browser renders the current document at the requested times and returns compact revision/times text plus a standard MCP PNG image content item. Available only in bridge mode.",
+    "description": "Bridge-only: render the current document at requested times in the browser. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

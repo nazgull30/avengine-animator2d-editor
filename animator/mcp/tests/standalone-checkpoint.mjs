@@ -4,8 +4,9 @@
 // against the committed WebAssembly package and the envelopes a client actually
 // receives. Covered: recovering the original document after several edits,
 // revision safety on a stale restore, refusal to overwrite a snapshot or a
-// document implicitly, bounded storage and names, undo/redo after a restore, and
-// isolation between documents and between surfaces.
+// document implicitly, bounded storage and names, the 4 MiB text budget
+// including a refused replacement that preserves the saved snapshot, undo/redo
+// after a restore, and isolation between documents and between surfaces.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -286,6 +287,60 @@ describe("standalone checkpoint recovery", () => {
     );
     assert.equal(restored.ok, true);
     assert.equal(restored.revision, revision + 1);
+    assert.deepEqual(await documentOf(tools), original);
+  });
+
+  test("refuses a save above the 4 MiB budget and keeps the saved snapshot", async () => {
+    await openOrbit(tools);
+    const original = await documentOf(tools);
+    const baseline = envelope(await tools.call("animator_checkpoint", { operation: "save", name: "baseline" }));
+    assert.equal(baseline.ok, true);
+    const baselineBytes = baseline.checkpoint.bytes;
+
+    // A validated document whose JSON text is past the 4 MiB snapshot budget:
+    // the cap counts document text, so one oversized snapshot cannot displace
+    // the saved one.
+    const huge = structuredClone(original);
+    const clip = huge.clips.find((item) => item.id === "wave");
+    const track = clip.transform_tracks.find((item) => item.node === "upper_arm.L");
+    const keys = Array.from({ length: 80000 }, (_, index) => ({
+      time_s: index * 0.001,
+      value: 0,
+      interpolation: { mode: "linear" },
+    }));
+    track.rotation = keys;
+    clip.duration_s = 80;
+    assert.ok(JSON.stringify(huge).length > 4 * 1024 * 1024);
+
+    const replaced = envelope(
+      await tools.call("animator_apply", { base_revision: 0, command: { type: "replace_document", document: huge } }),
+    );
+    assert.equal(replaced.ok, true, JSON.stringify(replaced.error));
+    const revision = replaced.revision;
+
+    const over = envelope(await tools.call("animator_checkpoint", { operation: "save", name: "bulk" }));
+    assert.equal(over.ok, false);
+    assert.equal(over.revision, revision);
+    assert.equal(over.error.code, "invalid_argument");
+    assert.match(over.error.message, /checkpoint storage is limited to 4194304 bytes/);
+
+    // A refused replacement leaves the earlier snapshot byte-identical, so the
+    // retry cannot lose what it was meant to overwrite.
+    const refused = envelope(
+      await tools.call("animator_checkpoint", { operation: "save", name: "baseline", replace: true }),
+    );
+    assert.equal(refused.ok, false);
+    assert.match(refused.error.message, /checkpoint storage is limited to 4194304 bytes/);
+    const kept = envelope(await tools.call("animator_checkpoint", { operation: "list" }));
+    assert.deepEqual(kept.checkpoints, [
+      { name: "baseline", revision: 0, bytes: baselineBytes },
+    ]);
+    assert.equal(kept.total_bytes, baselineBytes);
+
+    const restored = envelope(
+      await tools.call("animator_checkpoint", { operation: "restore", name: "baseline", base_revision: revision }),
+    );
+    assert.equal(restored.ok, true);
     assert.deepEqual(await documentOf(tools), original);
   });
 

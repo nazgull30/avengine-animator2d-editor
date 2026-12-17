@@ -5,8 +5,7 @@ use avengine_animator_runtime::{
     generate_walk_cycle_clip, sample,
 };
 use avengine_animator_schema::{
-    AnimDocument, Clip, ClipId, Interpolation, Node, NodeId, Skeleton, Skin, Transform2d, Units,
-    Vec2,
+    AnimDocument, Clip, ClipId, Node, NodeId, Skeleton, Skin, Transform2d, Units, Vec2,
 };
 
 fn transform(tx: f64, ty: f64, rotation_rad: f64) -> Transform2d {
@@ -35,6 +34,7 @@ fn make_doc() -> AnimDocument {
         schema_version: 1,
         name: "procedural_test_rig".into(),
         textures: Default::default(),
+        annotations: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton {
             nodes: vec![
@@ -86,6 +86,7 @@ fn make_doc() -> AnimDocument {
         constraints: Vec::new(),
         layers: Vec::new(),
         masks: Vec::new(),
+        slot_range_masks: Vec::new(),
         clips: Vec::new(),
         poses: Vec::new(),
     };

@@ -262,6 +262,90 @@ test("a batch apply is forwarded as one request and its refusal is echoed", asyn
   assert.deepEqual(await next, committed);
 });
 
+test("a preview request is forwarded as a proposal, never committed locally", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const command = {
+    type: "set_keyframe",
+    clip: "wave",
+    node: "forearm.R",
+    channel: "rotation",
+    time_s: 0.5,
+    value: 0.25,
+    interpolation: { mode: "linear" },
+  };
+
+  // The browser peer owns the only document store and answers the switch from
+  // a throwaway copy, so the request must reach it with `preview` intact.
+  const pending = bridge.call("animator_apply", { base_revision: 2, command, preview: true });
+  const request = await peer.nextJson();
+  assert.deepEqual(request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_apply",
+    arguments: { base_revision: 2, command, preview: true },
+  });
+  const proposal = textResult(
+    {
+      ok: true,
+      revision: 2,
+      next_revision: 3,
+      preview: true,
+      change_count: 1,
+      truncated: false,
+      changes: [
+        {
+          path: "/clips/wave/transform_tracks/forearm.R/rotation/0.5",
+          change: "added",
+          after: '{"time_s":0.5,"value":0.25,"interpolation":{"mode":"linear"}}',
+        },
+      ],
+    },
+    false,
+  );
+  peer.sendText({ type: "tool_result", id: "1", result: proposal });
+  assert.deepEqual(await pending, proposal);
+
+  // The same proposal without the switch is the ordinary commit path.
+  const commit = bridge.call("animator_apply", { base_revision: 2, command });
+  const commitRequest = await peer.nextJson();
+  assert.deepEqual(commitRequest, {
+    type: "tool_request",
+    id: "2",
+    name: "animator_apply",
+    arguments: { base_revision: 2, command },
+  });
+  const committed = textResult({ ok: true, revision: 3 }, false);
+  peer.sendText({ type: "tool_result", id: "2", result: committed });
+  assert.deepEqual(await commit, committed);
+});
+
+test("a forwarded preview refusal keeps the store's error body", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_apply", {
+    base_revision: 9,
+    command: { type: "remove_keyframe", clip: "wave", node: "pelvis", channel: "rotation", time_s: 9.99 },
+    preview: true,
+  });
+  const request = await peer.nextJson();
+  const refusal = textResult(
+    {
+      ok: false,
+      revision: 2,
+      error: {
+        code: "stale_revision",
+        message: "base_revision 9 does not match current revision 2",
+        expected: 9,
+        actual: 2,
+      },
+    },
+    true,
+  );
+  peer.sendText({ type: "tool_result", id: request.id, result: refusal });
+  assert.deepEqual(await pending, refusal);
+});
+
 test("no peer and lost peers are errors, never a local fallback", async (t) => {
   const { bridge } = await startBridge(t);
   await assert.rejects(bridge.call("animator_inspect", {}), (error) => {
@@ -1327,5 +1411,114 @@ test("a view state outside the editor contract is refused", async (t) => {
     );
     await assert.rejects(pending, (error) => error.kind === "protocol", label);
     peer.destroy();
+  }
+});
+
+test("checkpoint envelopes carry the bounded snapshot list and refuse malformed ones", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+
+  const entry = { name: "initial", revision: 2, bytes: 128 };
+  const listed = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "list" },
+    textResult({
+      ok: true,
+      revision: 2,
+      operation: "list",
+      checkpoints: [entry],
+      limit: 8,
+      total_bytes: 128,
+    }),
+  );
+  assert.equal((await listed.pending).isError, false);
+
+  const refused = await callAndReply(
+    bridge,
+    peer,
+    "animator_checkpoint",
+    { operation: "save", name: "initial" },
+    textResult(
+      {
+        ok: false,
+        revision: 2,
+        error: {
+          code: "invalid_argument",
+          message: "checkpoint initial already exists; pass replace:true to replace it",
+        },
+      },
+      true,
+    ),
+  );
+  const failure = await refused.pending;
+  assert.equal(failure.isError, true);
+  assert.match(failure.content[0].text, /already exists/);
+
+  const tooMany = Array.from({ length: 9 }, (_, index) => ({
+    name: `c${index}`,
+    revision: 0,
+    bytes: 1,
+  }));
+  const cases = [
+    [
+      "unknown operation",
+      { ok: true, revision: 2, operation: "purge", checkpoints: [], limit: 8, total_bytes: 0 },
+    ],
+    [
+      "nine checkpoints",
+      { ok: true, revision: 2, operation: "list", checkpoints: tooMany, limit: 8, total_bytes: 9 },
+    ],
+    [
+      "bytes above the 4 MiB cap",
+      {
+        ok: true,
+        revision: 2,
+        operation: "list",
+        checkpoints: [{ name: "a", revision: 0, bytes: 4 * 1024 * 1024 + 1 }],
+        limit: 8,
+        total_bytes: 4 * 1024 * 1024 + 1,
+      },
+    ],
+    [
+      "total_bytes disagrees with the entries",
+      {
+        ok: true,
+        revision: 2,
+        operation: "list",
+        checkpoints: [{ name: "a", revision: 0, bytes: 2 }],
+        limit: 8,
+        total_bytes: 3,
+      },
+    ],
+    [
+      "operation without the checkpoint it returns",
+      {
+        ok: true,
+        revision: 2,
+        operation: "restore",
+        checkpoints: [entry],
+        limit: 8,
+        total_bytes: 128,
+      },
+    ],
+    [
+      "failure carrying extra fields",
+      { ok: false, revision: 2, error: { code: "invalid_argument", message: "x" }, checkpoints: [] },
+    ],
+  ];
+  for (const [label, value] of cases) {
+    const isolated = await startBridge(t);
+    const isolatedPeer = await authenticatedPeer(isolated.bridge);
+    const { pending } = await callAndReply(
+      isolated.bridge,
+      isolatedPeer,
+      "animator_checkpoint",
+      { operation: "list" },
+      textResult(value, value.ok === false),
+    );
+    await assert.rejects(pending, (error) => error.kind === "protocol", label);
+    isolatedPeer.destroy();
   }
 });
