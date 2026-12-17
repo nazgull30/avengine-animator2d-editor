@@ -1413,6 +1413,210 @@ fn loop_seam_reports_gap_and_velocity_mismatch_against_the_authored_end() {
 }
 
 #[test]
+fn loop_seam_separates_seamless_pose_jump_and_velocity_only_jump() {
+    // Seamless at the 5-sample grid: the authored end at (0, 0) matches time 0
+    // and the two endpoint segments share the same +4 units/s slope.
+    let seamless = doc_with_body_keys(
+        true,
+        vec![(0.0, 0.0), (0.25, 1.0), (0.75, -1.0), (1.0, 0.0)],
+    );
+    let mut seamless_request = base_request(true);
+    seamless_request.sample_count = 5;
+    seamless_request.thresholds = MotionIssueThresholds {
+        loop_gap_units: Some(0.0),
+        loop_velocity_units_per_s: Some(1e-12),
+        ..MotionIssueThresholds::default()
+    };
+    let seamless_report = diagnose_motion(&seamless, &seamless_request).expect("seamless loop");
+    let seamless_body = node(&seamless_report, "body");
+    approx(
+        seamless_body
+            .loop_gap
+            .expect("looping clip reports gap")
+            .world_translation_units,
+        0.0,
+        1e-12,
+    );
+    assert!(seamless_report.issues.is_empty());
+
+    // Authored end differs in pose only: the seam reports a loop_gap but the
+    // steady one-sided velocities match, so no loop_velocity finding appears.
+    let pose_jump = doc_with_body_keys(true, vec![(0.0, 0.0), (1.0, 3.0)]);
+    let mut pose_request = base_request(true);
+    pose_request.thresholds = MotionIssueThresholds {
+        loop_gap_units: Some(0.5),
+        loop_velocity_units_per_s: Some(0.5),
+        ..MotionIssueThresholds::default()
+    };
+    let pose_report = diagnose_motion(&pose_jump, &pose_request).expect("pose jump loop");
+    let pose_gaps = issues_for(&pose_report, MotionIssueKind::LoopGap, "body");
+    assert_eq!(pose_gaps.len(), 1);
+    approx(pose_gaps[0].value, 3.0, 1e-12);
+    assert!(issues_for(&pose_report, MotionIssueKind::LoopVelocity, "body").is_empty());
+
+    // Speed-only seam: the authored end equals time 0, so the pose gap is zero
+    // while the endpoint velocity vectors differ by 4 units/s.
+    let velocity_jump = doc_with_body_keys(true, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let mut velocity_request = base_request(true);
+    velocity_request.thresholds = MotionIssueThresholds {
+        loop_gap_units: Some(0.0),
+        loop_velocity_units_per_s: Some(3.5),
+        ..MotionIssueThresholds::default()
+    };
+    let velocity_report =
+        diagnose_motion(&velocity_jump, &velocity_request).expect("velocity jump loop");
+    let velocity_body = node(&velocity_report, "body");
+    approx(
+        velocity_body
+            .loop_gap
+            .expect("looping clip reports gap")
+            .world_translation_units,
+        0.0,
+        1e-12,
+    );
+    let seam = issues_for(&velocity_report, MotionIssueKind::LoopVelocity, "body");
+    assert_eq!(seam.len(), 1);
+    approx(seam[0].time_s, 0.0, 1e-12);
+    approx(seam[0].value, 4.0, 1e-12);
+    approx(seam[0].threshold, 3.5, 1e-12);
+    assert!(issues_for(&velocity_report, MotionIssueKind::LoopGap, "body").is_empty());
+}
+
+#[test]
+fn loop_rotation_gap_wraps_by_shortest_arc_and_minimum_grid_is_deterministic() {
+    // A full turn ends at the same orientation as time 0 despite the raw end
+    // angle being one whole turn away.
+    let mut full_turn = base_document();
+    full_turn.clips[0].looping = true;
+    full_turn.clips[0].duration_s = 1.0;
+    full_turn.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 1.0,
+                value: std::f64::consts::TAU,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        scale: vec![],
+    }];
+    full_turn.validate().expect("full turn validates");
+    let mut request = base_request(true);
+    request.thresholds = MotionIssueThresholds {
+        loop_gap_units: Some(0.0),
+        loop_velocity_units_per_s: Some(0.0),
+        rotation_rad_per_s: Some(std::f64::consts::TAU + 0.5),
+        ..MotionIssueThresholds::default()
+    };
+    let report = diagnose_motion(&full_turn, &request).expect("wrapped rotation loop");
+    let arm_gap = node(&report, "arm").loop_gap.expect("looping gap");
+    approx(arm_gap.local_rotation_rad, 0.0, 1e-12);
+    approx(arm_gap.world_rotation_rad, 0.0, 1e-12);
+    assert!(
+        issues_for(&report, MotionIssueKind::RotationSpike, "arm").is_empty(),
+        "constant wrapped angular speed must not fake a seam spike above its real rate"
+    );
+    assert!(report.issues.is_empty());
+
+    // A real orientation change is still visible as a pose gap even when the
+    // node origin stays fixed.
+    let mut rotation_jump = base_document();
+    rotation_jump.clips[0].looping = true;
+    rotation_jump.clips[0].duration_s = 1.0;
+    rotation_jump.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 1.0,
+                value: std::f64::consts::FRAC_PI_2,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        scale: vec![],
+    }];
+    rotation_jump
+        .validate()
+        .expect("rotation jump validates");
+    let jumped = diagnose_motion(&rotation_jump, &base_request(true)).expect("rotation jump");
+    let jumped_gap = node(&jumped, "arm").loop_gap.expect("looping gap");
+    approx(jumped_gap.local_rotation_rad, std::f64::consts::FRAC_PI_2, 1e-12);
+    approx(jumped_gap.world_rotation_rad, std::f64::consts::FRAC_PI_2, 1e-12);
+    approx(jumped_gap.world_translation_units, 0.0, 1e-12);
+
+    // Across +pi/-pi the shortest arc is 0.2 rad, not almost a full turn.
+    let mut across_branch = base_document();
+    across_branch.clips[0].looping = true;
+    across_branch.clips[0].duration_s = 1.0;
+    across_branch.clips[0].transform_tracks = vec![NodeTransformTrack {
+        node: "arm".into(),
+        translation: vec![],
+        rotation: vec![
+            ScalarKey {
+                time_s: 0.0,
+                value: std::f64::consts::PI - 0.1,
+                interpolation: Interpolation::Linear,
+            },
+            ScalarKey {
+                time_s: 1.0,
+                value: -std::f64::consts::PI + 0.1,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        scale: vec![],
+    }];
+    across_branch
+        .validate()
+        .expect("branch-crossing rotation validates");
+    let crossed = diagnose_motion(&across_branch, &base_request(true)).expect("crossed rotation");
+    let crossed_gap = node(&crossed, "arm").loop_gap.expect("looping gap");
+    approx(crossed_gap.local_rotation_rad, 0.2, 1e-12);
+    approx(crossed_gap.world_rotation_rad, 0.2, 1e-12);
+
+    // The minimum three-sample grid still measures the authored seam and the
+    // endpoint velocities, and repeating the request is byte-identical.
+    let short = doc_with_body_keys(true, vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    let mut short_request = base_request(true);
+    short_request.sample_count = MIN_MOTION_SAMPLES;
+    short_request.thresholds = MotionIssueThresholds {
+        loop_gap_units: Some(0.0),
+        loop_velocity_units_per_s: Some(3.5),
+        ..MotionIssueThresholds::default()
+    };
+    let first = diagnose_motion(&short, &short_request).expect("short loop");
+    let second = diagnose_motion(&short, &short_request).expect("short loop repeat");
+    assert_eq!(first, second);
+    assert_eq!(
+        serde_json::to_string(&first).unwrap(),
+        serde_json::to_string(&second).unwrap()
+    );
+    approx(first.sample_dt_s, 0.5, 1e-12);
+    approx(
+        node(&first, "body")
+            .loop_gap
+            .expect("looping gap")
+            .world_translation_units,
+        0.0,
+        1e-12,
+    );
+    let short_seam = issues_for(&first, MotionIssueKind::LoopVelocity, "body");
+    assert_eq!(short_seam.len(), 1);
+    approx(short_seam[0].value, 4.0, 1e-12);
+    assert!(issues_for(&first, MotionIssueKind::LoopGap, "body").is_empty());
+}
+
+#[test]
 fn floor_tests_need_an_explicit_floor_and_explicit_nodes() {
     let doc = base_document();
     // The body rests at world Y 1.5.
