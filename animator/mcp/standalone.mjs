@@ -635,7 +635,7 @@ export async function createStandalone() {
     try {
       rejectUnknownFields(requireObject(args, "InspectArgs"), ["mode"]);
       if (Object.hasOwn(args, "mode")) {
-        mode = expectVariant(args.mode, ["summary", "snapshot"]);
+        mode = expectVariant(args.mode, ["summary", "snapshot", "order"]);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -645,6 +645,12 @@ export async function createStandalone() {
       );
     }
     const current = revision();
+    if (mode === "order") {
+      // The adapter resolves the sampler's own dependency plan, so the reported
+      // pre-pass order cannot drift from the order a sample applies.
+      const envelope = parseTree(animator.evaluation_order_json());
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
     if (mode === "snapshot") {
       const document = field(parseTree(animator.snapshot_json()), "document");
       const body = emitTree(

@@ -558,6 +558,29 @@ export type Snapshot = {
   document: AnimDocument;
 };
 
+/**
+ * One entry of the sampler's effective constraint evaluation order.
+ *
+ * `document_index` is the entry's position in `document.constraints`, and
+ * `driver_depth` counts `parameter_driver` links to a source entry, so a
+ * source that reads no driven parameter has depth `0`. The field is absent for
+ * a stack entry, which always runs after the whole pre-pass.
+ */
+export type EvaluationStep = {
+  id: string;
+  document_index: number;
+  driver_depth?: number;
+};
+
+/**
+ * The two phases the sampler runs: the dependency-ordered driver pre-pass and
+ * then every other entry in document order.
+ */
+export type ConstraintEvaluationOrder = {
+  driver_prepass: EvaluationStep[];
+  constraint_stack: EvaluationStep[];
+};
+
 export type ExportFormat = "json" | "ron";
 
 export type ExportResult = {

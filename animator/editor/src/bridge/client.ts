@@ -806,8 +806,15 @@ function toolInspect(
     if (key !== "mode") return parseArgsFailure(revision, `unknown field ${key}`);
   }
   const mode = args.mode === undefined ? "summary" : args.mode;
-  if (mode !== "summary" && mode !== "snapshot") {
-    return parseArgsFailure(revision, "mode must be summary or snapshot");
+  if (mode !== "summary" && mode !== "snapshot" && mode !== "order") {
+    return parseArgsFailure(revision, "mode must be summary, snapshot or order");
+  }
+  if (mode === "order") {
+    return {
+      ok: true,
+      revision,
+      order: session.evaluationOrder(),
+    };
   }
   const snapshot = session.snapshot();
   if (mode === "snapshot") {

@@ -19,7 +19,12 @@
 //      the stored order, not the sample;
 //   4. a keyed influence weight applies to the driver before its consumer;
 //   5. undo, redo and a snapshot reopen preserve the stored order and the
-//      sampled pose.
+//      sampled pose;
+//   6. `animator_inspect { mode: "order" }` reports the effective two-phase
+//      order the sampler runs: an out-of-order multi-hop driver chain resolves
+//      into a dependency-ordered pre-pass, two bone paths (open, then closed)
+//      report their document order, a reorder moves only the stack and an
+//      inspection never changes the revision.
 //
 // Run with: node --test animator/mcp/tests/standalone-constraint-order.mjs
 
@@ -121,6 +126,30 @@ const rootToMid = () => ({
   target_to: 2,
 });
 
+/// Second hop: map `mid.rotation` (0..2) onto `tip.rotation` (0..-2).
+const midToTip = () => ({
+  kind: "parameter_driver",
+  driver: "mid",
+  driver_channel: "rotation",
+  driver_from: 0,
+  driver_to: 2,
+  target: "tip",
+  target_channel: "rotation",
+  target_from: 0,
+  target_to: -2,
+});
+
+/// A closed square of perimeter eight; the closing edge is implicit.
+const closedPath = () => ({
+  start: { x: 0, y: 0 },
+  segments: [
+    { kind: "line", to: { x: 2, y: 0 } },
+    { kind: "line", to: { x: 2, y: 2 } },
+    { kind: "line", to: { x: 0, y: 2 } },
+  ],
+  closed: true,
+});
+
 const envelopeOf = (result) => {
   assert.equal(result.isError, false, result.content[0].text);
   return JSON.parse(result.content[0].text);
@@ -171,6 +200,15 @@ describe("standalone constraint evaluation order", () => {
     envelopeOf(
       await tools.call("animator_sample", { clip: CLIP, skin: "default", time_s }),
     ).sample;
+
+  const localAngle = async (time_s, node) => {
+    const { nodes } = await sampleAt(time_s);
+    return nodes.find((entry) => entry.id === node).local.rotation_rad;
+  };
+
+  /// `animator_inspect` in its read-only order mode.
+  const effectiveOrder = async () =>
+    envelopeOf(await tools.call("animator_inspect", { mode: "order" }));
 
   const tipAngle = async (time_s) => {
     const { nodes } = await sampleAt(time_s);
@@ -305,5 +343,127 @@ describe("standalone constraint evaluation order", () => {
     assert.equal(reopened.revision, 0);
     assert.deepEqual(await order(), ["copy", "path_pin"]);
     closeTo(await tipAngle(0), reversed, 1e-12, "reopened pose");
+  });
+
+  test("inspect order reports an out-of-order multi-hop driver pre-pass", async () => {
+    assert.deepEqual(await effectiveOrder(), {
+      ok: true,
+      revision: 0,
+      order: { driver_prepass: [], constraint_stack: [] },
+    });
+    // Store the consumer before its writer: array order says midToTip first.
+    assert.deepEqual(await add(0, "midToTip", midToTip()), { ok: true, revision: 1 });
+    assert.deepEqual(await add(1, "rootToMid", rootToMid()), { ok: true, revision: 2 });
+    assert.deepEqual(await order(), ["midToTip", "rootToMid"]);
+
+    // The reported pre-pass is the dependency order the sampler runs, and the
+    // stack is empty because both entries are drivers.
+    assert.deepEqual(await effectiveOrder(), {
+      ok: true,
+      revision: 2,
+      order: {
+        driver_prepass: [
+          { id: "rootToMid", document_index: 1, driver_depth: 0 },
+          { id: "midToTip", document_index: 0, driver_depth: 1 },
+        ],
+        constraint_stack: [],
+      },
+    });
+    // t=1: root 0.5 -> mid 1 -> tip -1, measured on the driven local.
+    closeTo(await localAngle(1, "tip"), -1, 1e-12, "second hop");
+
+    // Inspection is read-only: the revision stays put and the reported base is
+    // still accepted by a later edit.
+    assert.deepEqual(await effectiveOrder(), {
+      ok: true,
+      revision: 2,
+      order: {
+        driver_prepass: [
+          { id: "rootToMid", document_index: 1, driver_depth: 0 },
+          { id: "midToTip", document_index: 0, driver_depth: 1 },
+        ],
+        constraint_stack: [],
+      },
+    });
+    assert.deepEqual(
+      await apply(2, { type: "move_constraint", id: "rootToMid", direction: -1 }),
+      { ok: true, revision: 3 },
+    );
+
+    // Reordering an array that now reads rootToMid, midToTip keeps the
+    // pre-pass order and the sample, and only the reported positions change.
+    const reordered = await effectiveOrder();
+    assert.equal(reordered.revision, 3);
+    assert.deepEqual(
+      reordered.order.driver_prepass.map((step) => [step.id, step.document_index, step.driver_depth]),
+      [
+        ["rootToMid", 0, 0],
+        ["midToTip", 1, 1],
+      ],
+    );
+    closeTo(await localAngle(1, "tip"), -1, 1e-12, "reordered sample");
+    // The store stayed valid for the edit above at the inspected revision.
+    assert.deepEqual(await add(3, "pin", copyRotation()), { ok: true, revision: 4 });
+    assert.deepEqual((await effectiveOrder()).order.constraint_stack, [
+      { id: "pin", document_index: 2 },
+    ]);
+  });
+
+  test("inspect order follows open then closed path storage and undo", async () => {
+    const pin = (path) => ({ kind: "bone_path", chain: CHAIN, path, spacing: 1, start: 2 });
+    assert.deepEqual(await add(0, "open_pin", pin(openPath())), { ok: true, revision: 1 });
+    assert.deepEqual(await add(1, "closed_pin", pin(closedPath())), { ok: true, revision: 2 });
+
+    // Both entries are stack entries in document order, so the closed path runs
+    // last and its solved pose wins.
+    assert.deepEqual((await effectiveOrder()).order, {
+      driver_prepass: [],
+      constraint_stack: [
+        { id: "open_pin", document_index: 0 },
+        { id: "closed_pin", document_index: 1 },
+      ],
+    });
+    const closedWins = angleOf((await sampleAt(0)).nodes.find((entry) => entry.id === "root").world);
+    // The closed square wraps to its corner tangent, so the root heads -Y.
+    closeTo(closedWins, -Math.PI / 2, 1e-12, "closed path wins last");
+
+    // Moving the closed path first swaps the reported stack and the pose.
+    assert.deepEqual(
+      await apply(2, { type: "move_constraint", id: "closed_pin", direction: -1 }),
+      { ok: true, revision: 3 },
+    );
+    assert.deepEqual((await effectiveOrder()).order, {
+      driver_prepass: [],
+      constraint_stack: [
+        { id: "closed_pin", document_index: 0 },
+        { id: "open_pin", document_index: 1 },
+      ],
+    });
+    const openWins = angleOf((await sampleAt(0)).nodes.find((entry) => entry.id === "root").world);
+    // The open line along +X then wins, so the root heads +X.
+    closeTo(openWins, 0, 1e-12, "open path wins last");
+    assert.ok(
+      Math.abs(closedWins - openWins) > 1e-6,
+      `open and closed pins must differ, got ${closedWins} and ${openWins}`,
+    );
+
+    // Undo restores the reported order, redo restores the reordered one.
+    assert.deepEqual(
+      envelopeOf(await tools.call("animator_undo", { base_revision: 3 })),
+      { ok: true, revision: 4 },
+    );
+    assert.deepEqual((await effectiveOrder()).order.constraint_stack, [
+      { id: "open_pin", document_index: 0 },
+      { id: "closed_pin", document_index: 1 },
+    ]);
+    assert.deepEqual(
+      envelopeOf(await tools.call("animator_redo", { base_revision: 4 })),
+      { ok: true, revision: 5 },
+    );
+    assert.deepEqual((await effectiveOrder()).order.constraint_stack, [
+      { id: "closed_pin", document_index: 0 },
+      { id: "open_pin", document_index: 1 },
+    ]);
+    assert.equal((await effectiveOrder()).revision, 5);
   });
 });

@@ -24,12 +24,28 @@ use crate::{SampleError, blend_transform};
 pub(crate) struct ParameterPlan {
     /// Constraint indices, dependencies before their consumers.
     order: Vec<usize>,
+    /// Driver links between each pre-pass entry and a source with no writer.
+    depth: HashMap<usize, usize>,
 }
 
 impl ParameterPlan {
     /// Whether the plan would change any local.
     pub(crate) fn is_empty(&self) -> bool {
         self.order.is_empty()
+    }
+
+    /// Constraint indices of the driver pre-pass in evaluation order.
+    pub(crate) fn order(&self) -> &[usize] {
+        &self.order
+    }
+
+    /// Driver links between one pre-pass entry and a source with no writer.
+    ///
+    /// A source entry reads no driven parameter, so its depth is `0`; every
+    /// link adds one. The value is `0` for an index the plan does not carry,
+    /// which is every non-driver entry.
+    pub(crate) fn depth(&self, index: usize) -> usize {
+        self.depth.get(&index).copied().unwrap_or(0)
     }
 
     /// Dependency order of the document's `parameter_driver` entries.
@@ -63,7 +79,10 @@ impl ParameterPlan {
             }
         }
         if writer_of.is_empty() {
-            return Ok(Self { order: Vec::new() });
+            return Ok(Self {
+                order: Vec::new(),
+                depth: HashMap::new(),
+            });
         }
 
         // Depth = the number of driver links between an entry and a source
@@ -112,7 +131,7 @@ impl ParameterPlan {
 
         let mut order: Vec<usize> = depth.keys().copied().collect();
         order.sort_by_key(|index| (depth[index], *index));
-        Ok(Self { order })
+        Ok(Self { order, depth })
     }
 
     /// Write every driven parameter into `locals` in dependency order.

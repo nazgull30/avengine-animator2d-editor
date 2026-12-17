@@ -106,7 +106,10 @@ Stable error codes match the document store: `stale_revision`,
   the document body. Failure leaves the existing session store untouched.
 - `animator_inspect { mode? }` — `mode: "summary"` (default) returns
   `{ ok, revision, summary }`; explicit `mode: "snapshot"` returns
-  `{ ok, revision, document }`.
+  `{ ok, revision, document }`; explicit `mode: "order"` returns
+  `{ ok, revision, order }` with the effective constraint evaluation order
+  described in
+  [Evaluation order and inspection](#evaluation-order-and-inspection).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the seven modifier commands in
@@ -429,12 +432,12 @@ Empty `influence_tracks` are omitted from snapshots and exports, and
 
 ### Evaluation order and inspection
 
-An agent reads the effective order from the `animator_inspect` snapshot instead
-of guessing it: `document.constraints` is stored in evaluation order, so its ids
-are the stack order, and the summary mode reports its size as
-`constraint_count`. Every entry also carries its `kind`, `enabled`, `blend` and
-any keyed influence in `clips[].influence_tracks`, which is enough to explain a
-sampled pose without a dedicated order tool.
+An agent reads the effective order from `animator_inspect` instead of guessing
+it: `document.constraints` is stored in evaluation order, so its ids are the
+stack order, the summary mode reports its size as `constraint_count`, and the
+`order` mode below reports the two phases the sampler actually runs. Every entry
+also carries its `kind`, `enabled`, `blend` and any keyed influence in
+`clips[].influence_tracks`, which is enough to explain a sampled pose.
 
 The stack runs in array order and recomputes forward kinematics before each
 entry, so a later constraint reads the pose an earlier one produced. Moving an
@@ -465,6 +468,50 @@ and a snapshot then lists the constraints as `copy`, then `path_pin`. A refused
 move — an id already at that end (`invalid_argument`), an unknown id
 (`unknown_id`) or a non-integer direction (`parse_error`) — leaves the revision
 and the array unchanged, so history stays valid.
+
+#### Effective order over `animator_inspect`
+
+Array order alone does not describe the two phases the sampler runs, so
+`animator_inspect { mode: "order" }` reports them. The adapter asks the runtime
+for the same dependency resolution the sampler applies, so the answer cannot
+drift from the sampled pose and needs no replay or inference:
+
+```json
+{"mode": "order"}
+```
+
+returns, for a document whose array reads `midToTip` (a consumer), `rootToMid`
+(its writer) and a `transform`:
+
+```json
+{"ok": true, "revision": 2, "order": {
+  "driver_prepass": [
+    {"id": "rootToMid", "document_index": 1, "driver_depth": 0},
+    {"id": "midToTip", "document_index": 0, "driver_depth": 1}
+  ],
+  "constraint_stack": [
+    {"id": "pin", "document_index": 2}
+  ]
+}}
+```
+
+`driver_prepass` is the `parameter_driver` phase in the order the sampler writes
+them: `driver_depth` counts driver links to a source entry that reads no driven
+parameter, so `0` marks a source and each further link adds one. Independent
+drivers keep document order. `constraint_stack` is every non-driver entry in
+document order, which is the order the sampler then runs with forward kinematics
+recomputed per entry; a driver never appears there because its pre-pass result
+is final. `document_index` is each entry's position in
+`document.constraints`, so a `move_constraint` reorder is visible without a
+second snapshot.
+
+The reply is static, bounded by the stack the snapshot already returns, and
+read-only: the revision never changes and the envelope is byte-identical across
+repeated calls. An entry disabled or weighted to zero at a given time is still
+listed, because resolved influence depends on the clip and time, not on the
+document. A document the sampler would reject for a duplicate writer or a
+driver cycle fails with `code: "sample_error"` and the unchanged revision, so an
+agent never reads an order the sampler cannot apply.
 
 ## Independent inheritance flags
 

@@ -5,7 +5,9 @@
 //! the shared sampling path, so keyed sources, blend weighting, clamping and
 //! order-independent multi-hop evaluation are visible on sampled locals.
 
-use avengine_animator_runtime::{Sample, SampleRequest, sample};
+use avengine_animator_runtime::{
+    EvaluationStep, Sample, SampleRequest, evaluation_order, sample,
+};
 use avengine_animator_schema::{
     AnimDocument, Constraint, ConstraintId, ConstraintKind, Interpolation, NodeId,
     ParameterChannel, ScalarKey,
@@ -512,4 +514,96 @@ fn a_driver_on_a_scale_channel_survives_dropped_parent_scale() {
     close_to(b.world.m11, 2.5, 1e-12, "b world scale x");
     close_to(b.world.m21, 0.0, 1e-12, "b world rotation is dropped");
     close_to(b.world.tx, 1.0, 1e-12, "b world x");
+}
+
+#[test]
+fn the_reported_order_matches_the_sampler_prepass_and_document_stack() {
+    let mut document = base();
+    // Store the two-hop chain backwards: the consumer first, its writer last.
+    document.constraints.push(Constraint {
+        id: ConstraintId::from("b_to_c"),
+        name: "b_to_c".to_owned(),
+        enabled: true,
+        blend: 1.0,
+        kind: ConstraintKind::ParameterDriver {
+            driver: NodeId::from("b"),
+            driver_channel: ParameterChannel::TranslationX,
+            driver_from: 0.0,
+            driver_to: 10.0,
+            target: NodeId::from("c"),
+            target_channel: ParameterChannel::Rotation,
+            target_from: 0.0,
+            target_to: -2.0,
+        },
+    });
+    document.constraints.push(driver(
+        "a_to_b",
+        "a",
+        ParameterChannel::Rotation,
+        "b",
+        ParameterChannel::TranslationX,
+    ));
+    document.constraints.push(Constraint {
+        id: ConstraintId::from("limit"),
+        name: "limit".to_owned(),
+        enabled: true,
+        blend: 1.0,
+        kind: ConstraintKind::RotationLimit {
+            node: NodeId::from("c"),
+            min_rad: -3.0,
+            max_rad: 3.0,
+        },
+    });
+    document.validate().expect("backwards chain and limit validate");
+
+    let order = evaluation_order(&document).expect("order resolves");
+    let ids = |steps: &[EvaluationStep]| -> Vec<String> {
+        steps.iter().map(|step| step.id.to_string()).collect()
+    };
+    assert_eq!(ids(&order.driver_prepass), ["a_to_b", "b_to_c"]);
+    assert_eq!(
+        order
+            .driver_prepass
+            .iter()
+            .map(|step| step.document_index)
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+    assert_eq!(
+        order
+            .driver_prepass
+            .iter()
+            .map(|step| step.driver_depth)
+            .collect::<Vec<_>>(),
+        [Some(0), Some(1)]
+    );
+    // Drivers never run in the document-ordered stack phase.
+    assert_eq!(ids(&order.constraint_stack), ["limit"]);
+    assert_eq!(order.constraint_stack[0].document_index, 2);
+    assert_eq!(order.constraint_stack[0].driver_depth, None);
+
+    // An empty stack reports two empty phases rather than failing.
+    let plain = evaluation_order(&base()).expect("plain document resolves");
+    assert!(plain.driver_prepass.is_empty());
+    assert!(plain.constraint_stack.is_empty());
+
+    // The same document that the sampler rejects fails the same way here.
+    let mut duplicate = base();
+    duplicate.constraints.push(driver(
+        "first",
+        "a",
+        ParameterChannel::Rotation,
+        "b",
+        ParameterChannel::TranslationX,
+    ));
+    duplicate.constraints.push(driver(
+        "second",
+        "a",
+        ParameterChannel::Rotation,
+        "b",
+        ParameterChannel::TranslationX,
+    ));
+    let sample_error = sample(&duplicate, &clip_request(0.0)).expect_err("duplicate writer fails");
+    let order_error = evaluation_order(&duplicate).expect_err("duplicate writer fails");
+    assert_eq!(order_error, sample_error);
 }
