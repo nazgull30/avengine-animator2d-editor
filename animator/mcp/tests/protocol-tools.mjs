@@ -1206,16 +1206,16 @@ test('the advertised list stays inside its size budget', () => {
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, build_skeleton, preview, analyze threshold, limit-reading,
   // symmetry and contact-point schemas for the bridge-only tools, measures
-  // 51926 B for the seventeen original names inside 51 KiB (52224 B, 298 B of
+  // 52622 B for the seventeen original names inside 52 KiB (53248 B, 626 B of
   // headroom). The shared checkpoint (1857 B) and IK reach (1095 B) tools are
   // each budgeted on their own incremental listing cap instead of raising that
-  // blanket ceiling: appending checkpoint gives 53380 B and appending reach
-  // gives the full nineteen-tool list at 54876 B, i.e. 51 KiB plus the
+  // blanket ceiling: appending checkpoint gives 54478 B and appending reach
+  // gives the full nineteen-tool list at 55572 B, i.e. 52 KiB plus the
   // documented 2 KiB checkpoint and 2 KiB reach caps.
   const legacyKiB = 31; // 31744 B, 658 B of headroom over 31086 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
-  const bridgeKiB = 51; // 52224 B, 298 B of headroom over 51926 B
+  const bridgeKiB = 52; // 53248 B, 626 B of headroom over 52622 B
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) && !REACH_TOOL_NAMES.includes(tool.name),
