@@ -2273,7 +2273,7 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; returns {ok:true,revision,kinds,counts,returned,truncated,targets}. A query naming slot, attachment, vertices or cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Optional base_revision refuses the read when the store has moved past it.",
+    "description": "Read compact, addressed targets from the loaded document without mutating it. Query fields are kinds, ids, clip and limit; a target-list reply is {ok:true,revision,kinds,counts,returned,truncated,next_cursor,targets}, and next_cursor is an opaque string that resumes after the last returned target at the same revision. A query naming slot, attachment, vertices or an integer cursor instead returns one bounded mesh weight page in mesh, filtered by attachment and slot and paged by vertex cursor with a persistent lock flag per cell; a linked_mesh page reports linked:true and its canonical source attachment, whose weights and locks it shares. Pages are bounded by limit and a serialized byte budget. Optional base_revision refuses the read when the store has moved past it; a cursor from another revision or for a removed target is stale_cursor.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2288,8 +2288,17 @@
           "$ref": "#/$defs/animatorId"
         },
         "cursor": {
-          "type": "integer",
-          "minimum": 0
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          ]
         },
         "ids": {
           "type": "array",

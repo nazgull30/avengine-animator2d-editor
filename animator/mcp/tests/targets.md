@@ -60,16 +60,23 @@ Query fields (all optional, unknown fields are refused):
   that exists in two kinds is `ambiguous_id`, an unknown one is `not_found`.
 - `clip`: clip id for `event` targets; refused without `kind: event`.
 - `limit`: integer `1..512`, default `64`; `truncated` reports a cut.
+- `cursor`: opaque string returned as `next_cursor` by a cut page. It resumes
+  after the last returned target at the revision it names; mesh fields cannot be
+  combined with it.
 
 `counts` are document totals for the requested kinds; `returned` and `targets`
 are the (possibly filtered and truncated) page. A slot target carries the
 attachment ids that any skin offers for that slot; a layer target carries its
-`slot_count`.
+`slot_count`. A cut page returns `next_cursor`; a page whose last target
+reaches the end returns `next_cursor: null`. A malformed or wrong-kind cursor is
+`invalid_cursor`; a cursor for a removed target or another revision is
+`stale_cursor`. `MAX_TARGET_PAGE_BYTES` (64 KiB) bounds the serialized `targets`
+as well as `limit`, and a single target larger than that is still returned once.
 
-A query naming `slot`, `attachment`, `vertices` or `cursor` is a mesh weight
-page instead of a target list: `attachment` is required, `slot` narrows it to
-the owning group, `vertices` filters to ascending indices, `cursor` continues a
-page and `limit` bounds the vertices. The reply is
+A query naming `slot`, `attachment`, `vertices` or an integer `cursor` is a mesh
+weight page instead of a target list: `attachment` is required, `slot` narrows it
+to the owning group, `vertices` filters to ascending indices, an integer `cursor`
+continues a page and `limit` bounds the vertices. The reply is
 `{ok:true,kinds:[],counts:{},returned,truncated,targets:[],mesh}` where `mesh`
 carries `slot`, `attachment`, `linked`, `source`, `vertex_count`, `bone_count`,
 `locked_cell_count`, the vertex rows with one `{bone,weight,locked}` cell per
@@ -172,10 +179,10 @@ The two helpers are live as the additive MCP tools `animator_select` and
 change. `server.mjs` composes them above the transport:
 
 ```
-call(animator_select, {base_revision?, kinds?, ids?, clip?, limit?})
+call(animator_select, {base_revision?, kinds?, ids?, clip?, limit?, cursor?})
   -> owner.call("animator_inspect", {mode:"snapshot"})   # one read
-  -> selectTargets(document, query)                       # pure
-  -> {ok:true, revision, kinds, counts, returned, truncated, targets}
+  -> selectTargets(document, query, {revision})           # pure
+  -> {ok:true, revision, kinds, counts, returned, truncated, next_cursor, targets}
 
 call(animator_patch, {base_revision, operations})
   -> owner.call("animator_inspect", {mode:"snapshot"})   # one read

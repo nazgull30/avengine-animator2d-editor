@@ -236,6 +236,13 @@ test('tools/list advertises the mode list and tools/call validates its params', 
     TOOLS.map((tool) => tool.name),
   );
 
+  const select = standalone.messages[0].result.tools.find((tool) => tool.name === 'animator_select');
+  assert.ok(select, 'animator_select must be advertised');
+  assert.deepEqual(select.inputSchema.properties.cursor.oneOf, [
+    { type: 'integer', minimum: 0 },
+    { type: 'string', minLength: 1, maxLength: 512 },
+  ]);
+
   const cases = [
     [JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: [] }), 'Invalid params: tools/call params must be an object'],
     [JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {} }), 'Invalid params: tool name is required'],
@@ -335,6 +342,28 @@ test('a preview argument reaches the owner unchanged', async () => {
   ]);
   assert.deepEqual(JSON.parse(outcome.messages[0].result.content[0].text), preview);
   assert.equal(outcome.messages[0].result.isError, false);
+});
+
+test('tools/call forwards an opaque target cursor unchanged', async () => {
+  const cursor = 'WyIxIiw3LCJub2RlIiwicm9vdCJd';
+  const result = await run({
+    parts: [
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'animator_select', arguments: { kinds: ['node'], cursor, limit: 4 } },
+      }),
+    ],
+    owner: stubOwner({
+      call: () => ({ content: [{ type: 'text', text: JSON.stringify({ ok: true }) }], isError: false }),
+    }),
+  });
+  assert.deepEqual(result.owner.calls[0], [
+    'animator_select',
+    { kinds: ['node'], cursor, limit: 4 },
+  ]);
+  assert.equal(result.messages[0].result.isError, false);
 });
 
 test('a throwing owner becomes one internal error with the secret redacted', async () => {
