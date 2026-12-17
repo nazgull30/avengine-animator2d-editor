@@ -148,7 +148,7 @@ export async function executeLibrary(
         mask_map: bake ? {} : common(source.masks.map(m => m.id), doc.masks.map(m => m.id)),
       });
       const schema_version = Math.max(doc.schema_version, result.schema_version);
-      if (schema_version !== 1 && schema_version !== 2) return fail("retarget_error", "Unsupported schema version");
+      if (schema_version !== 1 && schema_version !== 2 && schema_version !== 3) return fail("retarget_error", "Unsupported schema version");
       const revision = session.apply(args.base_revision, {
         type: "replace_document", document: { ...doc, schema_version, clips: [...doc.clips, result.clip] },
       });

@@ -172,6 +172,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'locks',
     'offset',
     'optional_locks',
+    'parameter_channel',
     'path',
     'path_segment',
     'transform2d',
@@ -338,8 +339,52 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'two_bone_ik',
     'copy_transform',
     'bone_path',
+    'parameter_driver',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
+
+  // The parameter driver kind reuses one closed channel enum for both sides, so
+  // the nine fields the Rust struct deserializes are the only advertised ones.
+  const parameterDriver = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'parameter_driver',
+  );
+  assert.ok(parameterDriver !== undefined, 'tools.json is missing the parameter_driver kind');
+  assert.equal(parameterDriver.additionalProperties, false);
+  assert.deepEqual(parameterDriver.required, [
+    'kind',
+    'driver',
+    'driver_channel',
+    'driver_from',
+    'driver_to',
+    'target',
+    'target_channel',
+    'target_from',
+    'target_to',
+  ]);
+  assert.deepEqual(Object.keys(parameterDriver.properties).sort(), [
+    'driver',
+    'driver_channel',
+    'driver_from',
+    'driver_to',
+    'kind',
+    'target',
+    'target_channel',
+    'target_from',
+    'target_to',
+  ]);
+  assert.deepEqual(parameterDriver.properties.driver_channel, { $ref: '#/$defs/parameter_channel' });
+  assert.deepEqual(parameterDriver.properties.target_channel, { $ref: '#/$defs/parameter_channel' });
+  assert.deepEqual(defs.parameter_channel, {
+    description: 'One local transform component; no world-space or derived value is addressable.',
+    enum: ['translation_x', 'translation_y', 'rotation', 'scale_x', 'scale_y'],
+    type: 'string',
+  });
+  for (const field of ['driver', 'target']) {
+    assert.deepEqual(parameterDriver.properties[field], { type: 'string' });
+  }
+  for (const field of ['driver_from', 'driver_to', 'target_from', 'target_to']) {
+    assert.deepEqual(parameterDriver.properties[field], { type: 'number' });
+  }
 
   // The bone path constraint is closed and bounded: a contiguous chain, an
   // authored open or closed path, positive spacing and a finite start. The
@@ -691,17 +736,21 @@ test('the advertised list stays inside its size budget', () => {
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
   // triangle diagnostic, bone path constraint, authored path, pose corrective
-  // shape families, the optional two-bone IK stretch and squash limits and the
-  // independent rotation/scale inheritance flags. After the closed
-  // `set_node_inheritance` command and the patch node fields were added the
-  // merged surface measures 22567 B, 39 B over the previous 22 KiB ceiling, so
-  // the ceiling moves to the next whole KiB, 23 KiB (23552 B, 985 B of
-  // headroom): dropping the flags from discovery would cost more than a KiB.
-  // The additive projection stays inside 10 KiB and the bridge projection
-  // moves to 42 KiB (43008 B) for the same shapes in the bridge-only tools,
-  // where the inheritance command is not repeated and measures 42199 B.
-  const standaloneKiB = 23; // 23552 B, 985 B of headroom
-  const bridgeKiB = 42; // 43008 B, 809 B of headroom
+  // shape families, the schema v3 parameter driver family and the independent
+  // rotation/scale inheritance flags, together with the optional two-bone IK
+  // stretch and squash limits. After the merge of both branches the closed
+  // `set_node_inheritance` command, the patch node flags and the driver's
+  // nine-field kind measure 23628 B. No safe compaction was left: the repeated
+  // inline shapes are 51-67 B each, so hoisting one into `$defs` costs as much
+  // as it saves, and trimming the descriptions would drop command names and
+  // the driver's dependency-order note from discovery. The ceiling therefore
+  // moves to the smallest whole KiB that holds the merged surface, 24 KiB
+  // (24576 B, 948 B of headroom). The additive projection stays inside 10 KiB
+  // and the bridge projection moves to 43 KiB (44032 B) for the same shapes in
+  // the bridge-only tools, where the inheritance command is not repeated and
+  // measures 43260 B.
+  const standaloneKiB = 24; // 24576 B, 948 B of headroom
+  const bridgeKiB = 43; // 44032 B, 772 B of headroom
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,

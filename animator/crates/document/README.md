@@ -87,7 +87,10 @@ notification.
 - `move_constraint { id, direction }` — `direction` is `-1` (earlier) or `1`
   (later) and moves exactly one position. A move off either end, or any other
   direction, is `invalid_argument`, so a successful move always changes the
-  document.
+  document. The array order is the saved evaluation order: RON and JSON both
+  encode it, so reopening samples the same stack, and a move is one ordinary
+  revision that undo and redo step over. Reordering constraints that do not
+  commute therefore changes the sampled pose, not only the list display.
 - `delete_constraint { id }` — remove the constraint and every
   `clip.influence_tracks` entry that references it, across all clips, in the
   same revision. No dangling reference can be committed.
@@ -483,8 +486,13 @@ and are never downgraded:
   `copy_transform`, `bone_path`), `set_influence_key`, `bake_modifiers`,
   `convert_image_attachment_to_mesh` and every `*_mesh_deform_key` command
   upgrade a v1 document to `schema_version: 2` inside the same revision.
+- `add_constraint` or `update_constraint` with the v3 `kind`
+  `parameter_driver` upgrades a v1 or v2 document directly to
+  `schema_version: 3`. A driver graph validation refuses (a self-dependency, a
+  second writer for one parameter, or an indirect cycle) leaves the document,
+  its version, its history and its subscribers untouched.
 - `create_linked_mesh_attachment` upgrades a v1 or v2 document directly to
-  `schema_version: 3`, because a linked mesh is the only v3 construct. The
+  `schema_version: 3`, because a linked mesh is a v3 construct. The
   upgrade never passes through an intermediate version: the committed document
   carries exactly the highest version its content needs, and a `batch` uses the
   maximum over its commands.

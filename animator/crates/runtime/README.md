@@ -67,7 +67,10 @@ Implemented in this slice:
   bounded findings (see below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
   paths and the `bone_path` constraint that places a bone chain along one (see
-  below).
+  below);
+- dependency-ordered `parameter_driver` mapping of one sampled local channel
+  onto another, with one writer per parameter and an acyclic writer graph (see
+  the constraint conventions below).
 
 Not implemented in this slice (separate follow-ups):
 
@@ -682,7 +685,10 @@ All constraint math is deterministic and platform independent.
   dispatched, so a zero-influence `spring_bone` costs no replay work. Each entry
   recomputes forward kinematics before it runs, so a later entry sees every
   earlier entry's result in document order, and each candidate local is blended
-  from the pre-entry local by that entry's influence.
+  from the pre-entry local by that entry's influence. A looping clip wraps a
+  sample at exactly `duration_s` to `0` before the curve is evaluated, so a key
+  authored at the clip end is reached only by a non-looping clip (or sampled
+  just below the end).
 - **Look-at.** The `target` point is transformed into the node's parent space
   (`inverse(parent_world)`), the aim direction is that point minus the node's
   local translation, and the candidate local rotation is `atan2(direction) +
@@ -898,6 +904,32 @@ All constraint math is deterministic and platform independent.
   `retarget_clip` accepts an enabled source stack only when every enabled entry
   is provably inert on that clip (a baked clip's zero keys) and still rejects
   an enabled target stack with its own `RetargetError::UnsupportedConstraint`.
+- **Parameter drivers (schema v3).** `parameter_driver` maps one local channel
+  of `driver` onto one local channel of `target`, where a channel is
+  `translation_x`, `translation_y`, `rotation`, `scale_x` or `scale_y`. The
+  driver value is the *current sampled local* — `Node.local`, a named pose, the
+  clip overlay and any earlier driver already applied — so keyed sources drive
+  through the same interpolation every other consumer sees; it is never a rest
+  pose or a world-space quantity. With `span = driver_to - driver_from` (finite
+  and non-zero), `progress = ((value - driver_from) / span).clamp(0, 1)` holds
+  at both ends rather than extrapolating, and the target channel is set to
+  `target_from + progress * (target_to - target_from)` before the usual
+  componentwise blend by the entry's effective influence. Every other component
+  of the target transform is unchanged, and a driver whose channel value or
+  mapping is non-finite fails with `SampleError::InvalidConstraint`.
+  - **Order.** Drivers run before the document-ordered constraint stack, and
+    among themselves in dependency order (each writer before its consumers,
+    independent entries in document order), never in array order. A multi-hop
+    chain such as `a.rotation -> b.translation_x -> c.rotation` therefore
+    resolves in one pass, and reordering the array cannot change the sample.
+  - **Total by construction.** Validation guarantees one writer per driven
+    parameter and an acyclic writer graph, so evaluation never iterates. A
+    document that skipped validation is still re-checked when the plan is built
+    and fails with the same actionable message (`... form a cycle: a.rotation ->
+    b.translation_x -> a.rotation`) instead of looping.
+  - **Legacy.** A document without a `parameter_driver` entry builds an empty
+    plan, so the pre-driver sampling path is byte-for-byte the one earlier
+    releases produced.
 
 ## Layered mixing
 
@@ -1567,8 +1599,10 @@ skin/layer hiding, fixture `upper_ik` target tolerance and both bend sides,
 reachable/unreachable/disabled/degenerate/singular IK, analytic offset
 geometry, three-link CCD fallback, partial blend, parent transforms, world
 transform copy with offset, ordered constraints, invalid-chain rejection,
-ordered influence curves (full/partial/zero, keyed override of a zero legacy
-`blend`, Bezier overshoot clamping and looping-time normalization), the three
+ordered influence curves (full/partial/zero at keys and between them, stepped
+and linear interpolation, keyed override of a zero legacy `blend`, Bezier
+overshoot clamping and looping-time normalization, and the resulting visible
+node, slot and drawable pose), the three
 modifier solvers (look-at with transformed parents, offset and magnitude clamp,
 rotation-limit wrap/in-range/multi-turn cases, channel-weighted
 `copy_transform` through a transformed parent), sequential document order with

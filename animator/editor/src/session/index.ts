@@ -76,6 +76,8 @@ export {
   type Constraint,
   type ConstraintId,
   type ConstraintKind,
+  type ParameterChannel,
+  type ParameterDriver,
   type ContactSlidingDiagnostic,
   type ContactWindow,
   type DrawOrderKey,

@@ -514,6 +514,69 @@ pub enum ConstraintKind {
         spacing: f64,
         start: f64,
     },
+    /// Map one sampled local channel of `driver` onto one local channel of
+    /// `target` over a linear range. Requires schema v3.
+    ///
+    /// The driver value is the current sampled local channel — the base local
+    /// pose with the named pose and the clip track overlay already applied, and
+    /// with every earlier parameter driver in the same document already
+    /// written. It is never a rest value and never a world-space value, so a
+    /// keyed source drives with exactly the key interpolation the shared
+    /// sampling path produced.
+    ///
+    /// With `span = driver_to - driver_from`, which is finite and non-zero,
+    /// `progress = clamp((value - driver_from) / span, 0, 1)`, so the driver
+    /// holds at both ends instead of extrapolating. The target channel is then
+    /// set to `target_from + progress * (target_to - target_from)` and blended
+    /// by the constraint's effective influence, leaving the other components of
+    /// the target transform untouched.
+    ///
+    /// Parameter drivers are evaluated before the document-ordered constraint
+    /// stack, in dependency order rather than array order, so a multi-hop chain
+    /// (`a.rotation -> b.translation_x -> c.rotation`) reaches a fixed point
+    /// once per sample independent of how the entries are arranged. A parameter
+    /// may have at most one writer, a driver and target may not name the same
+    /// parameter, and the dependency graph must stay acyclic; validation rejects
+    /// all three so sampling never iterates.
+    ParameterDriver {
+        driver: NodeId,
+        driver_channel: ParameterChannel,
+        driver_from: f64,
+        driver_to: f64,
+        target: NodeId,
+        target_channel: ParameterChannel,
+        target_from: f64,
+        target_to: f64,
+    },
+}
+
+/// One scalar component of a node's local transform, as read and written by
+/// [`ConstraintKind::ParameterDriver`].
+///
+/// These name local components only, in the encoding order of
+/// [`Transform2d`]; no world-space or derived quantity is addressable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterChannel {
+    TranslationX,
+    TranslationY,
+    Rotation,
+    ScaleX,
+    ScaleY,
+}
+
+impl ParameterChannel {
+    /// Stable wire name, also used in validation and sampling messages.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TranslationX => "translation_x",
+            Self::TranslationY => "translation_y",
+            Self::Rotation => "rotation",
+            Self::ScaleX => "scale_x",
+            Self::ScaleY => "scale_y",
+        }
+    }
 }
 
 /// Bounded spring history with index-based random access.

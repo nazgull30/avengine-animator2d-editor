@@ -254,11 +254,11 @@ suites live in `animator/mcp/tests` and are listed in the
   `ValidationError::VersionRestricted { path, feature, minimum_version,
   found_version }` (`path` names the offending member, `feature` the construct).
   The restriction is a schema-ownership rule, not a sampling rule.
-- v3 is strictly additive over v1 and v2 and adds only the `linked_mesh`
-  attachment kind. Every v1 and v2 document keeps parsing, validating and
-  serializing unchanged, and a document declaring `schema_version: 1` or `2`
-  that carries a `linked_mesh` is rejected with the same
-  `VersionRestricted { minimum_version: 3, .. }`.
+- v3 is strictly additive over v1 and v2 and adds the `linked_mesh`
+  attachment kind and the `parameter_driver` constraint kind. Every v1 and v2
+  document keeps parsing, validating and serializing unchanged, and a document
+  declaring `schema_version: 1` or `2` that carries either construct is
+  rejected with the same `VersionRestricted { minimum_version: 3, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. The one deliberate exception is `textures` (see
   [Texture references](#texture-references)): it is an optional top-level map
@@ -619,6 +619,30 @@ v2 kinds, each requiring `schema_version: 2`:
   closing line, an open path clamps distances into `0..=length` and a closed one
   wraps with `rem_euclid`, so the same authored shape works for both.
 
+v3 kind, requiring `schema_version: 3`:
+
+- `parameter_driver { driver, driver_channel, driver_from, driver_to, target,
+  target_channel, target_from, target_to }` — maps one sampled **local**
+  channel of `driver` onto one local channel of `target`. A channel is
+  `translation_x`, `translation_y`, `rotation`, `scale_x` or `scale_y`, so
+  nothing world-space or derived is addressable yet. With `span = driver_to -
+  driver_from` (finite and non-zero), `progress = clamp((value - driver_from) /
+  span, 0, 1)` — the mapping holds at both ends instead of extrapolating — and
+  the target channel is set to `target_from + progress * (target_to -
+  target_from)`, blended by the entry's effective influence. The other
+  components of the target transform are untouched. `driver` and `target` must
+  name existing nodes, every bound must be finite, `driver_from` and
+  `driver_to` must differ, and a node may drive a different channel of itself
+  but may not drive the same parameter it writes.
+
+  Two graph rules keep a driver chain total and order-independent: each target
+  parameter has exactly one writer (a second `parameter_driver` writing the
+  same `node.channel` is rejected), and the writer-of-driver edges must stay
+  acyclic (a self-dependency or an indirect loop such as `a.rotation ->
+  b.translation_x -> a.rotation` is rejected with the parameter chain in the
+  message). Together they guarantee the entries have a topological order, so no
+  sampling call ever iterates.
+
 Per-clip influence (v2):
 
 - `Clip.influence_tracks: Vec<InfluenceTrack>` is `#[serde(default)]` and
@@ -824,7 +848,11 @@ The document crate exposes `set_mesh_corrective_shape` and
   vertices and triangles, non-empty strictly increasing keys inside the clip
   range, strictly increasing unique in-range vertex indices and finite offsets;
 - the pose corrective rules above: existing driver nodes, finite in-turn degree
-  bounds that differ, unique valid shape ids and the same sparse offset rules.
+  bounds that differ, unique valid shape ids and the same sparse offset rules;
+- the v3 parameter-driver rules above: version gating, existing driver and
+  target nodes, finite bounds with a non-empty driver range, no parameter driving
+  itself, exactly one writer per driven parameter, and an acyclic dependency
+  graph reported with the parameter chain that closes it.
 
 Errors are `ValidationError` enum variants, not string parsing.
 
@@ -864,7 +892,16 @@ pose_id?, time_s)` and must not mutate the document.
    the runtime and identical across Rust and WASM/JS. That filtered parent frame
    is shared: constraint solvers, rest/bind resolution and automatic mesh
    weighting all convert into it instead of assuming full inheritance.
-5. **Constraints.** After clip/pose locals, evaluate constraints in document
+5. **Parameter drivers.** Before the ordered stack, apply every
+   `parameter_driver` entry in dependency order — not array order — so each
+   entry reads the final value of its driver parameter and a multi-hop chain
+   resolves in one pass. The driver value is the current sampled local channel
+   after step 3 and after earlier drivers; the mapped value is blended by the
+   entry's effective influence, so a keyed influence track and the composite
+   `mix` weighting apply exactly as for every other entry. Validation
+   guarantees the single writer per parameter and the acyclic graph, so the
+   result is the same fixed point whatever order the entries are stored in.
+6. **Constraints.** After clip/pose locals, evaluate constraints in document
    array order using current world transforms. Skip disabled constraints and
    `blend == 0`. `ik` solves the root-to-tip chain toward the world position of
    `target` within `tolerance` using at most `iterations` iterations, optionally
@@ -880,19 +917,19 @@ pose_id?, time_s)` and must not mutate the document.
    has no solver in the running implementation is a hard sampling error
    (`SampleError::UnsupportedConstraint`), never a silently skipped or
    half-applied modifier.
-6. **Attachment resolution and slots.** Effective attachment is the last
+7. **Attachment resolution and slots.** Effective attachment is the last
    attachment key with `time_s <= t` (wrapped time; no key uses
    `slot.default_attachment`); `None` hides the slot. Resolve the attachment ID
    in the active skin for that slot; if absent, hide the slot (not an error).
    Attachment matrix is `bone_world * T(pivot.offset) * R(pivot.rotation_rad)`;
    primitive geometry is drawn in that space. `image` pivot and size are in rig
    units per `units`.
-7. **Draw order.** Effective layer is the slot's layer; `visible == false`
+8. **Draw order.** Effective layer is the slot's layer; `visible == false`
    skips its slots; a layer mask restricts drawn slots by slot membership with
    `invert`. Effective `draw_order` is the last draw-order key with
    `time_s <= t`, else `slot.draw_order`. Sort visible drawables ascending by
    `(layer array index, effective draw_order, slot array index)`.
-8. **Events.** Sampling a pose at a time returns no events. Playback advance
+9. **Events.** Sampling a pose at a time returns no events. Playback advance
    from `t0` to `t1` (`0 <= t0 < t1`, forward, within one clip period or with
    wrap reporting) emits each event in `(t0, t1]` sorted by
    `(time_s, event array index)`. A looping wrap splits into `(t0, duration_s]`
@@ -900,7 +937,7 @@ pose_id?, time_s)` and must not mutate the document.
    emits keys exactly at `0` once. Events are not masked by clip/layer masks.
    Attachment and draw-order changes are stepped at key times using the same
    `<= t` selection.
-9. **Output.** A sampled result exposes per-node local and world transforms,
+10. **Output.** A sampled result exposes per-node local and world transforms,
    per-slot resolved `{ attachment_id: Option<AttachmentId>, layer, draw_order,
    pivot, kind }`, and normalized sample time, serializable for WASM/MCP.
 
