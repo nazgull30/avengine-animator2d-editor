@@ -9,7 +9,7 @@ use crate::document::{
     FootLockWindow, Interpolation, Layer, MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES,
     MESH_BONE_INFLUENCE_SUM_TOLERANCE, Mask, MeshBoneInfluence, MeshBoneWeightLock,
     MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset, ParameterChannel,
-    Pose, ScalarKey, Skin, Slot, SpringHistory, Vec2Key,
+    Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
@@ -2513,6 +2513,179 @@ fn validate_locked_bones(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_tracks` list.
+///
+/// Track locks are version-neutral: every supported schema version may carry
+/// them, the field is skipped while empty, and a legacy rig keeps validating.
+/// Each entry must name an existing clip and skeleton node, at most once per
+/// `(clip, node)` pair. A pair without a track yet is valid and protects the
+/// future creation of that track. The list order is the authored order and is
+/// not normalized because the lock list is replaced as a whole by
+/// `set_locked_tracks`.
+fn validate_locked_tracks(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let node_ids: HashSet<&str> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    let clip_ids: HashSet<&str> = doc.clips.iter().map(|clip| clip.id.as_str()).collect();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for (i, track) in doc.locked_tracks.iter().enumerate() {
+        let path = format!("locked_tracks[{i}]");
+        check_reference(
+            "clip",
+            &format!("{path}.clip"),
+            track.clip.as_str(),
+            clip_ids.contains(track.clip.as_str()),
+        )?;
+        check_reference(
+            "node",
+            &format!("{path}.node"),
+            track.node.as_str(),
+            node_ids.contains(track.node.as_str()),
+        )?;
+        if !seen.insert((track.clip.as_str(), track.node.as_str())) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked track",
+                path: "locked_tracks".to_owned(),
+                target: format!("{}:{}", track.clip.as_str(), track.node.as_str()),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate the optional top-level `locked_keys` list.
+///
+/// Key locks are version-neutral: every supported schema version may carry
+/// them, the field is skipped while empty, and a legacy rig keeps validating.
+/// Each entry must name an existing clip, an existing skeleton node and an
+/// existing key at that clip, node, channel and exact time; the same key may
+/// appear only once. The list order is the authored order and is not normalized
+/// because the lock list is replaced as a whole by `set_locked_keys`.
+fn validate_locked_keys(doc: &AnimDocument) -> Result<(), ValidationError> {
+    if doc.locked_keys.is_empty() {
+        return Ok(());
+    }
+    let node_ids: HashSet<&str> = doc
+        .skeleton
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    let mut seen: HashSet<(&str, &str, TransformChannel, u64)> = HashSet::new();
+    for (i, key) in doc.locked_keys.iter().enumerate() {
+        let path = format!("locked_keys[{i}]");
+        let Some(clip) = doc.clips.iter().find(|clip| clip.id == key.clip) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "clip",
+                from: format!("{path}.clip"),
+                target: key.clip.0.clone(),
+            });
+        };
+        check_reference(
+            "node",
+            &format!("{path}.node"),
+            key.node.as_str(),
+            node_ids.contains(key.node.as_str()),
+        )?;
+        validate_time(key.time_s, &path, clip.duration_s)?;
+        let track = clip
+            .transform_tracks
+            .iter()
+            .find(|track| track.node == key.node);
+        let exists = track.is_some_and(|track| match key.channel {
+            TransformChannel::Translation => track
+                .translation
+                .iter()
+                .any(|entry| entry.time_s == key.time_s),
+            TransformChannel::Rotation => track
+                .rotation
+                .iter()
+                .any(|entry| entry.time_s == key.time_s),
+            TransformChannel::Scale => track.scale.iter().any(|entry| entry.time_s == key.time_s),
+        });
+        if !exists {
+            return Err(ValidationError::InvalidValue {
+                path,
+                message: "no transform key exists at this clip, node, channel and time".to_owned(),
+            });
+        }
+        if !seen.insert((
+            key.clip.as_str(),
+            key.node.as_str(),
+            key.channel,
+            key.time_s.to_bits(),
+        )) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked key",
+                path: format!("locked_keys[{i}]"),
+                target: format!(
+                    "{}:{}:{:?}@{}",
+                    key.clip.as_str(),
+                    key.node.as_str(),
+                    key.channel,
+                    key.time_s
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate the optional top-level `locked_time_ranges` list.
+///
+/// Time range locks are version-neutral: every supported schema version may
+/// carry them, the field is skipped while empty, and a legacy rig keeps
+/// validating. Each entry must name an existing clip and an inclusive
+/// `start_s..=end_s` interval inside that clip's duration with
+/// `start_s <= end_s`; the same clip and interval may appear only once.
+/// Overlapping ranges are allowed and protect their union. The list order is
+/// the authored order and is not normalized because the lock list is replaced
+/// as a whole by `set_locked_time_ranges`.
+fn validate_locked_time_ranges(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut seen: HashSet<(&str, u64, u64)> = HashSet::new();
+    for (i, range) in doc.locked_time_ranges.iter().enumerate() {
+        let path = format!("locked_time_ranges[{i}]");
+        let Some(clip) = doc.clips.iter().find(|clip| clip.id == range.clip) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "clip",
+                from: format!("{path}.clip"),
+                target: range.clip.0.clone(),
+            });
+        };
+        check_finite(&format!("{path}.start_s"), range.start_s)?;
+        check_finite(&format!("{path}.end_s"), range.end_s)?;
+        if range.start_s < 0.0 || range.start_s > range.end_s || range.end_s > clip.duration_s {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.start_s/end_s"),
+                message: format!(
+                    "must be an inclusive interval within 0..={} with start_s <= end_s",
+                    clip.duration_s
+                ),
+            });
+        }
+        if !seen.insert((
+            range.clip.as_str(),
+            range.start_s.to_bits(),
+            range.end_s.to_bits(),
+        )) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked time range",
+                path: format!("locked_time_ranges[{i}]"),
+                target: format!(
+                    "{}@{}..={}",
+                    range.clip.as_str(),
+                    range.start_s,
+                    range.end_s
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `contact_points` list.
 ///
 /// Contact and support points are version-neutral: every supported schema
@@ -2686,5 +2859,8 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
     validate_locked_bones(doc)?;
+    validate_locked_tracks(doc)?;
+    validate_locked_keys(doc)?;
+    validate_locked_time_ranges(doc)?;
     Ok(())
 }

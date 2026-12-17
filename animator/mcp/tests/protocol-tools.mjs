@@ -175,6 +175,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
   assert.deepEqual(Object.keys(defs), [
+    'locked_key',
+    'locked_time_range',
+    'locked_track',
     'alpha',
     'bone_influences',
     'ch',
@@ -320,6 +323,10 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'simplify_clip_motion',
     'repair_clip_loop_seam',
     'correct_contact_drift',
+    'set_locked_bones',
+    'set_locked_tracks',
+    'set_locked_keys',
+    'set_locked_time_ranges',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -597,6 +604,46 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.ok(!twoBoneIk.required.includes('squash_limit'), 'squash limit must stay optional');
   assert.deepEqual(twoBoneIk.required, ['kind', 'root', 'mid', 'tip', 'target', 'pole']);
   assert.equal(twoBoneIk.additionalProperties, false);
+});
+
+test('the authoring lock command variants stay closed and bounded', () => {
+  const apply = tools.find((tool) => tool.name === 'animator_apply');
+  const defs = apply.inputSchema.$defs;
+  const variants = new Map(defs.command.oneOf.map((variant) => [variant.properties.type.const, variant]));
+  const expected = {
+    set_locked_bones: { field: 'nodes', required: ['type', 'nodes'] },
+    set_locked_tracks: { field: 'tracks', required: ['type', 'tracks'] },
+    set_locked_keys: { field: 'keys', required: ['type', 'keys'] },
+    set_locked_time_ranges: { field: 'ranges', required: ['type', 'ranges'] },
+  };
+  for (const [tag, { field, required }] of Object.entries(expected)) {
+    const variant = variants.get(tag);
+    assert.ok(variant !== undefined, `tools.json is missing the ${tag} command variant`);
+    assert.equal(variant.additionalProperties, false, `${tag} must stay closed`);
+    assert.deepEqual(variant.required, required, `${tag} required fields drifted`);
+    assert.deepEqual(Object.keys(variant.properties).sort(), [...required].sort(), `${tag} advertises unexpected fields`);
+    const list = variant.properties[field];
+    assert.equal(list.type, 'array', `${tag}.${field} must be an array`);
+    // An unlock is an empty list, so the array itself has no minimum.
+    assert.equal(Object.hasOwn(list, 'minItems'), false, `${tag}.${field} must allow the empty unlock list`);
+    assert.equal(list.maxItems, 65536, `${tag}.${field} must stay bounded`);
+    if (list.items.$ref) {
+      const name = list.items.$ref.slice('#/$defs/'.length);
+      assert.ok(Object.hasOwn(defs, name), `${tag} references missing $defs.${name}`);
+    } else {
+      assert.deepEqual(list.items, { type: 'string' }, `${tag}.${field} items drifted`);
+    }
+  }
+  assert.deepEqual(defs.locked_track.required, ['clip', 'node']);
+  assert.deepEqual(defs.locked_key.required, ['clip', 'node', 'channel', 'time_s']);
+  assert.deepEqual(defs.locked_time_range.required, ['clip', 'start_s', 'end_s']);
+  for (const name of ['locked_track', 'locked_key', 'locked_time_range']) {
+    assert.equal(defs[name].additionalProperties, false, `${name} must stay closed`);
+  }
+  assert.deepEqual(defs.locked_key.properties.channel, { $ref: '#/$defs/ch' });
+  for (const tag of Object.keys(expected)) {
+    assert.match(apply.description, new RegExp(tag), `${tag} must stay discoverable`);
+  }
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -1223,21 +1270,61 @@ test('the advertised list stays inside its size budget', () => {
       legacyCount + additiveCount + checkpointCount + reachCount + variantCount,
     ),
   );
-  // The legacy block carries one closed `$defs` command list. The motion-variant
-  // request, its channel and support shapes plus the interval-bake command add
-  // 1690 B, moving the shared list to 32776 B; the ceiling grows from 31 KiB to
-  // 33 KiB (33792 B, 1016 B of headroom). The additive projection stays at
-  // 10137 B inside 10 KiB. The checkpoint (1857 B), reach (1095 B) and variant
-  // (1667 B) tools are each budgeted on their own 2 KiB increment. The bridge
-  // projection measures 54312 B for the shared list, 56168 B with checkpoint,
-  // 57262 B with reach and 58928 B for the full twenty-tool list, so the
-  // blanket bridge ceiling grows from 52 KiB to 55 KiB (56320 B) plus the three
-  // documented 2 KiB increments.
-  const legacyKiB = 33; // 33792 B, 1016 B of headroom over 32776 B
+  // The nine legacy tools keep one compact shared `$defs` block with every
+  // command variant closed and bounded. It carries the mesh weight, linked
+  // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
+  // triangle diagnostic, bone path constraint, authored path, pose corrective
+  // shape families, the schema v3 parameter driver family, the independent
+  // rotation/scale inheritance flags, the slot blend mode reference, the two
+  // closed slot range mask command variants that add the schema v4 authoring
+  // surface, the optional two-bone IK stretch and squash limits, the two
+  // single-frame two-bone IK/FK switch variants, the closed
+  // `set_node_inheritance` and `set_node_parent` commands with the patch node
+  // flags, the two object annotation patch operations, the jerk issue
+  // threshold, and the `animator_apply` preview switch that proposes a batch
+  // without writing it. Each branch met the ceiling on its own; the merged list
+  // carries the slot range mask variants, the reparent command, the switch
+  // names, the annotation read kind and patch operations, the jerk threshold,
+  // the preview switch and the read-only `animator_inspect` `limits` mode, with
+  // each closed definition kept intact, now including the two closed symmetric
+  // pair commands, the shared typed `objectRef` definition, the read-only
+  // `symmetry` inspection mode, the two closed contact point commands, the
+  // optional two-variant comparison arguments, and the closed `build_skeleton`
+  // anchor and link shapes. Compact shared descriptions keep the pre-merge list
+  // at 31086 B. The four closed authoring lock command variants with their three
+  // closed address shapes add 1712 B, and the closed motion-variant request,
+  // its channel and support shapes plus the interval-bake command add 1690 B,
+  // so the merged nine-tool list measures 34488 B inside 34 KiB (34816 B, 328 B
+  // of headroom) rather than dropping any definition from discovery; the next
+  // addition must reclaim bytes. The rig summary mode adds only its enum member
+  // and reuses the existing `limit` property while the inspect description was
+  // tightened to keep that headroom. The additive projection measures 10137 B
+  // inside 10 KiB (103 B of headroom against 10240 B), so the next addition
+  // there must also reclaim bytes.
+  //
+  // The checkpoint, IK reach and motion-variant tools are advertised in both
+  // modes and their definitions are shared, so each is budgeted on its own
+  // 2 KiB increment instead of being folded into either mode's ceiling. The
+  // checkpoint comparison fields measure 1857 B (191 B of headroom), the reach
+  // tool 1095 B (953 B) and the variant tool 1667 B (381 B), so a future change
+  // to any schema has to stay inside that separate cap.
+  //
+  // The bridge projection, which repeats the document, switch, mask,
+  // annotation, build_skeleton, preview, analyze threshold, limit-reading,
+  // symmetry, contact-point and authoring-lock schemas for the bridge-only
+  // tools, measures 56024 B for the full twenty-tool list inside 55 KiB
+  // (56320 B, 296 B of headroom). The shared checkpoint (1857 B), IK reach
+  // (1095 B) and motion-variant (1667 B) tools are each budgeted on their own
+  // incremental listing cap instead of raising that blanket ceiling: appending
+  // checkpoint gives 57880 B, appending reach 58974 B and appending variants
+  // the full list at 60640 B, i.e. 52 KiB plus the documented 2 KiB checkpoint,
+  // 2 KiB reach and 2 KiB variant caps. The lock family stays inside the merged
+  // legacy ceiling rather than the bridge one.
+  const legacyKiB = 34; // 34816 B, 328 B of headroom over 34488 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
-  const bridgeKiB = 55; // 56320 B, 2008 B of headroom over 54312 B
+  const bridgeKiB = 55; // 56320 B, 296 B of headroom over 56024 B
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&

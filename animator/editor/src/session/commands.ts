@@ -392,6 +392,9 @@ export type MixLayer = {
   weight: number;
   mode: MixLayerMode;
   mask?: MaskId | null;
+  // The runtime `MixLayer` also has an `enabled` flag, but the committed WASM
+  // package predates it and refuses the field. The editor therefore leaves a
+  // hidden layer out of the request, which samples identically.
 };
 
 export type MixRequest = {

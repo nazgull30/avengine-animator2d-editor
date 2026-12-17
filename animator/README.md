@@ -266,14 +266,16 @@ suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are five deliberate exceptions: `textures`
+  versions they do not know. There are nine deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
   `symmetric_pairs` (see [Symmetric pairs](#symmetric-pairs)),
-  `contact_points` (see [Contact and support points](#contact-and-support-points))
-  and `locked_bones` (see [Bone locks](#bone-locks)).
-  All six are optional fields accepted at every supported version and skipped
+  `contact_points` (see [Contact and support points](#contact-and-support-points)),
+  `locked_bones` (see [Bone locks](#bone-locks)), `locked_tracks` (see
+  [Track locks](#track-locks)), `locked_keys` (see [Key locks](#key-locks)) and
+  `locked_time_ranges` (see [Time range locks](#time-range-locks)).
+  All nine are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -284,9 +286,9 @@ suites live in `animator/mcp/tests` and are listed in the
   `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures`, `annotations`, `contact_points`, `locked_bones` and a normal
-  `Slot::blend_mode`, which are skipped when empty or at their default so older
-  output is unchanged.
+  `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_tracks`,
+  `locked_keys`, `locked_time_ranges` and a normal `Slot::blend_mode`, which are
+  skipped when empty or at their default, so older output is unchanged.
 
 ## Identifiers, units and coordinate space
 
@@ -315,7 +317,8 @@ suites live in `animator/mcp/tests` and are listed in the
 `skins`, `default_skin`, `constraints`, `layers`, `masks`, `clips`, `poses`, the
 optional v4 `slot_range_masks` list, the optional `textures` map described
 next, the optional `annotations` list, the optional `symmetric_pairs` list,
-the optional `contact_points` list and the optional `locked_bones` list.
+the optional `contact_points` list, the optional `locked_bones` list and the
+optional `locked_tracks` list.
 
 `Skeleton { nodes: Vec<Node> }` stores each node with `id`, `name`,
 `parent: Option<NodeId>`, `rest: Transform2d` (bind/rest local transform relative
@@ -790,7 +793,123 @@ references, never skeleton array indices, and its order is the authored order:
 - Limitations: a lock is an authoring gate only. It does not change sampling,
   does not stop a constraint from posing the bone, and does not protect slot,
   attachment or annotation metadata that merely references the bone. Individual
-  key and track protection are separate authoring locks.
+  key protection is a separate authoring lock; [Track locks](#track-locks)
+  protect one clip track without protecting the whole bone.
+
+### Track locks
+
+`locked_tracks` is an optional top-level list of clip track references that are
+protected from document commands. Each entry is a `LockedTrack { clip, node }`
+pair of stable ids, never array indices, and the pair is the track identity:
+reordering clips or nodes never moves a lock. `set_locked_tracks` replaces the
+whole list and an empty list unlocks every track.
+
+```json
+{ "locked_tracks": [{ "clip": "wave", "node": "chest" }] }
+```
+
+- A protected track is the `NodeTransformTrack` for that node in that clip:
+  its translation, rotation and scale keys, including creating or removing the
+  track. A pair that currently has no track may be locked; creating it later is
+  then still refused. Any command that changes the protected track is rejected
+  atomically as `invalid_argument` naming the node and clip, and the document,
+  revision and both history stacks stay untouched.
+- The guard compares state before and after each command on the staged clone, so
+  `set_keyframe`, `remove_keyframe`, `move_keyframe`, a clip-wide bake or
+  correction, a batch and a whole `replace_document` cannot bypass it. Editing
+  another node's track in the same clip, or the same node's track in another
+  clip, is unaffected, and a bone lock keeps protecting every track of its bone
+  independently.
+- Unlocking is always possible because `set_locked_tracks` is never refused by
+  an existing lock. A batch guards each command against the staged clone, so
+  `set_locked_tracks []`, an edit and a re-lock commit as one revision, while an
+  edit followed by an unlock in the same batch is rejected. An accepted lock,
+  unlock or protected-track edit records its typed `EditAuthor` like any other
+  revision; a refused edit records nothing and leaves attribution unchanged.
+- Validation rejects a lock naming a missing clip or node
+  (`UnknownReference { kind: "clip" | "node", .. }`) and a repeated pair
+  (`DuplicateReference { kind: "locked track", .. }`).
+- The list is version-neutral: every supported `schema_version` may carry it, it
+  is omitted while empty, and a document without track locks round-trips
+  exactly. A track lock is an authoring gate only and does not change sampling.
+
+### Key locks
+
+`locked_keys` is an optional top-level list of individual transform keyframes
+protected from document commands. Each entry addresses one key by `clip`,
+`node`, `channel` (`translation`, `rotation` or `scale`) and exact `time_s`, the
+same address a keyframe command uses; it stores no value, so the document's
+current key is the locked key. The order is the authored order: `set_locked_keys`
+replaces the whole list and an empty list unlocks every key.
+
+```json
+{ "locked_keys": [{ "clip": "wave", "node": "chest", "channel": "rotation", "time_s": 0.5 }] }
+```
+
+- Any command that overwrites the key's value or interpolation, moves it or
+  removes it is rejected atomically as `invalid_argument` naming the clip, node,
+  channel and time, and the document, revision and both history stacks stay
+  untouched. Other keys of the same channel and other channels of the same
+  track stay editable.
+- The check compares key state before and after each command on the staged
+  clone, so a `bake_procedural_motion` that rewrites the key and a whole
+  `replace_document` cannot bypass it. A replacement that also clears the list
+  is the same bypass and is rejected.
+- Unlocking is always possible because `set_locked_keys` is the one command the
+  key guard never refuses. A batch guards each command against the staged clone,
+  so `set_locked_keys []`, an edit and `set_locked_keys [key]` commit as one
+  revision, while an edit followed by an unlock in the same batch is rejected.
+- Validation rejects a lock naming a missing clip, node or key
+  (`UnknownReference`), a non-finite or out-of-range time (`InvalidNumber` /
+  `InvalidValue`) and a repeated key (`DuplicateReference { kind: "locked key",
+  .. }`).
+- The list is version-neutral, omitted while empty, and a document without key
+  locks round-trips exactly, so legacy rigs keep validating and keep their
+  bytes. A locked bone already protects its whole track; the two locks are
+  independent.
+
+### Time range locks
+
+`locked_time_ranges` is an optional top-level list of per-clip time intervals
+protected from keyframe retiming. Each entry addresses one clip and an
+inclusive `start_s..=end_s` interval; it stores no key addresses or values,
+and the order is the authored order: `set_locked_time_ranges` replaces the
+whole list and an empty list unlocks every range.
+
+```json
+{ "locked_time_ranges": [{ "clip": "wave", "start_s": 0.25, "end_s": 0.75 }] }
+```
+
+- The guard captures the set of authored transform key times inside every
+  protected range before a command runs and compares it with the staged clone
+  afterwards. A command that inserts a key inside the range, removes an
+  in-range key, moves a key from outside into the range, from inside out of
+  it, or to another in-range time is rejected atomically as
+  `invalid_argument` naming the changed key and the range; the document,
+  revision and both history stacks stay untouched.
+- Both boundaries are inclusive, so a key at exactly `start_s` or `end_s` is
+  protected and a new key at either boundary is an in-range insertion.
+  Keys outside every range stay editable, and a value or interpolation edit
+  at an already keyed in-range time keeps the captured set unchanged and is
+  accepted.
+- The check compares the staged clone with the state before each command, so
+  `bake_procedural_motion`, another clip-wide correction and a whole
+  `replace_document` cannot bypass it. A replacement that also clears the
+  list is the same bypass and is rejected.
+- Unlocking is always possible because `set_locked_time_ranges` is the one
+  command the time range guard never refuses. A batch guards each command
+  against the staged clone, so `set_locked_time_ranges []`, an insertion and
+  a re-lock commit as one revision, while an in-range edit followed by an
+  unlock in the same batch is rejected.
+- Validation rejects a range naming a missing clip (`UnknownReference`), a
+  non-finite bound (`InvalidNumber`), reversed or out-of-duration bounds
+  (`InvalidValue`) and a repeated range (`DuplicateReference { kind:
+  "locked time range", .. }`). A zero-length range and overlapping ranges
+  are valid and protect their union.
+- The list is version-neutral, omitted while empty, and a document without
+  time range locks round-trips exactly, so legacy rigs keep validating and
+  keep their bytes. Bone locks, key locks and time range locks stay
+  independent authoring gates.
 
 ### Constraints, IK and the modifier stack
 

@@ -170,7 +170,8 @@ Stable error codes match the document store: `stale_revision`,
   four motion correction commands in [Motion corrections](#motion-corrections), the
   two contact point commands in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp),
-  `batch`)
+  the four authoring lock commands in
+  [Authoring locks over MCP](#authoring-locks-over-mcp), `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -453,6 +454,50 @@ budget and a clip whose enabled constraint still changes it are
 `invalid_argument` with no write. `bake_procedural_motion { clip, start_s,
 end_s, tolerance?, samples_per_span? }` remains the tolerance-driven curve bake
 for clips the procedural generators authored.
+
+## Authoring locks over MCP
+
+Four revisioned commands replace the whole lock list and are the only way to
+change it, so an explicit unlock is always possible and locking never traps a
+document. Each accepts an empty list to unlock everything, keeps the supplied
+order, and is omitted from the document while empty, so a document without locks
+round-trips byte-compatibly:
+
+```json
+{ "type": "set_locked_bones", "nodes": ["chest", "head"] }
+{ "type": "set_locked_tracks", "tracks": [{ "clip": "wave", "node": "head" }] }
+{ "type": "set_locked_keys", "keys": [
+  { "clip": "wave", "node": "head", "channel": "rotation", "time_s": 0.5 }
+] }
+{ "type": "set_locked_time_ranges", "ranges": [{ "clip": "wave", "start_s": 0.5, "end_s": 1.0 }] }
+```
+
+A bone lock protects that node's record, its transform track in every clip
+(including creating or removing one) and its transform entry in every named
+pose. A track lock protects one clip and node pair only, so another node in the
+same clip or the same node in another clip stays editable. A key lock protects
+the value and interpolation of one exact clip, node, channel and `time_s`, while
+sibling keys stay editable. A time range lock protects the set of authored key
+times inside the inclusive `start_s..=end_s` bounds: inserting an in-range key,
+removing one, or moving a key into, out of or across the range is refused, while
+a value edit at an already keyed in-range time and every out-of-range key stay
+editable. The four families are independent and can be combined.
+
+Enforcement runs in the store against a staged clone before validation, so no
+command can reach a protected value by a side effect: overwriting, moving or
+removing a key, a clip-wide bake or correction, a parent move that compensates
+ancestor keys, and a whole `replace_document` all pass through the same check.
+A refusal is an `invalid_argument` envelope at the unchanged `base_revision`
+whose message names the lock and the command that releases it, for example
+`bone "chest" is locked; unlock it with set_locked_bones before editing`. The
+staged clone is discarded, so the document, the revision, the undo stack and any
+staged redo entry stay exactly as they were; one `animator_undo` still reverts
+the last committed step. A batch is one clone, so a refused step rolls back
+earlier steps in the same batch, while unlock, edit and re-lock in one batch
+commit as a single revision and a single undo step. `preview: true` proposes a
+lock change with the same rules and writes nothing. A malformed list is refused
+before any write: a missing clip or node is `unknown_id`, and a repeated entry,
+non-finite or out-of-duration range bounds are `invalid_argument`.
 
 ## Previewing a batch
 

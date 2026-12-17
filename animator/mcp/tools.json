@@ -280,9 +280,72 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent; invalid switch entries refuse; variants/sample compare batches.",
+    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent,set_locked_bones,set_locked_tracks,set_locked_keys,set_locked_time_ranges; invalid switch entries refuse; variants/sample compare batches.",
     "inputSchema": {
       "$defs": {
+        "locked_key": {
+          "additionalProperties": false,
+          "description": "One transform keyframe addressed by clip, node, channel and exact time.",
+          "properties": {
+            "channel": {
+              "$ref": "#/$defs/ch"
+            },
+            "clip": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "time_s": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "clip",
+            "node",
+            "channel",
+            "time_s"
+          ],
+          "type": "object"
+        },
+        "locked_time_range": {
+          "additionalProperties": false,
+          "description": "One inclusive keyframe time range of one clip.",
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "end_s": {
+              "type": "number"
+            },
+            "start_s": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "clip",
+            "start_s",
+            "end_s"
+          ],
+          "type": "object"
+        },
+        "locked_track": {
+          "additionalProperties": false,
+          "description": "One clip and node pair whose transform track is protected.",
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "clip",
+            "node"
+          ],
+          "type": "object"
+        },
         "alpha": {
           "additionalProperties": false,
           "description": "Row-major alpha coverage in 0..1.",
@@ -1619,6 +1682,86 @@
                   ]
                 }
               }
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "nodes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "set_locked_bones"
+                }
+              },
+              "required": [
+                "type",
+                "nodes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "tracks": {
+                  "items": {
+                    "$ref": "#/$defs/locked_track"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "set_locked_tracks"
+                }
+              },
+              "required": [
+                "type",
+                "tracks"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "keys": {
+                  "items": {
+                    "$ref": "#/$defs/locked_key"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "set_locked_keys"
+                }
+              },
+              "required": [
+                "type",
+                "keys"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "ranges": {
+                  "items": {
+                    "$ref": "#/$defs/locked_time_range"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "set_locked_time_ranges"
+                }
+              },
+              "required": [
+                "type",
+                "ranges"
+              ],
+              "type": "object"
             },
             {
               "additionalProperties": false,

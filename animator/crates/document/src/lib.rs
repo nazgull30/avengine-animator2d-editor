@@ -16,6 +16,7 @@ pub mod authorship;
 pub mod auto_weights;
 mod contact_drift_edit;
 pub mod image_mesh;
+mod key_lock;
 pub mod lock;
 pub mod mass;
 pub mod mesh_corrective_edit;
@@ -27,6 +28,7 @@ pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 pub mod points;
 pub mod symmetry;
+mod time_range_lock;
 
 pub use annotations::{
     AnnotationEditError, find_object_annotation, object_roles, object_tags,
@@ -38,8 +40,13 @@ pub use image_mesh::{
     DEFAULT_IMAGE_MESH_THRESHOLD, ImageAlphaInput, ImageMeshError, ImageMeshGeometry,
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
 };
+pub use key_lock::{
+    LockedKeyState, ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_keys,
+};
 pub use lock::{
-    LockedBoneState, ensure_locked_bones_unchanged, is_locked_bone, snapshot_locked_bones,
+    LockedBoneState, LockedTrackState, ensure_locked_bones_unchanged,
+    ensure_locked_tracks_unchanged, is_locked_bone, is_locked_track, snapshot_locked_bones,
+    snapshot_locked_tracks,
 };
 pub use mass::{
     SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
@@ -59,6 +66,10 @@ pub use points::{
 pub use symmetry::{
     find_symmetric_pair, remove_symmetric_pair, set_symmetric_pair, symmetric_counterpart,
 };
+pub use time_range_lock::{
+    LockedTimeRangeState, ensure_locked_time_ranges_unchanged, is_protected_time,
+    snapshot_locked_time_ranges,
+};
 
 use std::cell::RefCell;
 use std::fmt;
@@ -77,9 +88,10 @@ use avengine_animator_runtime::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
-    DEFAULT_BLEND, InfluenceTrack, Interpolation, NodeId, NodeTransformTrack, ObjectRef, Pivot,
-    PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId,
-    SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
+    NodeTransformTrack, ObjectRef, Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2,
+    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, ScalarKey, SkinId, SlotId, SlotRange, SlotRangeMask,
+    SlotSkin, Transform2d, ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -121,15 +133,6 @@ pub enum ErrorCode {
     NotLoaded,
 }
 
-/// Transform channel addressed by keyframe commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransformChannel {
-    Translation,
-    Rotation,
-    Scale,
-}
-
 /// Keyframe value: scalar for rotation, vector for translation and scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -137,6 +140,8 @@ pub enum KeyValue {
     Scalar(f64),
     Vec2(Vec2),
 }
+
+pub use avengine_animator_schema::TransformChannel;
 
 /// Wire command payload. JSON and RON use the internally tagged `type` field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -217,6 +222,64 @@ pub enum Command {
     /// one batch does not survive a rejected step. The list is version-neutral
     /// and omitted from the document while empty.
     SetLockedBones { nodes: Vec<NodeId> },
+    /// Replace the whole list of authoring-locked animation tracks.
+    ///
+    /// Each entry names one existing clip and node whose transform track in
+    /// that clip is protected from authored edits, including the future
+    /// creation of a track that does not exist yet. A pair may appear at most
+    /// once. An empty list unlocks every track; this command is never refused
+    /// by an existing lock, which keeps explicit unlocking possible.
+    ///
+    /// While a pair is listed, any command that changes that specific track is
+    /// rejected atomically as `invalid_argument`: setting, moving or removing
+    /// one of its keys, a bulk bake, a clip-wide correction or a whole
+    /// `replace_document`. Editing another node's track in the same clip, or
+    /// the same node's track in another clip, stays possible. A bone lock
+    /// still protects every track of a locked bone independently. The list is
+    /// version-neutral and omitted from the document while empty.
+    SetLockedTracks { tracks: Vec<LockedTrack> },
+    /// Replace the whole list of authoring-locked transform keys.
+    ///
+    /// Every entry must name an existing clip, an existing skeleton node and an
+    /// existing key at that clip, node, channel and exact `time_s`; the same key
+    /// may appear at most once. The list answers one question: which individual
+    /// keys are protected from authored edits. An empty list unlocks every key,
+    /// so locking never traps a document; this command is the only path that may
+    /// change the list and is never refused by an existing lock, which keeps
+    /// explicit unlocking possible.
+    ///
+    /// While a key is listed, any command that changes its value or
+    /// interpolation is rejected atomically as `invalid_argument`: overwriting
+    /// it, moving it or removing it, alone, in a batch, through a whole
+    /// `replace_document` or through a clip-wide bake. Other keys of the same
+    /// channel or other channels of the same track stay editable. A batch is
+    /// checked command by command on the same staged clone, so unlocking,
+    /// editing and re-locking in one batch does not survive a rejected step. The
+    /// list is version-neutral and omitted from the document while empty.
+    SetLockedKeys { keys: Vec<LockedKey> },
+    /// Replace the whole list of authoring-locked keyframe time ranges.
+    ///
+    /// Every entry must name an existing clip and an inclusive
+    /// `start_s..=end_s` interval inside that clip's duration with
+    /// `start_s <= end_s`; the same clip and interval may appear at most once.
+    /// The list answers one question: which time ranges of a clip are protected
+    /// from keyframe retiming. An empty list unlocks every range, so locking
+    /// never traps a document; this command is the only path that may change the
+    /// list and is never refused by an existing lock, which keeps explicit
+    /// unlocking possible.
+    ///
+    /// While a range is listed, any command that changes the set of authored
+    /// transform key times inside its inclusive bounds is rejected atomically as
+    /// `invalid_argument`: inserting a key inside the range, removing one, moving
+    /// a key into or out of the range, or shifting it to another in-range time,
+    /// alone, in a batch, through a whole `replace_document` or through a
+    /// clip-wide bake. A key at exactly `start_s` or `end_s` is protected, while
+    /// keys outside every range stay editable and a value or interpolation edit
+    /// at an already keyed in-range time is accepted. A batch is checked command
+    /// by command on the same staged clone, so unlocking, editing and re-locking
+    /// in one batch does not survive a rejected step. The list is version-neutral
+    /// and omitted from the document while empty.
+    SetLockedTimeRanges { ranges: Vec<LockedTimeRange> },
     /// Move one keyframe to another time, preserving value and interpolation.
     MoveKeyframe {
         clip: ClipId,
@@ -1342,19 +1405,36 @@ fn apply_command(
     command: Command,
     metrics: &mut Vec<CommandMetricDetail>,
 ) -> Result<(), CommandError> {
-    // The lock list itself and a batch are exempt: a batch guards each of its
-    // commands on the same staged clone, after any earlier command in it has
-    // already applied. Every other command is compared against the protected
-    // state captured before it runs, so no command can change a locked bone by
-    // a side effect or through a whole-document replacement.
+    // The lock lists themselves and a batch are exempt: a batch guards each of
+    // its commands on the same staged clone, after any earlier command in it
+    // has already applied. Every other command is compared against the
+    // protected state captured before it runs, so no command can change a
+    // locked bone, track, key or protected time range by a side effect or
+    // through a whole-document replacement.
     let guard = !matches!(
         command,
-        Command::SetLockedBones { .. } | Command::Batch { .. }
+        Command::SetLockedBones { .. }
+            | Command::SetLockedTracks { .. }
+            | Command::SetLockedKeys { .. }
+            | Command::SetLockedTimeRanges { .. }
+            | Command::Batch { .. }
     );
-    let before = guard.then(|| snapshot_locked_bones(document));
+    let bones = guard.then(|| snapshot_locked_bones(document));
+    let tracks = guard.then(|| snapshot_locked_tracks(document));
+    let keys = guard.then(|| snapshot_locked_keys(document));
+    let ranges = guard.then(|| snapshot_locked_time_ranges(document));
     apply_command_unlocked(document, command, metrics)?;
-    if let Some(before) = before {
+    if let Some(before) = bones {
         ensure_locked_bones_unchanged(document, &before)?;
+    }
+    if let Some(before) = tracks {
+        ensure_locked_tracks_unchanged(document, &before)?;
+    }
+    if let Some(before) = keys {
+        ensure_locked_keys_unchanged(document, &before)?;
+    }
+    if let Some(before) = ranges {
+        ensure_locked_time_ranges_unchanged(document, &before)?;
     }
     Ok(())
 }
@@ -1902,6 +1982,11 @@ fn apply_command_unlocked(
             Ok(())
         }
         Command::SetLockedBones { nodes } => crate::lock::set_locked_bones(document, nodes),
+        Command::SetLockedTracks { tracks } => crate::lock::set_locked_tracks(document, tracks),
+        Command::SetLockedKeys { keys } => crate::key_lock::set_locked_keys(document, keys),
+        Command::SetLockedTimeRanges { ranges } => {
+            crate::time_range_lock::set_locked_time_ranges(document, ranges)
+        }
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;

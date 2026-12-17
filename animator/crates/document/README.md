@@ -114,6 +114,49 @@ RON:
   path and is never refused by an existing lock, and a batch applies its
   commands in order on one clone, so `set_locked_bones []`, an edit and a
   re-lock commit as one undo step while an edit before the unlock is rejected.
+- `set_locked_tracks { tracks }` — replace the whole top-level `locked_tracks`
+  list with `LockedTrack { clip, node }` pairs of stable ids. Every pair must
+  name an existing clip and node and may appear at most once; an empty list
+  unlocks every track. A lock protects only the `NodeTransformTrack` for that
+  node in that clip, including creating or removing it, so editing another
+  node in the same clip or the same node in another clip still works. The
+  guard compares the staged clone with the state before each command, so
+  direct key edits, `bake_modifiers`, `bake_procedural_motion`, clip-wide
+  corrections, batches and a whole `replace_document` cannot bypass it. The
+  command is never refused by an existing lock, and a batch can unlock, edit
+  and re-lock as one attributed undo step. See `animator/README.md`
+  ("Track locks").
+- `set_locked_keys { keys }` — replace the whole top-level `locked_keys` list
+  with `{ clip, node, channel, time_s }` entries that address one transform
+  keyframe each. Every entry must name an existing clip, node and key at that
+  channel and exact time, may appear at most once, and an empty list unlocks
+  every key. The list is version-neutral and omitted while empty. Every other
+  command is checked against it: changing the key's value or interpolation,
+  moving it or removing it is rejected atomically as `invalid_argument` naming
+  the key, with the document, revision and both history stacks unchanged. Other
+  keys of the same channel and other channels stay editable, and because the
+  check compares the staged clone with the state before the command, a
+  `bake_procedural_motion` or a whole `replace_document` cannot bypass it.
+  `set_locked_keys` is the explicit unlock path and is never refused by an
+  existing lock, and a batch applies its commands in order on one clone, so an
+  unlock, an edit and a re-lock commit as one undo step.
+- `set_locked_time_ranges { ranges }` — replace the whole top-level
+  `locked_time_ranges` list with `{ clip, start_s, end_s }` entries that
+  protect an inclusive per-clip interval. Every entry must name an existing
+  clip and satisfy `0.0 <= start_s <= end_s <= duration_s`, may appear at most
+  once, and an empty list unlocks every range. The list is version-neutral and
+  omitted while empty. Every other command is checked against it: inserting a
+  key inside the range, removing an in-range key, moving a key into or out of
+  the range, or shifting it to another in-range time is rejected atomically as
+  `invalid_argument` naming the changed key and the range, with the document,
+  revision and both history stacks unchanged. A key at exactly `start_s` or
+  `end_s` is protected; keys outside every range and value edits at an already
+  keyed in-range time stay editable. The check compares the staged clone with
+  the state before the command, so a `bake_procedural_motion` or a whole
+  `replace_document` cannot bypass it. `set_locked_time_ranges` is the explicit
+  unlock path and is never refused by an existing lock, and a batch applies
+  its commands in order on one clone, so an unlock, a retime and a re-lock
+  commit as one undo step.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one

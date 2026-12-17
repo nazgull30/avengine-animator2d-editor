@@ -31,13 +31,15 @@ pub use annotation::{
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     Constraint, ConstraintKind, CopyCoefficients, DEFAULT_BLEND, DrawOrderKey, DrawOrderTrack,
-    EventKey, FootLockWindow, InfluenceTrack, Interpolation, Layer, MAX_BONE_PATH_CHAIN,
-    MAX_MESH_VERTICES, MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE,
-    MIN_SPRING_HISTORY_CAPACITY, Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape,
-    MeshDeformKey, MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node,
-    NodeTransformTrack, ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin,
-    Slot, SlotRange, SlotRangeMask, SlotSkin, SpringHistory, SpringSample, Vec2Key,
+    EventKey, FootLockWindow, InfluenceTrack, Interpolation, Layer, LockedKey, LockedTimeRange,
+    LockedTrack,
+    MAX_BONE_PATH_CHAIN, MAX_MESH_VERTICES, MAX_SPRING_HISTORY_CAPACITY,
+    MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY, Mask, MeshBoneInfluence,
+    MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey, MeshDeformTrack, MeshGeometryBinding,
+    MeshVertexOffset, Node, NodeTransformTrack, ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION,
+    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SUPPORTED_SCHEMA_VERSIONS, ScalarKey,
+    Skeleton, Skin, Slot, SlotRange, SlotRangeMask, SlotSkin, SpringHistory, SpringSample,
+    TransformChannel, Vec2Key,
 };
 pub use geometry::{Pivot, Transform2d, Units, Vec2};
 pub use id::{
