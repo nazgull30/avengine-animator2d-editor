@@ -1855,6 +1855,10 @@
             "$ref": "#/$defs/command"
           },
           "type": "array"
+        },
+        "preview": {
+          "description": "Return a bounded diff and write nothing.",
+          "type": "boolean"
         }
       },
       "required": [

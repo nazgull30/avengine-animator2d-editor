@@ -658,3 +658,98 @@ test('the composed pair runs through the loopback bridge as legacy calls', async
   assert.equal(snapshot.ok, true);
   assert.equal(snapshot.revision, patchedBody.revision);
 });
+
+// ---------------------------------------------------------------------------
+// 5. previews and pagination cursors share one revision
+// ---------------------------------------------------------------------------
+
+test('a preview keeps a target cursor valid and a commit invalidates it', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  const composed = composeTargets(store);
+  const opened = JSON.parse((await store.call('animator_open', { content: orbitRon })).content[0].text);
+  assert.equal(opened.ok, true);
+
+  const firstPage = JSON.parse(
+    (await composed.call('animator_select', { kinds: ['node'], limit: 2 })).content[0].text,
+  );
+  assert.equal(firstPage.ok, true);
+  assert.equal(firstPage.truncated, true);
+  assert.equal(typeof firstPage.next_cursor, 'string');
+  const cursor = firstPage.next_cursor;
+  const revision = firstPage.revision;
+
+  // A preview never moves the revision the cursor is bound to.
+  const preview = JSON.parse(
+    (
+      await store.call('animator_apply', {
+        base_revision: revision,
+        command: {
+          type: 'set_keyframe',
+          clip: 'wave',
+          node: 'chest',
+          channel: 'rotation',
+          time_s: 0.25,
+          value: 0.1,
+          interpolation: { mode: 'linear' },
+        },
+        preview: true,
+      })
+    ).content[0].text,
+  );
+  assert.equal(preview.ok, true);
+  assert.equal(preview.preview, true);
+  assert.equal(preview.revision, revision);
+  assert.equal(preview.next_revision, revision + 1);
+
+  const resumed = JSON.parse(
+    (
+      await composed.call('animator_select', {
+        kinds: ['node'],
+        limit: 2,
+        cursor,
+        base_revision: revision,
+      })
+    ).content[0].text,
+  );
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.revision, revision);
+  assert.ok(resumed.targets.length > 0);
+  assert.ok(
+    resumed.targets.every((target) => !firstPage.targets.some((seen) => seen.id === target.id)),
+    'a preview must not disturb the page the cursor resumes',
+  );
+
+  // The commit the preview described does move it, so the old cursor is stale.
+  const committed = JSON.parse(
+    (
+      await store.call('animator_apply', {
+        base_revision: revision,
+        command: {
+          type: 'set_keyframe',
+          clip: 'wave',
+          node: 'chest',
+          channel: 'rotation',
+          time_s: 0.25,
+          value: 0.1,
+          interpolation: { mode: 'linear' },
+        },
+      })
+    ).content[0].text,
+  );
+  assert.equal(committed.ok, true);
+  assert.equal(committed.revision, revision + 1);
+
+  // Without a base_revision the read takes the current revision, so the stale
+  // cursor itself is what refuses: the edit the preview described happened.
+  const stale = await composed.call('animator_select', {
+    kinds: ['node'],
+    limit: 2,
+    cursor,
+  });
+  assert.equal(stale.isError, true);
+  assert.equal(JSON.parse(stale.content[0].text).error.code, 'stale_cursor');
+});

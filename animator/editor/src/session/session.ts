@@ -43,6 +43,7 @@ import {
   type BackendAnimator,
   type InitInput,
 } from "./runtime";
+import { previewCommand, type PreviewEnvelope } from "./preview";
 import type {
   AnimDocument,
   ExportFormat,
@@ -574,6 +575,23 @@ export class AnimatorSession {
   /** Apply several commands as one atomic revision; failures roll back all. */
   batch(baseRevision: number, commands: Command[]): number {
     return this.apply(baseRevision, { type: "batch", commands });
+  }
+
+  /**
+   * Propose one command or batch without writing it.
+   *
+   * The proposal runs on a throwaway WASM store loaded from this session's
+   * snapshot, so it faces the same validation, revision check and rollback as a
+   * commit while this store's document, revision and both history stacks stay
+   * untouched. The answer is a bounded diff instead of a new revision.
+   */
+  preview(baseRevision: number, command: Command): PreviewEnvelope {
+    return previewCommand({
+      create: createBackendAnimator,
+      live: this.alive(),
+      base_revision: baseRevision,
+      command,
+    });
   }
 
   /** Undo against the caller's revision; returns the new revision. */

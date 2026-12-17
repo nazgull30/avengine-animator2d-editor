@@ -153,9 +153,17 @@ ever sees these legacy calls:
   never returns the document body for summary. `order` returns
   `{ ok, revision, order }` with the runtime's dependency-ordered
   `driver_prepass` and the document-ordered `constraint_stack`, read-only.
-- `animator_apply { base_revision, command? | commands? }` — one command or an
-  atomic `commands` batch; stale bases and failed batches preserve the revision
-  and document.
+- `animator_apply { base_revision, command? | commands?, preview? }` — one
+  command or an atomic `commands` batch; stale bases and failed batches preserve
+  the revision and document. With `preview: true` the client calls
+  `session.preview` instead of `session.apply`: the proposal runs on a throwaway
+  WASM store loaded from the live snapshot, so it reuses the same validation,
+  revision check and batch rollback while the live document, revision, UI and
+  both history stacks stay untouched. It returns
+  `{ ok, revision, next_revision, preview, change_count, truncated, changes }`
+  with the same bounded diff and JSON Pointer paths as standalone mode; a
+  refusal is the store's own error body at the live revision and fires no
+  `onChange`.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }`.
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — optional `nodes`
   filters in document order and rejects unknown node ids with `unknown_id`.

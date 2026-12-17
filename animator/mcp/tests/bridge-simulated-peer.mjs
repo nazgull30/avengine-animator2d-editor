@@ -262,6 +262,90 @@ test("a batch apply is forwarded as one request and its refusal is echoed", asyn
   assert.deepEqual(await next, committed);
 });
 
+test("a preview request is forwarded as a proposal, never committed locally", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const command = {
+    type: "set_keyframe",
+    clip: "wave",
+    node: "forearm.R",
+    channel: "rotation",
+    time_s: 0.5,
+    value: 0.25,
+    interpolation: { mode: "linear" },
+  };
+
+  // The browser peer owns the only document store and answers the switch from
+  // a throwaway copy, so the request must reach it with `preview` intact.
+  const pending = bridge.call("animator_apply", { base_revision: 2, command, preview: true });
+  const request = await peer.nextJson();
+  assert.deepEqual(request, {
+    type: "tool_request",
+    id: "1",
+    name: "animator_apply",
+    arguments: { base_revision: 2, command, preview: true },
+  });
+  const proposal = textResult(
+    {
+      ok: true,
+      revision: 2,
+      next_revision: 3,
+      preview: true,
+      change_count: 1,
+      truncated: false,
+      changes: [
+        {
+          path: "/clips/wave/transform_tracks/forearm.R/rotation/0.5",
+          change: "added",
+          after: '{"time_s":0.5,"value":0.25,"interpolation":{"mode":"linear"}}',
+        },
+      ],
+    },
+    false,
+  );
+  peer.sendText({ type: "tool_result", id: "1", result: proposal });
+  assert.deepEqual(await pending, proposal);
+
+  // The same proposal without the switch is the ordinary commit path.
+  const commit = bridge.call("animator_apply", { base_revision: 2, command });
+  const commitRequest = await peer.nextJson();
+  assert.deepEqual(commitRequest, {
+    type: "tool_request",
+    id: "2",
+    name: "animator_apply",
+    arguments: { base_revision: 2, command },
+  });
+  const committed = textResult({ ok: true, revision: 3 }, false);
+  peer.sendText({ type: "tool_result", id: "2", result: committed });
+  assert.deepEqual(await commit, committed);
+});
+
+test("a forwarded preview refusal keeps the store's error body", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const pending = bridge.call("animator_apply", {
+    base_revision: 9,
+    command: { type: "remove_keyframe", clip: "wave", node: "pelvis", channel: "rotation", time_s: 9.99 },
+    preview: true,
+  });
+  const request = await peer.nextJson();
+  const refusal = textResult(
+    {
+      ok: false,
+      revision: 2,
+      error: {
+        code: "stale_revision",
+        message: "base_revision 9 does not match current revision 2",
+        expected: 9,
+        actual: 2,
+      },
+    },
+    true,
+  );
+  peer.sendText({ type: "tool_result", id: request.id, result: refusal });
+  assert.deepEqual(await pending, refusal);
+});
+
 test("no peer and lost peers are errors, never a local fallback", async (t) => {
   const { bridge } = await startBridge(t);
   await assert.rejects(bridge.call("animator_inspect", {}), (error) => {
