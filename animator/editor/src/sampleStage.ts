@@ -235,8 +235,6 @@ export function sampleLayers(art: (index: number) => Graphics) {
       // A missing mesh texture keeps its placeholder silhouette color.
       part.tint = mesh && !texture ? multiplyColor(0x89b6ff, tinted) : tinted;
       part.alpha = tint.a;
-      part.tint = tintColor(tint);
-      part.alpha = tint.a;
       part.label = id;
       // Stencils are siblings in document space, not children of the attachment.
       // Per-part masks preserve interleaved draw order after animated reordering.
