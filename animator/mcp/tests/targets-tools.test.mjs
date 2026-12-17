@@ -702,6 +702,159 @@ test('the composed pair runs through the loopback bridge as legacy calls', async
 });
 
 // ---------------------------------------------------------------------------
+// Multiple node pose targets over standalone and bridge
+// ---------------------------------------------------------------------------
+
+const poseTransform = (x, y, rotation, sx = 1, sy = 1) => ({
+  translation: { x, y },
+  rotation_rad: rotation,
+  scale: { x: sx, y: sy },
+});
+
+/**
+ * Exercise multi-node local pose edits through one composed tool surface.
+ *
+ * `composed` may own a standalone store or be composed over the loopback
+ * bridge, so the same assertions cover both transports.
+ */
+async function checkMultipleNodePoseTargets(composed) {
+  const before = bodyOf(
+    await composed.call('animator_select', { kinds: ['node'], ids: ['chest', 'head'] }),
+  );
+  assert.equal(before.ok, true);
+  const baseRevision = before.revision;
+  const original = new Map(before.targets.map((target) => [target.id, target.local]));
+  const chestPose = poseTransform(4, 3, 0.25);
+  const headPose = poseTransform(12, 0, -0.5, 1.5, 0.75);
+
+  const patched = bodyOf(
+    await composed.call('animator_patch', {
+      base_revision: baseRevision,
+      operations: [
+        { op: 'update', kind: 'node', id: 'chest', fields: { local: chestPose } },
+        { op: 'update', kind: 'node', id: 'head', fields: { local: headPose } },
+      ],
+    }),
+  );
+  assert.equal(patched.ok, true, JSON.stringify(patched));
+  assert.equal(patched.revision, baseRevision + 1);
+  assert.deepEqual(patched.applied, [
+    { index: 0, op: 'update', kind: 'node', id: 'chest' },
+    { index: 1, op: 'update', kind: 'node', id: 'head' },
+  ]);
+  const samples = bodyOf(
+    await composed.call('animator_sample', { skin: 'orbit', time_s: 0 }),
+  );
+  assert.equal(samples.ok, true);
+  assert.deepEqual(samples.sample.nodes.find((node) => node.id === 'chest').local, chestPose);
+  assert.deepEqual(samples.sample.nodes.find((node) => node.id === 'head').local, headPose);
+
+  // A stale revision writes nothing even with a valid repaint target.
+  const stale = await composed.call('animator_patch', {
+    base_revision: baseRevision,
+    operations: [
+      { op: 'update', kind: 'node', id: 'chest', fields: { local: poseTransform(9, 9, 0.5) } },
+    ],
+  });
+  assert.equal(stale.isError, true);
+  assert.equal(bodyOf(stale).error.code, 'revision_conflict');
+
+  // A late invalid target discards the earlier valid pose update.
+  const late = await composed.call('animator_patch', {
+    base_revision: patched.revision,
+    operations: [
+      { op: 'update', kind: 'node', id: 'chest', fields: { local: poseTransform(7, 7, 0.75) } },
+      {
+        op: 'update',
+        kind: 'node',
+        id: 'missing_pose_node',
+        fields: { local: poseTransform(1, 1, 0) },
+      },
+    ],
+  });
+  assert.equal(late.isError, true);
+  assert.equal(bodyOf(late).error.code, 'not_found');
+
+  const unchanged = bodyOf(
+    await composed.call('animator_select', { kinds: ['node'], ids: ['chest', 'head'] }),
+  );
+  assert.equal(unchanged.revision, patched.revision);
+  assert.deepEqual(
+    unchanged.targets.find((target) => target.id === 'chest').local,
+    chestPose,
+  );
+  assert.deepEqual(unchanged.targets.find((target) => target.id === 'head').local, headPose);
+
+  // One undo restores both node poses as one history step.
+  const undone = bodyOf(
+    await composed.call('animator_undo', { base_revision: patched.revision }),
+  );
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(undone.revision, patched.revision + 1);
+  const restored = bodyOf(
+    await composed.call('animator_select', { kinds: ['node'], ids: ['chest', 'head'] }),
+  );
+  for (const target of restored.targets) {
+    assert.deepEqual(target.local, original.get(target.id));
+  }
+}
+
+test('multiple node pose targets use one revision and undo in standalone', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
+  await checkMultipleNodePoseTargets(composeTargets(store));
+});
+
+test('multiple node pose targets use one revision and undo through the bridge', async (t) => {
+  const { createStandalone } = await import('../standalone.mjs');
+  const store = await createStandalone();
+  t.after(async () => {
+    await store.close();
+  });
+  assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
+  const bridge = await createBridge({
+    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
+    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
+    stderr: () => {},
+  });
+  t.after(async () => {
+    await bridge.close();
+  });
+  const peer = await Peer.connect(bridge.port);
+  peer.upgrade();
+  assert.equal(await peer.readHttpStatus(), 101);
+  peer.authenticate();
+  assert.deepEqual(await peer.nextJson(), {
+    type: 'bridge_auth_ok',
+    protocol: 'avengine-animator-mcp-bridge-v1',
+  });
+  let pumping = true;
+  const pump = (async () => {
+    while (pumping) {
+      let message;
+      try {
+        message = await peer.nextJson();
+      } catch {
+        return;
+      }
+      assert.equal(message.type, 'tool_request');
+      const result = await store.call(message.name, message.arguments);
+      peer.sendText({ type: 'tool_result', id: message.id, result });
+    }
+  })();
+  t.after(async () => {
+    pumping = false;
+    peer.destroy();
+    await pump;
+  });
+  await checkMultipleNodePoseTargets(composeTargets(bridge));
+});
+
+// ---------------------------------------------------------------------------
 // 5. previews and pagination cursors share one revision
 // ---------------------------------------------------------------------------
 
