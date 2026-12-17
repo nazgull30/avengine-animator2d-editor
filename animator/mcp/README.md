@@ -30,6 +30,9 @@ result with `isError: true` and a canonical JSON envelope in `content[0].text`.
 described in
 [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope);
 bridge mode resolves the same scope from the editor selection instead.
+`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
+opt-in to strict scoped editing: every write that cannot be proven inside that
+clip and mask is then refused before the store is touched.
 
 ## Files
 
@@ -40,7 +43,7 @@ bridge mode resolves the same scope from the editor selection instead.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
-| `scope.mjs` | Bounded clip-note pages and the authorized-layer gate over the typed selected-edit command |
+| `scope.mjs` | Bounded clip-note pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
@@ -1725,8 +1728,40 @@ nor history:
   bone, track, key and time-range locks still apply inside the authorized
   layer (a locked target is refused as before).
 
-Scope limits, as verified by `tests/standalone-scope-notes.mjs` and
-`tests/scope.test.mjs`:
+#### Strict scoped editing
+
+Strict scoped editing is the host's explicit opt-in, set with
+`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (`true` also works) on the server
+process. It closes the direct-write limit: only the typed selected edit may
+change the document. Every other write is refused with `unscoped_write` (or
+`mixed_batch` for a batch) before the store is touched, so a refusal changes
+neither document, revision nor history:
+
+- `animator_apply` accepts exactly one `apply_proposed_edits` command. A direct
+  command such as `set_keyframe`, a `replace_document` replacement, a batch of
+  more than one command and a command mixed with a selected edit are refused.
+- `animator_undo`, `animator_redo`, `animator_checkpoint` (including every
+  restore), `animator_patch`, `animator_reach`, `animator_generate`,
+  `animator_variants`, `animator_assets`, `animator_library` and `animator_view`
+  are refused as a whole. `animator_view` is refused because it can move the
+  editor selection that authorizes the scope, so the caller cannot widen it.
+- `animator_open` may load a document only into an empty store, where no
+  authorization exists yet; replacing a loaded document is refused.
+- Reads stay available: `animator_inspect` (including `clip_notes`),
+  `animator_select`, `animator_sample`, `animator_analyze`, `animator_export`,
+  `animator_preview`, `animator_screenshot` and `animator_export_video`.
+- A clip that the editor's mixer stack lists in several layers is still
+  authorized by the selected clip and that clip's own document mask. The stack's
+  layer masks are editor-local and can neither widen nor replace it.
+- Strict refusals are reported before any snapshot, so they carry no
+  `revision`; an accepted selected edit still commits one revision and one undo
+  step, and the store's locks apply inside the authorized layer.
+
+Without the variable, the previous behaviour is unchanged and the documented
+scope limits apply.
+
+Scope limits without strict mode, as verified by `tests/standalone-scope-notes.mjs`
+and `tests/scope.test.mjs`:
 
 - Only `apply_proposed_edits` is scope-checked. Direct commands such as
   `set_keyframe`, `replace_document`, the mesh weight family and `batch`

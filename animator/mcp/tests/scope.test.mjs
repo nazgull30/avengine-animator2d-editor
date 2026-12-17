@@ -9,12 +9,14 @@ import { describe, test } from "node:test";
 
 import {
   DEFAULT_NOTE_LIMIT,
+  SCOPED_EDITING_ENV,
   ScopeError,
   clipNotesPage,
   composeScope,
   resolveClipScope,
   scopeClipFromEnv,
   scopedCommandsOf,
+  scopedEditingFromEnv,
 } from "../scope.mjs";
 
 const bodyOf = (result) => JSON.parse(result.content[0].text);
@@ -39,7 +41,7 @@ const selection = (clip) => ({
 });
 
 /** Stub owner: one document, one editor selection, recorded tool calls. */
-function stubOwner({ clip = "wave", revision = 3, failView = false } = {}) {
+function stubOwner({ clip = "wave", revision = 3, failView = false, noDocument = false } = {}) {
   const calls = [];
   return {
     calls,
@@ -54,6 +56,8 @@ function stubOwner({ clip = "wave", revision = 3, failView = false } = {}) {
           if (failView) return reply(false, { revision, error: { code: "invalid_argument", message: "no view" } });
           return reply(true, { revision, view: { clip } });
         case "animator_inspect":
+          if (noDocument && args.mode === "snapshot")
+            return reply(false, { error: { code: "not_loaded", message: "no document is loaded" } });
           return reply(true, { revision, document: document() });
         case "animator_apply":
           return reply(true, { revision: revision + 1 });
@@ -63,6 +67,8 @@ function stubOwner({ clip = "wave", revision = 3, failView = false } = {}) {
     },
   };
 }
+
+const strictEnv = (extra = {}) => ({ [SCOPED_EDITING_ENV]: "1", ...extra });
 
 describe("authorized layer scope", () => {
   test("the standalone scope comes from the host environment only", () => {
@@ -171,6 +177,116 @@ describe("authorized layer scope", () => {
     );
     assert.equal(explicit.total, 1);
     assert.equal(explicit.notes[0].text, "other");
+  });
+});
+
+describe("strict scoped editing", () => {
+  test("the host opts in explicitly and every other value keeps the old gate", () => {
+    assert.equal(scopedEditingFromEnv({ [SCOPED_EDITING_ENV]: "1" }), true);
+    assert.equal(scopedEditingFromEnv({ [SCOPED_EDITING_ENV]: "TRUE" }), true);
+    for (const value of [undefined, "", "0", "false", "yes", "on"]) {
+      assert.equal(scopedEditingFromEnv({ [SCOPED_EDITING_ENV]: value }), false);
+    }
+    assert.equal(scopedEditingFromEnv({}), false);
+  });
+
+  test("a direct command and a replacement are refused before the store", async () => {
+    for (const command of [
+      { type: "set_keyframe", clip: "wave", node: "root" },
+      { type: "replace_document", document: document() },
+    ]) {
+      const owner = stubOwner();
+      const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+      const refused = bodyOf(await tools.call("animator_apply", { base_revision: 3, command }));
+      assert.equal(refused.ok, false);
+      assert.equal(refused.error.code, "unscoped_write");
+      assert.equal(refused.error.path, "command.type");
+      assert.equal(refused.tool, undefined, "path detail lives under error");
+      assert.deepEqual(owner.calls, [], "a refused write must not reach the store");
+    }
+  });
+
+  test("a mixed or multi-command batch is refused whole", async () => {
+    const owner = stubOwner();
+    const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+    const mixed = bodyOf(
+      await tools.call("animator_apply", {
+        base_revision: 3,
+        commands: [selection("wave"), { type: "set_locked_bones", nodes: ["chest"] }],
+      }),
+    );
+    assert.equal(mixed.error.code, "mixed_batch");
+    assert.equal(mixed.error.count, 2);
+    const direct = bodyOf(
+      await tools.call("animator_apply", {
+        base_revision: 3,
+        commands: [{ type: "set_keyframe", clip: "wave" }],
+      }),
+    );
+    assert.equal(direct.error.code, "unscoped_write");
+    assert.equal(direct.error.path, "commands[0].type");
+    assert.deepEqual(owner.calls, []);
+  });
+
+  test("history, checkpoints, patches and editor-owned writes are refused", async () => {
+    const owner = stubOwner();
+    const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+    const refusals = await Promise.all([
+      tools.call("animator_undo", { base_revision: 3 }),
+      tools.call("animator_redo", { base_revision: 3 }),
+      tools.call("animator_checkpoint", { operation: "restore", name: "saved", base_revision: 3 }),
+      tools.call("animator_patch", { base_revision: 3, operations: [] }),
+      tools.call("animator_view", { clip: "idle" }),
+      tools.call("animator_library", { action: "transfer" }),
+    ]);
+    for (const result of refusals) {
+      const body = bodyOf(result);
+      assert.equal(body.ok, false);
+      assert.equal(body.error.code, "unscoped_write");
+      assert.equal(result.isError, true);
+    }
+    assert.deepEqual(owner.calls, [], "no refused write may reach the store");
+  });
+
+  test("reads and one typed selected edit stay available", async () => {
+    const owner = stubOwner();
+    const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+    assert.equal(bodyOf(await tools.call("animator_inspect", { mode: "summary" })).ok, true);
+    assert.equal(bodyOf(await tools.call("animator_inspect", { mode: "clip_notes" })).ok, true);
+    assert.equal(bodyOf(await tools.call("animator_sample", { clip: "wave" })).ok, true);
+    const applied = bodyOf(
+      await tools.call("animator_apply", { base_revision: 3, command: selection("wave") }),
+    );
+    assert.deepEqual(applied, { ok: true, revision: 4 });
+    assert.deepEqual(
+      owner.calls.map(([name]) => name),
+      ["animator_inspect", "animator_view", "animator_inspect", "animator_sample", "animator_view", "animator_inspect", "animator_apply"],
+    );
+    const single = bodyOf(
+      await tools.call("animator_apply", { base_revision: 3, commands: [selection("wave")] }),
+    );
+    assert.equal(single.ok, true);
+  });
+
+  test("only the first load of an empty store passes an open", async () => {
+    const empty = composeScope(stubOwner({ noDocument: true }), {
+      mode: "standalone",
+      env: strictEnv(),
+    });
+    assert.equal(bodyOf(await empty.call("animator_open", { content: "{}" })).ok, true);
+    const loaded = composeScope(stubOwner(), { mode: "standalone", env: strictEnv() });
+    const refused = bodyOf(await loaded.call("animator_open", { content: "{}" }));
+    assert.equal(refused.error.code, "unscoped_write");
+    assert.equal(refused.error.tool, "animator_open");
+  });
+
+  test("without the opt-in the old forwarding behaviour is unchanged", async () => {
+    const owner = stubOwner();
+    const tools = composeScope(owner, { mode: "bridge", env: {} });
+    const direct = { type: "set_keyframe", clip: "idle" };
+    assert.equal(bodyOf(await tools.call("animator_apply", { base_revision: 3, command: direct })).ok, true);
+    assert.equal(bodyOf(await tools.call("animator_undo", { base_revision: 3 })).ok, true);
+    assert.equal(bodyOf(await tools.call("animator_view", { clip: "idle" })).ok, true);
   });
 });
 

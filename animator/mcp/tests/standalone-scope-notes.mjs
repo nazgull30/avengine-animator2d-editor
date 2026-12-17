@@ -19,7 +19,13 @@
 //      with the document, revision and history untouched;
 //   6. the store still enforces authoring locks inside the authorized layer,
 //      and direct commands outside the typed selected-edit path stay available
-//      (the documented scope limit).
+//      (the documented limit without strict mode);
+//   7. with `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` every write that cannot be
+//      proven inside the authorized clip and mask is refused before the store,
+//      including direct commands, replacement, mixed batches, undo, redo,
+//      checkpoint restore, patch and a document replacing open, while reads and
+//      one typed selected edit keep working;
+//   8. the first open into an empty store is still allowed under strict scope.
 //
 // Run with: node --test animator/mcp/tests/standalone-scope-notes.mjs
 
@@ -27,7 +33,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 
-import { SCOPE_CLIP_ENV, composeScope } from "../scope.mjs";
+import { SCOPE_CLIP_ENV, SCOPED_EDITING_ENV, composeScope } from "../scope.mjs";
 import { createStandalone } from "../standalone.mjs";
 
 const ORBIT_RON = readFileSync(
@@ -382,5 +388,168 @@ describe("standalone clip-note pages and scoped edits", () => {
         },
       }),
     );
+  });
+});
+
+describe("strict scoped editing over the standalone store", () => {
+  let store;
+  let gate;
+  let admin;
+
+  before(async () => {
+    store = await createStandalone();
+    admin = composeScope(store, { mode: "standalone", env: { [SCOPE_CLIP_ENV]: CLIP } });
+    gate = composeScope(store, {
+      mode: "standalone",
+      env: { [SCOPE_CLIP_ENV]: CLIP, [SCOPED_EDITING_ENV]: "1" },
+    });
+  });
+  after(async () => {
+    await store.close();
+  });
+  beforeEach(async () => {
+    okOf(await admin.call("animator_open", { content: ORBIT_RON }));
+  });
+
+  const snapshot = async () => okOf(await admin.call("animator_inspect", { mode: "snapshot" }));
+  const strictRefusal = async (name, args, code) => {
+    const body = refuseOf(await gate.call(name, args));
+    assert.equal(body.error.code, code, `${name}: ${JSON.stringify(body.error)}`);
+    return body;
+  };
+
+  test("reads and one typed selected edit keep working", async () => {
+    const before = await snapshot();
+    const notes = okOf(
+      await gate.call("animator_inspect", { mode: "clip_notes", clip: CLIP, limit: 4 }),
+    );
+    assert.equal(notes.clip, CLIP);
+    assert.ok(notes.total >= 0);
+    const applied = okOf(
+      await gate.call("animator_apply", {
+        base_revision: before.revision,
+        command: scopedEdit(CLIP, "root", 0.33, 0.45),
+      }),
+    );
+    assert.equal(applied.revision, before.revision + 1);
+  });
+
+  test("every unprovable write is refused before the store and before history", async () => {
+    okOf(
+      await admin.call("animator_checkpoint", {
+        operation: "save",
+        name: "base",
+        replace: true,
+      }),
+    );
+    const before = await snapshot();
+    const revision = before.revision;
+
+    await strictRefusal(
+      "animator_apply",
+      {
+        base_revision: revision,
+        command: {
+          type: "set_keyframe",
+          clip: CLIP,
+          node: "root",
+          channel: "rotation",
+          time_s: 0.2,
+          value: 0.1,
+        },
+      },
+      "unscoped_write",
+    );
+    await strictRefusal(
+      "animator_apply",
+      {
+        base_revision: revision,
+        command: { type: "replace_document", document: structuredClone(before.document) },
+      },
+      "unscoped_write",
+    );
+    await strictRefusal(
+      "animator_apply",
+      { base_revision: revision, commands: [scopedEdit(CLIP, "root"), { type: "set_locked_bones", nodes: ["chest"] }] },
+      "mixed_batch",
+    );
+    await strictRefusal(
+      "animator_apply",
+      { base_revision: revision, commands: [{ type: "set_locked_bones", nodes: ["chest"] }] },
+      "unscoped_write",
+    );
+    await strictRefusal("animator_undo", { base_revision: revision }, "unscoped_write");
+    await strictRefusal("animator_redo", { base_revision: revision }, "unscoped_write");
+    await strictRefusal(
+      "animator_checkpoint",
+      { operation: "restore", name: "base", base_revision: revision },
+      "unscoped_write",
+    );
+    await strictRefusal(
+      "animator_patch",
+      {
+        base_revision: revision,
+        operations: [{ op: "update", kind: "clip", id: CLIP, fields: { name: "Edited" } }],
+      },
+      "unscoped_write",
+    );
+    await strictRefusal("animator_open", { content: ORBIT_RON }, "unscoped_write");
+
+    assert.deepEqual(await snapshot(), before, "no refusal may change the document");
+    // The next undoable step is the allowed edit: one undo returns to `before`.
+    const edited = okOf(
+      await gate.call("animator_apply", {
+        base_revision: revision,
+        command: scopedEdit(CLIP, "root", 0.15, 0.65),
+      }),
+    );
+    okOf(await admin.call("animator_undo", { base_revision: edited.revision }));
+    assert.deepEqual((await snapshot()).document, before.document);
+  });
+
+  test("the authorized clip mask still narrows the strict gate", async () => {
+    const read = await snapshot();
+    const document = structuredClone(read.document);
+    document.masks = [
+      { id: "wave.mask", name: "arm", nodes: ["upper_arm.R"], slots: [], invert: false },
+    ];
+    document.clips.find((clip) => clip.id === CLIP).mask = "wave.mask";
+    okOf(
+      await admin.call("animator_apply", {
+        base_revision: read.revision,
+        command: { type: "replace_document", document },
+      }),
+    );
+    const base = read.revision + 1;
+    const maskedOut = refuseOf(
+      await gate.call("animator_apply", {
+        base_revision: base,
+        command: scopedEdit(CLIP, "root"),
+      }),
+    );
+    assert.equal(maskedOut.error.code, "out_of_scope");
+    assert.equal(maskedOut.revision, base);
+    okOf(
+      await gate.call("animator_apply", {
+        base_revision: base,
+        command: scopedEdit(CLIP, "upper_arm.R"),
+      }),
+    );
+  });
+
+  test("only the first open into an empty store is allowed", async () => {
+    const fresh = await createStandalone();
+    try {
+      const freshGate = composeScope(fresh, {
+        mode: "standalone",
+        env: { [SCOPE_CLIP_ENV]: CLIP, [SCOPED_EDITING_ENV]: "1" },
+      });
+      okOf(await freshGate.call("animator_open", { content: ORBIT_RON }));
+      const second = refuseOf(await freshGate.call("animator_open", { content: ORBIT_RON }));
+      assert.equal(second.error.code, "unscoped_write");
+      assert.equal(second.error.tool, "animator_open");
+    } finally {
+      await fresh.close();
+    }
   });
 });

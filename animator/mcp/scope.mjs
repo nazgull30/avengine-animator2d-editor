@@ -29,14 +29,57 @@
 //! - a missing, stale or unresolvable scope refuses the edit instead of
 //!   widening it.
 //!
-//! Deliberate limits, mirrored in `README.md`: only the typed selected-edit
-//! command is scope-checked. Direct commands such as `set_keyframe`,
-//! `replace_document` and the mesh weight family still rely on the store's
-//! revision, validation and authoring locks, and the mixer's own layer weights
-//! are editor-local state that this module never reads.
+//! Deliberate limit without strict mode, mirrored in `README.md`: only the
+//! typed selected-edit command is scope-checked. Direct commands such as
+//! `set_keyframe`, `replace_document` and the mesh weight family still rely on
+//! the store's revision, validation and authoring locks, and the mixer's own
+//! layer weights are editor-local state that this module never reads.
+//!
+//! Strict scoped editing, enabled by the host with
+//! `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`, closes that limit: every document
+//! or project write that cannot be proven to address the authorized clip and
+//! mask is refused before the store is touched. Only the typed selected edit is
+//! let through, plus reads and the first document load into an empty store. A
+//! replacement, a direct command, a mixed batch, undo, redo, a checkpoint
+//! restore, or a caller that moves the editor selection itself is refused.
 
 /** Environment variable naming the standalone scope clip. */
 export const SCOPE_CLIP_ENV = "AVENGINE_ANIMATOR_MCP_SCOPE_CLIP";
+
+/** Environment variable that makes every MCP write scope-checked. */
+export const SCOPED_EDITING_ENV = "AVENGINE_ANIMATOR_MCP_SCOPED_EDITING";
+
+/**
+ * Tools that never change the document or the project and stay available under
+ * strict scoped editing. Everything else is refused unless it is the typed
+ * selected edit.
+ */
+const READ_ONLY_TOOLS = new Set([
+  "animator_inspect",
+  "animator_select",
+  "animator_sample",
+  "animator_analyze",
+  "animator_export",
+  "animator_preview",
+  "animator_screenshot",
+  "animator_export_video",
+]);
+
+/**
+ * Read the host's explicit strict-scoped-editing opt-in.
+ *
+ * Any value other than `1` or `true` keeps the previous behaviour, so an
+ * unset, empty or misspelled variable never widens an authorization.
+ *
+ * @param {Record<string, string|undefined>} [env] Process environment.
+ * @returns {boolean} True when every write must stay inside the layer scope.
+ */
+export function scopedEditingFromEnv(env = {}) {
+  const raw = env?.[SCOPED_EDITING_ENV];
+  if (typeof raw !== "string") return false;
+  const value = raw.trim().toLowerCase();
+  return value === "1" || value === "true";
+}
 
 /** Inspect mode that returns one bounded page of clip notes. */
 export const INSPECT_NOTES_MODE = "clip_notes";
@@ -429,6 +472,7 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
   const inner = owner;
   const bridge = mode === "bridge";
   const envClip = scopeClipFromEnv(env);
+  const strict = scopedEditingFromEnv(env);
 
   function textResult(text, isError) {
     return { content: [{ type: "text", text }], isError: isError === true };
@@ -459,6 +503,102 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
         ...details,
       },
       revision,
+    );
+  }
+
+  /** Why one `animator_apply` argument object cannot be proven in scope. */
+  function strictApplyRefusal(args) {
+    if (!isPlainObject(args)) {
+      return new ScopeError("invalid_argument", "arguments must be an object", {});
+    }
+    const command = isPlainObject(args.command) ? args.command : null;
+    const commands = Array.isArray(args.commands) ? args.commands : null;
+    if (command !== null && commands !== null) {
+      return new ScopeError(
+        "invalid_argument",
+        "command and commands are mutually exclusive",
+        { tool: "animator_apply", path: "commands" },
+      );
+    }
+    if (commands !== null) {
+      if (commands.length !== 1) {
+        return new ScopeError(
+          "mixed_batch",
+          `strict scoped editing accepts exactly one ${SCOPED_COMMAND_TYPE} command per batch`,
+          { tool: "animator_apply", path: "commands", count: commands.length },
+        );
+      }
+      const only = commands[0];
+      if (!isPlainObject(only) || only.type !== SCOPED_COMMAND_TYPE) {
+        return new ScopeError(
+          "unscoped_write",
+          `strict scoped editing only authorizes ${SCOPED_COMMAND_TYPE}; a direct command cannot be proven inside the layer scope`,
+          { tool: "animator_apply", path: "commands[0].type" },
+        );
+      }
+      return null;
+    }
+    if (command === null) {
+      return new ScopeError(
+        "invalid_argument",
+        "animator_apply needs a command or a commands batch",
+        { tool: "animator_apply", path: "command" },
+      );
+    }
+    if (command.type !== SCOPED_COMMAND_TYPE) {
+      const named = typeof command.type === "string" ? `"${command.type}"` : "this command";
+      return new ScopeError(
+        "unscoped_write",
+        `strict scoped editing refuses ${named}; only ${SCOPED_COMMAND_TYPE} can be proven inside the authorized layer`,
+        { tool: "animator_apply", path: "command.type" },
+      );
+    }
+    return null;
+  }
+
+  /** True when no document is loaded yet, so one initial open is provable. */
+  async function noDocumentLoaded() {
+    const result = await inner.call("animator_inspect", { mode: "snapshot" });
+    const envelope = envelopeOf(result);
+    return !(
+      result?.isError !== true &&
+      envelope !== null &&
+      envelope.ok === true &&
+      isPlainObject(envelope.document)
+    );
+  }
+
+  /**
+   * Why one tool call cannot be proven to stay inside the layer scope.
+   *
+   * Strict scoped editing keeps reads available and lets a first document load
+   * into an empty store through, because no authorization exists yet. Every
+   * other call is a write this module cannot pin to the authorized clip and
+   * mask, so it is refused before the store is touched.
+   */
+  async function strictToolRefusal(name, args) {
+    if (name === "animator_apply") return strictApplyRefusal(args);
+    if (name === "animator_open") {
+      let loaded = true;
+      try {
+        loaded = !(await noDocumentLoaded());
+      } catch {
+        loaded = true;
+      }
+      if (loaded) {
+        return new ScopeError(
+          "unscoped_write",
+          "strict scoped editing refuses to replace the loaded document; open the project through the editor instead",
+          { tool: name, path: "tool" },
+        );
+      }
+      return null;
+    }
+    if (READ_ONLY_TOOLS.has(name)) return null;
+    return new ScopeError(
+      "unscoped_write",
+      `strict scoped editing only authorizes ${SCOPED_COMMAND_TYPE}; "${name}" cannot be proven to stay inside the authorized layer clip and mask`,
+      { tool: name, path: "tool" },
     );
   }
 
@@ -634,6 +774,16 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
 
   return {
     async call(name, args) {
+      if (strict) {
+        let refused = null;
+        try {
+          refused = await strictToolRefusal(name, args);
+        } catch (error) {
+          if (error instanceof ScopeError) return failScope(error, null);
+          throw error;
+        }
+        if (refused !== null) return failScope(refused, null);
+      }
       if (name === "animator_inspect" && isPlainObject(args) && args.mode === INSPECT_NOTES_MODE) {
         return notesCall(args);
       }

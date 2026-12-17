@@ -513,9 +513,10 @@ export async function main({
     }
     // The additive target tools are composed here, above the transport: the
     // owner below still sees only the legacy document tools.
-    // Note paging and the authorized-layer gate sit closest to the owner, so a
-    // composed `replace_document` patch is not re-authorized as a scoped edit;
-    // the additive target tools are then composed above them.
+    // Note paging, the authorized-layer gate and the strict scoped-editing
+    // policy sit closest to the owner, so a composed `replace_document` patch is
+    // refused there instead of being re-authorized as a scoped edit; the
+    // additive target tools are then composed above them.
     owner = composeScope(owner, { mode, env });
     owner = composeTargets(owner);
     const session = createSession({
