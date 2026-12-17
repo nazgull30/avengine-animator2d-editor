@@ -152,11 +152,17 @@ const keyframe = (node, time, value) => ({
   interpolation: { mode: "linear" },
 });
 
-const rotationTimes = (document, node = "forearm.R") =>
+const rotationKeys = (document, node = "forearm.R") =>
   document.clips
     .find((clip) => clip.id === CLIP)
     .transform_tracks.find((track) => track.node === node)
-    .rotation.map((key) => key.time_s);
+    .rotation;
+
+const rotationTimes = (document, node = "forearm.R") =>
+  rotationKeys(document, node).map((key) => key.time_s);
+
+const rotationKey = (document, time_s, node = "forearm.R") =>
+  rotationKeys(document, node).find((key) => key.time_s === time_s);
 
 
 let vite;
@@ -478,14 +484,76 @@ try {
   assert.deepEqual(await snapshot(), trackLocked);
   pass("a refused regeneration batch rolled back and did not join the undo history");
 
+  // 6. A range lock guards timing while a key lock guards one exact value, so an
+  //    agent regenerates the editable interval beside a manual correction that
+  //    keeps its precise key time, value and interpolation, and one undo removes
+  //    only the regeneration.
+  assert.deepEqual(
+    await apply(9, { type: "set_locked_tracks", tracks: [] }),
+    { ok: true, revision: 10 },
+  );
+  const beforeTimingOnly = await snapshot();
+  const timingOnlyEdit = await manualEdit(10, 0.45);
+  assert.equal(timingOnlyEdit.ok, true, JSON.stringify(timingOnlyEdit));
+  assert.equal(timingOnlyEdit.revision, 11);
+  const timingOnly = await snapshot();
+  assert.deepEqual(rotationTimes(timingOnly), rotationTimes(beforeTimingOnly));
+  assert.equal(rotationKey(timingOnly, 0.75).value, 0.45);
+  pass("a range lock alone accepted the in-range value correction and kept every key time exact");
+
+  assert.deepEqual(
+    await apply(11, {
+      type: "set_locked_keys",
+      keys: [{ clip: CLIP, node: "forearm.R", channel: "rotation", time_s: 0.75 }],
+    }),
+    { ok: true, revision: 12 },
+  );
+  const keyProtected = await snapshot();
+  const valueRefused = await manualEdit(12, 0.5);
+  assert.equal(valueRefused.ok, false);
+  assert.match(valueRefused.message, /is locked; unlock it with set_locked_keys/);
+  assert.deepEqual(await snapshot(), keyProtected);
+  pass("a key lock refused the same value that the timing-only range lock accepted");
+
+  const protectedKey = rotationKey(keyProtected, 0.75);
+  const protectedTimes = rotationTimes(keyProtected).filter((time) => time >= 0.5 && time <= 1);
+  const outsideBake = await apply(12, { ...regeneration, start_s: 1.5, end_s: 2.0 });
+  assert.equal(outsideBake.ok, true, JSON.stringify(outsideBake));
+  assert.equal(outsideBake.revision, 13);
+  const regeneratedOutside = await snapshot();
+  assert.deepEqual(rotationKey(regeneratedOutside, 0.75), protectedKey);
+  assert.deepEqual(
+    rotationTimes(regeneratedOutside).filter((time) => time >= 0.5 && time <= 1),
+    protectedTimes,
+  );
+  const rewrittenOutside = rotationKeys(regeneratedOutside).filter((key) => {
+    if (key.time_s >= 0.5 && key.time_s <= 1) return false;
+    const authored = rotationKeys(keyProtected).find((entry) => entry.time_s === key.time_s);
+    return !authored || authored.value !== key.value;
+  });
+  assert.ok(
+    rewrittenOutside.length > 0,
+    "the regeneration must write editable motion outside the protection",
+  );
+  pass(`the regeneration rewrote ${rewrittenOutside.length} keys outside the protected range and kept the manual key exact`);
+
+  assert.deepEqual(await bridge.call("animator_undo", { base_revision: 13 }), {
+    ok: true,
+    revision: 14,
+  });
+  const afterRegenerationUndo = await snapshot();
+  assert.deepEqual(afterRegenerationUndo, keyProtected, "one undo removes the regeneration and keeps the manual fix");
+  assert.equal(rotationKey(afterRegenerationUndo, 0.75).value, 0.45);
+  pass("a single undo removed only the regeneration and preserved the manual correction");
+
 
   const state = await page.evaluate(async () => {
     const mod = await import("/tests/bridge.browser.ts");
     return mod.getState();
   });
-  assert.equal(state.revision, 9);
+  assert.equal(state.revision, 14);
   assert.deepEqual(pageErrors, []);
-  pass("the browser session ended at revision 9 with no page errors");
+  pass("the browser session ended at revision 14 with no page errors");
 } finally {
   if (browser) await browser.close().catch(() => {});
   if (bridge) await bridge.stop().catch(() => {});
