@@ -356,6 +356,17 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.deepEqual(springBone.properties.mass, { exclusiveMinimum: 0, type: 'number' });
   assert.ok(!springBone.required.includes('mass'), 'spring mass must stay optional');
   assert.equal(springBone.additionalProperties, false);
+
+  // Two-bone IK limits are optional bounds on the uniform chain scale: an
+  // omitted limit keeps the chain rigid, so legacy documents and reachable
+  // targets are unaffected.
+  const twoBoneIk = defs.kinds.oneOf.find((variant) => variant.properties.kind.const === 'two_bone_ik');
+  assert.deepEqual(twoBoneIk.properties.stretch_limit, { minimum: 0, type: 'number' });
+  assert.deepEqual(twoBoneIk.properties.squash_limit, { maximum: 1, minimum: 0, type: 'number' });
+  assert.ok(!twoBoneIk.required.includes('stretch_limit'), 'stretch limit must stay optional');
+  assert.ok(!twoBoneIk.required.includes('squash_limit'), 'squash limit must stay optional');
+  assert.deepEqual(twoBoneIk.required, ['kind', 'root', 'mid', 'tip', 'target', 'pole']);
+  assert.equal(twoBoneIk.additionalProperties, false);
 });
 
 test('the mesh weight command variants stay closed, bounded and complete', () => {
@@ -596,20 +607,24 @@ test('the advertised list stays inside its size budget', () => {
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip and mesh
-  // triangle diagnostic families together with the bone path constraint and
-  // its nested authored path. That measures 21274 B, 1078 B over the 20 KiB
-  // ceiling, because the closed path schema (start, line and cubic segments,
-  // bounded chain, spacing) needs its own `$defs` shapes. The ceiling moves to
-  // the next whole KiB, 21 KiB (21504 B), rather than dropping the nested path
-  // validation or the readable descriptions. The additive projection stays
-  // inside 10 KiB and the bridge projection stays inside 40 KiB.
+  // triangle diagnostic families together with the bone path constraint, its
+  // nested authored path and the optional two-bone IK stretch and squash
+  // limits. That measures 21377 B, inside the 21 KiB (21504 B) ceiling the
+  // closed path schema needed: start, line and cubic segments, bounded chain
+  // and spacing each require their own `$defs` shapes, so the ceiling moved to
+  // the next whole KiB rather than dropping nested path validation or readable
+  // descriptions. The additive projection stays inside 10 KiB. The bridge
+  // projection measures 41034 B and moves to the next whole KiB, 41 KiB
+  // (41984 B), because the same closed path and limit shapes appear in the
+  // bridge-only tools.
   const standaloneKiB = 21;
+  const bridgeKiB = 41;
   assert.ok(
     standalone.length < standaloneKiB * 1024,
     `standalone tools/list grew to ${standalone.length} B`,
   );
   assert.ok(additive.length < 10 * 1024, `the additive tools grew to ${additive.length} B`);
-  assert.ok(bridge.length < 40 * 1024, `bridge tools/list grew to ${bridge.length} B`);
+  assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
 });
 
 test('animator_analyze advertises motion and mesh triangle targets', () => {

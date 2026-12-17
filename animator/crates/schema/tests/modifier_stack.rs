@@ -80,6 +80,8 @@ fn v2_kind_samples() -> Vec<(&'static str, ConstraintKind)> {
                 tip: "forearm".into(),
                 target: "ik_target".into(),
                 pole: None,
+                stretch_limit: None,
+                squash_limit: None,
             },
         ),
         (
@@ -554,6 +556,8 @@ fn rejects_two_bone_chain_that_is_not_contiguous() {
         tip: "ik_target".into(),
         target: "root".into(),
         pole: None,
+        stretch_limit: None,
+        squash_limit: None,
     };
     assert!(matches!(
         doc.validate(),
@@ -570,11 +574,39 @@ fn rejects_two_bone_target_inside_the_chain() {
         tip: "forearm".into(),
         target: "arm".into(),
         pole: None,
+        stretch_limit: None,
+        squash_limit: None,
     };
     assert!(matches!(
         doc.validate(),
         Err(ValidationError::InvalidValue { path, .. }) if path.ends_with(".kind.target")
     ));
+}
+
+#[test]
+fn rejects_negative_two_bone_stretch_limit() {
+    let mut doc = fixture_v2();
+    if let ConstraintKind::TwoBoneIk { stretch_limit, .. } = &mut doc.constraints[6].kind {
+        *stretch_limit = Some(-0.1);
+    }
+    assert!(matches!(
+        doc.validate(),
+        Err(ValidationError::InvalidValue { path, .. }) if path.ends_with(".kind.stretch_limit")
+    ));
+}
+
+#[test]
+fn rejects_two_bone_squash_limit_out_of_range() {
+    for value in [1.0, -0.1, f64::NAN] {
+        let mut doc = fixture_v2();
+        if let ConstraintKind::TwoBoneIk { squash_limit, .. } = &mut doc.constraints[6].kind {
+            *squash_limit = Some(value);
+        }
+        assert!(
+            doc.validate().is_err(),
+            "squash_limit {value} must be rejected"
+        );
+    }
 }
 
 #[test]

@@ -782,12 +782,16 @@ fn apply_constraints(
                     });
                 }
                 let node = &nodes[node_index_value];
+                // Parent space follows the node's inheritance flags, so the
+                // solved local rotation and scale cancel only the component the
+                // node actually inherited.
                 let parent_world = match &node.parent {
-                    Some(parent) => {
+                    Some(parent) => inherited_parent_frame(
                         worlds[*node_index
                             .get(parent.as_str())
-                            .expect("validated document parent must exist")]
-                    }
+                            .expect("validated document parent must exist")],
+                        node,
+                    ),
                     None => Affine2::IDENTITY,
                 };
                 let mut candidate = pre[node_index_value];
@@ -889,6 +893,8 @@ fn apply_constraints(
                 tip,
                 target,
                 pole,
+                stretch_limit,
+                squash_limit,
             } => {
                 let solved = modifier::solve_two_bone_ik(
                     &solve_context,
@@ -900,6 +906,8 @@ fn apply_constraints(
                     tip,
                     target,
                     *pole,
+                    *stretch_limit,
+                    *squash_limit,
                 )?;
                 for (index, candidate) in solved {
                     locals[index] = blend_transform(pre[index], candidate, weight);
@@ -1148,7 +1156,7 @@ fn try_solve_two_link_ik(
 
     let parent_world = match &base_node.parent {
         Some(parent) => match nodes.iter().position(|node| &node.id == parent) {
-            Some(index) => worlds[index],
+            Some(index) => inherited_parent_frame(worlds[index], base_node),
             None => return false,
         },
         None => Affine2::IDENTITY,
@@ -1330,11 +1338,12 @@ fn rotate_joint_toward(
         .map(|(i, item)| (item.id.as_str(), i))
         .collect();
     let parent_world = match &node.parent {
-        Some(parent) => {
+        Some(parent) => inherited_parent_frame(
             worlds[*node_index
                 .get(parent.as_str())
-                .expect("validated document parent must exist")]
-        }
+                .expect("validated document parent must exist")],
+            node,
+        ),
         None => Affine2::IDENTITY,
     };
     let Some(inverse_parent) = affine_inverse(parent_world) else {
@@ -1423,37 +1432,27 @@ fn decompose_world(matrix: Affine2) -> WorldTrs {
     }
 }
 
-/// Compose one node's world matrix from its parent world and sampled local.
+/// Resolve the parent frame a child node actually inherits.
 ///
-/// Both inheritance flags set (the default, and every legacy document) return
-/// the exact `parent_world * local` product, so authored matrices keep their
-/// existing bit-identical result and sheared parents stay exact. Otherwise the
-/// parent's linear part is decomposed into a rotation and a signed scale
-/// (`x` is the non-negative column norm, `y` the signed determinant ratio), the
-/// disabled component is replaced by identity, and the rebuilt parent is
-/// multiplied by the local. The node origin always follows the parent's world
-/// translation, so the flags only filter the orientation/scale contribution.
+/// This is the shared transform semantic behind [`compose_world`]: with both
+/// inheritance flags set (the default, and every legacy document) it returns the
+/// parent world unchanged, so `frame.mul(local)` stays the exact legacy product.
+/// Otherwise the parent's linear part is decomposed into a rotation and a signed
+/// scale (`x` is the non-negative column norm, `y` the signed determinant ratio),
+/// the disabled component is replaced by identity, and the rebuilt frame keeps
+/// the parent's world translation.
 ///
-/// Reflection is part of the scale: dropping the parent scale also drops its
-/// mirroring, while keeping scale and dropping rotation keeps the reflected
-/// determinant on document axes. A zero-scale or singular parent decomposes
-/// finitely, and the result falls back to full inheritance only when the
-/// composed matrix itself would be non-finite.
-pub(crate) fn compose_world(
-    parent_world: Option<Affine2>,
-    node: &Node,
-    local: Transform2d,
-) -> Affine2 {
-    let local_matrix = Affine2::from_transform(local);
-    let Some(parent) = parent_world else {
-        return local_matrix;
-    };
+/// Constraint solvers, bind and rest hierarchies that need "parent space" must
+/// use this frame instead of the raw parent world, otherwise an independent flag
+/// is silently ignored once a constraint or a rest transform enters the chain.
+#[must_use]
+pub fn inherited_parent_frame(parent_world: Affine2, node: &Node) -> Affine2 {
     if node.inherit_rotation && node.inherit_scale {
-        return parent.mul(local_matrix);
+        return parent_world;
     }
-    let trs = decompose_world(parent);
-    let rebuilt = Affine2::from_transform(Transform2d {
-        translation: Vec2::new(parent.tx, parent.ty),
+    let trs = decompose_world(parent_world);
+    Affine2::from_transform(Transform2d {
+        translation: Vec2::new(parent_world.tx, parent_world.ty),
         rotation_rad: if node.inherit_rotation {
             trs.rotation_rad
         } else {
@@ -1464,8 +1463,33 @@ pub(crate) fn compose_world(
         } else {
             Vec2::ONE
         },
-    });
-    let composed = rebuilt.mul(local_matrix);
+    })
+}
+
+/// Compose one node's world matrix from its parent world and sampled local.
+///
+/// Both inheritance flags set (the default, and every legacy document) return
+/// the exact `parent_world * local` product, so authored matrices keep their
+/// existing bit-identical result and sheared parents stay exact. Otherwise the
+/// parent is filtered through [`inherited_parent_frame`] and multiplied by the
+/// local. The node origin always follows the parent's world translation, so the
+/// flags only filter the orientation/scale contribution.
+///
+/// Reflection is part of the scale: dropping the parent scale also drops its
+/// mirroring, while keeping scale and dropping rotation keeps the reflected
+/// determinant on document axes. A zero-scale or singular parent decomposes
+/// finitely, and the result falls back to full inheritance only when the
+/// composed matrix itself would be non-finite.
+#[must_use]
+pub fn compose_world(parent_world: Option<Affine2>, node: &Node, local: Transform2d) -> Affine2 {
+    let local_matrix = Affine2::from_transform(local);
+    let Some(parent) = parent_world else {
+        return local_matrix;
+    };
+    if node.inherit_rotation && node.inherit_scale {
+        return parent.mul(local_matrix);
+    }
+    let composed = inherited_parent_frame(parent, node).mul(local_matrix);
     if composed.is_finite() {
         composed
     } else {

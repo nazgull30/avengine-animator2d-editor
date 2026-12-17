@@ -13,7 +13,7 @@ export function SetupBones({
 }: {
   doc: AnimDocument;
   camera: Camera;
-  nodes: NodeSample[];
+  nodes: readonly Pick<NodeSample, "id" | "world">[];
   selected: string;
 }) {
   const scale = camera.zoom * doc.units.pixels_per_unit;
@@ -111,6 +111,7 @@ export function deletionBlock(doc: AnimDocument, { id, parent }: Node) {
   if (
     doc.constraints.some(({ kind: k }) => {
       switch (k.kind) {
+        case "bone_path": return k.chain.includes(id);
         case "ik": return k.chain.includes(id) || k.target === id;
         case "two_bone_ik": return [k.root, k.mid, k.tip, k.target].includes(id);
         case "copy_transform": return k.source === id || k.target === id;

@@ -46,6 +46,7 @@ import { fps, modes, type Mode } from "./model";
 import { overlaySampler } from "./overlays";
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
+import type { StageSample } from "./sampleStage";
 import { angleForStage, sampleForStage } from "./sampleForStage";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
@@ -297,6 +298,8 @@ function AnimatorEditor({
       }}
     />
   );
+  const [pathId, selectPath] = useState<string | null>(null);
+  const pathKind = doc.constraints.find(c => c.id === pathId)?.kind;
   const [poseId, setPoseId] = useState("");
   const [mix, setMix] = useState(solo);
   const angle = useAngle(doc, clip?.id, preview);
@@ -916,7 +919,7 @@ function AnimatorEditor({
           {sample ? (
             <Stage
               influenceMesh={influenceMesh}
-              meshEditing={setup ? {
+              meshEditing={setup && !pathId ? {
                 sample, revision, layers: doc.layers,
                 apply(command) {
                   play(false);
@@ -934,7 +937,12 @@ function AnimatorEditor({
                 commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
               } : undefined}
               backdrop={<ReferenceLayer controller={ghost} time_s={time_s} />}
-              posing={mode === "Animate" && clip && !playing
+              setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
+                <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}
+              posing={pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
+                ? { session, snapshot, clip: setup ? null : clip ?? null, skin, time_s: setup ? 0 : time_s,
+                    autoKey, mutate, pathId, constraint: pathKind }
+                : mode === "Animate" && clip && !playing
                 ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
                 : undefined}
               {...{
@@ -956,9 +964,6 @@ function AnimatorEditor({
             />
           ) : (
             <p role="alert">{sampleError}</p>
-          )}
-          {setup && bones && sample && (
-            <SetupBones doc={doc} camera={camera} nodes={sample.nodes} selected={selected} />
           )}
           {!preview && j && (
             <div className="legend">
@@ -1031,6 +1036,7 @@ function AnimatorEditor({
               <ReferenceControls controller={ghost} />
               {(setup || mode === "Animate") && j && (
                 <ConstraintSetup
+                  selectPath={selectPath}
                   key={mode}
                   doc={doc}
                   selected={selected}

@@ -4,7 +4,7 @@ import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
 import { Gizmos } from "./gizmo/Gizmos";
-import type { Posing } from "./gizmo/pose";
+import type { StagePosing } from "./gizmo/pose";
 import type { ImageAssets } from "./imageAssets";
 import { drawInfluence, type InfluenceTarget } from "./influence";
 import { WeightBrush } from "./WeightBrush";
@@ -128,24 +128,33 @@ function fitCamera(
   height: number,
   pixelsPerUnit: number,
   preserveOrbit: boolean,
-  posing?: Posing,
+  posing?: StagePosing,
 ): Camera {
   // Use the rendered geometry (including pivots and image placeholders), not
   // the overlay bounds: handles have a screen-space radius independent of zoom.
   const bounds = body.getLocalBounds().clone();
   if (!body.children.length) bounds.clear();
-  for (const { world } of sample.nodes) {
-    bounds.minX = Math.min(bounds.minX, world.tx);
-    bounds.maxX = Math.max(bounds.maxX, world.tx);
-    bounds.minY = Math.min(bounds.minY, -world.ty);
-    bounds.maxY = Math.max(bounds.maxY, -world.ty);
+  function include(x: number, y: number) {
+    bounds.minX = Math.min(bounds.minX, x);
+    bounds.maxX = Math.max(bounds.maxX, x);
+    bounds.minY = Math.min(bounds.minY, -y);
+    bounds.maxY = Math.max(bounds.maxY, -y);
+  }
+  for (const { world } of sample.nodes) include(world.tx, world.ty);
+  if (posing && "pathId" in posing) {
+    const { start, segments } = posing.constraint.path;
+    include(start.x, start.y);
+    for (const segment of segments) {
+      include(segment.to.x, segment.to.y);
+      if (segment.kind === "cubic") {
+        include(segment.control1.x, segment.control1.y);
+        include(segment.control2.x, segment.control2.y);
+      }
+    }
   }
   for (const { enabled, kind } of posing?.snapshot.document.constraints ?? []) {
     if (!enabled || (kind.kind !== "ik" && kind.kind !== "two_bone_ik") || !kind.pole) continue;
-    bounds.minX = Math.min(bounds.minX, kind.pole.x);
-    bounds.maxX = Math.max(bounds.maxX, kind.pole.x);
-    bounds.minY = Math.min(bounds.minY, -kind.pole.y);
-    bounds.maxY = Math.max(bounds.maxY, -kind.pole.y);
+    include(kind.pole.x, kind.pole.y);
   }
   if (!bounds.isValid) return { x: 0, y: 0, zoom: 1, center: { x: 0, y: 0 } };
   if (
@@ -180,7 +189,8 @@ type Props = (
     }
   | {
       sample: StageSample;
-      posing?: Posing;
+      posing?: StagePosing;
+      setupBones?: (nodes: StageSample["nodes"]) => React.ReactNode;
       images?: ImageAssets;
       overlays?: Overlays;
       influenceMesh?: InfluenceTarget;
@@ -429,13 +439,14 @@ export function Stage(props: Props) {
       onLostPointerCapture={() => (drag.current = null)}
     >
       {props.backdrop}
+      {props.sample && props.setupBones?.((posing && draft ? draft : props.sample).nodes)}
       {props.meshEditing && !props.preview && (
         <MeshSetup {...props.meshEditing} view={{ x, y, scale }} pan={props.pan || !!c.fit} />
       )}
       {brush && <WeightBrush key={JSON.stringify([brush.identity, x, y, scale])}
         brush={brush} x={x} y={y} scale={scale} />}
       {props.sample && posing && Number.isFinite(scale) && scale > 0 && (
-        <Gizmos posing={posing} selected={props.selected} select={props.select}
+        <Gizmos key={"pathId" in posing ? `path:${posing.pathId}` : "pose"} posing={posing} selected={props.selected} select={props.select}
           base={props.sample} view={{ x, y, scale }} preview={setDraft} />
       )}
       {!props.preview && props.grid && (
