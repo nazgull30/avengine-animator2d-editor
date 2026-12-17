@@ -302,6 +302,21 @@ path tangent. The same open or closed path is rejected when it is finite-empty
 or collapses to a single point, so validation never weakens for a closed cubic
 that bulges out and back.
 
+`parameter_driver` is another payload of the same three commands, so a schema v3
+driver is authored, replaced and removed without a new tool. It maps one sampled
+local channel of `driver` onto one local channel of `target` over
+`driver_from..driver_to`, holds at both ends instead of extrapolating, and
+writes only `target_channel`. `driver_channel` and `target_channel` are one of
+`translation_x`, `translation_y`, `rotation`, `scale_x` or `scale_y`, so no
+world-space or derived value is addressable. The driver value is the sampled
+local channel, keyed clip tracks included, and entries run in dependency order
+before the constraint stack, so a multi-hop chain resolves the same sample after
+`move_constraint` reverses the array. Validation requires v3, existing nodes, a
+non-empty finite range and at most one writer per parameter, and rejects a
+self-drive or an indirect cycle; such a request is refused as
+`invalid_document` without writing a revision, so history and the document stay
+put.
+
 `commands` is one atomic batch committed as a single revision; `command` sends a
 single one. A `two_bone_ik` kind advertises the same optional `stretch_limit`
 (`>= 0`) and `squash_limit` (`0..=1`) the document crate validates, so agents
@@ -350,8 +365,9 @@ binary instead of the bundled Node entry point.
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
 lists all twenty-nine `type`-tagged variants, the nested `batch`
-`commands`, and the nine `kind` payloads in `#/$defs/kinds`; `vec2`,
-`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the nested
+`commands`, and the ten `kind` payloads in `#/$defs/kinds`; `vec2`,
+`transform2d`, `interp`, `coef`, `alpha`, `offset`, `unit`, `ch`, the shared
+`parameter_channel` enum, the nested
 `path`/`path_segment` shapes, the closed `corrective_shape` payload and the
 five bounded mesh shapes (`vertices`, `locks`, `optional_locks`,
 `vertex_locks`, `bone_influences`) are compact shared definitions too,
@@ -366,20 +382,21 @@ are visible there; the document crate remains the authority on validation. The
 nine legacy tools keep one compact `$defs` block with every variant closed and
 bounded, but the combined mesh weight, linked mesh, mesh vertex, sparse mesh
 deformation, mesh diagonal, mesh triangle diagnostic, bone path constraint
-with its authored path, and pose corrective shape surface no longer fits the
+with its authored path, pose corrective shape and schema v3 parameter driver
+surface no longer fits the
 original 17 KiB standalone projection. Sharing every repeated shape,
 shortening the internal definition names and tightening the descriptions paid
-for most of that growth; the merged surface measures 22305 B, 801 B over the
-20 KiB ceiling the two branches had each approached separately, and that
-excess is exactly the linked mesh, corrective shape and authored path
-documentation neither branch could share. Deleting the schema documentation to
-win those bytes would make a command undiscoverable, so the ceiling moves to
-the next whole KiB, 22 KiB (22528 B), leaving 223 B of headroom. The additive
-tools keep their 10 KiB budget (measured 8692 B) and the bridge projection
-moves to 41 KiB (41984 B) around the merged surface (measured 41791 B,
-193 B of headroom). The additive patch schema declares the nullable animator
-ID reference once as `$defs.idOrNull` and reuses it for the parent, mask and
-default-attachment fields instead of repeating that `anyOf` eight times.
+for most of that growth; the merged surface measures 23366 B. The driver adds a
+closed nine-field kind that reuses one channel enum on both sides, and its
+behaviour description is what makes the mapping and the dependency order
+discoverable, so neither the variant nor that description is dropped: the
+ceiling moves to the next whole KiB, 23 KiB (23552 B), leaving 186 B of
+headroom. The additive tools keep their 10 KiB budget (measured 8692 B) and
+the bridge projection moves to 42 KiB (43008 B) around the merged surface
+(measured 42852 B, 156 B of headroom). The additive patch schema declares the
+nullable animator ID reference once as `$defs.idOrNull` and reuses it for the
+parent, mask and default-attachment fields instead of repeating that `anyOf`
+eight times.
 
 A wrong `kind` field names the route in the parse error instead of only the
 inner serde field:
@@ -1084,6 +1101,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -1124,10 +1142,11 @@ iteration range), checks the two linked mesh, the three mesh vertex,
 the three sparse mesh deformation and the mesh diagonal variants the same way,
 the diagonal keeping its exact `edge` pair closed and bounded, keeps the
 bone path constraint closed over a contiguous chain, an authored open or
-closed path, positive spacing and a finite start, keeps the corrective shape
+closed path, positive spacing and a finite start, the parameter driver closed
+over its two channels and four finite bounds, keeps the corrective shape
 variants and their closed `corrective_shape` payload bounded to the authored
 degree range and the `u16` offset ceiling, and keeps the three size budgets —
-22 KiB standalone, 10 KiB additive, 41 KiB bridge. When
+23 KiB standalone, 10 KiB additive, 42 KiB bridge. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the
