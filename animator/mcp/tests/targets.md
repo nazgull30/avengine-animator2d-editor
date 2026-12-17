@@ -211,6 +211,44 @@ with `revision_conflict` before any write, and an unknown or invalid later targe
 returns its error (for example `not_found`) while discarding every earlier update
 in the same request. Neither case advances the revision or changes history.
 
+### Mirroring a pose
+
+Swap the authored pose of explicit symmetric node pairs with the same
+read-then-patch cycle, without a mirror command or an extra field:
+
+1. `animator_inspect { "mode": "symmetry" }` lists the explicit pairs; only
+   pairs whose two ends are `node` references take part.
+2. One `animator_select` page for those ids, plus any unpaired node kept for
+   comparison, returns `local` and `rest` per target.
+3. One `animator_patch` at the selected revision carries two `update` node
+   operations per pair, each node receiving its counterpart's `local`.
+
+```json
+{
+  "base_revision": 7,
+  "operations": [
+    { "op": "update", "kind": "node", "id": "thigh.L",
+      "fields": { "local": {
+        "translation": { "x": 22, "y": 0 },
+        "rotation_rad": 0.24434609527920617,
+        "scale": { "x": 1, "y": 1 } } } },
+    { "op": "update", "kind": "node", "id": "thigh.R",
+      "fields": { "local": {
+        "translation": { "x": -22, "y": 0 },
+        "rotation_rad": -0.24434609527920617,
+        "scale": { "x": 1, "y": 1 } } } }
+  ]
+}
+```
+
+Paired nodes exchange only `local`; `rest` stays bind data and every unpaired
+node is preserved untouched. The swap is its own inverse, so applying it twice
+returns the same locals. Because the list is one patch, a refused operation
+discards both swaps without a revision or history entry, and one
+`animator_undo` restores both ends together. `animator_select` never writes, so
+a write between the read and the patch is the only race and it makes the patch
+stale with `revision_conflict` instead of splitting the pair.
+
 ### Skeleton construction from anchors and links
 `build_skeleton` constructs skeleton nodes from explicit rest-space coordinates,
 without reading an image, attachment geometry or any recognition result. It is

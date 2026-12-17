@@ -688,7 +688,9 @@ layout.
   no constraint that mirrored objects share a parent or kind. Mirroring a
   transform is the caller's job: this layer only records and resolves which
   objects mirror each other, preserving each object's roles, tags and legacy
-  bytes.
+  bytes. The MCP guide documents that composition as one symmetry read plus one
+  atomic `animator_patch` that swaps the paired nodes' authored locals and
+  leaves unpaired nodes untouched.
 
 ### Contact and support points
 
