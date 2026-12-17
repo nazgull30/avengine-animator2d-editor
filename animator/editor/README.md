@@ -132,6 +132,12 @@ After `npm run build`, run `node tests/live.mjs <capture-dir>` with Playwright a
 
 Run `node tests/files.mjs <capture-dir>` with the same setup to exercise the production picker, both download formats, dirty guards, failed loads and history, small, off-origin and large rigs, non-unit pixel scale, canvas selection, pan/zoom and Fit, short and absent clips, skin selection and image binding reset. It saves the downloaded projects and 1280×720 captures. It also opens the unchanged `rig_v1.json` and `rig_v1.ron` schema fixtures with IK enabled. At frame zero it checks the authored Arm rotation (0°) against the solved local rotation (−32.9159°), compares exports and revision across untouched interactions, and edits and undoes the key. It projects the arm’s length from the rendered joint using the sampled rotations and fitted zoom, and checks that the tip lands within one CSS pixel of the rendered target. The rectangle itself is shorter than the bone.
 
+### Slot image overlap regression
+
+Run `node tests/images.mjs ../../runs/overlap --video` from `animator/editor` with Playwright and Chromium supporting WebM and H.264 WebCodecs. Omit `--video` to skip those two codecs. The test saves `images-overlap-reference.png` and browser captures. Two synthetic PNG slots cross three back alpha values (columns) with three front values (rows): 0, 128 and 255. Each cell’s interior RGBA is checked against independent source-over arithmetic, including the output background where applicable. Maximum absolute channel errors allowed are 2 for transparent Pixi Preview, the video stage and decoded PNG, and 12 for decoded GIF, WebM and MP4 to allow palette and codec losses.
+
+This covers normal source-over only. Schema `Slot` has no blend mode and runtime `resolve_slots` cannot carry one into `SlotSample`. Additional modes need a backward-compatible field and corresponding runtime and editor session types before renderer comparisons. Encoded exports here use an opaque background; edge filtering and transparent codec output are not tested.
+
 ## Export Video
 
 Choose **Export Video**, a clip or **All clips · one reel** (project order), a skin and 1–10 repeats per clip. The browser renders locally with a fixed camera, without editor overlays or uploads. Preview the result, then download it before changing settings or closing the dialog.
