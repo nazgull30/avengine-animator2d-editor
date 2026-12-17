@@ -1019,9 +1019,17 @@ test('the advertised list stays inside its size budget', () => {
   // seventeen original names inside 51 KiB (52224 B, 641 B of headroom). Adding
   // the shared checkpoint entry appends the same 1856 B, so the bridge list is
   // 53439 B: 51 KiB plus the documented 2 KiB incremental listing cap, not a
-  // raised blanket ceiling. Both ceilings are unchanged from the symmetric pair
-  // branch; merging contact points and variant comparison fit by compacting the
-  // shared descriptions, so no budget increase is needed.
+  // raised blanket ceiling.
+  //
+  // Measured against main at 3f4507a, the identical additive and checkpoint
+  // schema groups are unchanged at 10189 B and 1857 B (each with the same
+  // limits, 10 KiB and 2 KiB). The legacy standalone group grows from 26503 B
+  // to 30691 B and the seventeen-name bridge group from 47395 B to 51583 B,
+  // both exactly +4188 B from the symmetric pair and symmetry inspection
+  // surface. Main's 26/47 KiB ceilings cannot hold those additions, so the
+  // required minimal increases are 30 KiB (30720 B, 29 B of headroom) and
+  // 51 KiB (52224 B, 641 B of headroom); no other limit changed and no extra
+  // slack was added.
   const legacyKiB = 30; // 30720 B, 29 B of headroom over 30691 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const bridgeKiB = 51; // 52224 B, 641 B of headroom over 51583 B

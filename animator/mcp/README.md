@@ -715,14 +715,20 @@ symmetric pair commands keeps that projection complete.
 The merged standalone surface including order inspection, the jerk threshold,
 limit inspection, the closed symmetric pair commands, the bounded symmetry
 inspection fields, the contact point commands and the variant comparison
-arguments measures 30691 B, inside the existing 30 KiB ceiling (30720 B,
-29 B of headroom). Compacting the shared descriptions absorbed the merge
-without a budget increase rather than dropping the switch command names, the
-reparent variant, the mask fields, the annotation operations, the jerk
-threshold, the limit reading, the pair or contact point commands, the symmetry
-inspection fields, the variant comparison arguments or the blend mode reference
-from discovery. The additive tools keep their 10 KiB budget (measured 10189 B,
-51 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
+arguments measures 30691 B, inside the 30 KiB ceiling (30720 B, 29 B of
+headroom). Measured against main at 3f4507a, the identical additive and
+checkpoint schema groups are unchanged at 10189 B and 1857 B, keeping their
+10 KiB and 2 KiB limits. The legacy standalone group grew from 26503 B to
+30691 B and the seventeen-name bridge group from 47395 B to 51583 B, each
+exactly +4188 B from the closed symmetric pair and symmetry inspection surface;
+main's 26/47 KiB ceilings cannot hold that surface, so the minimal increases
+are 30 KiB and 51 KiB with no other limit changed and no extra slack added.
+Compacting the shared descriptions absorbed the merge without dropping the
+switch command names, the reparent variant, the mask fields, the annotation
+operations, the jerk threshold, the limit reading, the pair or contact point
+commands, the symmetry inspection fields, the variant comparison arguments or
+the blend mode reference from discovery. The additive tools keep their 10 KiB
+budget (measured 10189 B, 51 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
 2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
 instead of being folded into either mode's ceiling. The bridge projection,
 which repeats the document, switch, mask, annotation, preview, analyze
@@ -731,8 +737,10 @@ bridge-only tools, measures 51583 B for its seventeen original names inside
 51 KiB (52224 B, 641 B of headroom); appending the same checkpoint definition
 makes the eighteen-tool bridge list 53439 B, i.e. those 51 KiB plus the
 documented 2 KiB incremental listing cap rather than a raised blanket ceiling.
-Both ceilings are unchanged from the symmetric pair branch, every closed variant
-stays discoverable and the jerk threshold stays advertised on both surfaces.
+The additive and checkpoint limits are unchanged from main; the legacy and
+bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required by
+the +4188 B symmetry surface, every closed variant stays discoverable and the
+jerk threshold stays advertised on both surfaces.
 The
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
@@ -2000,7 +2008,9 @@ contact point and two-variant comparison arguments covered, and keeps the four
 size budgets — 30 KiB legacy standalone, 10 KiB additive, 2 KiB shared
 checkpoint and 51 KiB bridge for its seventeen original names, plus the
 documented 2 KiB incremental cap that covers the shared checkpoint entry in
-bridge mode. When
+bridge mode. Against main's 26/47 KiB standalone and bridge ceilings, the
+identical additive and checkpoint groups are unchanged and the +4188 B from
+the symmetry surface makes 30/51 KiB the minimal no-slack increases. When
 `AVENGINE_ANIMATOR_MCP_BIN` points at a server
 
 binary, it keeps the advertised definitions byte-for-byte identical to the
