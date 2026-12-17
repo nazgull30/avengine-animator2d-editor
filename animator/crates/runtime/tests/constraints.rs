@@ -717,3 +717,50 @@ fn invalid_ik_chains_are_rejected_without_panicking() {
     ));
     assert!(gap_error.to_string().contains("contiguous"));
 }
+
+#[test]
+fn two_link_ik_target_sweep_keeps_the_incoming_bend_without_a_pole() {
+    for (tip_rotation, expected) in [(0.4, -1.0), (-0.4, 1.0)] {
+        let mut doc = base_doc();
+        doc.skeleton.nodes[2].local.rotation_rad = tip_rotation;
+        doc.constraints.push(ik(
+            "reach",
+            &["body", "arm"],
+            "ik_target",
+            64,
+            1e-9,
+            None,
+            1.0,
+            true,
+        ));
+        doc.validate().unwrap();
+
+        for angle in [-0.02_f64, -0.005, 0.005, 0.02] {
+            for reach in [1.95, 2.0, 1.95] {
+                doc.skeleton.nodes[3].local =
+                    trs(reach * angle.cos(), reach * angle.sin(), 0.0, 1.0, 1.0);
+                let sampled = sample(&doc, &req()).unwrap();
+                let base = node(&sampled, "body").world;
+                let elbow = node(&sampled, "arm").world;
+                let target = node(&sampled, "ik_target").world;
+                let delta = Vec2::new(target.tx - base.tx, target.ty - base.ty);
+                let elbow_relative = Vec2::new(elbow.tx - base.tx, elbow.ty - base.ty);
+                let side = delta.x * elbow_relative.y - delta.y * elbow_relative.x;
+                if reach >= 2.0 {
+                    assert!(
+                        side.abs() <= 1e-6,
+                        "full reach must be straight for tip rotation {tip_rotation}, got {side}"
+                    );
+                } else {
+                    assert_eq!(
+                        side.signum(),
+                        expected,
+                        "target sweep reversed the pole-less bend at angle {angle} reach {reach}"
+                    );
+                }
+                approx_vec(tip_world(&sampled), Vec2::new(target.tx, target.ty), 1e-8);
+                assert_eq!(sampled.nodes, sample(&doc, &req()).unwrap().nodes);
+            }
+        }
+    }
+}
