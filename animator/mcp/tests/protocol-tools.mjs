@@ -857,6 +857,50 @@ test('the slot range mask command variants stay closed, bounded and complete', (
   assert.match(apply.description, /remove_slot_range_mask/);
 });
 
+test('animator_patch advertises closed build_skeleton anchors and links', () => {
+  const patch = tools.find((tool) => tool.name === 'animator_patch');
+  assert.ok(patch !== undefined, 'tools.json is missing animator_patch');
+  assert.match(patch.description, /build_skeleton/);
+  const build = patch.inputSchema.properties.operations.items.oneOf.find(
+    (entry) => entry.properties.op.const === 'build_skeleton',
+  );
+  assert.ok(build !== undefined, 'tools.json is missing the build_skeleton operation');
+  assert.equal(build.additionalProperties, false);
+  assert.deepEqual(build.required, ['op', 'anchors', 'links']);
+  assert.deepEqual(Object.keys(build.properties).sort(), ['anchors', 'links', 'op']);
+  assert.deepEqual(build.properties.anchors, {
+    items: { $ref: '#/$defs/anchor' },
+    maxItems: 256,
+    minItems: 1,
+    type: 'array',
+  });
+  assert.deepEqual(build.properties.links, {
+    items: { $ref: '#/$defs/link' },
+    maxItems: 256,
+    type: 'array',
+  });
+  const defs = patch.inputSchema.$defs;
+  assert.deepEqual(defs.anchor, {
+    additionalProperties: false,
+    properties: {
+      id: { $ref: '#/$defs/id' },
+      x: { type: 'number' },
+      y: { type: 'number' },
+    },
+    required: ['id', 'x', 'y'],
+    type: 'object',
+  });
+  assert.deepEqual(defs.link, {
+    additionalProperties: false,
+    properties: {
+      child: { $ref: '#/$defs/id' },
+      parent: { $ref: '#/$defs/id' },
+    },
+    required: ['parent', 'child'],
+    type: 'object',
+  });
+});
+
 test('the contact point command variants and inspect mode stay closed and discoverable', () => {
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
@@ -922,9 +966,10 @@ test('the advertised list stays inside its size budget', () => {
   // measures 26503 B inside 26 KiB (26624 B, 121 B of headroom) rather than
   // dropping any of them from discovery. The additive projection stayed inside
   // 10 KiB by naming the query fields, role/tag annotation narrowing,
-  // revision-bound next_cursor, stale_cursor and the byte-capped mesh page once,
-  // and measures 10189 B (51 B of headroom against 10240 B), so the next
-  // addition there must reclaim bytes.
+  // revision-bound next_cursor, stale_cursor, the byte-capped mesh page, closed
+  // build_skeleton anchor and link shapes once, and removing repeated
+  // description text; it measures 10137 B (103 B of headroom against 10240 B),
+  // so the next addition there must reclaim bytes.
   //
   // The checkpoint tool is advertised in both modes and its definition is
   // shared, so it is budgeted on its own 2 KiB increment instead of being
@@ -934,18 +979,19 @@ test('the advertised list stays inside its size budget', () => {
   // inside that separate cap.
   //
   // The bridge projection, which repeats the document, switch, mask,
-  // annotation, preview, analyze threshold and limit-reading schemas for the
-  // bridge-only tools, measures 47395 B for the seventeen original names inside
-  // 47 KiB (48128 B, 733 B of headroom). Adding the shared checkpoint entry
-  // appends the same 1856 B, so the bridge list is 49251 B: 47 KiB plus the
-  // documented 2 KiB incremental listing cap, not a raised blanket ceiling.
-  // The bridge ceiling keeps main's minimal 47 KiB increase because the
-  // two-variant comparison arguments live in the shared `animator_apply`
-  // definition that the bridge projection repeats verbatim, now alongside the
-  // closed contact point commands; the standalone ceiling remains 26 KiB.
+  // annotation, build_skeleton, preview, analyze threshold, limit-reading and
+  // contact point schemas for the bridge-only tools, measures 47343 B for the
+  // seventeen original names inside 47 KiB (48128 B, 785 B of headroom). Adding
+  // the shared checkpoint entry appends the same 1856 B, so the bridge list is
+  // 49199 B: 47 KiB plus the documented 2 KiB incremental listing cap, not a
+  // raised blanket ceiling. The bridge ceiling keeps main's minimal 47 KiB
+  // increase because the two-variant comparison arguments live in the shared
+  // `animator_apply` definition that the bridge projection repeats verbatim,
+  // alongside the closed contact point commands; the standalone ceiling remains
+  // 26 KiB.
   const legacyKiB = 26; // 26624 B, 121 B of headroom over 26503 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
-  const bridgeKiB = 47; // 48128 B, 733 B of headroom over 47395 B
+  const bridgeKiB = 47; // 48128 B, 785 B of headroom over 47343 B
   const bridgeTools = tools.filter((tool) => !CHECKPOINT_TOOL_NAMES.includes(tool.name));
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(tools);

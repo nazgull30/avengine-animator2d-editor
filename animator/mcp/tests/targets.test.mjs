@@ -1034,6 +1034,7 @@ describe("patchTargets", () => {
       "delete slot",
       "delete layer",
       "delete event",
+      "build skeleton",
       "set object annotation",
       "remove object annotation",
       "duplicate clip",
@@ -1044,10 +1045,22 @@ describe("patchTargets", () => {
       if (entry.properties.op.const.endsWith("_annotation")) {
         assert.ok(entry.required.includes("target"));
         assert.equal(Object.hasOwn(entry.properties, "kind"), false);
+      } else if (entry.properties.op.const === "build_skeleton") {
+        assert.deepEqual(entry.required, ["op", "anchors", "links"]);
+        assert.equal(Object.hasOwn(entry.properties, "kind"), false);
       } else {
         assert.ok(entry.required.includes("kind"));
       }
     }
+    const build = cases.find((entry) => entry.properties.op.const === "build_skeleton");
+    const buildDefs = PATCH_TARGETS_INPUT_SCHEMA.$defs;
+    assert.equal(build.properties.anchors.minItems, 1);
+    assert.equal(build.properties.anchors.maxItems, 256);
+    assert.equal(build.properties.links.maxItems, 256);
+    assert.equal(buildDefs.anchor.additionalProperties, false);
+    assert.deepEqual(buildDefs.anchor.required, ["id", "x", "y"]);
+    assert.equal(buildDefs.link.additionalProperties, false);
+    assert.deepEqual(buildDefs.link.required, ["parent", "child"]);
     assert.ok(TARGETS_SCHEMA_FRAGMENTS.errors.includes("id_rename"));
     assert.deepEqual(TARGETS_SCHEMA_FRAGMENTS.objectKinds, TARGETS_SCHEMA_FRAGMENTS.$defs.objectKind.enum);
     assert.deepEqual(TARGETS_SCHEMA_FRAGMENTS.$defs, PATCH_TARGETS_INPUT_SCHEMA.$defs);

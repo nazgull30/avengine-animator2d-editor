@@ -4,15 +4,16 @@ Additive first step of the Node MCP improvement work: a pure helper pair over
 the existing document shape, with no transport, no Rust and no WASM change.
 
 ```js
-import { selectTargets, patchTargets } from "./targets.mjs";
+import { compileSkeletonAnnotations, selectTargets, patchTargets } from "./targets.mjs";
 ```
 
-Two entry points, one error type:
+Two entry points plus one compiler, one error type:
 
 | export | shape | purpose |
 | --- | --- | --- |
 | `selectTargets(document, query?)` | `{ok, kinds, counts, returned, truncated, targets}` | compact addressed read |
 | `patchTargets(document, operations)` | `{document, applied, counts}` | new whole document for one atomic `replace_document` |
+| `compileSkeletonAnnotations(document, {anchors, links})` | `[{op:"create", kind:"node", value}]` | compile explicit anchors and links to existing node creates |
 | `TargetsError` | `error.code`, `error.details` | every refusal; nothing is mutated before it throws |
 | `SELECT_TARGETS_INPUT_SCHEMA`, `PATCH_TARGETS_INPUT_SCHEMA` | draft 2020-12 | `tools/list` input schemas |
 | `TARGETS_SCHEMA_FRAGMENTS` | shared `$defs`, kinds, error codes | hoist into another tool's `$defs` |
@@ -120,6 +121,9 @@ const { document: next, counts } = patchTargets(document, [
   { op: "update", kind: "layer", id: "fx", fields: { visible: false } },
   { op: "update", kind: "event", clip: "idle", id: "breath", fields: { time_s: 1.0 } },
   { op: "delete", kind: "event", clip: "idle", id: "breath" },
+  { op: "build_skeleton",
+    anchors: [{ id: "tail", x: 4, y: 0 }, { id: "tail_tip", x: 10, y: 0 }],
+    links: [{ parent: "root", child: "tail" }, { parent: "tail", child: "tail_tip" }] },
   { op: "set_annotation", target: { kind: "node", id: "pelvis" },
     roles: ["socket"], tags: ["upper_body"] },
   { op: "set_annotation", target: { kind: "event", clip: "idle", id: "breath" },
@@ -141,6 +145,7 @@ Operation keys (unknown keys are refused everywhere):
 | `update` | `kind`, `id`, `fields`, `clip` (event only) | `fields` = flat, allow-listed, at least one key |
 | `delete` | `kind`, `id`, `clip` (event only) | refuses when something still references it |
 | `duplicate` | `kind: "clip"`, `id`, `newId?`, `name?` | deep copy; `newId` defaults to `<id>-copy` |
+| `build_skeleton` | `anchors`, `links` | explicit rest-space anchors and parent/child links; compiles to node `create` operations |
 | `set_annotation` | `target`, `roles?`, `tags?` | replaces one object's labels; an empty pair removes the entry |
 | `remove_annotation` | `target` | drops the entry, never the object |
 
@@ -162,9 +167,10 @@ Missing optional collections are created on first write; a missing collection
 reads as empty.
 
 `applied` echoes each operation with `{index, op, kind, id}`; `duplicate` adds
-`newId`, `delete slot` adds `skin` and `skin_groups_removed`, and an annotation
-operation reports the target's object `kind`/`id` plus `stored` (`set_annotation`)
-or `removed` (`remove_annotation`).
+`newId`, `delete slot` adds `skin` and `skin_groups_removed`, `build_skeleton`
+reports the first created node as `id` plus `created` in parent-first order, and
+an annotation operation reports the target's object `kind`/`id` plus `stored`
+(`set_annotation`) or `removed` (`remove_annotation`).
 
 Annotation `target` is `{kind, id, clip?}`: `kind` is one of the eleven object
 kinds, `id` is that kind's stable id, and `clip` is required for `event` and
@@ -175,6 +181,50 @@ occurrence of each label per list. Entries are kept in canonical `ObjectRef`
 order, an empty pair or `remove_annotation` deletes the entry, and a patch that
 deletes an annotated object drops its annotation in the same document, so the
 result is never dangling.
+
+### Skeleton construction from anchors and links
+`build_skeleton` constructs skeleton nodes from explicit rest-space coordinates,
+without reading an image, attachment geometry or any recognition result. It is
+advertised inside `animator_patch` as a closed operation, so the tool count stays
+at eighteen and both standalone and bridge modes share the same code path.
+```json
+{
+  "op": "build_skeleton",
+  "anchors": [
+    { "id": "torso", "x": 2, "y": 0 },
+    { "id": "arm_a", "x": 6, "y": 0 },
+    { "id": "leg_a", "x": 2, "y": 4 }
+  ],
+  "links": [
+    { "parent": "root", "child": "torso" },
+    { "parent": "torso", "child": "arm_a" },
+    { "parent": "torso", "child": "leg_a" }
+  ]
+}
+```
+`anchors` is a non-empty list of at most 256 `{id, x, y}` records. Each anchor
+creates one new node with that stable id and name at the given document-space
+rest coordinate. `links` is a list of at most 256 `{parent, child}` records;
+`parent` names another anchor or an existing skeleton node, while `child` names
+a new anchor. A parent may branch to many children, but each anchor has at most
+one parent link. Anchors are compiled to ordinary `create` node operations,
+emitted parent before child with siblings in anchor order, and then run through
+the same atomic `replace_document` path as every other patch operation.
+Every new node keeps its parent's rest linear part (local rotation `0`, scale
+`1`), keeps its rest transform as its default `local`, and converts the anchor
+delta through the parent rest world inverse so the node origin lands exactly on
+its explicit coordinate even under a rotated or scaled ancestor. Its `length` is
+the Euclidean link distance when positive, otherwise `null`; a root anchor has
+`length: null` and `rest.translation` equal to its coordinates.
+Unknown parent or child ids are `dangling_reference`, a link whose child is an
+existing node is `invalid_argument`, a duplicate anchor id or a collision with an
+existing node is `duplicate_id`, a self link, second parent link, cycle, empty
+anchor list or a result with other than one skeleton root is `invalid_value`,
+and unknown keys or non-finite coordinates are refused before any write. The
+whole annotation is validated before it emits any create operation, so a
+refused build leaves the document and revision untouched; a build in a mixed
+batch commits or rolls back with every other operation as one revision and one
+undo step.
 
 ### Guarantees
 
@@ -253,6 +303,7 @@ list stays byte-comparable with the previous server.
 TMPDIR=<t7 temp> node --test animator/mcp/tests/targets.test.mjs
 TMPDIR=<t7 temp> node --test animator/mcp/tests/targets-tools.test.mjs
 TMPDIR=<t7 temp> node --test animator/mcp/tests/standalone-annotations.mjs
+TMPDIR=<t7 temp> node --test animator/mcp/tests/standalone-rig-from-annotations.mjs
 ```
 
 The first suite covers the pure helper against Orbit, the schema v2 fixture and a
@@ -273,3 +324,7 @@ The annotation suite drives the real WebAssembly store through
 `createStandalone()` and covers all eleven object kinds, legacy omission,
 persistence across a reopen, role/tag/id/limit narrowing, invalid targets and
 labels, deletion cleanup, atomicity with structural operations, and undo/redo.
+The rig-from-annotations suite drives `compileSkeletonAnnotations` and the real
+WebAssembly store through `animator_patch`: parent-first branching compilation,
+rotated parent placement, invalid links and duplicate ids, two- and three-node
+cycles, extra roots, stale revisions, mixed-batch atomicity and single-step undo.

@@ -1411,6 +1411,8 @@ const ANNOTATION_OP_FIELDS = Object.freeze({
   set_annotation: ["op", "target", "roles", "tags"],
   remove_annotation: ["op", "target"],
 });
+const BUILD_SKELETON_OP_FIELDS = Object.freeze(["op", "anchors", "links"]);
+const MAX_SKELETON_ANCHORS = 256;
 
 const I32_MIN = -2147483648;
 const I32_MAX = 2147483647;
@@ -1419,15 +1421,28 @@ function normalizeOperation(value, index) {
   const object = requireObject(value, `operations[${index}]`);
   const op = requireString(object.op, `operations[${index}].op`);
   const isAnnotation = Object.hasOwn(ANNOTATION_OP_FIELDS, op);
-  if (!isAnnotation && !Object.hasOwn(OP_FIELDS, op)) {
+  const isBuild = op === "build_skeleton";
+  if (!isAnnotation && !isBuild && !Object.hasOwn(OP_FIELDS, op)) {
     fail(
       "unsupported_operation",
-      `operations[${index}].op "${op}" is not one of ${[...ownKeys(OP_FIELDS), ...ownKeys(ANNOTATION_OP_FIELDS)].join(", ")}`,
+      `operations[${index}].op "${op}" is not one of ${[...ownKeys(OP_FIELDS), ...ownKeys(ANNOTATION_OP_FIELDS), "build_skeleton"].join(", ")}`,
       { path: `operations[${index}].op`, op },
     );
   }
   const path = `operations[${index}]`;
-  rejectUnknownKeys(object, isAnnotation ? ANNOTATION_OP_FIELDS[op] : OP_FIELDS[op], path);
+  rejectUnknownKeys(
+    object,
+    isAnnotation ? ANNOTATION_OP_FIELDS[op] : isBuild ? BUILD_SKELETON_OP_FIELDS : OP_FIELDS[op],
+    path,
+  );
+  if (isBuild) {
+    for (const key of ["anchors", "links"]) {
+      if (!Object.hasOwn(object, key)) {
+        fail("invalid_argument", `${path}.${key} is required`, { path: `${path}.${key}` });
+      }
+    }
+    return { op, kind: null, clip: null, object, path };
+  }
   if (isAnnotation) {
     if (!Object.hasOwn(object, "target")) {
       fail("invalid_argument", `${path}.target is required`, { path: `${path}.target` });
@@ -1497,6 +1512,265 @@ function normalizeAnnotationTarget(value, path) {
   return { kind, id, clip };
 }
 
+// --- skeleton construction from explicit anchors and links ---------------
+//
+// A skeleton annotation is an explicit list of rest-space anchor coordinates
+// and parent/child links. No image recognition or attachment geometry is
+// consulted: every position comes from the caller, and the annotation compiles
+// to ordinary `create` node operations that run through the same atomic
+// `replace_document` path as every other patch operation.
+const IDENTITY_AFFINE = Object.freeze({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+const numberOr = (value, fallback) =>
+  typeof value === "number" && Number.isFinite(value) ? value : fallback;
+/** Convert one TRS transform to a 2D affine matrix [[a,c,e],[b,d,f]]. */
+function transformAffine(transform) {
+  if (!isPlainObject(transform)) return IDENTITY_AFFINE;
+  const translation = isPlainObject(transform.translation) ? transform.translation : {};
+  const scale = isPlainObject(transform.scale) ? transform.scale : {};
+  const rotation = numberOr(transform.rotation_rad, 0);
+  const sx = numberOr(scale.x, 1);
+  const sy = numberOr(scale.y, 1);
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return {
+    a: cos * sx,
+    b: sin * sx,
+    c: -sin * sy,
+    d: cos * sy,
+    e: numberOr(translation.x, 0),
+    f: numberOr(translation.y, 0),
+  };
+}
+function composeAffine(parent, local) {
+  return {
+    a: parent.a * local.a + parent.c * local.b,
+    b: parent.b * local.a + parent.d * local.b,
+    c: parent.a * local.c + parent.c * local.d,
+    d: parent.b * local.c + parent.d * local.d,
+    e: parent.a * local.e + parent.c * local.f + parent.e,
+    f: parent.b * local.e + parent.d * local.f + parent.f,
+  };
+}
+function existingRestWorlds(document) {
+  const byId = new Map();
+  for (const node of entriesOf(document, "node")) {
+    if (typeof node.id === "string") byId.set(node.id, node);
+  }
+  const cache = new Map();
+  const visiting = new Set();
+  const worldOf = (id) => {
+    if (cache.has(id)) return cache.get(id);
+    const node = byId.get(id);
+    if (!node) return IDENTITY_AFFINE;
+    if (visiting.has(id)) return IDENTITY_AFFINE;
+    visiting.add(id);
+    const parent = typeof node.parent === "string" ? worldOf(node.parent) : IDENTITY_AFFINE;
+    const world = composeAffine(parent, transformAffine(node.rest));
+    visiting.delete(id);
+    cache.set(id, world);
+    return world;
+  };
+  for (const id of byId.keys()) worldOf(id);
+  return cache;
+}
+const copyTransform = (transform) => ({
+  translation: { x: transform.translation.x, y: transform.translation.y },
+  rotation_rad: transform.rotation_rad,
+  scale: { x: transform.scale.x, y: transform.scale.y },
+});
+/**
+ * Compile one explicit anchor/link annotation into ordinary node `create`
+ * operations.
+ *
+ * Anchors name new nodes at document-space rest coordinates; links name their
+ * parent, either another anchor or an existing skeleton node. Every new node
+ * keeps the parent's rest linear part (rotation 0, scale 1 locally), sits
+ * exactly on its anchor coordinate, and takes the link distance as `length`
+ * when positive. Parents are emitted before children and siblings keep their
+ * anchor order. The whole annotation is validated before any operation is
+ * returned; a cycle, duplicate link, unknown endpoint, duplicate id or extra
+ * skeleton root throws `TargetsError` and produces nothing.
+ */
+export function compileSkeletonAnnotations(document, annotation, path = "build_skeleton") {
+  const object = requireObject(annotation, path);
+  rejectUnknownKeys(object, ["anchors", "links"], path);
+  const rawAnchors = requireArray(object.anchors, `${path}.anchors`);
+  const rawLinks = requireArray(object.links, `${path}.links`);
+  if (rawAnchors.length < 1 || rawAnchors.length > MAX_SKELETON_ANCHORS) {
+    fail("invalid_value", `${path}.anchors must contain 1..=${MAX_SKELETON_ANCHORS} anchors`, {
+      path: `${path}.anchors`,
+      min: 1,
+      max: MAX_SKELETON_ANCHORS,
+    });
+  }
+  if (rawLinks.length > MAX_SKELETON_ANCHORS) {
+    fail("invalid_value", `${path}.links accepts at most ${MAX_SKELETON_ANCHORS} links`, {
+      path: `${path}.links`,
+      max: MAX_SKELETON_ANCHORS,
+    });
+  }
+  const existing = entriesOf(document, "node");
+  const existingIds = new Set(
+    existing.filter((node) => typeof node.id === "string").map((node) => node.id),
+  );
+  const anchors = new Map();
+  for (const [index, entry] of rawAnchors.entries()) {
+    const at = `${path}.anchors[${index}]`;
+    const raw = requireObject(entry, at);
+    rejectUnknownKeys(raw, ["id", "x", "y"], at);
+    const id = requireId(raw.id, `${at}.id`);
+    if (existingIds.has(id) || anchors.has(id)) {
+      fail("duplicate_id", `${at}.id "${id}" already names a skeleton node`, { path: `${at}.id`, id });
+    }
+    anchors.set(id, {
+      id,
+      x: requireFiniteNumber(raw.x, `${at}.x`),
+      y: requireFiniteNumber(raw.y, `${at}.y`),
+    });
+  }
+  const parentOf = new Map();
+  for (const [index, entry] of rawLinks.entries()) {
+    const at = `${path}.links[${index}]`;
+    const raw = requireObject(entry, at);
+    rejectUnknownKeys(raw, ["parent", "child"], at);
+    const parent = requireId(raw.parent, `${at}.parent`);
+    const child = requireId(raw.child, `${at}.child`);
+    if (!anchors.has(child)) {
+      if (existingIds.has(child)) {
+        fail("invalid_argument", `${at}.child must name a new anchor, not existing node "${child}"`, {
+          path: `${at}.child`,
+          id: child,
+        });
+      }
+      fail("dangling_reference", `${at}.child references unknown anchor "${child}"`, {
+        path: `${at}.child`,
+        id: child,
+      });
+    }
+    if (!anchors.has(parent) && !existingIds.has(parent)) {
+      fail("dangling_reference", `${at}.parent references unknown anchor or node "${parent}"`, {
+        path: `${at}.parent`,
+        id: parent,
+      });
+    }
+    if (parent === child) {
+      fail("invalid_value", `${at} links anchor "${child}" to itself`, { path: at, id: child });
+    }
+    if (parentOf.has(child)) {
+      fail("invalid_value", `${at} gives anchor "${child}" a second parent link`, {
+        path: `${at}.child`,
+        id: child,
+      });
+    }
+    parentOf.set(child, parent);
+  }
+  for (const id of anchors.keys()) {
+    const seen = new Set([id]);
+    let cursor = parentOf.get(id);
+    while (cursor !== undefined && anchors.has(cursor)) {
+      if (seen.has(cursor)) {
+        fail("invalid_value", `${path}.links contains a cycle at anchor "${id}"`, {
+          path: `${path}.links`,
+          id,
+        });
+      }
+      seen.add(cursor);
+      cursor = parentOf.get(cursor);
+    }
+  }
+  const existingRoots = existing.filter((node) => node.parent === null || node.parent === undefined).length;
+  const newRoots = [...anchors.keys()].filter((id) => !parentOf.has(id)).length;
+  const totalRoots = existingRoots + newRoots;
+  if (totalRoots !== 1) {
+    fail(
+      "invalid_value",
+      totalRoots > 1
+        ? `${path} would leave ${totalRoots} skeleton roots; link every anchor into the existing skeleton`
+        : `${path} would leave no skeleton root`,
+      { path, roots: totalRoots },
+    );
+  }
+  const worlds = existingRestWorlds(document);
+  const linearCache = new Map();
+  const linearOfAnchor = (id) => {
+    if (linearCache.has(id)) return linearCache.get(id);
+    const parent = parentOf.get(id);
+    let linear;
+    if (parent === undefined) {
+      linear = { a: 1, b: 0, c: 0, d: 1 };
+    } else if (anchors.has(parent)) {
+      linear = linearOfAnchor(parent);
+    } else {
+      const world = worlds.get(parent) ?? IDENTITY_AFFINE;
+      linear = { a: world.a, b: world.b, c: world.c, d: world.d };
+    }
+    linearCache.set(id, linear);
+    return linear;
+  };
+  const compiled = [];
+  const emitted = new Set();
+  const emit = (id) => {
+    if (emitted.has(id)) return;
+    const parent = parentOf.get(id);
+    if (parent !== undefined && anchors.has(parent)) emit(parent);
+    const anchor = anchors.get(id);
+    let rest;
+    let length = null;
+    if (parent === undefined) {
+      rest = {
+        translation: { x: anchor.x, y: anchor.y },
+        rotation_rad: 0,
+        scale: { x: 1, y: 1 },
+      };
+    } else {
+      let origin;
+      let linear;
+      if (anchors.has(parent)) {
+        const parentAnchor = anchors.get(parent);
+        origin = { x: parentAnchor.x, y: parentAnchor.y };
+        linear = linearOfAnchor(parent);
+      } else {
+        const world = worlds.get(parent) ?? IDENTITY_AFFINE;
+        origin = { x: world.e, y: world.f };
+        linear = { a: world.a, b: world.b, c: world.c, d: world.d };
+      }
+      const det = linear.a * linear.d - linear.b * linear.c;
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+        fail("invalid_value", `${path} parent "${parent}" has a singular rest transform`, {
+          path: `${path}.links`,
+          id: parent,
+        });
+      }
+      const dx = anchor.x - origin.x;
+      const dy = anchor.y - origin.y;
+      const distance = Math.hypot(dx, dy);
+      length = distance > 0 ? distance : null;
+      rest = {
+        translation: {
+          x: (linear.d * dx - linear.c * dy) / det,
+          y: (-linear.b * dx + linear.a * dy) / det,
+        },
+        rotation_rad: 0,
+        scale: { x: 1, y: 1 },
+      };
+    }
+    compiled.push({
+      op: "create",
+      kind: "node",
+      value: {
+        id,
+        name: id,
+        parent: parent ?? null,
+        rest,
+        local: copyTransform(rest),
+        length,
+      },
+    });
+    emitted.add(id);
+  };
+  for (const id of anchors.keys()) emit(id);
+  return compiled;
+}
 function currentLayerOfSlot(document, slot) {
   const layers = entriesOf(document, "layer");
   return layers.find((layer) => layer.id === slot.layer) ?? null;
@@ -2124,6 +2398,19 @@ function applyOperation(document, index, operation) {
   const { op, kind, clip, object, path } = normalized;
   const idField = Object.hasOwn(object, "id") ? object.id : null;
 
+  if (op === "build_skeleton") {
+    const compiled = compileSkeletonAnnotations(
+      document,
+      { anchors: object.anchors, links: object.links },
+      path,
+    );
+    const created = [];
+    for (const compiledOp of compiled) {
+      const result = applyOperation(document, index, compiledOp);
+      created.push(result.id);
+    }
+    return { index, op, kind: "node", id: created[0] ?? null, created };
+  }
   if (op === "set_annotation" || op === "remove_annotation") {
     const target = normalized.target;
     if (!annotationTargetResolves(document, target)) {
@@ -2778,13 +3065,11 @@ const TARGETS_DEFS = Object.freeze({
     type: "string",
     minLength: 1,
     maxLength: MAX_ANNOTATION_LABEL_BYTES,
-    description: "1..64 UTF-8 bytes, no edge or control whitespace.",
   },
   annotationTarget: {
     type: "object",
     additionalProperties: false,
     required: ["kind", "id"],
-    description: "Object addressed by kind and stable id; event also carries clip.",
     properties: {
       kind: { $ref: "#/$defs/objectKind" },
       id: { $ref: "#/$defs/id" },
@@ -2796,6 +3081,25 @@ const TARGETS_DEFS = Object.freeze({
     maxItems: 64,
     uniqueItems: true,
     items: { $ref: "#/$defs/annotationLabel" },
+  },
+  anchor: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "x", "y"],
+    properties: {
+      id: { $ref: "#/$defs/id" },
+      x: { type: "number" },
+      y: { type: "number" },
+    },
+  },
+  link: {
+    type: "object",
+    additionalProperties: false,
+    required: ["parent", "child"],
+    properties: {
+      parent: { $ref: "#/$defs/id" },
+      child: { $ref: "#/$defs/id" },
+    },
   },
   id: {
     type: "string",
@@ -2811,8 +3115,6 @@ const TARGETS_DEFS = Object.freeze({
   blendMode: {
     type: "string",
     enum: [...BLEND_MODES],
-    description:
-      "Source compositing for the slot: normal is the default source-over mode and is stored by omission.",
   },
   payload: {
     type: "object",
@@ -3048,6 +3350,26 @@ const DELETE_CASES = ["node", "clip", "slot", "layer", "event"].map((kind) => ({
   },
 }));
 
+const BUILD_SKELETON_CASES = [
+  {
+    title: "build skeleton",
+    required: ["anchors", "links"],
+    properties: {
+      op: { const: "build_skeleton" },
+      anchors: {
+        type: "array",
+        minItems: 1,
+        maxItems: 256,
+        items: { $ref: "#/$defs/anchor" },
+      },
+      links: {
+        type: "array",
+        maxItems: 256,
+        items: { $ref: "#/$defs/link" },
+      },
+    },
+  },
+];
 const ANNOTATION_CASES = [
   {
     title: "set object annotation",
@@ -3133,6 +3455,7 @@ export const PATCH_TARGETS_INPUT_SCHEMA = Object.freeze({
           ...CREATE_CASES.map(toOperation),
           ...UPDATE_CASES.map(toOperation),
           ...DELETE_CASES.map(toOperation),
+          ...BUILD_SKELETON_CASES.map(toOperation),
           ...ANNOTATION_CASES.map(toOperation),
           toOperation({
             title: "duplicate clip",
@@ -3289,13 +3612,13 @@ export const TARGET_TOOL_DEFINITIONS = Object.freeze([
   Object.freeze({
     name: "animator_select",
     description:
-      "Read compact, addressed targets without mutating the document: kinds, ids, clip, limit, cursor and role/tag to narrow the annotation page. next_cursor resumes a target-list page after its last target at the same revision; a cursor from another revision or for a removed target is stale_cursor. A slot, attachment, vertices or integer cursor query returns one byte-capped mesh page. Optional base_revision refuses a stale read.",
+      "Read compact addressed targets by kinds, ids, clip, limit, cursor or role/tag filters; stale cursors refuse. Mesh fields return one byte-capped page; optional base_revision guards the read.",
     inputSchema: SELECT_TARGETS_TOOL_INPUT_SCHEMA,
   }),
   Object.freeze({
     name: "animator_patch",
     description:
-      "Apply targeted node, clip, slot, layer, event and annotation operations atomically as one replace_document at base_revision; deleting an annotated object drops its annotation. Returns {ok:true,revision,base_revision,applied,counts} or {ok:false,revision,error}; a refused operation leaves the document untouched.",
+      "Apply node, clip, slot, layer, event, annotation or build_skeleton operations atomically at base_revision; deleting an annotated object drops its annotation; refusals write nothing.",
     inputSchema: PATCH_TARGETS_TOOL_INPUT_SCHEMA,
   }),
 ]);
