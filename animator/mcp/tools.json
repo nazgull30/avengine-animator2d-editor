@@ -2242,7 +2242,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Pin a contiguous chain to an authored path; spacing sets adjacent joint distance and start offsets the first joint. Omitted mode keeps tangent placement.",
+              "description": "Pin a contiguous chain to an authored path; spacing sets adjacent joint distance and start offsets the first joint.",
               "properties": {
                 "chain": {
                   "items": {
@@ -2256,7 +2256,7 @@
                   "const": "bone_path"
                 },
                 "mode": {
-                  "description": "tangent seats each joint on its sample; chain_scale spans each sample by rotating and scaling the preceding bone. Omitted keeps tangent.",
+                  "description": "Placement: omitted keeps tangent.",
                   "enum": [
                     "tangent",
                     "chain_scale"
@@ -2330,7 +2330,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Seat a contiguous chain on a path whose points are driven by weighted skeleton bones; chain_scale spans each sampled point. Requires schema v6.",
+              "description": "Seat a contiguous chain on a path whose points are driven by weighted skeleton bones. Requires schema v6.",
               "properties": {
                 "chain": {
                   "items": {
@@ -2343,7 +2343,7 @@
                   "const": "weighted_path"
                 },
                 "mode": {
-                  "description": "tangent seats each joint on its sample; chain_scale spans each sample by rotating and scaling the preceding bone. Omitted keeps tangent.",
+                  "description": "Placement: omitted keeps tangent.",
                   "enum": [
                     "tangent",
                     "chain_scale"

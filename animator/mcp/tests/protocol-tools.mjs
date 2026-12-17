@@ -603,14 +603,29 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.deepEqual(Object.keys(bonePath.properties).sort(), [
     'chain',
     'kind',
+    'mode',
     'path',
     'spacing',
     'start',
   ]);
+  // Placement mode is optional and defaults to tangent, so no earlier
+  // document needs a schema version bump for it.
+  assert.deepEqual(bonePath.properties.mode, {
+    description: 'Placement: omitted keeps tangent.',
+    enum: ['tangent', 'chain_scale'],
+    type: 'string',
+  });
+  assert.ok(!bonePath.required.includes('mode'), 'placement mode must stay optional');
   assert.equal(bonePath.properties.chain.minItems, 1);
   assert.equal(bonePath.properties.chain.maxItems, 256);
   assert.deepEqual(bonePath.properties.chain.items, { type: 'string' });
   assert.equal(bonePath.properties.spacing.exclusiveMinimum, 0);
+  const weightedPath = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'weighted_path',
+  );
+  assert.ok(weightedPath !== undefined, 'tools.json is missing the weighted_path kind');
+  assert.deepEqual(weightedPath.properties.mode, bonePath.properties.mode);
+  assert.ok(!weightedPath.required.includes('mode'), 'weighted placement mode must stay optional');
   assert.deepEqual(bonePath.properties.path, { $ref: '#/$defs/path' });
   const path = defs.path;
   assert.equal(path.additionalProperties, false);
