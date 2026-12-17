@@ -10,6 +10,7 @@ Run the checks from the repository root:
 
 ```sh
 node --test reference/projects.test.mjs
+node --test reference/motion-agent.test.mjs
 ```
 
 The test needs no browser, Cargo build or network access. It loads each project
@@ -77,6 +78,43 @@ A downstream visual test can render the same request and compare the silhouette
 against `bounds`, the attachment pivots and draw order, instead of diffing raw
 pixels across hosts, fonts and GPU drivers.
 
+## Motion-agent regression
+
+`reference/motion-agent.test.mjs` replays a full edit loop over the marionette
+and keeps the before/after numbers as assertions. It copies the rig into a
+temporary directory (the MCP surface has no file access, so the isolated copy
+is made in Node and the committed file is only read), then:
+
+1. inspects the rig through `animator_inspect`: 24 nodes, five constraints,
+   clips `wave` and `stride`, skin `marionette`;
+2. creates clip `walk_agent` with `animator_generate` (`walk_cycle`), whose
+   default binding keys the leg bones `thigh_l` and `thigh_r` with three
+   rotation keys each;
+3. evaluates it with `animator_sample` and `animator_analyze` and records the
+   defect: no foot moves on the whole sampling grid (world excursion `0.0`
+   units on both axes), velocity peak `0.95` units/s, and zero contact slide
+   because both feet sit still;
+4. confirms the cause: removing all six thigh keys leaves every foot and knee
+   world transform unchanged to `3.2e-14` units, so those channels were never
+   sampled - the enabled `leg_ik_l`/`leg_ik_r` constraints re-solve both legs
+   onto the static `foot_target_l`/`foot_target_r` nodes;
+5. corrects the clip in one atomic `batch` that keys the IK targets instead of
+   the solved bones (stance constant, swing lifted and advanced), and
+   re-evaluates: each foot now lifts `12` units and strides `10` units, the
+   stance windows still slide `0` units inside a `0.02` unit tolerance, the
+   velocity peak rises to `66.15` units/s, and the seam still closes with a
+   `0` loop gap;
+6. checks that one undo restores the inert clip and one redo replays the fix.
+
+The same tool calls were exercised over the server's JSON-RPC stdio transport
+before this test was written; the regression reuses `createStandalone` so it
+stays one process and needs no launcher or browser.
+
+The lesson for automation: a procedural generator binds skeleton nodes, so on
+a rig whose active constraints own a chain it produces keys that the sampler
+overwrites. Measure the sampled world motion before trusting a generated clip,
+and author the constraint targets when the chain is IK driven.
+
 ## Limitations
 
 - The snapshots are sampler output, not pixels. They catch pose, hierarchy,
@@ -97,3 +135,22 @@ pixels across hosts, fonts and GPU drivers.
   samples use the stable `wave` clip and its name-independent time offsets.
 - Samples are evaluated with the default document time base and skin; other
   skins, unit scales or retargeted copies are out of scope.
+- The `walk_cycle` generator behind `animator_generate` binds skeleton nodes
+  only, so it cannot drive an IK chain and produces inert leg keys on the
+  marionette. It also does not disclose that: `validate_bindings` in
+  `animator/crates/runtime/src/procedural.rs` only rejects a missing or
+  duplicated binding node, `ProceduralError` has no constraint-aware variant,
+  and both the runtime and MCP guides present the generators as authoring for
+  arbitrary rigs. The call therefore returns `ok: true` and the diagnostics
+  report zero issues while the sampled feet never move;
+  `generate_walk_cycle_clip` (`procedural.rs:1060`, with
+  `generate_breathing_clip` sharing `validate_bindings`) is the follow-up
+  target for a constraint-aware check or an explicit unsupported-rig error.
+  The motion-agent regression documents the gap instead of hiding it.
+- `joint_limits` in `animator_analyze` compare the absolute local rotation with
+  the given window, not the deviation from the rest pose. A narrow window such
+  as `+-0.6` rad therefore reports the marionette's resting bent leg as already
+  violated, so this fixture does not use joint limits as a defect signal.
+- The motion-agent numbers are text metrics from one rig. They do not cover
+  rendered frames, mesh deformation, root motion, retargeted rigs or any
+  second animation archetype.
