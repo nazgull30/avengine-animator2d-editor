@@ -245,8 +245,8 @@ suites live in `animator/mcp/tests` and are listed in the
   kinds, `mode` for interpolation).
 - `schema_version` is an integer. `1` is the default and legacy version; `2`
   is the opt-in extension version, `3` adds linked mesh attachments, `4` adds
-  slot range clipping masks, `5` adds clip time maps and `6` adds the weighted
-  path constraint; any other value is rejected
+  slot range clipping masks, `5` adds clip time maps, `6` adds the weighted path
+  constraint and `7` adds the per-slot RGBA tint; any other value is rejected
   (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
   are rejected (`deny_unknown_fields`).
 - v1 is preserved unchanged: every v1 document parses, validates and serializes
@@ -278,6 +278,11 @@ suites live in `animator/mcp/tests` and are listed in the
   document declaring `schema_version: 1` to `5` that carries a
   `weighted_path` is rejected with `VersionRestricted { minimum_version: 6,
   .. }`.
+- v7 is strictly additive over v1 to v6 and adds `Slot::tint` and
+  `Clip::color_tracks`, described under
+  [Slot tint and color tracks](#slot-tint-and-color-tracks). Both are skipped
+  at their default, and an older document that carries either is rejected with
+  `VersionRestricted { minimum_version: 7, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are ten deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -297,13 +302,11 @@ suites live in `animator/mcp/tests` and are listed in the
   Validation is also available separately via `AnimDocument::validate`.
 - Defaults exist only where marked in the types (`name = ""`, optional vectors
   and maps empty, `Interpolation::Linear`, `Constraint::blend = 1.0`,
-  `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
+  `Slot::blend_mode = normal`, `Slot::tint = white`, `CopyCoefficients` channels
+  = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_tracks`,
-  `locked_keys`, `locked_time_ranges`, `clip_notes` and a normal
-  `Slot::blend_mode`, which are
-  skipped when empty or at their default, so older output is unchanged.
+  `clip.color_tracks`, `textures`, `annotations`, `contact_points`,
 
 ## Identifiers, units and coordinate space
 
@@ -402,6 +405,46 @@ fields.
     [Linked mesh attachments](#linked-mesh-attachments).
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
+
+#### Slot tint and color tracks (v7)
+
+`Slot::tint: SlotColor { r, g, b, a }` is a straight (non-premultiplied)
+RGBA multiplier applied to one slot's source pixels:
+
+```text
+src_rgb'   = src_rgb   * tint.rgb
+src_alpha' = src_alpha * tint.a
+```
+
+Every channel is finite and within `0..=1`. White with alpha 1 is the
+identity and is skipped when serializing, so a document without a tint keeps
+its exact RON and JSON bytes. A renderer applies the multiplier to straight
+color *before* premultiplying, so a premultiplied pipeline stays consistent:
+`(src_rgb * tint.rgb) * (src_alpha * tint.a)`. The per-slot `blend_mode`
+formulas above then compose with the tinted straight source unchanged.
+Tinting never changes visibility, draw order, layer masks or clipping.
+
+`Clip.color_tracks: Vec<SlotColorTrack { slot, keys }>` is continuous, at
+most one track per slot per clip, and skipped when empty. A
+`SlotColorKey { time_s, color, interpolation }` uses the same strictly
+increasing `0..=duration_s` times and segment interpolation modes as scalar
+and vector channels. Before the first key the first color holds, after the
+last key the last color holds, and between keys all four channels interpolate
+linearly (or through the eased segment parameter) in straight RGBA. A keyed
+color replaces the slot's static `tint` for that clip, so fading to alpha 0
+hides the source and a later key restores it exactly. Clip and layer masks
+gate the track exactly like the other slot tracks. Layered `mix` and
+`crossfade` compose tints like scalar channels: `override` layers fade toward
+their sampled color, `additive` layers add `weight * (value - tint)` relative
+to the slot's static tint, and the result is clamped to `0..=1`.
+
+Native sampling carries the evaluated multiplier as `SlotSample::tint` and
+`Drawable::tint`; both are omitted at the identity white. The runtime
+evaluates and interpolates the value, so a native consumer needs no renderer.
+`set_slot_tint`, `set_slot_color_key` and `remove_slot_color_key` author the
+same values as undoable document commands and upgrade a legacy document to
+schema v7 in the same revision; `remove_slot_color_key` prunes a track once
+its last key is gone.
 
 ### Mesh attachments
 
@@ -1100,7 +1143,9 @@ Per-clip influence (v2):
 ### Clips, keys, events and discrete tracks
 
 A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
-`transform_tracks`, `attachment_tracks`, `draw_order_tracks` and `events`.
+`transform_tracks`, `attachment_tracks`, `draw_order_tracks`,
+`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks))
+and `events`.
 
 - `NodeTransformTrack` targets one node (at most one track per node per clip)
   with independent `translation: Vec<Vec2Key>`, `rotation: Vec<ScalarKey>` and

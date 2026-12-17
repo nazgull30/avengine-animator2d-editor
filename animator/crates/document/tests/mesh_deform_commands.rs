@@ -103,6 +103,7 @@ fn fixture() -> AnimDocument {
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
     });
     doc.validate()
         .expect("fixture with an empty clip validates");

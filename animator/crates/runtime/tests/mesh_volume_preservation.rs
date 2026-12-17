@@ -349,6 +349,7 @@ fn add_correction_clip(doc: &mut AnimDocument, theta: f64) {
             keys: vec![deform_key(theta)],
         }],
         events: vec![],
+        color_tracks: Default::default(),
     });
     doc.validate().expect("correction clip validates");
 }
@@ -717,6 +718,7 @@ fn triangle_diagnostics_normalise_the_bend_area_loss_away() {
         influence_tracks: vec![],
         mesh_deform_tracks: vec![],
         events: vec![],
+        color_tracks: Default::default(),
     });
     doc.validate().expect("probe clip validates");
 

@@ -8,7 +8,7 @@
 
 use avengine_animator_schema::{
     AnimDocument, Attachment, AttachmentId, AttachmentKind, ContractError, Pivot,
-    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V6, Slot, SlotId, SlotSkin,
+    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V7, Slot, SlotId, SlotSkin,
     ValidationError, Vec2,
 };
 
@@ -181,13 +181,13 @@ fn versions_below_three_reject_linked_mesh() {
         other => panic!("v2 must reject a linked mesh, got {other:?}"),
     }
 
-    let v7 = LINKED_RON.replacen("schema_version: 3", "schema_version: 7", 1);
-    match AnimDocument::from_ron(&v7) {
+    let unknown = LINKED_RON.replacen("schema_version: 3", "schema_version: 8", 1);
+    match AnimDocument::from_ron(&unknown) {
         Err(ContractError::Validation(ValidationError::UnsupportedVersion {
             found,
             supported,
         })) => {
-            assert_eq!((found, supported), (7, SCHEMA_VERSION_V6));
+            assert_eq!((found, supported), (8, SCHEMA_VERSION_V7));
         }
         other => panic!("unknown versions must be rejected, got {other:?}"),
     }
@@ -264,6 +264,7 @@ fn cross_slot_link_is_rejected() {
         default_attachment: None,
         draw_order: 1,
         blend_mode: avengine_animator_schema::BlendMode::Normal,
+        tint: Default::default(),
     });
     doc.skins[1].slots.push(SlotSkin {
         slot: SlotId::from("cape"),

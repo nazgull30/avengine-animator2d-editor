@@ -1475,7 +1475,12 @@ function AnimatorEditor({
                   commit={(next) => mutate(() => {
                     session.apply(revision, {
                       type: "replace_document",
-                      document: { ...doc, clips: doc.clips.map(c => c === clip ? next : c) },
+                      document: {
+                        ...doc,
+                        schema_version:
+                          next.color_tracks?.length && doc.schema_version < 7 ? 7 : doc.schema_version,
+                        clips: doc.clips.map(c => c === clip ? next : c),
+                      },
                     });
                   })}
                 />
