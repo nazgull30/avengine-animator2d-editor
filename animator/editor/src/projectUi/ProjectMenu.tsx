@@ -4,6 +4,7 @@ import {
   FileArchive,
   FolderInput,
   FolderOpen,
+  Grid2X2,
   Layers,
   Save,
 } from "lucide-react";
@@ -18,6 +19,7 @@ type Props = {
   openZip(): void;
   saveFolder(as: boolean): void;
   exportZip(): void;
+  packAtlas(): void;
 };
 
 export function ProjectMenu({
@@ -28,6 +30,7 @@ export function ProjectMenu({
   openZip,
   saveFolder,
   exportZip,
+  packAtlas,
 }: Props) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -121,6 +124,10 @@ export function ProjectMenu({
               Save Project As…
             </button>
           )}
+          <button role="menuitem" tabIndex={-1} onClick={packAtlas}>
+            <Grid2X2 />
+            Pack texture atlas…
+          </button>
           <hr />
           <button role="menuitem" tabIndex={-1} onClick={openZip}>
             <FileArchive />

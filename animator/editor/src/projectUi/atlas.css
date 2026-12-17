@@ -1,0 +1,41 @@
+.atlasDialog {
+  width: min(440px, 92vw);
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid #444955;
+  border-radius: 10px;
+  padding: 20px;
+  box-shadow: 0 18px 56px #0007;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.atlasDialog::backdrop {
+  background: #10121899;
+}
+.atlasDialog > strong {
+  display: block;
+  font-size: 18px;
+  margin-bottom: 10px;
+}
+.atlasDialog p {
+  margin: 0 0 8px;
+}
+.atlasDialog .atlasHint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.atlasDialog .atlasError {
+  color: #ffb4a8;
+}
+.atlasDialog .atlasStatus {
+  color: var(--mint);
+}
+.atlasDialog .atlasActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.atlasDialog .atlasActions button {
+  padding: 7px 12px;
+}

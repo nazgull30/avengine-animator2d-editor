@@ -5,6 +5,7 @@ import { Help } from "./help/Help";
 import { CharacterPicker } from "./CharacterPicker";
 import type { ImageAssets } from "./imageAssets";
 import { ProjectMenu } from "./projectUi/ProjectMenu";
+import { AtlasDialog } from "./projectUi/AtlasDialog";
 import {
   directoryPicker,
   downloadBlob,
@@ -88,6 +89,7 @@ export function ProjectFiles({
     showReading(value);
   }
   const [folder, setFolder] = useState(project.folder);
+  const [atlasOpen, showAtlas] = useState(false);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const stamp = () => ({
@@ -386,6 +388,7 @@ export function ProjectFiles({
           importPsd={() => choose(picker.current)}
           saveFolder={(as) => void save(false, as)}
           exportZip={() => void save(true)}
+          packAtlas={() => showAtlas(true)}
         />
         <input
           hidden
@@ -455,6 +458,14 @@ export function ProjectFiles({
           </button>
         ))}
       </div>
+      {atlasOpen && (
+        <AtlasDialog
+          images={registry}
+          textures={session.snapshot().document.textures ?? {}}
+          filename={filename}
+          close={() => showAtlas(false)}
+        />
+      )}
       <Recovery
         recovery={recovery}
         disabled={reading}
