@@ -554,6 +554,13 @@ invalid `fps`, an unknown variant index, an exceeded key budget or a clip
 whose enabled constraint still changes it is `invalid_argument`, and nothing
 is committed. The command is version-neutral and never edits another clip.
 
+The bake is checked against the document's bone locks like every other
+command: when any node it would rewrite is protected, the whole revision is
+rejected as `invalid_argument` naming that bone, with the document, revision
+and both history stacks unchanged. Unlocking the bone first - alone or in the
+same batch ahead of the bake, then re-locking after it - lets the bake commit,
+so one batch and one undo cover the unlock, the bake and the re-lock.
+
 ### Switching a two-bone chain between IK and FK
 
 `switch_two_bone_ik_to_fk { clip, constraint, time_s }` and

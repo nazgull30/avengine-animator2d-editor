@@ -62,6 +62,7 @@ fn document_with_periodic_clip() -> AnimDocument {
         slot_range_masks: Vec::new(),
         clips: Vec::new(),
         poses: Vec::new(),
+        locked_bones: Vec::new(),
     };
     doc.validate().expect("fixture validates");
     let clip = generate_periodic_motion_clip(
@@ -228,4 +229,66 @@ fn bake_motion_variant_round_trips_through_json() {
     let mut store = DocumentStore::new(document_with_periodic_clip()).expect("valid store");
     store.apply(0, parsed).expect("parsed command applies");
     assert_eq!(store.revision(), 1);
+}
+
+#[test]
+fn bake_motion_variant_refuses_a_locked_channel_node_atomically() {
+    let mut store = DocumentStore::new(document_with_periodic_clip()).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetLockedBones {
+                nodes: vec![NodeId::from("bob")],
+            },
+        )
+        .expect("lock accepted");
+    let before = store.snapshot();
+
+    let error = store
+        .apply(1, command(0.5, 1.5, 20))
+        .expect_err("a locked channel node refuses the variant bake");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("bob"), "{}", error.message);
+    assert_eq!(store.revision(), 1);
+    assert_eq!(store.document(), &before.document);
+
+    // The rejected bake never entered history: one undo removes only the lock.
+    let revision = store.undo(1).expect("undo of the accepted lock");
+    assert_eq!(revision, 2);
+    assert!(store.document().locked_bones.is_empty());
+    assert_eq!(store.document().clips, before.document.clips);
+}
+
+#[test]
+fn unlocked_variant_bake_writes_interval_keys_in_one_batch() {
+    let mut store = DocumentStore::new(document_with_periodic_clip()).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetLockedBones {
+                nodes: vec![NodeId::from("bob")],
+            },
+        )
+        .expect("lock accepted");
+    let before = store.snapshot();
+
+    let revision = store
+        .apply(
+            1,
+            Command::Batch {
+                commands: vec![
+                    Command::SetLockedBones {
+                        nodes: Vec::new(),
+                    },
+                    command(0.5, 1.5, 20),
+                    Command::SetLockedBones {
+                        nodes: vec![NodeId::from("bob")],
+                    },
+                ],
+            },
+        )
+        .expect("a batch unlocks before it bakes");
+    assert_eq!(revision, 2);
+    assert_eq!(store.document().locked_bones, vec![NodeId::from("bob")]);
+    assert_ne!(store.document().clips, before.document.clips);
 }

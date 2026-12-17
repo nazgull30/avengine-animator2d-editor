@@ -471,7 +471,9 @@ export class Animator {
     }
     /**
      * Compose ordered clip layers with a `{ pose?, skin, layers,
-     * discrete_policy, base_revision? }` JSON request. Read-only: the store,
+     * discrete_policy, base_revision? }` JSON request. Each layer is `{ clip,
+     * time_s, weight, mode, enabled?, mask? }`, where `enabled` defaults to
+     * `true` and a disabled layer contributes nothing. Read-only: the store,
      * revision and history are unchanged. Success returns
      * `{ ok, revision, sample }`; runtime failures return a `mix_error`
      * envelope with the runtime error `kind` and fields.
