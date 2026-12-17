@@ -60,15 +60,15 @@ try {
     }
     console.log("PASS standalone without example packs");
   } else {
-    // One example pack ships with the studio; the menu is built from the pack
+    // Three example packs ship with the studio; the menu is built from the pack
     // table, so the list is exactly the directories the build found.
-    const packs = ["Orbit"];
+    const packs = ["Fabric", "Orbit", "Ribbon"];
     await trigger.press("ArrowDown");
     const menu = page.getByRole("menu", { name: "Characters" });
     await menu.waitFor();
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), packs);
     await page.keyboard.press("End");
-    assert.equal(await page.locator(":focus").innerText(), "Orbit");
+    assert.equal(await page.locator(":focus").innerText(), "Ribbon");
     await shot("characters");
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
@@ -77,34 +77,45 @@ try {
       if (dialog.type() === "confirm") confirmations++;
       await dialog.accept();
     });
-    const id = "orbit";
-    await trigger.click();
-    await menu.getByRole("menuitem", { name: "Orbit", exact: true }).click();
-    await page.waitForFunction((id) =>
-      document.querySelector('select[aria-label="Skin"]')?.value === id, id);
-    assert.equal(await clip.inputValue(), "wave");
-    const clips = await clip.locator("option").evaluateAll((items) =>
-      items.map((item) => item.value));
-    // The example ships at least the documented Wave clip; every listed clip is
-    // selectable and keeps its value.
-    assert.ok(clips.includes("wave"), `expected a wave clip, got ${JSON.stringify(clips)}`);
-    assert.equal(clips[0], "wave");
-    for (const value of clips) {
-      await clip.selectOption(value);
-      assert.equal(await clip.inputValue(), value);
+    // Every shipped pack opens from the menu and starts on its documented
+    // clip. `art` marks a pack that binds declared textures, so opening the
+    // next example asks before clearing those bindings.
+    const shipped = [
+      { id: "fabric", label: "Fabric", firstClip: "breeze", art: true },
+      { id: "orbit", label: "Orbit", firstClip: "wave", art: false },
+      { id: "ribbon", label: "Ribbon", firstClip: "travel", art: true },
+    ];
+    let expectedConfirmations = 0;
+    for (const [index, pack] of shipped.entries()) {
+      if (index > 0 && shipped[index - 1].art) expectedConfirmations++;
+      await trigger.click();
+      await menu.getByRole("menuitem", { name: pack.label, exact: true }).click();
+      await page.waitForFunction((id) =>
+        document.querySelector('select[aria-label="Skin"]')?.value === id, pack.id);
+      assert.equal(await clip.inputValue(), pack.firstClip);
+      const clips = await clip.locator("option").evaluateAll((items) =>
+        items.map((item) => item.value));
+      // The pack ships its documented clip first; every listed clip is
+      // selectable and keeps its value.
+      assert.ok(clips.includes(pack.firstClip),
+        `expected ${pack.firstClip} in ${JSON.stringify(clips)}`);
+      assert.equal(clips[0], pack.firstClip);
+      for (const value of clips) {
+        await clip.selectOption(value);
+        assert.equal(await clip.inputValue(), value);
+      }
+      // A pack declares its own art or none; either way nothing is missing.
+      assert.equal(await page.locator("footer .missing").count(), 0);
+      await shot(`${pack.id}-${clips.at(-1)}`);
+      await button("Setup").click();
+      // Binding declared art is covered by bundled-images.mjs; here only the
+      // absence of a missing-image report is asserted.
+      assert.equal(await page.locator("footer .missing").count(), 0);
+      console.log(pack.label, clips.join(","));
+      assert.equal(confirmations, expectedConfirmations);
     }
-    // The example rig is drawn from procedural shapes, so it declares no art and
-    // reports nothing missing.
-    assert.equal(await page.locator("footer .missing").count(), 0);
-    await shot(`${id}-${clips.at(-1)}`);
-    await button("Setup").click();
-    // Binding a rig that declares no art is covered by bundled-images.mjs, which
-    // uses a rig with declared parts; here only the absence of a missing-image
-    // report is asserted.
-    assert.equal(await page.locator("footer .missing").count(), 0);
-    console.log("Orbit", clips.join(","));
     await button("Animate").click();
-    assert.equal(confirmations, 0);
+    assert.equal(confirmations, expectedConfirmations);
   }
   assert.deepEqual(errors, []);
 } finally {
