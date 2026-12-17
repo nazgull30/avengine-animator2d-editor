@@ -1,8 +1,8 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the nineteen `tools/list` definitions:
+//! `tools.json` is the single copy of the twenty `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
-//! checkpoint and IK reach tools that both modes serve, then the bridge-only
+//! checkpoint, IK reach and motion variant tools that both modes serve, then the bridge-only
 //! entries last (the previous transport tools and the additive live-view tool). These checks keep
 //! it structurally valid, keep the shared `$defs` reference block resolvable and
 //! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
