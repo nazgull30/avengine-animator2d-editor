@@ -23,6 +23,19 @@ export class Animator {
      */
     apply_command_json(request_json: string): string;
     /**
+     * Evaluate the shared runtime balance report for a sampled pose.
+     *
+     * The request is `{ clip?, pose?, skin?, time_s? }`. `clip` and
+     * `time_s` are optional but must be supplied together. The runtime
+     * sampler evaluates the full pose, including the modifier stack, and
+     * `evaluate_balance` compares its center of mass with the authored
+     * support region. Success returns `{ ok, revision, clip?, pose?, skin,
+     * time_s, report }`; failures use a structured `balance_error` envelope
+     * carrying the runtime error `kind` and message. Read-only: revision and
+     * history are unchanged.
+     */
+    balance_json(request_json: string): string;
+    /**
      * Resolve every user-defined contact and support point to document space.
      *
      * The request is `{ clip?, time_s? }`; the pair is optional but must be
@@ -310,6 +323,7 @@ export interface InitOutput {
     readonly __wbg_animator_free: (a: number, b: number) => void;
     readonly animator_advance_events_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_apply_command_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_balance_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_contact_points_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_diagnose_mesh_triangles_json: (a: number, b: number, c: number) => [number, number];

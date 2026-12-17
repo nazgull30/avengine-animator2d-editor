@@ -1,5 +1,6 @@
 import { fps } from "./model";
 import { motionPathFromPositions, type MotionPath } from "./motionPath";
+import type { BalanceOverlay } from "./silhouetteBalance";
 import { sampleForStage } from "./sampleForStage";
 import type { StageSample } from "./sampleStage";
 import type { AnimatorSession } from "./session";
@@ -11,6 +12,7 @@ export type Overlays = {
   onion: boolean;
   trail: boolean;
   path?: MotionPath;
+  balance?: BalanceOverlay;
   error?: string;
 };
 

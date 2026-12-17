@@ -146,6 +146,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `symmetry_json(request)` | `{ ok: true, revision, pairs, total_pairs, truncated, target?, resolution? }` for explicit symmetric pairs and optional deterministic counterpart resolution; read-only |
 | `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
 | `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
+| `balance_json(request)` | `{ ok: true, revision, clip?, pose?, skin, time_s, report }` evaluating the shared runtime balance report on that sampled pose; read-only, `balance_error` carries the runtime error `kind` and message |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
 | `undo(baseRevision)` / `redo(baseRevision)` | `{ ok: true, revision }` |
 | `sample_json(request)` | `{ ok: true, revision, sample }` |
@@ -211,6 +212,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   authored base pose. Point edits themselves go through `apply_command_json`
   with `set_contact_point` and `remove_contact_point`. Read-only query: the
   document, revision and history stay unchanged.
+- `balance_json` takes `{ clip?, pose?, skin?, time_s? }`, sampling the same full pose as `sample_json` including the modifier stack and defaulting `skin` to `document.default_skin`. `clip` and `time_s` must be supplied together and omitted both resolve the authored base pose at zero seconds. Success returns the runtime `BalanceReport` with resolved `skin` and `time_s`; missing segment masses, missing support points and other runtime failures return `balance_error` with a stable `kind` and message. Read-only: the document, revision and history stay unchanged.
 - `apply_command_json` takes the canonical document wire request
   `{ base_revision, command }` (see `animator/README.md`). That includes the
   existing `set_symmetric_pair { left, right }` and

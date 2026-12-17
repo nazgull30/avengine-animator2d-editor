@@ -2954,6 +2954,71 @@ fn rotation_limits_json_reports_boundaries_units_and_keeps_the_revision() {
     assert_eq!(animator.revision(), 0.0);
 }
 
+const BALANCE_JSON: &str = r#"{
+  "schema_version": 1,
+  "name": "balance_adapter",
+  "units": { "pixels_per_unit": 1.0 },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": { "translation": { "x": 0.0, "y": 0.0 }, "rotation_rad": 0.0, "scale": { "x": 1.0, "y": 1.0 } },
+        "local": { "translation": { "x": 0.0, "y": 0.0 }, "rotation_rad": 0.0, "scale": { "x": 1.0, "y": 1.0 } },
+        "length": null
+      },
+      {
+        "id": "child",
+        "name": "Child",
+        "parent": "root",
+        "rest": { "translation": { "x": 0.0, "y": 100.0 }, "rotation_rad": 0.0, "scale": { "x": 1.0, "y": 1.0 } },
+        "local": { "translation": { "x": 0.0, "y": 100.0 }, "rotation_rad": 0.0, "scale": { "x": 1.0, "y": 1.0 } },
+        "length": null
+      }
+    ]
+  },
+  "slots": [],
+  "skins": [{ "id": "default", "name": "Default", "slots": [] }],
+  "default_skin": "default",
+  "constraints": [],
+  "layers": [{ "id": "base", "name": "Base", "visible": true, "locked": false, "mask": null }],
+  "masks": [],
+  "clips": [
+    {
+      "id": "sway",
+      "name": "Sway",
+      "duration_s": 1.0,
+      "looping": false,
+      "mask": null,
+      "transform_tracks": [
+        {
+          "node": "child",
+          "translation": [
+            { "time_s": 0.0, "value": { "x": 0.0, "y": 100.0 }, "interpolation": { "mode": "linear" } },
+            { "time_s": 1.0, "value": { "x": 120.0, "y": 100.0 }, "interpolation": { "mode": "linear" } }
+          ],
+          "rotation": [],
+          "scale": []
+        }
+      ],
+      "attachment_tracks": [],
+      "draw_order_tracks": [],
+      "events": []
+    }
+  ],
+  "poses": [],
+  "segment_masses": [
+    { "node": "root", "mass": 1.0 },
+    { "node": "child", "mass": 3.0 }
+  ],
+  "contact_points": [
+    { "id": "left", "node": "root", "kind": "support", "local": { "x": -60.0, "y": -100.0 } },
+    { "id": "right", "node": "root", "kind": "support", "local": { "x": 60.0, "y": -100.0 } },
+    { "id": "touch", "node": "root", "kind": "contact", "local": { "x": 999.0, "y": 999.0 } }
+  ]
+}"#;
+
 const CONTACT_POINTS_JSON: &str = r#"{
   "schema_version": 1,
   "name": "contact_points_adapter",
@@ -3000,6 +3065,63 @@ const CONTACT_POINTS_JSON: &str = r#"{
     }
   ]
 }"#;
+
+#[test]
+fn balance_query_uses_evaluated_pose_and_reports_missing_data_honestly() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(BALANCE_JSON))["ok"], true);
+    let before = animator.snapshot_json();
+
+    let base = parse(&animator.balance_json(r#"{}"#));
+    assert_eq!(base["ok"], true);
+    assert_eq!(base["revision"], 0);
+    assert_eq!(base["skin"], "default");
+    assert_eq!(base["time_s"], 0.0);
+    assert!(base.get("clip").is_none());
+    assert_eq!(base["report"]["relation"], "inside");
+    assert_eq!(base["report"]["center_of_mass"]["total_mass"], 4.0);
+    assert_eq!(
+        base["report"]["center_of_mass"]["center"],
+        serde_json::json!({ "x": 0.0, "y": 75.0 })
+    );
+    assert_eq!(base["report"]["support_points"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        base["report"]["support_region"],
+        serde_json::json!([{ "x": -60.0, "y": -100.0 }, { "x": 60.0, "y": -100.0 }])
+    );
+    assert_eq!(base["report"]["signed_distance"], 60.0);
+
+    let sampled = parse(&animator.balance_json(r#"{"clip":"sway","time_s":0.5}"#));
+    assert_eq!(sampled["ok"], true);
+    assert_eq!(sampled["clip"], "sway");
+    assert_eq!(sampled["time_s"], 0.5);
+    assert_eq!(
+        sampled["report"]["center_of_mass"]["center"],
+        serde_json::json!({ "x": 45.0, "y": 75.0 })
+    );
+    assert_eq!(sampled["report"]["signed_distance"], 15.0);
+    assert_eq!(animator.snapshot_json(), before);
+    assert_eq!(animator.revision(), 0.0);
+
+    let unpaired = parse(&animator.balance_json(r#"{"clip":"sway"}"#));
+    assert_eq!(unpaired["error"]["code"], "invalid_argument");
+    let unknown_clip = parse(&animator.balance_json(r#"{"clip":"missing","time_s":0.5}"#));
+    assert_eq!(unknown_clip["error"]["code"], "balance_error");
+    assert_eq!(unknown_clip["error"]["kind"], "sample_error");
+    let unknown_field = parse(
+        &animator.balance_json(r#"{"clip":"sway","time_s":0.5,"node":"root"}"#),
+    );
+    assert_eq!(unknown_field["error"]["code"], "parse_error");
+
+    // Orbit has no segment masses or support points: report the first shared
+    // runtime failure instead of inventing a center or support region.
+    assert_eq!(parse(&animator.load_json(ORBIT_JSON))["ok"], true);
+    let missing = parse(&animator.balance_json(r#"{"clip":"wave","time_s":0.0}"#));
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "balance_error");
+    assert_eq!(missing["error"]["kind"], "no_segment_masses");
+    assert_eq!(missing["revision"], 0);
+}
 
 #[test]
 fn contact_point_commands_and_world_query_round_trip_through_the_adapter() {

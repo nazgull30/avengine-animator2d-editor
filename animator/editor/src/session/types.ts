@@ -34,6 +34,34 @@ export type CorrectiveShapeId = string;
 
 export type Vec2 = { x: number; y: number };
 
+export type SegmentMass = { node: NodeId; mass: number };
+
+export type ContactPoint = {
+  id: string;
+  name?: string;
+  node: NodeId;
+  kind: "contact" | "support";
+  local: Vec2;
+};
+
+export type ContactPointWorld = ContactPoint & { world: Vec2 };
+
+export type CenterOfMass = {
+  total_mass: number;
+  center: Vec2;
+  segments: { node: NodeId; mass: number; center: Vec2 }[];
+};
+
+export type BalanceRelation = "inside" | "boundary" | "outside";
+
+export type BalanceReport = {
+  center_of_mass: CenterOfMass;
+  support_points: ContactPointWorld[];
+  support_region: Vec2[];
+  relation: BalanceRelation;
+  signed_distance: number;
+};
+
 export type Transform2d = {
   translation: Vec2;
   rotation_rad: number;
@@ -90,6 +118,8 @@ export type AnimDocument = {
   constraints: Constraint[];
   layers: Layer[];
   masks: Mask[];
+  segment_masses?: SegmentMass[];
+  contact_points?: ContactPoint[];
   slot_range_masks?: SlotRangeMask[];
   clips: Clip[];
   poses: Pose[];

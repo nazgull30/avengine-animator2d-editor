@@ -60,6 +60,34 @@ export class Animator {
         }
     }
     /**
+     * Evaluate the shared runtime balance report for a sampled pose.
+     *
+     * The request is `{ clip?, pose?, skin?, time_s? }`. `clip` and
+     * `time_s` are optional but must be supplied together. The runtime
+     * sampler evaluates the full pose, including the modifier stack, and
+     * `evaluate_balance` compares its center of mass with the authored
+     * support region. Success returns `{ ok, revision, clip?, pose?, skin,
+     * time_s, report }`; failures use a structured `balance_error` envelope
+     * carrying the runtime error `kind` and message. Read-only: revision and
+     * history are unchanged.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    balance_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_balance_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Resolve every user-defined contact and support point to document space.
      *
      * The request is `{ clip?, time_s? }`; the pair is optional but must be

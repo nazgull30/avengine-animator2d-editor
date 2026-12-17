@@ -1,5 +1,5 @@
-//! Pure procedural authoring of editable breathing, walk-cycle, anticipation and
-//! follow-through clips.
+//! Pure procedural authoring of editable breathing, walk-cycle, anticipation,
+//! follow-through, motion-arc and squash-and-stretch clips.
 //!
 //! Every generator takes a validated schema v1 document, explicit node
 //! bindings and finite authoring parameters. They return a new editable
@@ -33,6 +33,10 @@ pub const MAX_ROTATION_AMPLITUDE_RAD: f64 = std::f64::consts::PI;
 /// Largest accepted translation/bob amplitude magnitude per component in rig
 /// units.
 pub const MAX_TRANSLATION_AMPLITUDE_UNITS: f64 = 1_000_000.0;
+/// Minimum accepted number of waypoints in a motion-arc request.
+pub const MIN_MOTION_ARC_WAYPOINTS: usize = 2;
+/// Largest accepted squash-and-stretch amplitude (dimensionless fraction).
+pub const MAX_SQUASH_STRETCH_AMPLITUDE: f64 = 100.0;
 
 /// Explicit cubic Bezier easing applied to every authored segment.
 ///
@@ -225,6 +229,89 @@ pub struct FollowThroughRequest {
     pub easing: CubicEasing,
 }
 
+/// One specified point in local node translation space for a motion-arc clip.
+///
+/// `time_s` is the exact sample time in seconds and `translation` is the
+/// node's local translation at that time. Waypoints must be sorted by strictly
+/// increasing time within the clip duration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionArcWaypoint {
+    pub time_s: f64,
+    pub translation: Vec2,
+}
+
+/// Serializable motion-arc generator request.
+///
+/// The explicitly bound node passes exactly through every waypoint at its
+/// specified time. Between consecutive waypoints an extra key is inserted at
+/// the segment midpoint time with the endpoint average plus `arc_height` along
+/// local `+Y` (rig units), shaping each segment into an arc without moving the
+/// waypoints. Zero `arc_height` keeps the midpoint on the straight chord.
+/// Negative heights arc downward. Times inside the clip that precede the first
+/// or follow the last waypoint hold the nearest waypoint value. The clip is a
+/// one-shot (`looping = false`). Only the node's local translation is authored;
+/// rotation, scale and unbound nodes keep the document/pose values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionArcRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    /// Explicit node that follows the waypoint path; no name inference is
+    /// performed.
+    pub node: NodeId,
+    /// Clip duration in seconds, `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Ordered local-translation waypoints, at least
+    /// `MIN_MOTION_ARC_WAYPOINTS` entries with strictly increasing times in
+    /// `0..=duration_s`.
+    pub waypoints: Vec<MotionArcWaypoint>,
+    /// Local `+Y` offset added at each segment midpoint, rig units. May be
+    /// negative or zero.
+    #[serde(default)]
+    pub arc_height: f64,
+    /// Cubic easing for every authored segment.
+    pub easing: CubicEasing,
+}
+
+/// Serializable squash-and-stretch generator request.
+///
+/// The explicitly bound node starts at and exactly returns to its document
+/// `local.scale` baseline. At `peak_time_s` it reaches a volume-preserving
+/// deformation: local Y is multiplied by `1 + amplitude` and local X is
+/// divided by `1 + amplitude`, so a positive amplitude stretches vertically
+/// while squashing horizontally without changing the baseline aspect ratio at
+/// the clip boundaries. Intermediate sampled times interpolate the two scale
+/// channels with the request easing. Zero `amplitude` authors no scale track.
+/// Only the node's local scale is authored; translation, rotation and all other
+/// nodes keep the document/pose values. The clip is a one-shot
+/// (`looping = false`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SquashStretchRequest {
+    /// New clip id; must be valid and must not collide with an existing clip.
+    pub clip: ClipId,
+    /// Editable clip display name.
+    #[serde(default)]
+    pub name: String,
+    /// Explicit node that squashes and stretches; no name inference is
+    /// performed.
+    pub node: NodeId,
+    /// Clip duration in seconds, `MIN_DURATION_S..=MAX_DURATION_S`.
+    pub duration_s: f64,
+    /// Time of maximum deformation in seconds, strictly inside
+    /// `0..duration_s`.
+    pub peak_time_s: f64,
+    /// Dimensionless stretch fraction applied to local Y, with reciprocal
+    /// squash on local X, in `0..=MAX_SQUASH_STRETCH_AMPLITUDE`.
+    pub amplitude: f64,
+    /// Cubic easing for both authored segments.
+    pub easing: CubicEasing,
+}
+
 /// Serializable walk-cycle generator request.
 ///
 /// Positive `leg_swing_rad` puts the left leg at `+leg_swing_rad` local
@@ -280,6 +367,15 @@ pub enum ProceduralError {
     UnknownNode {
         node: NodeId,
     },
+    TooFewWaypoints {
+        count: usize,
+        min: usize,
+    },
+    WaypointTimesNotIncreasing {
+        index: usize,
+        previous_time_s: f64,
+        time_s: f64,
+    },
     DuplicateBinding {
         first: BindingRole,
         second: BindingRole,
@@ -316,6 +412,20 @@ impl fmt::Display for ProceduralError {
                 write!(f, "unknown {} binding node {node:?}", role.as_str())
             }
             Self::UnknownNode { node } => write!(f, "unknown node {node:?}"),
+            Self::TooFewWaypoints { count, min } => {
+                write!(
+                    f,
+                    "motion arc requires at least {min} waypoints, got {count}"
+                )
+            }
+            Self::WaypointTimesNotIncreasing {
+                index,
+                previous_time_s,
+                time_s,
+            } => write!(
+                f,
+                "waypoint {index} time {time_s} must be strictly greater than previous time {previous_time_s}"
+            ),
             Self::DuplicateBinding {
                 first,
                 second,
@@ -658,6 +768,232 @@ pub fn generate_follow_through_clip(
         id: request.clip.clone(),
         name: request.name.clone(),
         duration_s: request.duration_s,
+        looping: false,
+        mask: None,
+        transform_tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Generate an editable one-shot motion-arc clip for one explicitly bound
+/// node through ordered local-translation waypoints.
+///
+/// Every waypoint is authored as an exact key at its specified time. Between
+/// consecutive waypoints a midpoint key is added at the midpoint time with the
+/// endpoint average plus `arc_height` along local `+Y`, so the sampled motion
+/// passes through every waypoint exactly and reaches the requested height at
+/// each segment midpoint. A zero height keeps those midpoints on the straight
+/// chord. Times before the first or after the last waypoint hold the nearest
+/// waypoint value at clip boundaries. The returned clip is validated against a
+/// clone of `document` and uses only schema v1 translation keys with the
+/// requested cubic Bezier easing. The caller inserts the returned clip;
+/// `document` is never modified.
+pub fn generate_motion_arc_clip(
+    document: &AnimDocument,
+    request: &MotionArcRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+    if node_by_id(document, &request.node).is_none() {
+        return Err(ProceduralError::UnknownNode {
+            node: request.node.clone(),
+        });
+    }
+    validate_duration(request.duration_s)?;
+    validate_magnitude(
+        "arc_height",
+        request.arc_height,
+        MAX_TRANSLATION_AMPLITUDE_UNITS,
+    )?;
+    request.easing.validate()?;
+
+    if request.waypoints.len() < MIN_MOTION_ARC_WAYPOINTS {
+        return Err(ProceduralError::TooFewWaypoints {
+            count: request.waypoints.len(),
+            min: MIN_MOTION_ARC_WAYPOINTS,
+        });
+    }
+
+    let mut previous_time_s = None;
+    for (index, waypoint) in request.waypoints.iter().enumerate() {
+        validate_finite(&format!("waypoints[{index}].time_s"), waypoint.time_s)?;
+        if !(0.0..=request.duration_s).contains(&waypoint.time_s) {
+            return Err(ProceduralError::ParameterOutOfRange {
+                parameter: format!("waypoints[{index}].time_s"),
+                value: waypoint.time_s,
+                min: 0.0,
+                max: request.duration_s,
+            });
+        }
+        validate_translation_amplitude(
+            &format!("waypoints[{index}].translation"),
+            waypoint.translation,
+        )?;
+        if let Some(previous) = previous_time_s {
+            if waypoint.time_s <= previous {
+                return Err(ProceduralError::WaypointTimesNotIncreasing {
+                    index,
+                    previous_time_s: previous,
+                    time_s: waypoint.time_s,
+                });
+            }
+        }
+        previous_time_s = Some(waypoint.time_s);
+    }
+
+    let interpolation = request.easing.interpolation();
+    let duration_s = request.duration_s;
+    let mut translation = Vec::with_capacity(2 * request.waypoints.len() + 1);
+    let first = &request.waypoints[0];
+    if first.time_s > 0.0 {
+        translation.push(Vec2Key {
+            time_s: 0.0,
+            value: first.translation,
+            interpolation,
+        });
+    }
+    for pair in request.waypoints.windows(2) {
+        let start = &pair[0];
+        let end = &pair[1];
+        translation.push(Vec2Key {
+            time_s: start.time_s,
+            value: start.translation,
+            interpolation,
+        });
+        translation.push(Vec2Key {
+            time_s: start.time_s + (end.time_s - start.time_s) * 0.5,
+            value: Vec2::new(
+                (start.translation.x + end.translation.x) * 0.5,
+                (start.translation.y + end.translation.y) * 0.5 + request.arc_height,
+            ),
+            interpolation,
+        });
+    }
+    let last = request
+        .waypoints
+        .last()
+        .expect("waypoint count validation confirmed at least two waypoints");
+    translation.push(Vec2Key {
+        time_s: last.time_s,
+        value: last.translation,
+        interpolation,
+    });
+    if last.time_s < duration_s {
+        translation.push(Vec2Key {
+            time_s: duration_s,
+            value: last.translation,
+            interpolation,
+        });
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s,
+        looping: false,
+        mask: None,
+        transform_tracks: vec![NodeTransformTrack {
+            node: request.node.clone(),
+            translation,
+            rotation: Vec::new(),
+            scale: Vec::new(),
+        }],
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Generate an editable one-shot squash-and-stretch clip for one explicitly
+/// bound node.
+///
+/// The returned clip is validated against a clone of `document` and uses only
+/// schema v1 scale keys with the requested cubic Bezier easing. It authors
+/// baseline scale at time `0` and `duration_s`, and at `peak_time_s` scales
+/// local Y by `1 + amplitude` and local X by `1 / (1 + amplitude)`, preserving
+/// the baseline area and exactly restoring the original proportions at both
+/// ends. Zero amplitude produces a clip without transform tracks. The caller
+/// inserts the returned clip; `document` is never modified.
+pub fn generate_squash_stretch_clip(
+    document: &AnimDocument,
+    request: &SquashStretchRequest,
+) -> Result<Clip, ProceduralError> {
+    validate_document(document).map_err(|error| ProceduralError::InvalidDocument {
+        message: error.to_string(),
+    })?;
+    validate_new_clip_id(document, &request.clip)?;
+    let node = node_by_id(document, &request.node).ok_or_else(|| ProceduralError::UnknownNode {
+        node: request.node.clone(),
+    })?;
+    validate_duration(request.duration_s)?;
+    validate_finite("peak_time_s", request.peak_time_s)?;
+    if !(request.peak_time_s > 0.0 && request.peak_time_s < request.duration_s) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "peak_time_s".into(),
+            value: request.peak_time_s,
+            min: 0.0,
+            max: request.duration_s,
+        });
+    }
+    validate_finite("amplitude", request.amplitude)?;
+    if !(0.0..=MAX_SQUASH_STRETCH_AMPLITUDE).contains(&request.amplitude) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "amplitude".into(),
+            value: request.amplitude,
+            min: 0.0,
+            max: MAX_SQUASH_STRETCH_AMPLITUDE,
+        });
+    }
+    request.easing.validate()?;
+
+    let base = node.local;
+    let interpolation = request.easing.interpolation();
+    let duration_s = request.duration_s;
+    let mut transform_tracks = Vec::new();
+    if request.amplitude != 0.0 {
+        let factor = 1.0 + request.amplitude;
+        let peak = Vec2::new(base.scale.x / factor, base.scale.y * factor);
+        let scale = vec![
+            Vec2Key {
+                time_s: 0.0,
+                value: base.scale,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: request.peak_time_s,
+                value: peak,
+                interpolation,
+            },
+            Vec2Key {
+                time_s: duration_s,
+                value: base.scale,
+                interpolation,
+            },
+        ];
+        transform_tracks.push(NodeTransformTrack {
+            node: request.node.clone(),
+            translation: Vec::new(),
+            rotation: Vec::new(),
+            scale,
+        });
+    }
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s,
         looping: false,
         mask: None,
         transform_tracks,

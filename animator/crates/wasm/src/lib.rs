@@ -12,7 +12,7 @@ use avengine_animator_document::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use avengine_animator_runtime::{
-    AngleModifierPreset, BreathingRequest, ConstraintEvaluationOrder, ContactPointError,
+    AngleModifierPreset, BalanceError, BreathingRequest, ConstraintEvaluationOrder, ContactPointError,
     ContactWindow, CrossfadeRequest, CubicEasing, DiscreteTrackPolicy, EventBatch, JointAngleLimit,
     MeshDeformOverride, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
@@ -22,7 +22,8 @@ use avengine_animator_runtime::{
     SegmentStretchTolerance,
     TargetStack, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, advance_events,
     contact_points_at, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
-    diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluation_order,
+    diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
+    evaluation_order,
     generate_breathing_clip, generate_walk_cycle_clip, mesh_drawables_with_deform, mix,
     mix_with_mesh_deform, required_schema_version, retarget_clip, rotation_limit_accepts, sample,
     sample_angle_modifier, start_events,
@@ -127,6 +128,35 @@ struct ContactPointsSuccess<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     time_s: Option<f64>,
     points: Vec<avengine_animator_runtime::ContactPointWorld>,
+}
+
+/// One `balance_json` request. It samples the selected pose with the same
+/// request shape as `sample_json`; omitting `clip` and `time_s` resolves the
+/// authored base pose, and `skin` defaults to the document's default skin.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BalanceJsonRequest {
+    #[serde(default)]
+    clip: Option<ClipId>,
+    #[serde(default)]
+    pose: Option<PoseId>,
+    #[serde(default)]
+    skin: Option<SkinId>,
+    #[serde(default)]
+    time_s: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct BalanceSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<&'a ClipId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pose: Option<&'a PoseId>,
+    skin: &'a SkinId,
+    time_s: f64,
+    report: avengine_animator_runtime::BalanceReport,
 }
 
 #[derive(Serialize)]
@@ -1042,6 +1072,73 @@ impl AnimatorWasm {
         }
     }
 
+    /// Evaluate the shared runtime balance report for a sampled pose.
+    ///
+    /// The request is `{ clip?, pose?, skin?, time_s? }`. `clip` and
+    /// `time_s` are optional but must be supplied together. The runtime
+    /// sampler evaluates the full pose, including the modifier stack, and
+    /// `evaluate_balance` compares its center of mass with the authored
+    /// support region. Success returns `{ ok, revision, clip?, pose?, skin,
+    /// time_s, report }`; failures use a structured `balance_error` envelope
+    /// carrying the runtime error `kind` and message. Read-only: revision and
+    /// history are unchanged.
+    pub fn balance_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: BalanceJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if request.clip.is_some() != request.time_s.is_some() {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                "clip and time_s must be provided together".to_owned(),
+                None,
+            );
+        }
+        let document = store.document();
+        let skin = match &request.skin {
+            Some(skin) => skin,
+            None => &document.default_skin,
+        };
+        let time_s = request.time_s.unwrap_or(0.0);
+        let sample = match sample(
+            document,
+            &SampleRequest {
+                clip: request.clip.clone(),
+                pose: request.pose.clone(),
+                skin: skin.clone(),
+                time_s,
+            },
+        ) {
+            Ok(sample) => sample,
+            Err(error) => return balance_failure_json(revision, &BalanceError::Sample(error)),
+        };
+        match evaluate_balance(document, &sample.nodes) {
+            Ok(report) => serde_json::to_string(&BalanceSuccess {
+                ok: true,
+                revision,
+                clip: request.clip.as_ref(),
+                pose: request.pose.as_ref(),
+                skin,
+                time_s,
+                report,
+            })
+            .expect("balance envelope serializes"),
+            Err(error) => balance_failure_json(revision, &error),
+        }
+    }
+
     /// Apply `{ base_revision, command }` JSON through the shared store.
     pub fn apply_command_json(&mut self, request_json: &str) -> String {
         let Some(store) = &mut self.store else {
@@ -1932,6 +2029,38 @@ fn motion_failure_json(revision: u64, error: &MotionDiagnosticsError) -> String 
         error: body,
     })
     .expect("motion failure envelope serializes")
+}
+
+fn balance_failure_json(revision: u64, error: &BalanceError) -> String {
+    let kind = match error {
+        BalanceError::CenterOfMass(error) => match error {
+            avengine_animator_runtime::CenterOfMassError::NoSegmentMasses => "no_segment_masses",
+            avengine_animator_runtime::CenterOfMassError::MissingNode { .. } => "missing_node",
+            avengine_animator_runtime::CenterOfMassError::DuplicateNode { .. } => "duplicate_node",
+            avengine_animator_runtime::CenterOfMassError::InvalidMass { .. } => "invalid_mass",
+            avengine_animator_runtime::CenterOfMassError::InvalidLength { .. } => "invalid_length",
+            avengine_animator_runtime::CenterOfMassError::NonFiniteTransform { .. } => {
+                "non_finite_transform"
+            }
+            avengine_animator_runtime::CenterOfMassError::NonFiniteResult => "non_finite_result",
+        },
+        BalanceError::ContactPoint(ContactPointError::UnknownNode { .. }) => "unknown_node",
+        BalanceError::ContactPoint(ContactPointError::Sample(_)) => "sample_error",
+        BalanceError::Sample(_) => "sample_error",
+        BalanceError::NoSupportPoints => "no_support_points",
+        BalanceError::NonFiniteSupportPoint { .. } => "non_finite_support_point",
+        BalanceError::NonFiniteResult => "non_finite_result",
+    };
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: serde_json::json!({
+            "code": "balance_error",
+            "kind": kind,
+            "message": error.to_string(),
+        }),
+    })
+    .expect("balance failure envelope serializes")
 }
 
 fn mesh_triangle_failure_json(revision: u64, error: &MeshTriangleDiagnosticsError) -> String {

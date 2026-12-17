@@ -1,4 +1,5 @@
 import { Container, Graphics } from "pixi.js";
+import type { BalanceOverlay } from "./silhouetteBalance";
 import type { ImageAssets } from "./imageAssets";
 import type { MotionPath } from "./motionPath";
 import type { Neighbor, Overlays } from "./overlays";
@@ -7,8 +8,9 @@ import { sampleLayers, type StageSample } from "./sampleStage";
 export function overlayLayers(art: (index: number) => Graphics) {
   const ghosts = new Container(),
     trail = new Graphics(),
-    path = new Graphics();
-  ghosts.eventMode = trail.eventMode = path.eventMode = "none";
+    path = new Graphics(),
+    balance = new Graphics();
+  ghosts.eventMode = trail.eventMode = path.eventMode = balance.eventMode = "none";
   function side(color: number) {
     const layer = sampleLayers(art);
     ghosts.addChild(layer.body, layer.overlay);
@@ -83,6 +85,85 @@ export function overlayLayers(art: (index: number) => Graphics) {
         .stroke({ width: 1 / scale, color: 0x18202d, alpha: 0.85 });
     });
   }
+  function contourArea(points: { x: number; y: number }[]) {
+    let area = 0;
+    for (let index = 0; index < points.length; index++) {
+      const a = points[index];
+      const b = points[(index + 1) % points.length];
+      area += a.x * b.y - b.x * a.y;
+    }
+    return area / 2;
+  }
+  function drawBalance(overlay: BalanceOverlay | undefined, scale: number) {
+    balance.clear();
+    if (!overlay) return;
+    for (const points of overlay.silhouette) {
+      if (points.length === 1) {
+        const point = points[0];
+        balance
+          .circle(point.x, -point.y, 3 / scale)
+          .fill({ color: 0x74d8ff, alpha: 0.95 });
+      } else if (points.length === 2) {
+        balance
+          .moveTo(points[0].x, -points[0].y)
+          .lineTo(points[1].x, -points[1].y)
+          .stroke({
+            width: 2.5 / scale,
+            color: 0x74d8ff,
+            alpha: 0.95,
+            cap: "round",
+          });
+      } else if (points.length > 2) {
+        balance.moveTo(points[0].x, -points[0].y);
+        for (const point of points.slice(1))
+          balance.lineTo(point.x, -point.y);
+        balance.closePath();
+        // Outer rings are counter-clockwise; leave clockwise holes unfilled.
+        if (contourArea(points) > 0)
+          balance.fill({ color: 0x74d8ff, alpha: 0.05 });
+        balance.stroke({
+          width: 2.5 / scale,
+          color: 0x74d8ff,
+          alpha: 0.95,
+          join: "round",
+        });
+      }
+    }
+    const report = overlay.report;
+    if (!report) return;
+    for (const point of report.support_points) {
+      const { x, y } = point.world;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      balance
+        .circle(x, -y, 5 / scale)
+        .fill({ color: 0x74f4d0, alpha: 0.98 })
+        .stroke({ width: 1.5 / scale, color: 0x18202d, alpha: 0.9 });
+      balance
+        .moveTo(x - 7 / scale, -y)
+        .lineTo(x + 7 / scale, -y)
+        .moveTo(x, -y - 7 / scale)
+        .lineTo(x, -y + 7 / scale)
+        .stroke({ width: 1 / scale, color: 0x18202d, alpha: 0.8 });
+    }
+    const center = report.center_of_mass.center;
+    if (Number.isFinite(center.x) && Number.isFinite(center.y)) {
+      const cx = center.x;
+      const cy = -center.y;
+      balance
+        .circle(cx, cy, 7 / scale)
+        .stroke({ width: 2 / scale, color: 0xffbe61, alpha: 0.98 });
+      balance
+        .moveTo(cx - 11 / scale, cy)
+        .lineTo(cx + 11 / scale, cy)
+        .moveTo(cx, cy - 11 / scale)
+        .lineTo(cx, cy + 11 / scale)
+        .stroke({ width: 2 / scale, color: 0xffbe61, alpha: 0.98, cap: "round" });
+      balance
+        .circle(cx, cy, 2.4 / scale)
+        .fill({ color: 0xff9842, alpha: 1 })
+        .stroke({ width: 1 / scale, color: 0x18202d, alpha: 0.9 });
+    }
+  }
   const past = side(0x56caff),
     future = side(0xff799e);
   function update(
@@ -96,6 +177,7 @@ export function overlayLayers(art: (index: number) => Graphics) {
     past(options?.past ?? [], options, selected, current, scale, images);
     future(options?.future ?? [], options, selected, current, scale, images);
     drawPath(options?.path, scale);
+    drawBalance(options?.balance, scale);
   }
-  return { ghosts, trail, path, update };
+  return { ghosts, trail, path, balance, update };
 }

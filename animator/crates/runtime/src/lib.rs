@@ -47,6 +47,7 @@ mod alpha_contours;
 mod alpha_triangulation;
 mod angle;
 mod balance;
+mod chain_phase;
 mod loop_seam;
 mod contact;
 mod mass;
@@ -66,6 +67,7 @@ mod playback;
 mod procedural;
 mod retarget;
 mod rotation_limit;
+mod secondary_motion;
 
 pub use alpha_contours::{
     AlphaContour, AlphaContourError, AlphaContourSet, AlphaMask, ContourOptions, ContourVertex,
@@ -86,6 +88,9 @@ pub use angle::{
 pub use balance::{
     BALANCE_BOUNDARY_EPSILON, BalanceError, BalanceRelation, BalanceReport, evaluate_balance,
     evaluate_balance_at,
+};
+pub use chain_phase::{
+    ChainPhaseError, ChainPhaseRequest, generate_chain_phase_clip,
 };
 pub use contact::{
     ContactPointError, ContactPointWorld, contact_point_world, contact_points_at, contact_points_in,
@@ -151,9 +156,11 @@ pub use playback::{
 pub use procedural::{
     AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, FollowThroughRequest,
     MAX_DURATION_S, MAX_FOLLOW_THROUGH_CYCLES, MAX_ROTATION_AMPLITUDE_RAD,
-    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, MIN_FOLLOW_THROUGH_CYCLES, ProceduralError,
-    WalkCycleBindings, WalkCyclePhases, WalkCycleRequest, generate_anticipation_clip,
-    generate_breathing_clip, generate_follow_through_clip, generate_walk_cycle_clip,
+    MAX_SQUASH_STRETCH_AMPLITUDE, MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S,
+    MIN_FOLLOW_THROUGH_CYCLES, MIN_MOTION_ARC_WAYPOINTS, MotionArcRequest, MotionArcWaypoint,
+    ProceduralError, SquashStretchRequest, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest,
+    generate_anticipation_clip, generate_breathing_clip, generate_follow_through_clip,
+    generate_motion_arc_clip, generate_squash_stretch_clip, generate_walk_cycle_clip,
 };
 pub use retarget::{
     MAX_AMPLITUDE, MAX_SPEED, MIN_AMPLITUDE, MIN_SPEED, RetargetError, RetargetRequest,
@@ -162,6 +169,10 @@ pub use retarget::{
 pub use rotation_limit::{
     EffectiveRotationLimit, effective_rotation_limits, effective_rotation_limits_at,
     rotation_limit_accepts,
+};
+pub use secondary_motion::{
+    MAX_AMPLITUDE_GAIN, SecondaryChannel, SecondaryMotionError, SecondaryMotionRequest,
+    generate_secondary_motion_clip,
 };
 
 /// Deterministic bisection tolerance on the Bezier parameter `s`.
@@ -2324,7 +2335,7 @@ fn last_key_at_or_before<'a, K>(
     result
 }
 
-fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
+pub(crate) fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
     if time_s < keys[0].time_s {
         return keys[0].value;
     }
@@ -2344,7 +2355,7 @@ fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
     left.value + (right.value - left.value) * eased
 }
 
-fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
+pub(crate) fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
     if time_s < keys[0].time_s {
         return keys[0].value;
     }
