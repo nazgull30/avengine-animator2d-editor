@@ -344,7 +344,11 @@ Stable error codes match the document store: `stale_revision`,
 - `animator_export { format? }` — `format: "json"` (default) or `"ron"`.
   Returns `{ ok, revision, format, document }` where `document` is the document
   content text; nothing is written to disk. Pass that text to `animator_open`
-  to reimport.
+  to reimport. Both formats reopen the same document, and the JSON text keeps
+  the closed schema and the sampled pose at every clip time; a second export of
+  the reopened document is byte-identical. Only non-default fields are written,
+  so a blend mode of `normal` and a unit spring mass stay omitted. See
+  [`tests/standalone-export-json.mjs`](tests/standalone-export-json.mjs).
 - `animator_generate { base_revision, kind, request }` — generate one editable
   looping schema v1 clip with the runtime procedural authoring API and insert
   it into the loaded document. `kind` is exactly `"breathing"` or
@@ -2490,7 +2494,8 @@ transport stays a single name with a single schema:
 
 `options` is the editor `VideoOptions`: `clip` and `skin` are a string or
 `null` (`null` clip exports every clip as one reel in document order, `null`
-skin uses the document default), `format` is `mp4`, `webm` or `gif`, `preset` is
+skin uses the document default), `format` is `mp4`, `webm`, `gif` or `webp`,
+`preset` is
 `compact` (360 px, 24 fps), `standard` (512 px, 30 fps) or `high` (720 px,
 60 fps), `background` is `#RRGGBB` or `transparent` (rejected for `mp4`),
 `repeats` is an integer `1..=10` per clip, and the optional `maxBytes` is an
@@ -2509,7 +2514,8 @@ results are one text item holding exactly one of these compact objects:
 ```
 
 `begin` answers `running`; `status` answers `running` until the browser reports
-`ready` with `mime` exactly `video/mp4`, `video/webm` or `image/gif`, then
+`ready` with `mime` exactly `video/mp4`, `video/webm`, `image/gif` or
+`image/webp`, then
 repeats `ready`; `chunk` answers `chunk`; `end` answers `ended` and frees the
 browser buffer. `progress` is a finite number in `0..=1`, `id` is exactly 32
 lowercase hex characters, `sha256` is exactly 64 lowercase hex characters and
@@ -2589,6 +2595,7 @@ node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint orde
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
+node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
@@ -2630,6 +2637,16 @@ begin/status/chunk/end lifecycle with bounded chunks, rejected argument and
 result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token close
 `1008`, pending/disconnected tool-call failure without local fallback, and a
 clean stdin-EOF shutdown with WebSocket close `1000`.
+`standalone-export-json.mjs` closes the export round trip over the real
+store: it samples reference poses at several clip times, exports the document
+as JSON with `animator_export`, reopens that exact text with `animator_open`
+and compares the sampled poses again for the shipped Orbit project and for an
+authored rig with constraints, a mask, an additive slot, a spring history and
+an inheritance flag. Each case also checks the reopened summary, that a second
+export is byte-identical, that omitted defaults stay omitted and that the
+exported text is still a closed schema: an appended unknown member is refused
+as `parse_error` with the loaded document and revision unchanged, while unknown
+export argument fields and formats stay refused as before.
 
 Parity with the removed Rust implementation is checked differentially against
 an externally built binary. The Rust binary is a read-only oracle: it is spawned

@@ -42,7 +42,7 @@ export const VIDEO_MAX_BYTES = 67108864;
 export const VIDEO_IDLE_TIMEOUT_MS = 60000;
 export const VIDEO_MAX_REPEATS = 10;
 
-const VIDEO_FORMATS = ["mp4", "webm", "gif"] as const;
+const VIDEO_FORMATS = ["mp4", "webm", "gif", "webp"] as const;
 const VIDEO_PRESETS = ["compact", "standard", "high"] as const;
 const VIDEO_ID = /^[0-9a-f]{32}$/;
 const VIDEO_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -54,6 +54,7 @@ const VIDEO_MIME: Record<VideoFormat, string> = {
   mp4: "video/mp4",
   webm: "video/webm",
   gif: "image/gif",
+  webp: "image/webp",
 };
 
 /** Starts the editor's export adapter; wired by the caller, never imported here. */
@@ -244,7 +245,7 @@ function parseOptions(value: unknown): VideoOptions | string {
     typeof options.format !== "string" ||
     !(VIDEO_FORMATS as readonly string[]).includes(options.format)
   ) {
-    return "format must be mp4, webm or gif";
+    return "format must be mp4, webm, gif or webp";
   }
   const format = options.format as VideoFormat;
   if (
@@ -382,7 +383,7 @@ export class VideoJobTable {
     this.discard();
     const revision = revisionOf(session);
     if (!Object.hasOwn(VIDEO_MIME, options.format)) {
-      return fail("invalid_argument", "format must be mp4, webm or gif");
+      return fail("invalid_argument", "format must be mp4, webm, gif or webp");
     }
     const mime = VIDEO_MIME[options.format as VideoFormat];
     const job: VideoJob = {

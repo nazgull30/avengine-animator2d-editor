@@ -3,7 +3,10 @@ import { Download, Film, X } from "lucide-react";
 import type { Project } from "../ProjectFiles";
 import type { ImageAssets } from "../imageAssets";
 import type { GifTimeline } from "./codec/gif";
+import type { WebpTimeline } from "./codec/webp";
 import type { PreviewPose, VideoOptions } from "./exportVideo";
+import type { SheetInfo } from "./sheet/exportSheet";
+import { MAX_PADDING, MAX_CELL, MIN_CELL } from "./sheet/plan";
 import "./video.css";
 
 type Props = {
@@ -24,7 +27,18 @@ const presets = {
   standard: "Standard · 512 × 512 · 30 fps",
   high: "High · 720 × 720 · 60 fps",
 };
-const formats = { mp4: "MP4", webm: "WebM", gif: "GIF", png: "PNG sequence" };
+const formats = {
+  mp4: "MP4",
+  webm: "WebM",
+  gif: "GIF",
+  webp: "WebP",
+  png: "PNG sequence",
+  sheet: "Sprite sheet",
+};
+/** Sheet cell defaults follow the selected preset until the user edits them. */
+const sheetCells = { compact: 360, standard: 512, high: 720 };
+type ExportFormat = VideoOptions["format"] | "sheet";
+const isStatic = (format: ExportFormat) => format === "png" || format === "sheet";
 const maxBytes = 64 * 1024 * 1024;
 
 export function VideoExport(props: Props) {
@@ -66,8 +80,12 @@ function VideoDialog({
   const [skin, setSkin] = useState(active);
   const [usePreview, setUsePreview] = useState(true);
   const matchingPreview = previewPose?.clip === clip ? previewPose : undefined;
-  const [format, setFormat] = useState<VideoOptions["format"]>("mp4");
+  const [format, setFormat] = useState<ExportFormat>("mp4");
   const [preset, setPreset] = useState<VideoOptions["preset"]>("compact");
+  const [cellWidth, setCellWidth] = useState(String(sheetCells.compact));
+  const [cellHeight, setCellHeight] = useState(String(sheetCells.compact));
+  const [padding, setPadding] = useState("0");
+  const [columns, setColumns] = useState("");
   const [color, setColor] = useState("#20242c");
   const [alpha, setAlpha] = useState(false);
   const transparent = alpha && format !== "mp4";
@@ -79,7 +97,9 @@ function VideoDialog({
     url: string;
     bytes: number;
     gif?: GifTimeline;
+    webp?: WebpTimeline;
     png?: { frames: number };
+    sheet?: SheetInfo;
   }>();
   const url = useRef<string | null>(null);
   const busy = progress !== null;
@@ -126,6 +146,8 @@ function VideoDialog({
       (sum, item) => (!clip || item.id === clip ? sum + item.duration_s : sum),
       0,
     ) * Number(repeats);
+  // An empty column field means the near-square auto grid.
+  const sheetColumns = columns.trim() === "" ? null : Number(columns);
 
   async function render() {
     if (job.current || result || !clips.length) return;
@@ -134,7 +156,42 @@ function VideoDialog({
     const { signal } = controller;
     job.current = controller;
     setProgress(0);
+    const report = (fraction: number) => {
+      if (job.current === controller)
+        setProgress(Math.max(0, Math.min(1, fraction)));
+    };
     try {
+      if (format === "sheet") {
+        const { exportSpriteSheet } = await import("./sheet/exportSheet");
+        if (signal.aborted) return;
+        const blob = await exportSpriteSheet(
+          session,
+          images,
+          {
+            clip: clip || null,
+            skin: skin || null,
+            preset,
+            repeats: Number(repeats),
+            background: transparent ? "transparent" : color,
+            cellWidth: Number(cellWidth),
+            cellHeight: Number(cellHeight),
+            padding: Number(padding),
+            columns: sheetColumns,
+          },
+          signal,
+          report,
+          usePreview ? matchingPreview : undefined,
+        );
+        if (signal.aborted) return;
+        if (!blob.size || blob.size > maxBytes) {
+          throw Error(
+            "No file fits this limit. Raise the limit or shorten the animation.",
+          );
+        }
+        url.current = URL.createObjectURL(blob);
+        setResult({ url: url.current, bytes: blob.size, sheet: blob.sheet });
+        return;
+      }
       const { exportVideo } = await import("./exportVideo");
       if (signal.aborted) return;
       const blob = await exportVideo(
@@ -148,24 +205,27 @@ function VideoDialog({
           stem: name,
           repeats: Number(repeats),
           background: transparent ? "transparent" : color,
-          maxBytes: format === "png" ? undefined : bytes,
+          maxBytes: isStatic(format) ? undefined : bytes,
         },
         signal,
-        (fraction) => {
-          if (job.current === controller)
-            setProgress(Math.max(0, Math.min(1, fraction)));
-        },
+        report,
         usePreview ? matchingPreview : undefined,
       );
       if (signal.aborted) return;
-      const cap = format === "png" ? maxBytes : (bytes ?? maxBytes);
+      const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
       if (!blob.size || blob.size > cap) {
         throw Error(
           "No file fits this limit. Raise the limit or shorten the animation.",
         );
       }
       url.current = URL.createObjectURL(blob);
-      setResult({ url: url.current, bytes: blob.size, gif: blob.gif, png: blob.png });
+      setResult({
+        url: url.current,
+        bytes: blob.size,
+        gif: blob.gif,
+        webp: blob.webp,
+        png: blob.png,
+      });
     } catch (reason) {
       if (!signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -266,10 +326,14 @@ function VideoDialog({
                     value={id}
                     checked={format === id}
                     onChange={() => {
-                      const next = id as VideoOptions["format"];
+                      const next = id as ExportFormat;
                       setFormat(next);
-                      // A PNG sequence keeps RGBA unless the caller opts out.
-                      if (next === "png") setAlpha(true);
+                      // Static PNG products start with the alpha channel kept.
+                      if (isStatic(next)) setAlpha(true);
+                      if (next === "sheet") {
+                        setCellWidth(String(sheetCells[preset]));
+                        setCellHeight(String(sheetCells[preset]));
+                      }
                     }}
                   />
                   {label}
@@ -284,6 +348,10 @@ function VideoDialog({
                   const next = event.target.value as VideoOptions["preset"];
                   setPreset(next);
                   setLimit(next === "compact" ? "300" : "");
+                  if (format === "sheet") {
+                    setCellWidth(String(sheetCells[next]));
+                    setCellHeight(String(sheetCells[next]));
+                  }
                 }}
               >
                 {Object.entries(presets).map(([id, label]) => (
@@ -293,10 +361,72 @@ function VideoDialog({
                 ))}
               </select>
             </label>
+            {format === "sheet" && (
+              <>
+                <div className="videoPair">
+                  <label>
+                    Cell width (px)
+                    <input
+                      type="number"
+                      required
+                      min={MIN_CELL}
+                      max={MAX_CELL}
+                      step={1}
+                      value={cellWidth}
+                      onChange={(event) => setCellWidth(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Cell height (px)
+                    <input
+                      type="number"
+                      required
+                      min={MIN_CELL}
+                      max={MAX_CELL}
+                      step={1}
+                      value={cellHeight}
+                      onChange={(event) => setCellHeight(event.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="videoPair">
+                  <label>
+                    Padding (px)
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      max={MAX_PADDING}
+                      step={1}
+                      value={padding}
+                      onChange={(event) => setPadding(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Columns
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={columns}
+                      placeholder="Auto grid"
+                      onChange={(event) => setColumns(event.target.value)}
+                    />
+                  </label>
+                </div>
+              </>
+            )}
             {format === "png" ? (
               <small id="limitHint">
                 PNG frames are lossless and stored at the preset size. The ZIP is
                 not size-limited but must stay under the 64 MiB ceiling.
+              </small>
+            ) : format === "sheet" ? (
+              <small id="limitHint">
+                One lossless PNG: frames run left to right, then down, at the cell
+                size and preset fps. Padding surrounds every cell and the sheet;
+                unused cells of a partial last row stay empty. No atlas metadata.
+                The sheet is not size-limited but must stay under the 64 MiB ceiling.
               </small>
             ) : (
               <>
@@ -346,7 +476,7 @@ function VideoDialog({
               </label>
             </div>
             {format === "mp4" && (
-              <small>For transparency, choose WebM, GIF or PNG sequence.</small>
+              <small>For transparency, choose WebM, GIF, WebP or PNG sequence.</small>
             )}
           </fieldset>
           <div className="videoOutput">
@@ -359,8 +489,15 @@ function VideoDialog({
                   <span>Preview unavailable</span>
                 ) : format === "png" ? (
                   <span>{result.png?.frames ?? 0} PNG frames in a ZIP</span>
-                ) : format === "gif" ? (
-                  <img src={result.url} alt="Exported GIF preview" />
+                ) : format === "sheet" ? (
+                  <span>
+                    {result.sheet?.width ?? 0}×{result.sheet?.height ?? 0} sprite sheet
+                  </span>
+                ) : format === "gif" || format === "webp" ? (
+                  <img
+                    src={result.url}
+                    alt={format === "gif" ? "Exported GIF preview" : "Exported WebP preview"}
+                  />
                 ) : (
                   <video
                     src={result.url}
@@ -404,11 +541,24 @@ function VideoDialog({
                       {((result.gif.frames * 100) / result.gif.centiseconds).toFixed(2)} fps avg
                     </>
                   )}
-                  {result.png && (
+                  {result.webp && (
                     <>
                       <br />
-                      PNG sequence: {result.png.frames}{" "}
-                      {result.png.frames === 1 ? "frame" : "frames"}
+                      Actual WebP: {result.webp.size}×{result.webp.size} ·{" "}
+                      {result.webp.frames} {result.webp.frames === 1 ? "frame" : "frames"} ·{" "}
+                      {(result.webp.milliseconds / 1000).toFixed(2)} s
+                    </>
+                  )}
+                  {result.sheet && (
+                    <>
+                      <br />
+                      Sprite sheet: {result.sheet.width}×{result.sheet.height} px ·{" "}
+                      {result.sheet.frames}{" "}
+                      {result.sheet.frames === 1 ? "frame" : "frames"} ·{" "}
+                      {result.sheet.columns}×{result.sheet.rows}{" "}
+                      {result.sheet.rows === 1 ? "cell" : "cells"} of{" "}
+                      {result.sheet.cellWidth}×{result.sheet.cellHeight} ·{" "}
+                      {result.sheet.padding} px padding
                     </>
                   )}
                 </b>
@@ -433,7 +583,13 @@ function VideoDialog({
               </button>
               {result ? (
                 <a
-                  download={format === "png" ? `${name}.zip` : `${name}.${format}`}
+                  download={
+                    format === "png"
+                      ? `${name}.zip`
+                      : format === "sheet"
+                        ? `${name}-sheet.png`
+                        : `${name}.${format}`
+                  }
                   href={result.url}
                 >
                   <Download size={15} /> Download {formats[format]}
