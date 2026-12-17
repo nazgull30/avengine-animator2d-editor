@@ -49,7 +49,7 @@ try {
   const values = () => page.evaluate(() => Object.values(window.values));
   assert.deepEqual(await values(), kinds);
   const defaults = await page.evaluate(() => window.defaults);
-  assert.deepEqual(defaults.map(v => v.kind), [...kinds.map(v => v.kind), "parameter_driver"]);
+  assert.deepEqual(defaults.map(v => v.kind), [...kinds.map(v => v.kind), "parameter_driver", "weighted_path"]);
   assert.deepEqual(defaults[2].history, { capacity: 32, samples: [] });
   assert.deepEqual(defaults[4], { ...kinds[4], pole: null });
   assert.deepEqual(await page.evaluate(() => window.missing), [null, null, null]);

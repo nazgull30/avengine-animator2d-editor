@@ -13,11 +13,11 @@ use crate::document::{
 };
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
-use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
+use crate::path::{MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathSpec, WeightedPathSpec};
 use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -1632,6 +1632,30 @@ fn validate_constraint<'a>(
             check_finite(&format!("{path}.kind.start"), *start)?;
             validate_path_spec(spec, &format!("{path}.kind.path"))?;
         }
+        ConstraintKind::WeightedPath {
+            chain,
+            path: spec,
+            spacing,
+            start,
+        } => {
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V6,
+                &format!("{path}.kind"),
+                "weighted_path constraint",
+            )?;
+            validate_bone_path_chain(chain, node_ids, parents, &format!("{path}.kind.chain"))?;
+            check_finite(&format!("{path}.kind.spacing"), *spacing)?;
+            if !(*spacing > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.spacing"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+            check_finite(&format!("{path}.kind.start"), *start)?;
+            validate_weighted_path_spec(spec, node_ids, &format!("{path}.kind.path"))?;
+            validate_weighted_path_cycles(chain, spec, parents, &format!("{path}.kind.path"))?;
+        }
         ConstraintKind::ParameterDriver {
             driver,
             driver_channel,
@@ -1778,6 +1802,143 @@ fn validate_path_spec(spec: &PathSpec, path: &str) -> Result<(), ValidationError
             path: format!("{path}.segments"),
             message: "path collapses to a single point and has no direction".to_owned(),
         });
+    }
+    Ok(())
+}
+
+/// Validate one authored weighted path.
+///
+/// Every point and influence is checked: references must resolve, weights are
+/// finite and strictly positive, weighted points normalize to one within
+/// `MESH_BONE_INFLUENCE_SUM_TOLERANCE`, and the authored rest geometry is
+/// finite, bounded and not collapsed to a single point.
+fn validate_weighted_path_spec(
+    spec: &WeightedPathSpec,
+    node_ids: &HashSet<&str>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    check_vec2(&format!("{path}.start.point"), spec.start.point)?;
+    if spec.segments.is_empty() {
+        return Err(ValidationError::EmptyCollection {
+            path: format!("{path}.segments"),
+        });
+    }
+    if spec.segments.len() > MAX_PATH_SEGMENTS {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.segments"),
+            message: format!(
+                "holds {} segments but at most {MAX_PATH_SEGMENTS} are supported",
+                spec.segments.len()
+            ),
+        });
+    }
+    for (i, segment) in spec.segments.iter().enumerate() {
+        if !segment.is_finite() {
+            return Err(ValidationError::InvalidNumber {
+                path: format!("{path}.segments[{i}]"),
+            });
+        }
+    }
+    for (i, point) in spec.points().enumerate() {
+        validate_weighted_path_point(
+            point,
+            node_ids,
+            &format!("{path}.points[{i}]"),
+        )?;
+    }
+    if !spec.moves() {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.segments"),
+            message: "weighted path collapses to a single point and has no direction".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Validate one weighted path point and its driver-bone influences.
+fn validate_weighted_path_point(
+    point: &crate::path::WeightedPathPoint,
+    node_ids: &HashSet<&str>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    check_vec2(&format!("{path}.point"), point.point)?;
+    if point.influences.len() > MAX_PATH_POINT_INFLUENCES {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.influences"),
+            message: format!(
+                "holds {} influences but at most {MAX_PATH_POINT_INFLUENCES} are supported",
+                point.influences.len()
+            ),
+        });
+    }
+    if point.influences.is_empty() {
+        return Ok(());
+    }
+    let mut bones = HashSet::new();
+    for (i, influence) in point.influences.iter().enumerate() {
+        let item_path = format!("{path}.influences[{i}]");
+        let bone_path = format!("{item_path}.node");
+        check_reference(
+            "node",
+            &bone_path,
+            influence.node.as_str(),
+            node_ids.contains(influence.node.as_str()),
+        )?;
+        if !bones.insert(influence.node.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: bone_path,
+                target: influence.node.0.clone(),
+            });
+        }
+        let weight_path = format!("{item_path}.weight");
+        check_finite(&weight_path, influence.weight)?;
+        if !(influence.weight > 0.0 && influence.weight <= 1.0) {
+            return Err(ValidationError::InvalidValue {
+                path: weight_path,
+                message: "weighted path influence weight must be within 0..=1 and greater than zero".to_owned(),
+            });
+        }
+    }
+    let total: f64 = point.influences.iter().map(|entry| entry.weight).sum();
+    if !total.is_finite() || (total - 1.0).abs() > MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.influences"),
+            message: "weighted path influence weights must sum to 1".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Reject driver bones this constraint would write through the chain it places.
+///
+/// A weighted path evaluates its live curve before solving the chain, so a
+/// driver that is a chain member or a descendant of one would read a pose this
+/// same constraint writes. Walking each driver's ancestors against the chain
+/// set rejects that cycle atomically during validation.
+fn validate_weighted_path_cycles(
+    chain: &[NodeId],
+    spec: &WeightedPathSpec,
+    parents: &HashMap<&str, Option<&str>>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    let chain_nodes: HashSet<&str> = chain.iter().map(NodeId::as_str).collect();
+    for (i, point) in spec.points().enumerate() {
+        for (j, influence) in point.influences.iter().enumerate() {
+            let mut cursor = Some(influence.node.as_str());
+            while let Some(node) = cursor {
+                if chain_nodes.contains(node) {
+                    return Err(ValidationError::InvalidValue {
+                        path: format!("{path}.points[{i}].influences[{j}].node"),
+                        message: format!(
+                            "weighted path driver {:?} is a chain member or descendant of one; the live curve would depend on the pose this constraint writes",
+                            influence.node.as_str()
+                        ),
+                    });
+                }
+                cursor = parents.get(node).copied().flatten();
+            }
+        }
     }
     Ok(())
 }
@@ -2857,7 +3018,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V5,
+            supported: SCHEMA_VERSION_V6,
         });
     }
     let version = doc.schema_version;

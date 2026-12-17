@@ -1030,6 +1030,19 @@ All constraint math is deterministic and platform independent.
     chain is an invalid constraint. Sampling is a pure function of the resolved
     path and the incoming pose, so repeated evaluation of one document at one
     time is bit-identical.
+- **Weighted path (schema v6).** `weighted_path` seats the same contiguous
+  chain on a path whose start, Bezier control and end points may be driven by
+  weighted skeleton bones. Each point maps its authored document position
+  through every influence's bind-local frame, `world_pose(node) *
+  inverse(world_rest(node))`, and sums the results weighted by the normalized
+  `weight`; the bind pose therefore reproduces the authored curve exactly.
+  Singular or non-finite contributions are skipped and the remaining weights
+  renormalize, and a point with no usable influence keeps its authored
+  position. The **live curve is resolved before the chain is placed**, then
+  the same arc-length placement, clamping, wrapping, chain-order and
+  no-stretch rules as `bone_path` apply. Document validation rejects any
+  driver that is a chain member or a descendant of one, because the live
+  curve would otherwise depend on the pose this constraint writes.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's
