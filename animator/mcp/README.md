@@ -703,16 +703,16 @@ moves to the smallest whole KiB above it, 26 KiB (26624 B, 460 B of headroom):
 the alternative was dropping the switch command names, the reparent variant, the
 mask fields, the annotation operations, the jerk threshold, the limit reading or
 the blend mode reference from discovery. The additive
-tools keep their 10 KiB budget (measured 10189 B, 51 B of headroom). The shared
+tools keep their 10 KiB budget (measured 10137 B, 103 B of headroom). The shared
 `animator_checkpoint` tool is budgeted on its own 2 KiB increment (measured
 1857 B alone, 1856 B appended, 191 B of headroom) instead of being folded into
 either mode's ceiling. The bridge projection, which repeats the document,
-switch, mask, annotation, preview, analyze threshold and limit-reading schemas
-for the bridge-only tools, measures 47056 B for its seventeen original names
-inside 46 KiB (47104 B, 48 B of headroom); appending the same checkpoint
-definition makes the eighteen-tool bridge list 48912 B, i.e. those 46 KiB plus
-the documented 2 KiB incremental listing cap rather than a raised blanket
-ceiling. Both original budgets from the merge are unchanged, every closed
+switch, mask, annotation, build_skeleton, preview, analyze threshold and
+limit-reading schemas for the bridge-only tools, measures 47428 B for its
+seventeen original names inside 47 KiB (48128 B, 700 B of headroom); appending
+the same checkpoint definition makes the eighteen-tool bridge list 49284 B,
+i.e. those 47 KiB plus the documented 2 KiB incremental listing cap rather than
+a raised blanket ceiling. Both original budgets from the merge are unchanged, every closed
 variant stays discoverable and the jerk threshold stays advertised on both
 surfaces. The
 additive patch schema declares the nullable animator ID reference once as
@@ -1006,6 +1006,48 @@ same `role`, `tag` and revision to read the rest. The same annotations are
 visible in the `animator_inspect` snapshot, which is the canonical whole
 document, and the whole-document parser still rejects a dangling or duplicate
 annotation on `animator_open` and on a raw `replace_document`.
+
+## Skeleton construction from anchors and links
+`animator_patch` also accepts one `build_skeleton` operation that constructs
+skeleton nodes from explicit rest-space anchors and parent/child links. It needs
+no image, attachment geometry or recognition result, adds no tool name, and
+compiles to ordinary node `create` operations before the patch is submitted as
+one `replace_document` in either standalone or bridge mode.
+```json
+{
+  "base_revision": 2,
+  "operations": [{
+    "op": "build_skeleton",
+    "anchors": [
+      { "id": "torso", "x": 2, "y": 0 },
+      { "id": "arm_a", "x": 6, "y": 0 },
+      { "id": "leg_a", "x": 2, "y": 4 }
+    ],
+    "links": [
+      { "parent": "root", "child": "torso" },
+      { "parent": "torso", "child": "arm_a" },
+      { "parent": "torso", "child": "leg_a" }
+    ]
+  }]
+}
+```
+`anchors` holds at most 256 `{id, x, y}` records and `links` at most 256
+`{parent, child}` records; every field is closed. Each anchor creates one new
+node with that id and name at its explicit document-space rest coordinate.
+`parent` may name another anchor or an existing skeleton node, so a new branch
+joins the existing root; `child` must name a new anchor. Parents may branch to
+many children, but each anchor has at most one parent link. Nodes are emitted
+parent before child, keep their rest transform as `local`, inherit the parent
+rest linear part with local rotation `0` and scale `1`, and take the positive
+Euclidean link distance as `length` (`null` for zero distance and roots).
+A missing endpoint is `dangling_reference`; a child that names an existing node
+is `invalid_argument`; a duplicate anchor id or collision is `duplicate_id`; a
+self link, second parent link, cycle, empty anchor list or a result other than
+exactly one skeleton root is `invalid_value`; unknown keys are `unknown_field`.
+The annotation is compiled and validated before any operation runs, and the
+whole list still commits or rolls back as one revision and one undo step. A
+stale `base_revision` is refused before any write, as with every patch. The
+full shapes, examples and error list are in [tests/targets.md](tests/targets.md).
 
 ## Mesh weight commands
 
@@ -1795,6 +1837,7 @@ node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags 
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
 node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range masks over real WASM
 node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
+node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link build_skeleton over real WASM
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
@@ -1863,7 +1906,8 @@ to the authored degree range and the `u16` offset ceiling, keeps the two slot
 range mask variants closed over an id, one bone, an inclusive `first`/`last`
 pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
 node, a nullable parent and nothing else, keeps the annotation patch operations
-closed over their exact fields, and keeps the four size budgets — 26 KiB
+closed over their exact fields, keeps the `build_skeleton` anchor and link
+shapes closed and bounded, and keeps the four size budgets — 26 KiB
 legacy standalone, 10 KiB additive, 2 KiB shared checkpoint and 46 KiB bridge
 for its seventeen original names, plus the documented 2 KiB incremental cap
 that covers the shared checkpoint entry in bridge mode. When
