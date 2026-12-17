@@ -760,11 +760,14 @@ Refusals are `invalid_argument` with the revision and history untouched:
 | `overwrite ... translation key` | an existing target key at `time_s` maps elsewhere |
 | `moved ... above the ... tolerance` | the re-sampled world joints move more than `1e-9` rig units |
 
-An exactly fully extended chain refuses the FK to IK direction for that last
-reason: the re-solved elbow differs from the baked pose by `2.6e-8` rig units,
-so the switch reports the measured distance instead of nudging the chain. A
-folded chain with an on-line pole still round trips, and the neighbouring
-frames on each side stay continuous.
+An exactly fully extended chain now round trips through both directions. The
+runtime treats a target within a few ulps of the rest reach as full extension,
+so the re-solved baked pose reproduces the straight extension exactly instead
+of sweeping the elbow by `2.6e-8` rig units; the `1e-9` joint tolerance and
+every other refusal above are unchanged. A folded chain with an on-line pole
+still round trips, a bent pose with a pole on the other branch is still refused
+with the measured move, and the neighbouring frames on each side stay
+continuous.
 
 A refused switch spends no revision and leaves the history entry count
 unchanged, so the client can fix the influence or the mask and retry with the

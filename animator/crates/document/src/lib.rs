@@ -208,7 +208,10 @@ pub enum Command {
     /// measured before and after the edit. The command fails with
     /// `invalid_argument` when any of them moves more than
     /// [`TWO_BONE_SWITCH_TOLERANCE`] rig units, so an unreachable or degenerate
-    /// solve is captured exactly instead of silently changing the pose.
+    /// solve is captured exactly instead of silently changing the pose. The
+    /// solver treats a target within rounding noise of the rest reach as full
+    /// extension, so an exactly extended pose re-solves onto itself instead of
+    /// being nudged off the line.
     ///
     /// Nothing is committed when `constraint` is unknown, is not a
     /// `two_bone_ik` entry, is disabled, has no influence at `time_s`, or when

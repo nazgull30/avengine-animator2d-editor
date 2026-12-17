@@ -679,7 +679,15 @@ All constraint math is deterministic and platform independent.
   it, a pole on the line behaves exactly like no pole at all. At full extension
   and at the tightest fold the elbow collapses onto that line, so the tip still
   reaches the target but the chosen side has no visible effect until the target
-  leaves the line again. Solved rotations are placed on the nearest
+  leaves the line again. The extension comparison carries a `32 * f64::EPSILON`
+  fraction of the rest reach, because `distance` and
+  `first_length + second_length` are assembled from different rounded
+  operations and an exactly extended chain can compare a few ulps short of its
+  own reach; without that allowance the near-singular triangle would turn the
+  rounding into an elbow sweep of `sqrt(ulp)` scale (`2.6e-8` rig units in the
+  document switch fixture). A target a nanometre inside the reach is still a
+  real bend and is solved as one, and a pole on the other side of a bent chain
+  still selects its own branch. Solved rotations are placed on the nearest
   `2*pi`-equivalent branch to the incoming locals and both candidates are
   blended from the pre-entry locals by the entry's influence. A singular parent
   world, a non-uniform local scale on the root or mid joint, and degenerate
@@ -1566,7 +1574,11 @@ rest and from rotated uniform and non-uniform parents, the world-space
 reach staying exact while link lengths follow the parent distortion, a
 non-uniform local chain scale skipping the solve, pole-side and
 preserved-incoming-bend selection in both directions while approaching,
-reaching and retracting from full extension, a bounded stretch across reach,
+reaching and retracting from full extension, a chain pinned onto its own tip
+end at exactly full extension staying put (elbow, tip and a bounded stretch
+scale all within `1e-12`) while a target a nanometre inside the reach still
+bends,
+a bounded stretch across reach,
 rotated uniform and sheared parents keeping the document-space pole side, a
 pole on or within rounding noise of the base-target line falling back to the
 incoming elbow side, out-of-reach extension and too-close

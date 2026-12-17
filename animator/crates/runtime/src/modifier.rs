@@ -1137,6 +1137,13 @@ fn bounded_reach_scale(
     desired.clamp(min_scale, max_scale)
 }
 
+/// Rounding allowance on the full-extension reach comparison, as a fraction of
+/// the rest reach. A chain assembled through a world/parent round trip can
+/// compare a few ulps short of its own reach, and the analytic triangle is
+/// nearly singular there: its `acos` would turn that noise into a visible
+/// elbow sweep. Anything further inside the reach is still a real bend.
+const TWO_LINK_REACH_NOISE: f64 = 32.0 * f64::EPSILON;
+
 /// Analytic two-link solve shared by `two_bone_ik` and `foot_lock`.
 ///
 /// `origin`, `target` and `current_elbow` are in the base joint's parent space;
@@ -1144,8 +1151,11 @@ fn bounded_reach_scale(
 /// directions are `base rotation + first_offset_angle` and `base rotation + mid
 /// rotation + second_offset_angle`. Returns the solved `(base, mid)` local
 /// rotations, or `None` for non-finite or degenerate input so the caller keeps
-/// the incoming pose. Outside the reachable annulus the chain extends fully
-/// toward the target or folds as tightly as the two links allow.
+/// the incoming pose. A target within rounding noise of the rest reach is
+/// solved as fully extended, so an exactly extended chain keeps its straight
+/// elbow instead of picking a branch from the singular triangle. Outside the
+/// reachable annulus the chain extends fully toward the target or folds as
+/// tightly as the two links allow.
 #[allow(clippy::too_many_arguments)]
 fn solve_two_link_rotations(
     origin: Vec2,
@@ -1187,7 +1197,15 @@ fn solve_two_link_rotations(
     let target_angle = delta.y.atan2(delta.x);
     let min_reach = (first_length - second_length).abs();
     let max_reach = first_length + second_length;
-    let (first_angle, second_angle) = if distance >= max_reach {
+    // `distance` and `max_reach` are each assembled from a handful of rounded
+    // operations, the caller's world/parent round trip included, so a chain
+    // that is exactly extended can compare a few ulps short of its own reach.
+    // Treat that rounding noise as extension: the alternative is the
+    // near-singular triangle branch, whose `acos` of a cosine left one ulp
+    // below 1 sweeps the elbow off the root-to-target line by a full
+    // `sqrt(ulp)`-scale angle.
+    let reach_noise = TWO_LINK_REACH_NOISE * max_reach.max(1.0);
+    let (first_angle, second_angle) = if distance >= max_reach - reach_noise {
         (target_angle, target_angle)
     } else if distance <= min_reach {
         if first_length >= second_length {

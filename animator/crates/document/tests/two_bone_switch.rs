@@ -142,6 +142,47 @@ fn max_joint_delta(before: &[Vec2; 4], after: &[Vec2; 4]) -> f64 {
         .fold(0.0f64, f64::max)
 }
 
+/// Frames strictly before the switch frame: they must keep their sample.
+const BEFORE_SWITCH_S: [f64; 4] = [0.1, 0.2, 0.3, 0.35];
+/// Bound where a one-ulp difference is amplified. Pinning the target at the
+/// switch frame re-keys that node's sampled value from its document local to the
+/// key (`~1 ulp` of the world point), and both the pre-switch samples of an
+/// IK-active clip and the near-singular return switch respond to it. The
+/// command's own joint tolerance is the honest bound there; exact full
+/// extension measures `0`.
+const NEAR_SINGULAR_TOLERANCE: f64 = 1e-9;
+
+fn before_switch_points(document: &AnimDocument) -> Vec<[Vec2; 4]> {
+    BEFORE_SWITCH_S
+        .iter()
+        .map(|time_s| chain_points(document, &sample_at(document, *time_s)))
+        .collect()
+}
+
+fn assert_before_switch_unchanged(
+    before: &AnimDocument,
+    after: &AnimDocument,
+    context: &str,
+    tolerance: f64,
+) {
+    for (time_s, points) in BEFORE_SWITCH_S.iter().zip(before_switch_points(before)) {
+        let moved = max_joint_delta(&points, &chain_points(after, &sample_at(after, *time_s)));
+        eprintln!("{context}: the frame at {time_s} s moved {moved:e} rig units");
+        assert!(
+            moved <= tolerance,
+            "{context}: the frame at {time_s} s moved by {moved} rig units, above {tolerance}"
+        );
+    }
+}
+
+/// Signed elbow side of the root-origin-to-tip-end line.
+fn elbow_side(points: &[Vec2; 4]) -> f64 {
+    let root = points[0];
+    let delta = Vec2::new(points[3].x - root.x, points[3].y - root.y);
+    let elbow = Vec2::new(points[1].x - root.x, points[1].y - root.y);
+    delta.x * elbow.y - delta.y * elbow.x
+}
+
 #[test]
 fn ik_to_fk_bakes_bent_and_straight_poses_without_moving_world_joints() {
     // Straight: the rest chain is collinear with the target at frame 0.
@@ -915,11 +956,8 @@ fn neighbouring_frames_keep_their_own_mode_beyond_the_authored_keys() {
 }
 
 /// Build one store for the switch-through-bend case with a chosen target and
-/// pole, then run IK -> FK at 0.4 and report the FK -> IK result.
-fn switch_round_trip(
-    target: Vec2,
-    pole: Option<Vec2>,
-) -> (Result<u64, CommandError>, Result<u64, CommandError>, [Vec2; 4]) {
+/// pole, with the constraint already added and the clip mask open.
+fn switch_store(target: Vec2, pole: Option<Vec2>) -> DocumentStore {
     let mut document = base_document();
     place_target(&mut document, target);
     // The FK -> IK direction keys the target node in this clip.
@@ -945,11 +983,77 @@ fn switch_round_trip(
             },
         )
         .expect("constraint accepted");
+    store
+}
+
+/// Build one store for the switch-through-bend case with a chosen target and
+/// pole, then run IK -> FK at 0.4 and report the FK -> IK result.
+fn switch_round_trip(
+    target: Vec2,
+    pole: Option<Vec2>,
+) -> (Result<u64, CommandError>, Result<u64, CommandError>, [Vec2; 4]) {
+    let mut store = switch_store(target, pole);
     let solved = store.document().clone();
     let before = chain_points(&solved, &sample_at(&solved, 0.4));
     let bake = store.apply(1, ik_to_fk(0.4));
     let restore = store.apply(2, fk_to_ik(0.4));
     (bake, restore, before)
+}
+
+#[test]
+fn a_pole_on_the_other_side_of_a_bent_fk_pose_is_still_refused() {
+    // The extension stabilisation must not turn into a blanket acceptance. A
+    // bent FK pose whose pole asks for the other elbow branch cannot keep its
+    // joints, so FK -> IK still reports the measured move instead of quietly
+    // swapping sides or keeping the FK bend under a contradicting pole.
+    let mut document = base_document();
+    place_target(&mut document, Vec2::new(1.6, 0.7));
+    document.clips[0].mask = None;
+    let mut store = DocumentStore::new(document).expect("valid store");
+    let fk = store.document().clone();
+    let points = chain_points(&fk, &sample_at(&fk, 0.4));
+    let side = elbow_side(&points);
+    assert!(side != 0.0, "the fixture FK elbow is not on the root-tip line");
+    // A pole far off the line, on the side the FK elbow does not hold.
+    let delta = Vec2::new(points[3].x - points[0].x, points[3].y - points[0].y);
+    let normal = Vec2::new(-delta.y, delta.x);
+    let pole_side = if side > 0.0 { -10.0 } else { 10.0 };
+    let pole = Vec2::new(
+        points[3].x + normal.x * pole_side,
+        points[3].y + normal.y * pole_side,
+    );
+    store
+        .apply(
+            0,
+            Command::AddConstraint {
+                id: ConstraintId::from(CONSTRAINT),
+                name: CONSTRAINT.to_owned(),
+                enabled: true,
+                blend: 1.0,
+                kind: ConstraintKind::TwoBoneIk {
+                    root: NodeId::from("body"),
+                    mid: NodeId::from("arm"),
+                    tip: NodeId::from("forearm"),
+                    target: NodeId::from("ik_target"),
+                    pole: Some(pole),
+                    stretch_limit: None,
+                    squash_limit: None,
+                },
+            },
+        )
+        .expect("constraint accepted");
+    store
+        .apply(1, set_influence(0.0, 0.0, Interpolation::Stepped))
+        .expect("inert influence accepted");
+    let revision = store.revision();
+    let error = store.apply(2, fk_to_ik(0.4)).expect_err("the switch is refused");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(
+        error.message.contains("mid origin") && error.message.contains("tolerance"),
+        "the refusal names the moved joint and the tolerance, got {}",
+        error.message
+    );
+    assert_eq!(store.revision(), revision, "a refusal spends no revision");
 }
 
 #[test]
@@ -970,25 +1074,121 @@ fn on_line_pole_round_trips_through_both_switches() {
 }
 
 #[test]
-fn full_extension_is_refused_on_the_return_switch() {
-    // An exactly extended chain is the singular triangle of the analytic solve:
-    // re-solving it returns an elbow that differs from the baked pose by more
-    // than the documented switch tolerance, so the return switch is refused
-    // instead of silently flipping or nudging the chain.
+fn full_extension_round_trips_through_both_switches() {
+    // An out-of-reach target bakes the chain into its fully extended straight
+    // pose; the return switch then pins the target exactly onto that tip end.
+    // That pose is the singular triangle of the analytic solve, where rounding
+    // in the reach comparison used to hand `acos` a clamped cosine and sweep
+    // the elbow by 2.6e-8 rig units. The reach comparison now absorbs that
+    // rounding as extension, so both directions are accepted and the switch
+    // frame keeps its exact joints.
     let reach = Vec2::new(0.75, 0.25).x.hypot(0.25) + 1.2 + 0.9;
     for (label, pole) in [
         ("on-line pole", Some(Vec2::new(0.5 * reach, 1.5))),
         ("off-line pole", Some(Vec2::new(0.4 * reach, 3.0))),
         ("no pole", None),
     ] {
-        let (bake, restore, _) = switch_round_trip(Vec2::new(reach + 0.05, 1.5), pole);
-        assert_eq!(bake.expect("the extended bake is accepted"), 2, "{label}");
-        let error = restore.expect_err("the extended return switch is refused");
-        assert_eq!(error.code, ErrorCode::InvalidArgument, "{label}");
+        let mut store = switch_store(Vec2::new(reach + 0.05, 1.5), pole);
+        let before = store.document().clone();
+        let switch_before = chain_points(&before, &sample_at(&before, 0.4));
+        // The pose is exactly extended: the elbow sits on the root-tip line.
         assert!(
-            error.message.contains("mid origin") && error.message.contains("tolerance"),
-            "{label}: the refusal names the moved joint and the tolerance, got {}",
-            error.message
+            elbow_side(&switch_before).abs() <= MEASURED_TOLERANCE,
+            "{label}: the baked pose is not straight"
         );
+
+        assert_eq!(
+            store.apply(1, ik_to_fk(0.4)).expect("the bake is accepted"),
+            2,
+            "{label}"
+        );
+        let baked = store.document().clone();
+        let baked_points = chain_points(&baked, &sample_at(&baked, 0.4));
+        let baked_delta = max_joint_delta(&switch_before, &baked_points);
+        assert!(
+            baked_delta <= MEASURED_TOLERANCE,
+            "{label}: the bake moved the switch frame by {baked_delta} rig units"
+        );
+        assert_before_switch_unchanged(&before, &baked, label, MEASURED_TOLERANCE);
+
+        assert_eq!(
+            store
+                .apply(2, fk_to_ik(0.4))
+                .expect("the exact-extension return switch is accepted"),
+            3,
+            "{label}"
+        );
+        let restored = store.document().clone();
+        let restored_points = chain_points(&restored, &sample_at(&restored, 0.4));
+        let round_trip_delta = max_joint_delta(&baked_points, &restored_points);
+        eprintln!("{label}: exact-extension round trip error {round_trip_delta:e} rig units");
+        assert!(
+            round_trip_delta <= MEASURED_TOLERANCE,
+            "{label}: the return switch moved the switch frame by {round_trip_delta} rig units"
+        );
+        assert_before_switch_unchanged(&before, &restored, label, MEASURED_TOLERANCE);
+    }
+}
+
+#[test]
+fn near_extension_round_trips_without_nudging_the_elbow() {
+    // Just inside the reach the analytic triangle is nearly singular: `gamma`
+    // is tiny but nonzero, so the elbow sits off the root-to-target line and
+    // the return switch has a real bent pose to reproduce. It must not be
+    // straightened or refused, and it stays inside the command's joint
+    // tolerance even where the solve amplifies a one-ulp target difference.
+    let reach = Vec2::new(0.75, 0.25).x.hypot(0.25) + 1.2 + 0.9;
+    for (label, offset) in [
+        ("1e-6 inside the reach", -1e-6),
+        ("1e-9 inside the reach", -1e-9),
+        ("1e-6 outside the reach", 1e-6),
+    ] {
+        let mut store = switch_store(Vec2::new(reach + offset, 1.5), None);
+        let before = store.document().clone();
+        let switch_before = chain_points(&before, &sample_at(&before, 0.4));
+        if offset < 0.0 {
+            assert!(
+                elbow_side(&switch_before) != 0.0,
+                "{label}: the near-extension pose must be bent, not exactly straight"
+            );
+        }
+
+        assert_eq!(
+            store.apply(1, ik_to_fk(0.4)).expect("the bake is accepted"),
+            2,
+            "{label}"
+        );
+        let baked = store.document().clone();
+        let baked_points = chain_points(&baked, &sample_at(&baked, 0.4));
+        assert!(
+            max_joint_delta(&switch_before, &baked_points) <= MEASURED_TOLERANCE,
+            "{label}: the bake moved the switch frame"
+        );
+        assert_before_switch_unchanged(&before, &baked, label, NEAR_SINGULAR_TOLERANCE);
+
+        assert_eq!(
+            store
+                .apply(2, fk_to_ik(0.4))
+                .expect("the near-extension return switch is accepted"),
+            3,
+            "{label}"
+        );
+        let restored = store.document().clone();
+        let restored_points = chain_points(&restored, &sample_at(&restored, 0.4));
+        let round_trip_delta = max_joint_delta(&baked_points, &restored_points);
+        eprintln!("{label}: near-extension round trip error {round_trip_delta:e} rig units");
+        assert!(
+            round_trip_delta <= NEAR_SINGULAR_TOLERANCE,
+            "{label}: the return switch moved the switch frame by {round_trip_delta} rig units"
+        );
+        // The tip end the FK -> IK target was pinned onto is still met exactly.
+        let restored_sample = sample_at(&restored, 0.4);
+        let target_origin = origin(node_sample(&restored_sample, "ik_target").world);
+        let tip_gap = point_delta(restored_points[3], target_origin);
+        assert!(
+            tip_gap <= NEAR_SINGULAR_TOLERANCE,
+            "{label}: the restored tip end is {tip_gap} rig units off the pinned target"
+        );
+        assert_before_switch_unchanged(&before, &restored, label, NEAR_SINGULAR_TOLERANCE);
     }
 }

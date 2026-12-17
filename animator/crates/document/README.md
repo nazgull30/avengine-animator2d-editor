@@ -305,8 +305,9 @@ What they do:
    `invalid_argument`, naming the joint and the measured distance, when any of
    them moves more than `TWO_BONE_SWITCH_TOLERANCE` (`1e-9` rig units), and
    commits nothing. An unreachable target is therefore captured in its exact
-   best-effort extended or folded pose, and a degenerate or singular chain that
-   the solver leaves unchanged is captured unchanged.
+   best-effort extended or folded pose, a pose baked at exactly full extension
+   re-solves onto itself and round trips, and a degenerate or singular chain
+   that the solver leaves unchanged is captured unchanged.
 7. The clip mask must let every key the switch writes apply (`root` and `mid`
    for IK -> FK, `target` for FK -> IK). A mask that excludes one of those
    nodes is `invalid_argument` instead of a key the transform overlay silently
@@ -335,16 +336,26 @@ keeps advancing, leaving the FK pose the clip would have taken by 0.21 rig
 units at `0.6` s and 0.52 rig units at `0.9` s. Author a key on the following
 frame, or bake the range, when that gap matters.
 
-A chain at exact full extension cannot take an FK -> IK switch: the analytic
-two-link solve has a singular triangle there, so re-solving the baked pose
-returns an elbow that differs by `2.6e-8` rig units, above the `1e-9`
-tolerance, and the command is refused with the measured distance instead of
-nudging or flipping the chain. This holds with an on-line pole, a bent pole and
-no pole at all; it is the extension, not the pole choice. A folded chain whose
-pole sits exactly on the root-to-target line does round trip through both
-directions, because the tolerant bend selection keeps the side the baked pose
-already had. Back the target off the reach, or key the return switch on a
-bent frame, to avoid the singular case.
+A chain at exact full extension round trips through both switches. The
+analytic two-link solve has a singular triangle there, but the runtime treats a
+target within a few ulps of the rest reach as extension, so re-solving the
+baked straight pose reproduces it exactly (`0` rig units in the regressions)
+instead of sweeping the elbow by `2.6e-8`. The `1e-9` joint tolerance is
+unchanged and every other refusal still applies: a bent FK pose whose pole asks
+for the other elbow branch is still refused with the measured `mid origin`
+move. A target one nanometre inside the reach is still a real bend, and a folded
+chain whose pole sits exactly on the root-to-target line still round trips.
+
+A target a nanometre inside the reach is also where the round trip is least
+well conditioned. The return switch pins the target onto the baked tip end, and
+that world/parent round trip can move the pinned point about one ulp; the
+near-singular solve amplifies it to `4.1e-12` rig units at the switch frame,
+far below the `1e-9` tolerance, while `1e-6` inside the reach measures `3.2e-13`.
+The same holds for earlier frames of a clip that is still IK-active before the
+switch: FK -> IK keys the target at `time_s`, and a key with no earlier key of
+its own is held backwards, so those samples respond to the keyed value instead
+of the node local by the same sub-nanometre amount. The plain
+FK-before-the-switch case is unaffected because the entry is inert there.
 
 Measured preservation (see `tests/two_bone_switch.rs`): an IK -> FK bake
 reproduces the switched frame bit for bit (`0` rig units) for straight, bent,
