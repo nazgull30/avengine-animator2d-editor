@@ -89,3 +89,37 @@
 .audioWaveContent svg { display: block; }
 .audioWaveContent rect { fill: #73e5c4; opacity: 0.72; }
 .audioWaveHead { position: absolute; top: 0; bottom: 0; width: 1px; background: #ffd166; pointer-events: none; }
+.audioWaveCues { position: absolute; inset: 0; pointer-events: none; }
+/* The button is a wide hit target centred on the mapped pixel of its marker; the
+   panel's generic button box is replaced so the strip keeps its own geometry. */
+.audioWaveContent .audioWaveCue {
+  position: absolute;
+  display: block;
+  top: 0;
+  bottom: 0;
+  height: auto;
+  min-width: 0;
+  width: 9px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.audioWaveContent .audioWaveCue:hover { background: none; }
+.audioWaveContent .audioWaveCue::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: #ff9f6e;
+}
+.audioWaveContent .audioWaveCue[aria-pressed="true"]::before { background: #ffd166; box-shadow: 0 0 3px #ffd166; }
+.audioWaveContent .audioWaveCue:hover::before,
+.audioWaveContent .audioWaveCue:focus-visible::before { background: #ffffff; }
+.audioCues { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.audioCueReadout { color: var(--muted); font-variant-numeric: tabular-nums; }

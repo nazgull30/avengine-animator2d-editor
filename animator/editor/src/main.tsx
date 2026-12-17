@@ -334,6 +334,7 @@ function AnimatorEditor({
     clips: doc.clips,
     time_s,
     playing,
+    clip_duration_s: clip?.duration_s ?? 0,
   });
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
   const [variantsOpen, openVariants] = React.useState(false);
@@ -1286,6 +1287,7 @@ function AnimatorEditor({
                 clipName={clipLabels[clipIndex]}
                 time_s={time_s}
                 duration_s={clip?.duration_s ?? 0}
+                snap={mode === "Animate" || graph ? { keys: multi.count, snap: multi.snap } : undefined}
               />
               {(setup || mode === "Animate") && j && (
                 <ConstraintSetup

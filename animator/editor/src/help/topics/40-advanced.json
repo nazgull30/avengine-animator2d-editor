@@ -344,6 +344,16 @@
         ]
       },
       {
+        "title": "Markers and key snapping",
+        "steps": [
+          "Load a reference and put the playhead on an audible moment, then press **Marker** to record it. The marker is stored as a time in the file, so an offset, a speed change or a loop moves the drawn mark to the editor time that moment is heard at.",
+          "Click a mark on the strip to select that repetition; a loop repeats the mark once per cycle and every repetition is selectable. The readout under the strip names the selected editor time.",
+          "Select one or more animation keys in **Animate**, then press **Snap key**. The first selected key lands exactly on the marker and the rest keep their spacing from it, in one revision.",
+          "A snap that would land on a key you did not select, move a locked key or leave the clip is refused with a message and changes nothing. A refused snap, like an accepted one, is reported at the bottom bar, and one **Undo** restores the document.",
+          "**Remove audio marker** drops the selected marker with all of its repetitions; it does not touch keys, settings or the project."
+        ]
+      },
+      {
         "title": "Exercise",
         "steps": [
           "Load a two second click track and confirm the playhead and the sound start together on **Play**.",
