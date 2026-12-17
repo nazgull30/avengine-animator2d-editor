@@ -152,6 +152,7 @@ fn bone_path_places_flagged_chain_on_the_path() {
                 path: corner_path(),
                 spacing: 1.0,
                 start: 0.5,
+                mode: Default::default(),
             },
         );
         let sampled = sample(&doc, &req()).expect("sample");

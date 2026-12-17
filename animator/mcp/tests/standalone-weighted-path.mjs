@@ -229,4 +229,47 @@ describe("standalone weighted path constraint", () => {
     );
     assert.deepEqual(reopenedWorlds, original);
   });
+
+  test("chain_scale is authored, inspected and spans the sampled curve", async () => {
+    assert.deepEqual(await add(0, weightedPath()), { ok: true, revision: 1 });
+    const tangent = await worlds();
+
+    assert.deepEqual(
+      await apply(1, {
+        type: "update_constraint",
+        id: "weighted_pin",
+        kind: { ...weightedPath(), mode: "chain_scale" },
+      }),
+      { ok: true, revision: 2 },
+    );
+    const authored = (await snapshot()).document.constraints[0];
+    assert.equal(authored.kind.mode, "chain_scale");
+
+    // Chain scale keeps each joint on the same sampled point as tangent mode,
+    // and the first bone's sampled scale now spans the chord to the second.
+    const scaled = await worlds();
+    for (const [index, world] of tangent.entries()) {
+      assert.ok(Math.abs(scaled[index].tx - world.tx) < 1e-9, `joint ${index} x`);
+      assert.ok(Math.abs(scaled[index].ty - world.ty) < 1e-9, `joint ${index} y`);
+    }
+    const { sample: pose } = await sample();
+    const mid = pose.nodes.find((entry) => entry.id === "mid");
+    assert.ok(mid, "mid sampled");
+    assert.notEqual(mid.local.scale.x, 1);
+  });
+
+  test("omitting the mode keeps tangent placement and an unknown mode is refused", async () => {
+    assert.deepEqual(await add(0, weightedPath()), { ok: true, revision: 1 });
+    const authored = (await snapshot()).document.constraints[0];
+    assert.equal(authored.kind.mode, undefined);
+
+    const refused = await tools.call("animator_apply", {
+      base_revision: 1,
+      command: { type: "add_constraint", id: "bad_mode", enabled: true,
+        kind: { ...weightedPath(), mode: "stretch" } },
+    });
+    assert.equal(refused.isError, true);
+    const body = JSON.parse(refused.content[0].text);
+    assert.match(body.error.message, /mode|unknown variant/);
+  });
 });

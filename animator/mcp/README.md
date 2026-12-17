@@ -924,7 +924,7 @@ baking in
 
 `bone_path` is one of the `kind` payloads these commands carry, so creation,
 update and removal need no dedicated tool: `add_constraint` with
-`kind: {kind: "bone_path", chain, path, spacing, start}` appends it,
+`kind: {kind: "bone_path", chain, path, spacing, start, mode?}` appends it,
 `update_constraint` with a complete `kind` replaces it, and `delete_constraint`
 removes it in one revision. `chain` is a contiguous root-to-tip node chain of at
 most 256 joints, `path` is `{start, segments, closed?}` with at least one
@@ -932,13 +932,18 @@ most 256 joints, `path` is `{start, segments, closed?}` with at least one
 at most 4096 segments, `spacing` is a positive finite length and `start` is a
 finite arc length. Joint `i` sits at `start + i * spacing`; an open path clamps
 and a closed path wraps with `rem_euclid`, and the world rotation follows the
-path tangent. The same open or closed path is rejected when it is finite-empty
+path tangent. An optional `mode` of `"chain_scale"` pins the root joint to the
+first sample and rotates and scales each non-terminal bone until its tip reaches
+the next sampled point, while the terminal bone keeps its scale and follows the
+tangent; omitting it keeps `"tangent"`, the field stays out of the serialized
+document and no schema version changes. The same open or closed path is rejected
+when it is finite-empty
 or collapses to a single point, so validation never weakens for a closed cubic
 that bulges out and back.
 
 `weighted_path` is the schema v6 payload of the same three commands and needs
 no dedicated tool. It is `{kind: "weighted_path", chain, path, spacing,
-start}` where `path` is `{start: weighted_point, segments, closed?}` and a
+start, mode?}` where `path` is `{start: weighted_point, segments, closed?}` and a
 `weighted_point` is `{point, influences?}` with `0..=16` distinct
 `{node, weight}` entries whose weights sum to `1` within `1e-6`. Each point is
 mapped through its drivers' bind-local frames, so the bind pose reproduces the
@@ -2661,7 +2666,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
-node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers over real WASM
+node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers and chain-scale placement over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM

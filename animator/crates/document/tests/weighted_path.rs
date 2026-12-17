@@ -40,6 +40,7 @@ fn kind(driver: &str) -> ConstraintKind {
         path: path(driver),
         spacing: 1.0,
         start: 0.0,
+        mode: Default::default(),
     }
 }
 
@@ -123,6 +124,7 @@ fn unnormalized_influences_are_rejected_atomically() {
                 path: bad,
                 spacing: 1.0,
                 start: 0.0,
+                mode: Default::default(),
             }),
         )
         .expect_err("unnormalized weights are rejected");

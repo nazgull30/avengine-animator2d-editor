@@ -986,7 +986,11 @@ and are never downgraded:
   upgrades a document directly to `schema_version: 6`. Validation refuses
   unknown or duplicate drivers, influences whose weights do not sum to one, and
   a driver that is a chain member or a descendant of one, leaving the
-  document, its version, its history and its subscribers untouched.
+  document, its version, its history and its subscribers untouched. The
+  optional `mode` field of `bone_path` and `weighted_path` authors tangent
+  (the default, omitted from output) or `chain_scale` placement, so selecting
+  it changes no schema version, commits and undoes as one ordinary revision and
+  keeps a v2 or v6 document's old JSON and RON round-tripping byte-identically.
 - `create_linked_mesh_attachment` upgrades a v1 or v2 document directly to
   `schema_version: 3`, because a linked mesh is a v3 construct. The
   upgrade never passes through an intermediate version: the committed document

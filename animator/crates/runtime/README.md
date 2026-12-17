@@ -1028,9 +1028,24 @@ All constraint math is deterministic and platform independent.
     the first to be the direct child of its predecessor and rejects duplicate
     nodes; the runtime repeats that check and reports
     `SampleError::InvalidConstraint`.
-  - **Nothing stretches.** Only local translation and rotation change; every
-    local scale and every bone `length` is preserved. Solved rotations land on
-    the nearest `2*pi`-equivalent branch to the incoming local.
+  - **Tangent mode does not stretch.** `mode` defaults to `tangent`, where only
+    local translation and rotation change; every local scale and every bone
+    `length` is preserved. Solved rotations land on the nearest
+    `2*pi`-equivalent branch to the incoming local.
+  - **Chain-scale mode (`"chain_scale"`).** The opt-in mode keeps the chain's
+    authored segment lengths instead: the root joint is pinned to the first
+    sample and every non-terminal bone rotates and scales until its tip reaches
+    the next sampled point. Its child offset already resolves the authored
+    local offset in the parent frame, so one extra length factor applied to both
+    local scale axes and a rotation that turns that offset onto the sampled
+    chord spans the point exactly, while solving inside the parent frame keeps
+    an inherited ancestor scale from compounding. The terminal bone has no next
+    sample, so it keeps its sampled scale and follows the path tangent at its
+    own distance. A coincident next sample, a zero authored offset, a mirrored
+    scale (whose sign is kept) and a singular parent frame fall back to the
+    sampled transform instead of producing a non-finite result. Because the
+    field is serde-defaulted and omitted from output when tangent, documents
+    authored before the mode existed sample and round-trip byte-identically.
   - **Failure.** An unresolvable path (non-finite points, empty or fully
     zero-length path, too many segments or knots), a non-positive or non-finite
     `spacing`, a non-finite `start`, a singular parent world or a non-contiguous
@@ -1049,7 +1064,9 @@ All constraint math is deterministic and platform independent.
   the same arc-length placement, clamping, wrapping, chain-order and
   no-stretch rules as `bone_path` apply. Document validation rejects any
   driver that is a chain member or a descendant of one, because the live
-  curve would otherwise depend on the pose this constraint writes.
+  curve would otherwise depend on the pose this constraint writes. The same
+  opt-in `mode` field selects tangent (the default) or `chain_scale`
+  placement, with the identical span, terminal and fallback rules.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's
@@ -2212,11 +2229,16 @@ including a joint at full perimeter sampling the start, exact path positions
 under a rotated, translated and scaled parent, preserved local scale and bone
 length, bit-identical repeated sampling, influence blending from the incoming
 pose, a disabled entry leaving the pose untouched, and rejected non-contiguous
-chains, degenerate paths and non-positive spacing. Schema contract tests cover
-the v1 version gate, empty, over-long, unknown, duplicate and non-contiguous
-chains, non-positive or non-finite spacing and start, empty or non-finite
-paths, a path that collapses to one point, a bulging closed cubic that stays
-valid, and `PathSpec` JSON roundtrips.
+chains, degenerate paths and non-positive spacing. Chain-scale checks cover
+tangent identity after a RON reopen with the mode omitted, exact spanning of the
+next sample across a corner, terminal scale and tangent preservation, a doubled
+parent scale divided out of the local factor, a kept mirrored scale sign, a
+coincident-sample fallback without `NaN`, and a changing weighted curve at the
+bind and driven poses. Schema contract tests cover the v1 version gate, empty,
+over-long, unknown, duplicate and non-contiguous chains, non-positive or
+non-finite spacing and start, empty or non-finite paths, a path that collapses
+to one point, a bulging closed cubic that stays valid, default-mode omission
+with chain-scale roundtrips on v2 and v6, and `PathSpec` JSON roundtrips.
 
 `motion_variants` checks cover identical regeneration for the same request,
 preserved base-clip duration and verification grid, zero world-space support

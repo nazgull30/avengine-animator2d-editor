@@ -36,8 +36,8 @@
 use std::collections::HashMap;
 
 use avengine_animator_schema::{
-    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId, PathSegment,
-    PathSpec, SpringHistory, Transform2d, Vec2, WeightedPathPoint, WeightedPathSegment,
+    AnimDocument, Clip, ConstraintId, CopyCoefficients, FootLockWindow, Mask, NodeId, PathMode,
+    PathSegment, PathSpec, SpringHistory, Transform2d, Vec2, WeightedPathPoint, WeightedPathSegment,
     WeightedPathSpec,
 };
 
@@ -438,13 +438,14 @@ pub(crate) fn solve_bone_path(
     spec: &PathSpec,
     spacing: f64,
     start: f64,
+    mode: PathMode,
 ) -> Result<Vec<(usize, Transform2d)>, SampleError> {
     let indices = chain_indices(context, constraint, chain, spacing, start, "bone_path")?;
     let path = PathGeometry::resolve(spec).map_err(|error| SampleError::InvalidConstraint {
         constraint: constraint.clone(),
         reason: format!("bone_path path is invalid: {error}"),
     })?;
-    place_chain_on_path(
+    place_chain(
         context,
         constraint,
         locals,
@@ -453,6 +454,7 @@ pub(crate) fn solve_bone_path(
         &path,
         spacing,
         start,
+        mode,
         "bone_path",
     )
 }
@@ -496,6 +498,30 @@ fn chain_indices(
         });
     }
     Ok(indices)
+}
+
+/// Place the contiguous chain `indices` along an already resolved path.
+#[allow(clippy::too_many_arguments)]
+fn place_chain(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    indices: &[usize],
+    path: &PathGeometry,
+    spacing: f64,
+    start: f64,
+    mode: PathMode,
+    kind: &str,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    match mode {
+        PathMode::Tangent => place_chain_on_path(
+            context, constraint, locals, worlds, indices, path, spacing, start, kind,
+        ),
+        PathMode::ChainScale => place_chain_spanning_path(
+            context, constraint, locals, worlds, indices, path, spacing, start, kind,
+        ),
+    }
 }
 
 /// Place the contiguous chain `indices` along an already resolved path.
@@ -559,6 +585,167 @@ fn place_chain_on_path(
     Ok(solved)
 }
 
+/// Place the contiguous chain `indices` so each authored segment spans the
+/// curve between consecutive arc-length samples.
+///
+/// The root joint is pinned to the first sample. Every later joint keeps its
+/// sampled local translation, so it starts at the tip of the bone before it.
+/// Each non-terminal bone then rotates and scales along its local x axis until
+/// that tip lands on the next sample, which resolves the rotation and the local
+/// x scale together in the inherited parent frame: the parent's own scale is
+/// already part of that frame, so a stretched ancestor never compounds into the
+/// descendant's length. A coincident next sample, a missing or zero local x
+/// offset, a next point the local x axis cannot reach, a non-finite result and
+/// a singular parent frame all fall back to the sampled transform, and the
+/// terminal bone has no next sample so it keeps its sampled scale and takes the
+/// path tangent at its own distance. Mirrored local scale keeps its sign.
+#[allow(clippy::too_many_arguments)]
+fn place_chain_spanning_path(
+    context: &SolveContext<'_>,
+    constraint: &ConstraintId,
+    locals: &[Transform2d],
+    worlds: &[Affine2],
+    indices: &[usize],
+    path: &PathGeometry,
+    spacing: f64,
+    start: f64,
+    kind: &str,
+) -> Result<Vec<(usize, Transform2d)>, SampleError> {
+    let nodes = &context.document.skeleton.nodes;
+    let mut solved = Vec::with_capacity(indices.len());
+    let mut parent_world = context.parent_world(worlds, indices[0]);
+    for (position, &index) in indices.iter().enumerate() {
+        let frame = if position == 0 {
+            parent_world
+        } else {
+            inherited_parent_frame(parent_world, &nodes[index])
+        };
+        let pre = locals[index];
+        let distance = start + position as f64 * spacing;
+        let Ok(sample) = path.sample_at_length(distance) else {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("{kind} distance {distance} cannot be sampled"),
+            });
+        };
+        let Some(inverse_parent) = affine_inverse(frame) else {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("{kind} parent world is singular"),
+            });
+        };
+        let parent_rotation = decompose_world(frame).rotation_rad;
+        let translation = if position == 0 {
+            inverse_parent.transform_point(sample.position)
+        } else {
+            pre.translation
+        };
+        let terminal = position + 1 == indices.len();
+        let (rotation_rad, scale) = if terminal {
+            (
+                nearest_equivalent(
+                    sample.tangent.y.atan2(sample.tangent.x) - parent_rotation,
+                    pre.rotation_rad,
+                ),
+                pre.scale,
+            )
+        } else {
+            let next_distance = start + (position + 1) as f64 * spacing;
+            let Ok(next) = path.sample_at_length(next_distance) else {
+                return Err(SampleError::InvalidConstraint {
+                    constraint: constraint.clone(),
+                    reason: format!("{kind} distance {next_distance} cannot be sampled"),
+                });
+            };
+            let child_offset = locals[indices[position + 1]].translation;
+            spanning_local(
+                frame,
+                inverse_parent,
+                translation,
+                &pre,
+                child_offset,
+                next.position,
+                pre.rotation_rad,
+                pre.scale,
+            )
+        };
+        if !translation.x.is_finite()
+            || !translation.y.is_finite()
+            || !rotation_rad.is_finite()
+            || !scale.is_finite()
+        {
+            return Err(SampleError::InvalidConstraint {
+                constraint: constraint.clone(),
+                reason: format!("{kind} produced a non-finite transform"),
+            });
+        }
+        let candidate = Transform2d {
+            translation,
+            rotation_rad,
+            scale,
+        };
+        parent_world = frame.mul(Affine2::from_transform(candidate));
+        solved.push((index, candidate));
+    }
+    Ok(solved)
+}
+
+/// Resolve the local rotation and length scale that put a child at local offset
+/// `child_offset` on `next_world` from inside the parent frame `frame`.
+///
+/// The child offset stays untouched, so the bone's world length becomes the
+/// distance to the next sample by construction. With the local transform
+/// `T * R * S` the authored offset already resolves to
+/// `a = (sx * child_offset.x, sy * child_offset.y)` in the parent frame; one
+/// extra length factor `k = |u| / |a|` applied to both scale axes and a rotation
+/// that turns `a` onto `u = inverse(frame) * (next_world - frame *
+/// pre.translation)` spans the sample exactly. Solving in the parent frame is
+/// what keeps an inherited ancestor scale from compounding, and because `k` is
+/// positive a mirrored local scale keeps its sign. When the geometry cannot be
+/// spanned (a coincident sample or a zero authored offset) the sampled rotation
+/// and scale are returned and the bone keeps its authored length.
+fn spanning_local(
+    frame: Affine2,
+    inverse_parent: Affine2,
+    translation: Vec2,
+    pre: &Transform2d,
+    child_offset: Vec2,
+    next_world: Vec2,
+    fallback_rotation: f64,
+    fallback_scale: Vec2,
+) -> (f64, Vec2) {
+    let origin = frame.transform_point(translation);
+    let local_origin = inverse_parent.transform_point(origin);
+    let local_next = inverse_parent.transform_point(next_world);
+    let u = Vec2::new(local_next.x - local_origin.x, local_next.y - local_origin.y);
+    let target_length = u.x.hypot(u.y);
+    let a = Vec2::new(
+        pre.scale.x * child_offset.x,
+        pre.scale.y * child_offset.y,
+    );
+    let authored_length = a.x.hypot(a.y);
+    if !target_length.is_finite()
+        || !authored_length.is_finite()
+        || !u.is_finite()
+        || !a.is_finite()
+        || target_length <= SPANNING_MIN_LENGTH
+        || authored_length <= SPANNING_MIN_LENGTH
+    {
+        return (fallback_rotation, fallback_scale);
+    }
+    let factor = target_length / authored_length;
+    // `u` and `a` are both in the parent frame, so this difference is already
+    // the local rotation; subtracting the parent rotation again would double it.
+    let local_angle = u.y.atan2(u.x) - a.y.atan2(a.x);
+    if !factor.is_finite() || factor <= 0.0 || !local_angle.is_finite() {
+        return (fallback_rotation, fallback_scale);
+    }
+    (
+        nearest_equivalent(local_angle, fallback_rotation),
+        Vec2::new(pre.scale.x * factor, pre.scale.y * factor),
+    )
+}
+
 /// Place the contiguous `chain` along a weighted path evaluated at the current
 /// pose.
 ///
@@ -579,6 +766,7 @@ pub(crate) fn solve_weighted_path(
     spec: &WeightedPathSpec,
     spacing: f64,
     start: f64,
+    mode: PathMode,
 ) -> Result<Vec<(usize, Transform2d)>, SampleError> {
     let indices = chain_indices(context, constraint, chain, spacing, start, "weighted_path")?;
     let rest = crate::mesh::rest_worlds(context.document);
@@ -606,7 +794,7 @@ pub(crate) fn solve_weighted_path(
             reason: format!("weighted_path live path is invalid: {error}"),
         }
     })?;
-    place_chain_on_path(
+    place_chain(
         context,
         constraint,
         locals,
@@ -615,6 +803,7 @@ pub(crate) fn solve_weighted_path(
         &path,
         spacing,
         start,
+        mode,
         "weighted_path",
     )
 }
@@ -923,6 +1112,13 @@ fn solve_foot_lock_flagged(
 
 /// Fixed integration step of the spring replay, in seconds.
 const SPRING_STEP_S: f64 = 1.0 / 60.0;
+
+/// Below this length a chain-scale span is treated as coincident or degenerate.
+///
+/// The solver then keeps the sampled transform instead of dividing by a length
+/// that carries no direction, so a stacked sample or a zero local offset can
+/// never produce `NaN` or an unbounded scale.
+const SPANNING_MIN_LENGTH: f64 = 1e-9;
 
 /// Upper bound on the integrator angular frequency `sqrt(stiffness)`.
 ///

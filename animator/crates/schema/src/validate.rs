@@ -1645,6 +1645,7 @@ fn validate_constraint<'a>(
             path: spec,
             spacing,
             start,
+            mode: _,
         } => {
             require_version(version, &format!("{path}.kind"), "bone_path constraint")?;
             validate_bone_path_chain(chain, node_ids, parents, &format!("{path}.kind.chain"))?;
@@ -1663,6 +1664,7 @@ fn validate_constraint<'a>(
             path: spec,
             spacing,
             start,
+            mode: _,
         } => {
             require_version_at(
                 version,

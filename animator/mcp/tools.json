@@ -2255,6 +2255,14 @@
                 "kind": {
                   "const": "bone_path"
                 },
+                "mode": {
+                  "description": "Placement: omitted keeps tangent.",
+                  "enum": [
+                    "tangent",
+                    "chain_scale"
+                  ],
+                  "type": "string"
+                },
                 "path": {
                   "$ref": "#/$defs/path"
                 },
@@ -2333,6 +2341,14 @@
                 },
                 "kind": {
                   "const": "weighted_path"
+                },
+                "mode": {
+                  "description": "Placement: omitted keeps tangent.",
+                  "enum": [
+                    "tangent",
+                    "chain_scale"
+                  ],
+                  "type": "string"
                 },
                 "path": {
                   "$ref": "#/$defs/weighted_path"

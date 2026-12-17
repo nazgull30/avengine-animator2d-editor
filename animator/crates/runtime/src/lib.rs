@@ -1231,6 +1231,7 @@ fn apply_constraints(
                 path,
                 spacing,
                 start,
+                mode,
             } => {
                 let solved = modifier::solve_bone_path(
                     &solve_context,
@@ -1241,6 +1242,7 @@ fn apply_constraints(
                     path,
                     *spacing,
                     *start,
+                    *mode,
                 )?;
                 for (index, candidate) in solved {
                     locals[index] = blend_transform(pre[index], candidate, weight);
@@ -1251,6 +1253,7 @@ fn apply_constraints(
                 path,
                 spacing,
                 start,
+                mode,
             } => {
                 let solved = modifier::solve_weighted_path(
                     &solve_context,
@@ -1261,6 +1264,7 @@ fn apply_constraints(
                     path,
                     *spacing,
                     *start,
+                    *mode,
                 )?;
                 for (index, candidate) in solved {
                     locals[index] = blend_transform(pre[index], candidate, weight);

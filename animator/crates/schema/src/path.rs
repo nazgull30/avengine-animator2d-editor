@@ -79,6 +79,39 @@ impl PathSegment {
     }
 }
 
+/// How a path constraint seats a chain on the sampled curve.
+///
+/// `Tangent` is the default and keeps every earlier document sampling
+/// bit-identically: joint `i` lands on the arc-length sample and takes the
+/// path tangent as its world rotation, leaving its sampled local scale alone.
+/// `ChainScale` is strictly opt-in and instead keeps the chain's authored
+/// segment lengths: the root joint is pinned to the first sample and every
+/// non-terminal bone rotates and scales along its local x axis until its tip
+/// reaches the next sampled point, so the chain stretches to span the curve
+/// without compounding the inherited parent scale. The terminal bone has no
+/// next sample, so it keeps its sampled scale and follows the path tangent at
+/// its own distance. A coincident next sample, a mirrored or zero local scale
+/// and a singular parent frame all fall back to the sampled transform instead
+/// of producing a non-finite result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathMode {
+    /// Seat each joint on its arc-length sample and align it to the tangent.
+    #[default]
+    Tangent,
+    /// Span each sampled point by rotating and scaling the preceding bone.
+    ChainScale,
+}
+
+/// Whether a path mode leaves the default tangent placement in force.
+///
+/// Serializing the default omits it, so a document authored before the mode
+/// existed round-trips byte-identically.
+#[must_use]
+pub const fn path_mode_is_tangent(mode: &PathMode) -> bool {
+    matches!(mode, PathMode::Tangent)
+}
+
 /// Serializable path description that resolves into a runtime `PathGeometry`.
 ///
 /// `{ start, segments, closed? }` round-trips through JSON and is the stable

@@ -105,6 +105,7 @@ fn v2_kind_samples() -> Vec<(&'static str, ConstraintKind)> {
                 ),
                 spacing: 0.5,
                 start: 0.0,
+                mode: Default::default(),
             },
         ),
     ]
