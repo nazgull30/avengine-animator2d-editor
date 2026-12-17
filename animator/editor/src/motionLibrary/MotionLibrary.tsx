@@ -329,6 +329,26 @@ export function MotionLibrary({
         </form>
       ) : (
         <>
+          <div className="motionSearch">
+            <input
+              type="search"
+              aria-label="Search motions"
+              placeholder="Search motions"
+              value={query}
+              disabled={busy}
+              onChange={(e) => {
+                search(e.target.value);
+                setHover(undefined);
+                setFocus(undefined);
+                notify("");
+              }}
+            />
+            {queryText && (
+              <span role="status">
+                {motions.length} {motions.length === 1 ? "match" : "matches"}
+              </span>
+            )}
+          </div>
           {libraries.size > 0 && (
             <div className="motionPacks">
               <select
@@ -376,26 +396,6 @@ export function MotionLibrary({
               ))}
             </div>
           )}
-          <div className="motionSearch">
-            <input
-              type="search"
-              aria-label="Search motions"
-              placeholder="Search motions"
-              value={query}
-              disabled={busy}
-              onChange={(e) => {
-                search(e.target.value);
-                setHover(undefined);
-                setFocus(undefined);
-                notify("");
-              }}
-            />
-            {queryText && (
-              <span role="status">
-                {motions.length} {motions.length === 1 ? "match" : "matches"}
-              </span>
-            )}
-          </div>
           <div className="motionChoices">
             {!pack &&
               rows.map(({ entry, motion }) => (
