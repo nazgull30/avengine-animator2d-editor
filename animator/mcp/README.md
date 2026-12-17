@@ -24,9 +24,12 @@ JSON yields `-32700`, invalid requests `-32600`, unknown methods `-32601` and
 invalid parameters/unknown tools `-32602`; tool failures return a normal tool
 result with `isError: true` and a canonical JSON envelope in `content[0].text`.
 
-`AVENGINE_ANIMATOR_MCP_MAX_REQUEST_BYTES` is the only optional setting the entry
-point adds: it bounds one request line, and unset or `0` leaves requests
-unbounded, which is the parity default.
+`AVENGINE_ANIMATOR_MCP_MAX_REQUEST_BYTES` bounds one request line, and unset or
+`0` leaves requests unbounded, which is the parity default.
+`AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` is the standalone-only authorized layer clip
+described in
+[Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope);
+bridge mode resolves the same scope from the editor selection instead.
 
 ## Files
 
@@ -37,6 +40,7 @@ unbounded, which is the parity default.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
+| `scope.mjs` | Bounded clip-note pages and the authorized-layer gate over the typed selected-edit command |
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
@@ -152,6 +156,10 @@ Stable error codes match the document store: `stale_revision`,
   Explicit `mode: "rig"` returns a compact bounded summary of roles, explicit
   symmetric pairs, kinematic chains and unknown skeleton nodes, described in
   [Rig summary inspection](#rig-summary-inspection).
+  Explicit `mode: "clip_notes"` returns one bounded page of
+  `{ ok, revision, clip, total, returned, truncated, next_cursor, notes }`
+  for one clip's `clip_notes` entries, described in
+  [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope).
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the two symmetric pair commands in
@@ -171,7 +179,9 @@ Stable error codes match the document store: `stale_revision`,
   two contact point commands in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp),
   the four authoring lock commands in
-  [Authoring locks over MCP](#authoring-locks-over-mcp), `batch`)
+  [Authoring locks over MCP](#authoring-locks-over-mcp), the layer-scoped
+  `apply_proposed_edits` command in
+  [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope), `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -1650,6 +1660,91 @@ needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
 
 
+## Clip note pages and the authorized layer scope
+
+`document.clip_notes` is commentary anchored to one clip; it never changes a
+pose, key or event. Two additive behaviours sit above the document owner in
+[`scope.mjs`](scope.mjs) and work the same way in both modes.
+
+### Reading a clip's notes
+
+`animator_inspect { mode: "clip_notes", clip?, cursor?, limit? }` returns
+`{ ok, revision, clip, total, returned, truncated, next_cursor, notes }`, where
+each note is `{ index, time_s, text }` and `index` is its position in that
+clip's own filtered list. Fields from another inspect mode are refused.
+
+- `clip` defaults to the authorized layer clip (below). Without either an
+  explicit clip or a scope the call is `invalid_argument`.
+- `limit` is `1..=256` and defaults to `32`, matching the advertised schema.
+  A page is also narrowed until the serialized notes fit 64 KiB, so a full
+  `limit` of long notes returns fewer entries. A note is never split; one note
+  larger than the budget is returned alone.
+- `next_cursor` is opaque and names the last returned index with the clip and
+  revision it was read at. Pass it back with the same `clip` and `limit`; an
+  unknown clip is `unknown_clip`, a malformed or cross-clip token
+  `invalid_cursor`, and a token from another revision `stale_cursor`.
+- A note that does not belong to `clip` is never in the page, so reading is
+  bounded by one clip rather than the whole commentary list.
+
+### Editing only on the authorized layer
+
+The typed selected edit is the only scope-authorized write:
+
+```json
+{"base_revision": 4, "command": {"type": "apply_proposed_edits",
+  "edits": [{"kind": "set", "clip": "wave", "node": "root",
+             "channel": "rotation", "time_s": 0.5, "value": 0.1}],
+  "selections": [{"clip": "wave", "node": "root",
+                  "channels": ["rotation"], "start_s": 0, "end_s": 1}]}}
+```
+
+`edits` is bounded at 512 entries and `selections` at 128; the advertised
+schema closes every field, and the document crate keeps interval, channel and
+lock semantics. The gate resolves the authorized layer itself and refuses
+before the store is touched, so a rejection changes neither document, revision
+nor history:
+
+- bridge mode reads `animator_view` and uses the clip the editor has selected
+  (its animation layer), then reads the clip's mask from the document
+  snapshot. A caller-supplied `clip` inside the command never authorizes
+  itself.
+- standalone stdio has no editor selection, so the host launcher sets
+  `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` to the layer's source clip. Without it a
+  scoped edit is refused with `scope_unavailable`.
+- Every edit and every selection must name the scope clip, and every named
+  node must be admitted by the clip mask (`nodes.includes(node) !=
+  mask.invert`), matching the sampler and the mixer's clip-mask semantics.
+  A different clip or node is `out_of_scope` with `path`, `expected` and
+  `actual`.
+- A scope clip the document no longer holds, or one whose mask is missing, is
+  `stale_scope`.
+- An `apply_proposed_edits` command may not share a `commands` batch with any
+  other command: `mixed_batch`, because one authorization cannot cover a
+  second independently addressed write. The batch is refused whole.
+- A committed selected edit is one revision and one undo step, and the store's
+  bone, track, key and time-range locks still apply inside the authorized
+  layer (a locked target is refused as before).
+
+Scope limits, as verified by `tests/standalone-scope-notes.mjs` and
+`tests/scope.test.mjs`:
+
+- Only `apply_proposed_edits` is scope-checked. Direct commands such as
+  `set_keyframe`, `replace_document`, the mesh weight family and `batch`
+  containing them stay available and rely on the revision check, schema
+  validation and authoring locks. An agent that must stay inside one layer
+  should use the selected-edit command.
+- The authorization is the editor's selected clip, not the mixer's weight or
+  mode. The mixer stack is editor-local `localStorage`, so a stack that points
+  several layers at the same clip is not visible over the bridge; the
+  selection is the single trusted scope and the caller cannot widen it.
+- There is no per-note edit command. The editor writes notes through
+  `replace_document`, which remains a full-document write outside the scope
+  gate.
+- A refusal raised before any snapshot (an unknown argument or a mixed batch)
+  reports no `revision`; refusals taken after the read report the unchanged
+  revision.
+
+## Reading targets in pages
 ## Reading targets in pages
 
 `animator_select` lists targets in the requested kind order and each kind's

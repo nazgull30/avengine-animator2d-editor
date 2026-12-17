@@ -105,7 +105,7 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'reach.mjs', 'targets.mjs', 'tools.json'];
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.

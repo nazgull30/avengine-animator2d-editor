@@ -42,6 +42,7 @@ import {
 } from './reach.mjs';
 import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
+import { composeScope } from './scope.mjs';
 
 /** Advertised tool definitions, all nineteen with the bridge-only ones last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -512,6 +513,10 @@ export async function main({
     }
     // The additive target tools are composed here, above the transport: the
     // owner below still sees only the legacy document tools.
+    // Note paging and the authorized-layer gate sit closest to the owner, so a
+    // composed `replace_document` patch is not re-authorized as a scoped edit;
+    // the additive target tools are then composed above them.
+    owner = composeScope(owner, { mode, env });
     owner = composeTargets(owner);
     const session = createSession({
       tools,

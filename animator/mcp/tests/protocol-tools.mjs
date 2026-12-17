@@ -202,6 +202,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'noise_channel',
     'support_point',
     'motion_variants_request',
+    'proposed_key_edit',
+    'proposed_edit_selection',
   ]);
   assert.deepEqual(apply.inputSchema.$defs.noise_channel.required, [
     'node',
@@ -327,6 +329,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'set_locked_tracks',
     'set_locked_keys',
     'set_locked_time_ranges',
+    'apply_proposed_edits',
     'batch',
   ]);
   for (const variant of defs.command.oneOf) {
@@ -1063,7 +1066,13 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'contact_points',
     'symmetry',
     'rig',
+    'clip_notes',
   ]);
+  assert.equal(
+    inspect.inputSchema.properties.cursor.type,
+    'string',
+    'clip_notes pages continue from an opaque cursor',
+  );
   assert.deepEqual(inspect.inputSchema.properties.target, { $ref: '#/$defs/objectRef' });
   assert.deepEqual(inspect.inputSchema.properties.candidates, {
     items: { $ref: '#/$defs/objectRef' },
@@ -1296,7 +1305,10 @@ test('the advertised list stays inside its size budget', () => {
   // its channel and support shapes plus the interval-bake command add 1690 B,
   // so the merged nine-tool list measures 34488 B inside 34 KiB (34816 B, 328 B
   // of headroom) rather than dropping any definition from discovery; the next
-  // addition must reclaim bytes. The rig summary mode adds only its enum member
+  // addition must reclaim bytes. The typed layer-scoped selected-edit command now
+  // adds its closed proposed-edit and selection shapes (1836 B) and raises the
+  // legacy ceiling to 36 KiB; that definition is discoverable rather than hidden
+  // behind the scope gate. The rig summary mode adds only its enum member
   // and reuses the existing `limit` property while the inspect description was
   // tightened to keep that headroom. The additive projection measures 10137 B
   // inside 10 KiB (103 B of headroom against 10240 B), so the next addition
@@ -1312,19 +1324,19 @@ test('the advertised list stays inside its size budget', () => {
   // The bridge projection, which repeats the document, switch, mask,
   // annotation, build_skeleton, preview, analyze threshold, limit-reading,
   // symmetry, contact-point and authoring-lock schemas for the bridge-only
-  // tools, measures 56024 B for the full twenty-tool list inside 55 KiB
-  // (56320 B, 296 B of headroom). The shared checkpoint (1857 B), IK reach
+  // tools, measures 57860 B for the full twenty-tool list inside 57 KiB
+  // (58368 B, 508 B of headroom). The shared checkpoint (1857 B), IK reach
   // (1095 B) and motion-variant (1667 B) tools are each budgeted on their own
   // incremental listing cap instead of raising that blanket ceiling: appending
   // checkpoint gives 57880 B, appending reach 58974 B and appending variants
-  // the full list at 60640 B, i.e. 52 KiB plus the documented 2 KiB checkpoint,
+  // the full list at 62476 B, i.e. 52 KiB plus the documented 2 KiB checkpoint,
   // 2 KiB reach and 2 KiB variant caps. The lock family stays inside the merged
   // legacy ceiling rather than the bridge one.
-  const legacyKiB = 34; // 34816 B, 328 B of headroom over 34488 B
+  const legacyKiB = 36; // 36864 B, 540 B of headroom over 36324 B
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
-  const bridgeKiB = 55; // 56320 B, 296 B of headroom over 56024 B
+  const bridgeKiB = 57; // 58368 B, 508 B of headroom over 57860 B
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&

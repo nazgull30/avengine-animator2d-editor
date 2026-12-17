@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points or bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, a bounded clip-note page or bounded rig summary.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -232,8 +232,13 @@
             "limits",
             "contact_points",
             "symmetry",
-            "rig"
+            "rig",
+            "clip_notes"
           ],
+          "type": "string"
+        },
+        "cursor": {
+          "description": "Opaque continuation token from a previous clip_notes page.",
           "type": "string"
         },
         "node": {
@@ -280,7 +285,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent,set_locked_bones,set_locked_tracks,set_locked_keys,set_locked_time_ranges; invalid switch entries refuse; variants/sample compare batches.",
+    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent,set_locked_bones,set_locked_tracks,set_locked_keys,set_locked_time_ranges; invalid switch entries refuse; variants/sample compare batches. apply_proposed_edits accepts a layer-scoped selected key edit; Edits are bounded at 512 and selections at 128.",
     "inputSchema": {
       "$defs": {
         "locked_key": {
@@ -1766,6 +1771,34 @@
             {
               "additionalProperties": false,
               "properties": {
+                "type": {
+                  "const": "apply_proposed_edits"
+                },
+                "edits": {
+                  "items": {
+                    "$ref": "#/$defs/proposed_key_edit"
+                  },
+                  "maxItems": 512,
+                  "type": "array"
+                },
+                "selections": {
+                  "items": {
+                    "$ref": "#/$defs/proposed_edit_selection"
+                  },
+                  "maxItems": 128,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "type",
+                "edits",
+                "selections"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "commands": {
                   "items": {
                     "$ref": "#/$defs/command"
@@ -2771,6 +2804,144 @@
             "channels",
             "support",
             "sample_count"
+          ],
+          "type": "object"
+        },
+        "proposed_key_edit": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "channel": {
+                  "$ref": "#/$defs/ch"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "value": {
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "$ref": "#/$defs/vec2"
+                    }
+                  ]
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interp"
+                },
+                "kind": {
+                  "const": "set"
+                }
+              },
+              "required": [
+                "kind",
+                "clip",
+                "node",
+                "channel",
+                "time_s",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "channel": {
+                  "$ref": "#/$defs/ch"
+                },
+                "from_time_s": {
+                  "type": "number"
+                },
+                "to_time_s": {
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "move"
+                }
+              },
+              "required": [
+                "kind",
+                "clip",
+                "node",
+                "channel",
+                "from_time_s",
+                "to_time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "channel": {
+                  "$ref": "#/$defs/ch"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "remove"
+                }
+              },
+              "required": [
+                "kind",
+                "clip",
+                "node",
+                "channel",
+                "time_s"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "proposed_edit_selection": {
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "channels": {
+              "items": {
+                "$ref": "#/$defs/ch"
+              },
+              "maxItems": 3,
+              "type": "array"
+            },
+            "start_s": {
+              "type": "number"
+            },
+            "end_s": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "clip",
+            "node",
+            "channels",
+            "start_s",
+            "end_s"
           ],
           "type": "object"
         }

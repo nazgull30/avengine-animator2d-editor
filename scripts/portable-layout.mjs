@@ -64,9 +64,12 @@ export const LAUNCHER_FILES = [
 /**
  * MCP modules. `server.mjs` speaks JSON-RPC on stdio, `protocol.mjs` and
  * `protocol-stdio.mjs` frame it, `tools.json` is the advertised tool list, and
- * `standalone.mjs` holds the document store. `bridge.mjs` with its two helper
- * modules is the live-browser transport the launcher starts in bridge mode;
- * `server.mjs` imports it by name, so it is required, not optional.
+ * `standalone.mjs` holds the document store, and `scope.mjs` bounds the
+ * clip-note read and authorizes the layer-scoped selected edit, while `reach.mjs`
+ * and `preview.mjs` hold the composed IK reach and preview helpers. `bridge.mjs`
+ * with its two helper modules is the live-browser transport the launcher
+ * starts in bridge mode; `server.mjs` imports it by name, so it is required,
+ * not optional.
  */
 export const MCP_FILES = [
   "server.mjs",
@@ -74,6 +77,9 @@ export const MCP_FILES = [
   "protocol-stdio.mjs",
   "standalone.mjs",
   "targets.mjs",
+  "scope.mjs",
+  "reach.mjs",
+  "preview.mjs",
   "bridge.mjs",
   "bridge-protocol.mjs",
   "bridge-validators.mjs",
