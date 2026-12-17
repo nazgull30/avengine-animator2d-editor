@@ -1231,22 +1231,18 @@ fn solve_two_link_rotations(
 
 /// Pick the elbow branch: the document-space pole side of the base-target line
 /// when a pole off that line exists, otherwise the incoming elbow side, and
-/// finally the deterministic positive side.
+/// finally the deterministic positive side. A pole within rounding noise of
+/// that line is not off it: [`off_line_side`] treats it as on-line so a
+/// near-collinear pole cannot pick a branch from its own floating-point error.
 fn two_link_bend_side(delta: Vec2, origin: Vec2, current_elbow: Vec2, pole: Option<Vec2>) -> f64 {
     if let Some(pole) = pole {
         let pole_relative = Vec2::new(pole.x - origin.x, pole.y - origin.y);
-        let pole_cross = delta.x * pole_relative.y - delta.y * pole_relative.x;
-        if pole_cross.is_finite() && pole_cross != 0.0 {
-            return if pole_cross > 0.0 { 1.0 } else { -1.0 };
+        if let Some(side) = crate::off_line_side(delta, pole_relative) {
+            return side;
         }
     }
     let elbow_relative = Vec2::new(current_elbow.x - origin.x, current_elbow.y - origin.y);
-    let current_cross = delta.x * elbow_relative.y - delta.y * elbow_relative.x;
-    if current_cross.is_finite() && current_cross != 0.0 {
-        if current_cross > 0.0 { 1.0 } else { -1.0 }
-    } else {
-        1.0
-    }
+    crate::off_line_side(delta, elbow_relative).unwrap_or(1.0)
 }
 
 /// Positive uniform scale, or `None` when the two axes differ or are not
