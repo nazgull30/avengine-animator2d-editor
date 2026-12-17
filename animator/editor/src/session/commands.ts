@@ -13,6 +13,9 @@ import type {
   EventBatch,
   Interpolation,
   JointAngleLimit,
+  LockedKey,
+  LockedTimeRange,
+  LockedTrack,
   MaskId,
   MeshBoneInfluence,
   MeshCorrectiveShape,
@@ -148,7 +151,14 @@ export type ContactPointCommand =
     }
   | { type: "remove_contact_point"; id: string };
 
+export type LockCommand =
+  | { type: "set_locked_bones"; nodes: NodeId[] }
+  | { type: "set_locked_tracks"; tracks: LockedTrack[] }
+  | { type: "set_locked_keys"; keys: LockedKey[] }
+  | { type: "set_locked_time_ranges"; ranges: LockedTimeRange[] };
+
 export type Command =
+  | LockCommand
   | RangeMaskCommand
   | MeshCorrectiveCommand
   | MeshKeyCommand

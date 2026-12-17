@@ -766,6 +766,26 @@ h3 {
 .skinSetup input { margin-top: 0; }
 .slotSetup select { max-width: none; }
 .slotSetup summary { color: var(--mint); cursor: pointer; font-size: 12px; }
+.editingLocks { padding: 12px 16px 17px; border-top: 1px solid var(--line); }
+.editingLocks h3 { gap: 8px; align-items: baseline; }
+.editingLocks h3 small { font-size: 11px; font-weight: 500; text-align: right; }
+.editingLocks h4 { display: flex; justify-content: space-between; gap: 6px; margin: 11px 0 5px; font-size: 12px; }
+.editingLocks h4 small { font-size: 11px; font-weight: 500; color: var(--muted); }
+.editingLocks .lockGroup > button { width: 100%; padding: 6px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; font-size: 12px; }
+.editingLocks .lockGroup > button:hover { background: #ffffff19; }
+.editingLocks ul { display: grid; gap: 4px; margin: 5px 0; padding: 0; list-style: none; }
+.editingLocks li { display: flex; align-items: center; gap: 5px; font-size: 11px; }
+.editingLocks li span { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #bfc6d1; }
+.editingLocks li button { flex: none; padding: 4px 7px; border: 1px solid var(--line); border-radius: 4px; color: var(--mint); font-size: 11px; }
+.editingLocks li button[aria-pressed=true] { color: #fac371; }
+.editingLocks li button:hover { background: #343c47; }
+.editingLocks small { display: block; margin-top: 4px; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.editingLocks form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 7px; }
+.editingLocks form label { display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
+.editingLocks form input { width: 100%; height: 26px; padding: 0 5px; background: #1a1d23; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; color: inherit; }
+.editingLocks form button { grid-column: 1 / -1; padding: 6px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; font-size: 12px; }
+.editingLocks form button:disabled { color: var(--muted); opacity: 0.7; cursor: default; }
+.editingLocks [role=alert] { color: #ffa191; }
 .rangeMasks { display: grid; gap: 5px; margin-top: 8px; overflow-wrap: anywhere; }
 .rangeMask textarea { display: block; width: 100%; resize: vertical; background: #191c22; color: inherit; border: 1px solid var(--line); }
 .rangeMask input[type=checkbox] { display: inline; width: auto; height: auto; accent-color: var(--mint); }
