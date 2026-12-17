@@ -1,9 +1,10 @@
 //! Deterministic contact-drift correction over a selected time interval.
 //!
-//! The correction is a read-only sampling overlay: authored clip keys and every
-//! sampled pose outside the selected closed interval stay bit-for-bit
-//! unchanged. Inside the interval, the contact node's world origin is kept at
-//! its exact start anchor, or at the same target-relative point when an
+//! The correction is a sampling overlay: authored clip keys and every sampled
+//! pose outside the selected closed interval stay bit-for-bit unchanged. Inside
+//! the interval, the contact point (the contact node's world matrix applied to
+//! the optional local offset, or its world origin when the offset is zero) is
+//! kept at its exact start anchor, or at the same target-relative point when an
 //! optional moving target is supplied. Applying the same request to the same
 //! document always produces identical samples.
 
@@ -26,8 +27,13 @@ pub struct ContactDriftRequest {
     pub pose: Option<PoseId>,
     /// Active skin used when sampling.
     pub skin: SkinId,
-    /// Contact node whose world origin is held inside the interval.
+    /// Contact node whose world point is held inside the interval.
     pub node: NodeId,
+    /// Optional offset in rig units in `node`'s local frame. The default zero
+    /// holds the node origin; a named contact or support point supplies its
+    /// authored local offset so the evaluated point stays fixed.
+    #[serde(default)]
+    pub local: Vec2,
     /// Inclusive interval start in clip seconds, within `[0, duration_s]`.
     pub start_s: f64,
     /// Inclusive interval end in clip seconds, greater than `start_s`.
@@ -42,7 +48,7 @@ pub struct ContactDriftRequest {
 #[serde(deny_unknown_fields)]
 pub struct ContactDriftCorrection {
     pub request: ContactDriftRequest,
-    /// Original world origin of the contact node at `request.start_s`.
+    /// Original world position of the contact point at `request.start_s`.
     pub anchor_units: Vec2,
     /// Original contact point expressed in the target node's frame at
     /// `request.start_s`; `None` for a world-anchored window.
@@ -149,10 +155,12 @@ fn map_sample_error(error: SampleError) -> ContactDriftError {
 /// Validate a request and prepare a correction for its selected interval.
 ///
 /// The input document is never mutated. For a world-anchored request the
-/// contact node's world origin inside the closed interval is pinned to its
-/// original sample at `start_s`; for a moving target the node is pinned to the
-/// same target-relative point it occupied at `start_s`. On any validation or
-/// sampling failure no correction is returned.
+/// contact point inside the closed interval is pinned to its original sample at
+/// `start_s`; for a moving target the point is pinned to the same
+/// target-relative point it occupied at `start_s`. The correction translates
+/// the contact node (and its descendants) rigidly, keeping every rotation and
+/// scale unchanged. On any validation or sampling failure no correction is
+/// returned.
 pub fn correct_contact_drift(
     document: &AnimDocument,
     request: &ContactDriftRequest,
@@ -248,8 +256,8 @@ pub fn correct_contact_drift(
         .iter()
         .position(|node| node.id == request.node)
         .expect("validated contact node exists");
-    let start_origin = node_origin(&start_sample, &request.node, node_index);
-    let end_origin = node_origin(&end_sample, &request.node, node_index);
+    let start_point = node_point(&start_sample, &request.node, node_index, request.local);
+    let end_point = node_point(&end_sample, &request.node, node_index, request.local);
     let (anchor_units, relative_anchor, before_displacement_units) =
         match &request.target {
             Some(target) => {
@@ -261,16 +269,16 @@ pub fn correct_contact_drift(
                     .expect("validated target node exists");
                 let start_target = node_world(&start_sample, target, target_index);
                 let end_target = node_world(&end_sample, target, target_index);
-                let relative_start = relative_point(start_target, start_origin);
-                let relative_end = relative_point(end_target, end_origin);
+                let relative_start = relative_point(start_target, start_point);
+                let relative_end = relative_point(end_target, end_point);
                 let displacement =
                     (relative_end.x - relative_start.x).hypot(relative_end.y - relative_start.y);
-                (start_origin, Some(relative_start), displacement)
+                (start_point, Some(relative_start), displacement)
             }
             None => {
                 let displacement =
-                    (end_origin.x - start_origin.x).hypot(end_origin.y - start_origin.y);
-                (start_origin, None, displacement)
+                    (end_point.x - start_point.x).hypot(end_point.y - start_point.y);
+                (start_point, None, displacement)
             }
         };
 
@@ -328,7 +336,9 @@ impl ContactDriftCorrection {
                 node: self.request.node.clone(),
             })?;
         let current_origin = node_origin(&original, &self.request.node, node_index);
-        let desired = match (&self.request.target, self.relative_anchor) {
+        let current_point =
+            node_point(&original, &self.request.node, node_index, self.request.local);
+        let desired_point = match (&self.request.target, self.relative_anchor) {
             (Some(target), Some(relative_anchor)) => {
                 let target_index = document
                     .skeleton
@@ -355,11 +365,11 @@ impl ContactDriftCorrection {
             }
         };
         let delta_world = Vec2::new(
-            desired.x - current_origin.x,
-            desired.y - current_origin.y,
+            desired_point.x - current_point.x,
+            desired_point.y - current_point.y,
         );
-        if !desired.x.is_finite()
-            || !desired.y.is_finite()
+        if !desired_point.x.is_finite()
+            || !desired_point.y.is_finite()
             || !delta_world.x.is_finite()
             || !delta_world.y.is_finite()
         {
@@ -370,6 +380,13 @@ impl ContactDriftCorrection {
         if delta_world.x == 0.0 && delta_world.y == 0.0 {
             return Ok(original);
         }
+        // Translating the node origin by the same world delta moves every
+        // point attached to the node by `delta_world` without changing the
+        // node's rotation or scale.
+        let desired_origin = Vec2::new(
+            current_origin.x + delta_world.x,
+            current_origin.y + delta_world.y,
+        );
 
         let mut adjusted = original;
         let new_local_translation = match &adjusted.nodes[node_index].parent {
@@ -385,9 +402,9 @@ impl ContactDriftCorrection {
                         node: self.request.node.clone(),
                     }
                 })?;
-                inverse.transform_point(desired)
+                inverse.transform_point(desired_origin)
             }
-            None => desired,
+            None => desired_origin,
         };
         if !new_local_translation.x.is_finite() || !new_local_translation.y.is_finite() {
             return Err(ContactDriftError::NonFiniteCorrection {
@@ -395,8 +412,8 @@ impl ContactDriftCorrection {
             });
         }
         adjusted.nodes[node_index].local.translation = new_local_translation;
-        adjusted.nodes[node_index].world.tx = desired.x;
-        adjusted.nodes[node_index].world.ty = desired.y;
+        adjusted.nodes[node_index].world.tx = desired_origin.x;
+        adjusted.nodes[node_index].world.ty = desired_origin.y;
 
         let moved_nodes: HashSet<NodeId> = document
             .skeleton
@@ -459,8 +476,8 @@ impl ContactDriftCorrection {
             .ok_or_else(|| ContactDriftError::UnknownContactNode {
                 node: self.request.node.clone(),
             })?;
-        let start_origin = node_origin(&start, &self.request.node, node_index);
-        let end_origin = node_origin(&end, &self.request.node, node_index);
+        let start_point = node_point(&start, &self.request.node, node_index, self.request.local);
+        let end_point = node_point(&end, &self.request.node, node_index, self.request.local);
         match &self.request.target {
             Some(target) => {
                 let target_index = document
@@ -472,13 +489,13 @@ impl ContactDriftCorrection {
                         node: target.clone(),
                     })?;
                 let start_relative =
-                    relative_point(node_world(&start, target, target_index), start_origin);
+                    relative_point(node_world(&start, target, target_index), start_point);
                 let end_relative =
-                    relative_point(node_world(&end, target, target_index), end_origin);
+                    relative_point(node_world(&end, target, target_index), end_point);
                 Ok((end_relative.x - start_relative.x)
                     .hypot(end_relative.y - start_relative.y))
             }
-            None => Ok((end_origin.x - start_origin.x).hypot(end_origin.y - start_origin.y)),
+            None => Ok((end_point.x - start_point.x).hypot(end_point.y - start_point.y)),
         }
     }
 }
@@ -490,6 +507,10 @@ fn node_origin(sample: &Sample, node: &NodeId, index: usize) -> Vec2 {
         .find(|item| &item.id == node)
         .unwrap_or(&sample.nodes[index]);
     Vec2::new(node_sample.world.tx, node_sample.world.ty)
+}
+
+fn node_point(sample: &Sample, node: &NodeId, index: usize, local: Vec2) -> Vec2 {
+    node_world(sample, node, index).transform_point(local)
 }
 
 fn node_world(sample: &Sample, node: &NodeId, index: usize) -> crate::Affine2 {

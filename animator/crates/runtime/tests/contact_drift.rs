@@ -65,6 +65,7 @@ fn request(node: &str, start_s: f64, end_s: f64) -> ContactDriftRequest {
         pose: None,
         skin: "default".into(),
         node: node.into(),
+        local: Vec2::new(0.0, 0.0),
         start_s,
         end_s,
         target: None,
@@ -406,6 +407,68 @@ fn descendant_bones_and_slots_follow_the_corrected_node_translation() {
             }
         }
     }
+}
+
+#[test]
+fn local_point_offset_is_held_even_while_the_node_rotates() {
+    let mut rotation = translation_track("body", vec![(0.0, Vec2::new(0.0, 0.0))]);
+    rotation.rotation = vec![
+        ScalarKey {
+            time_s: 0.0,
+            value: 0.0,
+            interpolation: Interpolation::Linear,
+        },
+        ScalarKey {
+            time_s: 1.0,
+            value: std::f64::consts::FRAC_PI_2,
+            interpolation: Interpolation::Linear,
+        },
+    ];
+    let doc = doc_with_tracks(vec![rotation]);
+    let mut request = request("body", 0.2, 0.8);
+    request.local = Vec2::new(1.5, -0.25);
+    let correction = correct_contact_drift(&doc, &request).expect("local point correction");
+    assert!(correction.before_displacement_units > 0.1);
+
+    let point_at = |sample: &Sample| {
+        let node = sample
+            .nodes
+            .iter()
+            .find(|item| item.id.as_str() == "body")
+            .expect("body sampled");
+        node.world.transform_point(request.local)
+    };
+    let start = correction.sample_at(&doc, 0.2).expect("start");
+    let middle = correction.sample_at(&doc, 0.5).expect("middle");
+    let end = correction.sample_at(&doc, 0.8).expect("end");
+    let anchor = point_at(&start);
+    let middle_point = point_at(&middle);
+    let end_point = point_at(&end);
+    approx(middle_point.x, anchor.x, 1e-12);
+    approx(middle_point.y, anchor.y, 1e-12);
+    approx(end_point.x, anchor.x, 1e-12);
+    approx(end_point.y, anchor.y, 1e-12);
+    approx(
+        correction
+            .corrected_displacement_units(&doc)
+            .expect("corrected local displacement"),
+        0.0,
+        1e-12,
+    );
+
+    // The node origin itself moved to compensate the rotating offset, while
+    // local rotation stayed authored.
+    let middle_node = middle
+        .nodes
+        .iter()
+        .find(|item| item.id.as_str() == "body")
+        .expect("body sampled middle");
+    assert_ne!(middle_node.world.tx, 0.0);
+    approx(
+        middle_node.local.rotation_rad,
+        std::f64::consts::FRAC_PI_2 * 0.5,
+        1e-12,
+    );
 }
 
 #[test]

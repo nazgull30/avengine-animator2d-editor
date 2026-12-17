@@ -280,7 +280,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent; invalid switch entries refuse; variants/sample compare batches.",
+    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent; invalid switch entries refuse; variants/sample compare batches.",
     "inputSchema": {
       "$defs": {
         "alpha": {
@@ -1506,6 +1506,52 @@
                 "clip"
               ],
               "type": "object"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "clip",
+                "skin",
+                "start_s",
+                "end_s"
+              ],
+              "properties": {
+                "type": {
+                  "const": "correct_contact_drift"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "pose": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "skin": {
+                  "type": "string"
+                },
+                "point": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "start_s": {
+                  "type": "number"
+                },
+                "end_s": {
+                  "type": "number"
+                },
+                "target": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
             },
             {
               "additionalProperties": false,
