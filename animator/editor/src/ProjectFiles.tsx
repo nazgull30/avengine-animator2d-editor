@@ -29,6 +29,7 @@ import {
   packCharacterOfDocument,
 } from "./examples/bundledCharacters";
 import { readPsdProject } from "./psd/project";
+import { fileImageKind, textureSuffix } from "./projectImages";
 import { Recovery, useRecovery } from "./recovery/Recovery";
 import type { RecoveryDraft } from "./recovery/store";
 import { Download, FilePlus, FolderOpen } from "lucide-react";
@@ -322,8 +323,36 @@ export function ProjectFiles({
     }
   }
 
-  function download(format: "ron" | "json") {
+  /**
+   * Why a loose download cannot represent the document truthfully, or `null`.
+   * A loose save writes only the document, so a replacement whose bytes have a
+   * different format than its declared path leaves that path stale until a
+   * folder or package write allocates a matching one.
+   */
+  async function looseStalePaths(): Promise<string[] | null> {
+    const declared = session.snapshot().document.textures ?? {};
+    const stale: string[] = [];
+    for (const id of registry.ids()) {
+      const path = declared[id];
+      const file = registry.file(id);
+      if (!path || !file) continue;
+      const kind = await fileImageKind(file);
+      if (kind && !path.endsWith(textureSuffix(kind)))
+        stale.push(`${id} holds ${kind.toUpperCase()} bytes but the document names ${path}`);
+    }
+    return stale.length ? stale.sort() : null;
+  }
+
+  async function download(format: "ron" | "json") {
     try {
+      const stale = await looseStalePaths();
+      if (
+        stale &&
+        !window.confirm(
+          `Save ${format.toUpperCase()} writes only the document, so these replacement image bytes are left out and their paths stay stale: ${stale.slice(0, 3).join("; ")}${stale.length > 3 ? "; …" : ""}. Use Project → Export Package ZIP or Save Project to write the images with matching paths. Save the document anyway?`,
+        )
+      )
+        return;
       const { document } = session.export(format);
       downloadBlob(
         filename.replace(/\.(ron|json|psd)$/i, "") + "." + format,
@@ -419,7 +448,7 @@ export function ProjectFiles({
           <button
             key={format}
             disabled={reading}
-            onClick={() => download(format)}
+            onClick={() => void download(format)}
           >
             <Download size={14} />
             Save {format.toUpperCase()}

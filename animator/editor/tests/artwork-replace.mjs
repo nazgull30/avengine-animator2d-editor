@@ -12,7 +12,9 @@
 // the attachment IDs and their asset references survive, that the stage drops
 // the diagnostic, that an invalid file keeps the previous bytes, that a
 // replacement is outside undo history, and that a package export reopens with
-// the same IDs and both files bound.
+// the same IDs and both files bound. A format change makes a loose save warn
+// before it would keep a stale declared path; a rasterized SVG replacement
+// keeps that `.png` path truthful and its package PNG bytes are exact.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -78,13 +80,30 @@ try {
   assert((await wasm).ok());
   await page.locator(".stage canvas").waitFor();
 
-  async function saveJson(label) {
+  /**
+   * Save JSON and return the downloaded document. `warning` names the parts the
+   * loose-save warning must mention; it is absent when the document's declared
+   * paths already match the bound bytes.
+   */
+  async function saveJson(label, warning) {
+    const dialog = warning ? page.waitForEvent("dialog") : null;
     const pending = page.waitForEvent("download");
     await button("Save JSON").click();
+    if (dialog) {
+      const prompt = await dialog;
+      assert.equal(prompt.type(), "confirm");
+      for (const part of warning) assert.match(prompt.message(), part);
+      await prompt.accept();
+    }
     const file = join(dir, `${label}.json`);
     await (await pending).saveAs(file);
     return JSON.parse(await readFile(file, "utf8"));
   }
+  const staleWarning = [
+    /head holds WEBP bytes but the document names parts\/head\.png/,
+    /Export Package ZIP/
+  ];
+
 
   async function open(path) {
     const chooser = page.waitForEvent("filechooser");
@@ -183,7 +202,21 @@ try {
   assert.match(await panelText(), /2 \/ 2 bound/);
   assert.equal((await footerText()).includes("missing image"), false);
   assert.equal(await diagnostics.count(), 0, "the stage has no diagnostic");
-  const bound = await saveJson("bound");
+
+  // A loose save cannot rename the declared path, so it warns before a
+  // format-changed replacement would leave that path stale. Dismissing the
+  // warning writes nothing and keeps the project open and unsaved.
+  const warning = page.waitForEvent("dialog");
+  await button("Save JSON").click();
+  const prompt = await warning;
+  assert.equal(prompt.type(), "confirm");
+  for (const part of staleWarning) assert.match(prompt.message(), part);
+  await prompt.dismiss();
+  await settle();
+  assert.match(await panelText(), /2 \/ 2 bound/);
+  assert.match(await footerText(), /Unsaved changes/);
+  // Accepting it writes the document alone, exactly as the warning says.
+  const bound = await saveJson("bound", staleWarning);
   assert.deepEqual(bound.textures, base.textures, "loose JSON keeps the IDs");
   assert.deepEqual(attachmentRefs(bound), refs);
   report.bound = (await panel.innerText()).replaceAll("\n", " | ");
@@ -192,10 +225,10 @@ try {
   await page.locator(".tree").getByText("Body", { exact: true }).click();
   await button("Add child").click();
   await settle();
-  assert.notDeepEqual(await saveJson("edited"), base, "the bone edit changed the document");
+  assert.notDeepEqual(await saveJson("edited", staleWarning), base, "the bone edit changed the document");
   await button("Undo").click();
   await settle();
-  assert.deepEqual(await saveJson("edited-undo"), base);
+  assert.deepEqual(await saveJson("edited-undo", staleWarning), base);
   assert.match(await panelText(), /2 \/ 2 bound/);
   assert.match(await panelText(), /body-new\.png/);
   await panel.locator("select").selectOption("head");
@@ -253,6 +286,71 @@ try {
   assert.equal(reopened.textures.body, declared.body, "a same-format part keeps its path");
   assert.match(reopened.textures.head, /\.webp$/, "the format change allocates a WebP path");
   report.reopened = reopened.textures;
+  // An SVG is rasterized to PNG at its own viewport, so a declared `.png` path
+  // stays truthful: the loose save needs no warning and the package carries
+  // exact PNG bytes under that path.
+  const svg = join(dir, "body-art.svg");
+  await writeFile(
+    svg,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="10" viewBox="0 0 12 10">' +
+      '<rect width="12" height="10" fill="#ff8800"/></svg>',
+  );
+  await bind("body", "body-art.svg");
+  await panel.getByText("body-art.png").waitFor();
+  assert.match(await panelText(), /2 \/ 2 bound/);
+  const svgLoose = await saveJson("svg-loose");
+  assert.deepEqual(svgLoose.textures, reopened.textures, "a rasterized SVG keeps a PNG path");
+  assert.deepEqual(attachmentRefs(svgLoose), refs);
+
+  const svgZipPending = page.waitForEvent("download");
+  await button("Project").click();
+  await page.getByRole("menuitem", { name: "Export Package ZIP" }).click();
+  const svgZip = join(dir, "package-svg.zip");
+  await (await svgZipPending).saveAs(svgZip);
+  const svgArchive = unzipSync(new Uint8Array(await readFile(svgZip)));
+  const raster = svgArchive[reopened.textures.body];
+  assert(raster, Object.keys(svgArchive).join(", "));
+  assert.deepEqual(
+    [...raster.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    "the package carries PNG bytes for the SVG",
+  );
+  const rasterView = new DataView(raster.buffer, raster.byteOffset, raster.byteLength);
+  assert.equal(rasterView.getUint32(16), 12, "rasterized width");
+  assert.equal(rasterView.getUint32(20), 10, "rasterized height");
+  assert.notDeepEqual(
+    [...raster],
+    [...(await readFile("tests/fixtures/textured/parts/body.png"))],
+  );
+  assert.deepEqual(
+    [...svgArchive[reopened.textures.head]],
+    [...(await readFile(join(dir, "head-new.webp")))],
+  );
+
+  // Reopen that package and then its loose document: the package restores the
+  // rasterized bytes, the loose document keeps IDs and paths but no bytes.
+  const svgChooser = page.waitForEvent("filechooser");
+  await button("Project").click();
+  await page.getByRole("menuitem", { name: "Open Package" }).click();
+  await (await svgChooser).setFiles(svgZip);
+  await page.locator(".stage canvas").waitFor();
+  await settle();
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await panel.waitFor();
+  assert.match(await panelText(), /2 \/ 2 bound/);
+  assert.match(await panelText(), /Bound body\.png/);
+  assert.equal(await diagnostics.count(), 0);
+
+  await open(join(dir, "bound.json"));
+  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await panel.waitFor();
+  assert.match(await panelText(), /0 \/ 2 bound/);
+  assert.match(await footerText(), /2 missing images/);
+  const looseAgain = await saveJson("loose-reopen");
+  assert.deepEqual(looseAgain.textures, base.textures);
+  assert.deepEqual(attachmentRefs(looseAgain), refs);
+  report.svg = { path: reopened.textures.body, bytes: raster.byteLength };
+
 
   assert.deepEqual(errors, []);
   console.log(JSON.stringify(report, null, 2));
