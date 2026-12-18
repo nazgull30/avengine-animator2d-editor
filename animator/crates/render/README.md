@@ -13,12 +13,21 @@ The host owns the device and the backend. The animator publishes what to draw.
 
 - `Presentation` applies `pixel = (p * pixels_per_unit) * scale + offset` and
   the single `pixel.y = frame_height - pixel.y` flip. It is the only Y flip in
-  the pipeline.
+  the pipeline. `to_document` is its exact inverse and the builder rejects a
+  non-finite or zero-scale presentation instead of emitting `NaN`.
+- `Frame::from_document(document, request, presentation)` runs the shared
+  sampler, the shared mesh resolver and the conversion in one call, so a host
+  builds pixels directly from the Rust sample with no JSON round trip. The
+  resulting `Frame` keeps `time_s`, `clip`, `pose`, `skin` and the ordered
+  `DrawList`, so an adapter can key skins, textures and caches by identity.
+  `Frame::from_sample` builds the same frame from an already sampled value.
 - `DrawList::from_sample(sample, mesh_drawables, presentation)` preserves the
   sample's `(layer index, draw_order, slot index)` order and never re-sorts it.
+  Hidden slots are absent because the sample only carries visible drawables.
   `Rect`, `Circle` and `Polygon` attachments and every mesh become triangle
   geometry; an axis-aligned, positive `Rect` or `Image` becomes the 48-byte
-  `QuadInstance` layout instead.
+  `QuadInstance` layout instead. Tints, blend modes, clips, texture assets and
+  regions are copied unchanged from the sample.
 - `ClipRegion` carries each resolved `SlotRangeMask` outline in presentation
   pixels, so an adapter clips triangles on the CPU as the contract requires.
   Clipping never removes a drawable.
@@ -29,6 +38,25 @@ The host owns the device and the backend. The animator publishes what to draw.
   silently drawing it as `normal`.
 - `triangulate_polygon` is deterministic ear clipping for simple outlines; a
   polygon with no valid ear is rejected.
+- `Geometry::is_finite`, `Geometry::is_degenerate` and
+  `Geometry::bounds_px` let a host reject invalid geometry before upload and
+  compute a cull or scissor rectangle without re-triangulating.
+
+### Rejected frames
+
+`BuildError` stops the build instead of publishing geometry a host cannot draw
+safely:
+
+| Variant | Cause |
+| --- | --- |
+| `NonFinitePresentation` | `pixels_per_unit`, `scale`, offset or frame height is not finite |
+| `NonFiniteGeometry` | a transform, tint, shape size or emitted coordinate is not finite |
+| `DegenerateGeometry` | a rect or image has a zero size, or a circle has a zero radius |
+| `MissingMesh` | a mesh drawable has no matching `MeshDraw` |
+| `InvalidMeshTopology` | positions, UVs and indices disagree, or need no area |
+| `InvalidPolygon` | fewer than three points or no valid ear |
+| `InvalidClip` | a clip outline has fewer than three points or a non-finite point |
+| `MeshBinding`, `Sample` | the shared runtime rejected the sample or the mesh bind |
 
 ## Optional `wgpu` feature
 
@@ -65,6 +93,18 @@ The last command is the standalone external consumer in
 outside the animator workspace, enables the `wgpu` feature and runs without a
 device.
 
+`tests/reference_poses.rs` takes the reference path: it loads the five
+`reference/` and `examples/orbit` documents natively, samples every pose and
+clip time recorded in `reference/metrics.json`, and builds the frame with
+`Frame::from_document`. It then compares the draw list with the recorded
+anchors: node and slot translations, the visible slot set and back-to-front
+order, attachment ids, texture assets and regions, tints, clip masks, mesh
+vertices and the silhouette bounds. No JSON is parsed between the sample and
+the geometry; `serde_json` is a test-only dependency used to read the snapshot.
+`tests/frame_validation.rs` covers hidden layers, mirrored rects, non-finite
+presentation, tints and shapes, degenerate shapes, invalid mesh topology,
+invalid clip outlines, surface sampling errors and the inverse presentation.
+
 ## Deliberate gaps
 
 - No CPU clip application: outlines and item geometry are published, but the
@@ -75,3 +115,7 @@ device.
   both reference hosts.
 - Quad instances stay axis-aligned; a rotated or mirrored rect is emitted as a
   mesh, so a host that only draws quads must convert it.
+- `Frame::from_document` samples without a deformation override, so a host that
+  composes a crossfade calls `mesh_drawables_with_deform` and `Frame::from_sample`
+  itself. The frame never keeps the sampled nodes or slots, only the draw list
+  and the sampling context.
