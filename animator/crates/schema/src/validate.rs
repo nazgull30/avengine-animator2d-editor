@@ -612,7 +612,17 @@ fn validate_slot_shape<'a>(
     if !slot.tint.is_white() {
         require_version_at(version, SCHEMA_VERSION_V7, &format!("{path}.tint"), "slot tint")?;
     }
-    validate_slot_color(&format!("{path}.tint"), slot.tint)
+    validate_slot_color(&format!("{path}.tint"), slot.tint)?;
+    if let Some(dark) = slot.dark_tint {
+        require_version_at(
+            version,
+            SCHEMA_VERSION_V7,
+            &format!("{path}.dark_tint"),
+            "slot dark tint",
+        )?;
+        validate_slot_color(&format!("{path}.dark_tint"), dark)?;
+    }
+    Ok(())
 }
 
 /// Check one RGBA tint: every channel is finite and within `0..=1`.
@@ -2580,7 +2590,7 @@ source 0..={}",
             )?;
         }
 
-        let mut color_slots = HashSet::new();
+        let mut color_tracks_seen = HashSet::new();
         for (j, track) in clip.color_tracks.iter().enumerate() {
             let track_path = format!("{path}.color_tracks[{j}]");
             require_version_at(
@@ -2595,7 +2605,7 @@ source 0..={}",
                 track.slot.as_str(),
                 slot_ids.contains(track.slot.as_str()),
             )?;
-            if !color_slots.insert(track.slot.as_str()) {
+            if !color_tracks_seen.insert((track.slot.as_str(), track.layer)) {
                 return Err(ValidationError::DuplicateReference {
                     kind: "slot",
                     path: track_path,

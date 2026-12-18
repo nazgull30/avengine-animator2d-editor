@@ -41,7 +41,8 @@ use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
     ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
     PathTrack, Pivot, PoseId,
-    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
+    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, SlotTintLayer, Transform2d, Vec2,
+    Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 use clip_time::source_time;
@@ -443,6 +444,11 @@ pub struct SlotSample {
     /// white, so legacy samples keep their exact JSON bytes.
     #[serde(default, skip_serializing_if = "SlotColor::is_white")]
     pub tint: SlotColor,
+    /// Effective dark end of a two-color tint, combining the slot's static dark
+    /// tint with any keyed dark clip color. Omitted when the slot has no dark
+    /// end, so a slot without one keeps its exact legacy sample bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_tint: Option<SlotColor>,
     /// Resolved attachment id in the active skin, `None` when hidden.
     pub attachment_id: Option<AttachmentId>,
     pub pivot: Option<Pivot>,
@@ -472,6 +478,9 @@ pub struct Drawable {
     /// Effective straight RGBA multiplier; omitted when it is the identity.
     #[serde(default, skip_serializing_if = "SlotColor::is_white")]
     pub tint: SlotColor,
+    /// Effective dark end of a two-color tint; omitted when the slot has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_tint: Option<SlotColor>,
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
@@ -2275,6 +2284,7 @@ struct DiscreteTracks {
     attachments: HashMap<SlotId, Option<AttachmentId>>,
     draw_orders: HashMap<SlotId, i32>,
     colors: HashMap<SlotId, SlotColor>,
+    dark_colors: HashMap<SlotId, SlotColor>,
 }
 
 fn clip_discrete_tracks(
@@ -2310,9 +2320,11 @@ fn clip_discrete_tracks(
         if !mask_allows_slot(clip_mask, &track.slot) || track.keys.is_empty() {
             continue;
         }
-        tracks
-            .colors
-            .insert(track.slot.clone(), sample_slot_color_channel(&track.keys, time_s));
+        let sampled = sample_slot_color_channel(&track.keys, time_s);
+        match track.layer {
+            SlotTintLayer::Light => tracks.colors.insert(track.slot.clone(), sampled),
+            SlotTintLayer::Dark => tracks.dark_colors.insert(track.slot.clone(), sampled),
+        };
     }
     tracks
 }
@@ -2461,6 +2473,11 @@ fn resolve_slots(
         };
 
         let tint = discrete.colors.get(&slot.id).copied().unwrap_or(slot.tint);
+        let dark_tint = discrete
+            .dark_colors
+            .get(&slot.id)
+            .copied()
+            .or(slot.dark_tint);
         if visible {
             drawables.push((
                 layer_position,
@@ -2473,6 +2490,7 @@ fn resolve_slots(
                     draw_order,
                     blend_mode: slot.blend_mode,
                     tint,
+                    dark_tint,
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
@@ -2488,6 +2506,7 @@ fn resolve_slots(
             draw_order,
             blend_mode: slot.blend_mode,
             tint,
+            dark_tint,
             attachment_id,
             pivot,
             kind,

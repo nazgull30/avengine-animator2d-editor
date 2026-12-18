@@ -11,7 +11,8 @@
 //! may additionally use linked mesh attachments and the `parameter_driver`
 //! constraint kind; a document declaring [`SCHEMA_VERSION_V4`] may additionally
 //! carry slot range clipping masks, v5 a clip time map, v6 a `weighted_path`
-//! constraint, v7 a per-slot RGBA tint and its color tracks, and v8 keyed path
+//! constraint, v7 a per-slot RGBA tint with an optional two-color dark end and
+//! its color tracks, and v8 keyed path
 //! `start` and `spacing` tracks. A document declaring an older version that
 //! carries a newer construct fails validation.
 
@@ -31,7 +32,10 @@ pub use annotation::{
     MAX_ANNOTATION_LABEL_LEN, MIN_ANNOTATION_LABEL_LEN, ObjectAnnotation, ObjectKind, ObjectRef,
     is_valid_annotation_label,
 };
-pub use color::{SlotColor, SlotColorKey, SlotColorTrack};
+pub use color::{
+    SlotColor, SlotColorKey, SlotColorTrack, SlotTintLayer, TINT_LUMINANCE_B, TINT_LUMINANCE_G,
+    TINT_LUMINANCE_R,
+};
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     ClipNote, ClipTimeMap, ClipTimePoint, Constraint, ConstraintKind, CopyCoefficients,
