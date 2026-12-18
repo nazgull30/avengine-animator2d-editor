@@ -26,6 +26,7 @@ fn extra_mask(id: &str, first: &str, last: &str) -> SlotRangeMask {
             last: last.into(),
         },
         invert: true,
+        clip_tracks: Vec::new(),
     }
 }
 

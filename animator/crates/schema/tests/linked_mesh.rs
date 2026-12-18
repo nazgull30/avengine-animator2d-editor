@@ -8,7 +8,7 @@
 
 use avengine_animator_schema::{
     AnimDocument, Attachment, AttachmentId, AttachmentKind, ContractError, Pivot,
-    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V8, Slot, SlotId, SlotSkin,
+    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V9, Slot, SlotId, SlotSkin,
     ValidationError, Vec2,
 };
 
@@ -181,13 +181,13 @@ fn versions_below_three_reject_linked_mesh() {
         other => panic!("v2 must reject a linked mesh, got {other:?}"),
     }
 
-    let unknown = LINKED_RON.replacen("schema_version: 3", "schema_version: 9", 1);
+    let unknown = LINKED_RON.replacen("schema_version: 3", "schema_version: 10", 1);
     match AnimDocument::from_ron(&unknown) {
         Err(ContractError::Validation(ValidationError::UnsupportedVersion {
             found,
             supported,
         })) => {
-            assert_eq!((found, supported), (9, SCHEMA_VERSION_V8));
+            assert_eq!((found, supported), (10, SCHEMA_VERSION_V9));
         }
         other => panic!("unknown versions must be rejected, got {other:?}"),
     }

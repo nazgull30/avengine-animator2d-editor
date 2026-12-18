@@ -165,6 +165,7 @@ fn additional_ranges_keep_document_order() {
             last: "front_slot".into(),
         },
         invert: false,
+        clip_tracks: Vec::new(),
     });
     doc.validate().expect("two ranges validate");
     let sampled = sample(&doc, &request()).expect("two ranges sample");
