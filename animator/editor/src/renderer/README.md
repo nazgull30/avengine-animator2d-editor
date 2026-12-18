@@ -78,11 +78,12 @@ submission; `watchContext()` acknowledges `webglcontextlost` and rebuilds on
 `webglcontextrestored`. Builds are serialized, so a burst of restore or resize
 events cannot create competing devices.
 
-Both modules are independent of `WebGpuStage.tsx`, `main.tsx` and `Stage.tsx`.
-Wiring them into those files is the integration pass that follows the
-navigation merge; until then they are exercised by the tests below and are the
-only API the stage needs (`selectBackend`, `loadFallbackPackage`,
-`createStageLifecycle`, `watchContext`).
+[`WebGpuStage.tsx`](WebGpuStage.tsx) is the only caller: it builds every
+generation through `selectBackend` with `openRustRenderer` from
+[`gpuPackage.ts`](gpuPackage.ts), wires `watchContext` to the canvas it is
+given, and paints through the lifecycle's `present()`. Selection, the package
+openers and the generation rules therefore stay testable without the
+component, and the component keeps no copy of them.
 
 
 ## Evaluation plan
@@ -108,6 +109,7 @@ node --test tests/renderer-backends.mjs                      # order, fresh canv
 npm run build:pages                                          # emits webgpu/ and webgl2/ for every built package
 node tests/webgpu-stage.mjs                                  # production pixels
 node tests/webgl2-fallback.mjs                               # built fallback under a nested path
+node tests/webgl2-stage.mjs                                   # real editor on the fallback backend
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plan and one clock
 ```
 
@@ -123,6 +125,9 @@ packages are stubs. `tests/webgl2-fallback.mjs` serves `dist` under
 headed Chromium against the **built** `webgl2/` package, compares the served
 bytes with their manifest SHA-256, loses and restores a real canvas context and
 reads the result back as text metrics only.
+`tests/webgl2-stage.mjs` drives the real editor with `navigator.gpu` removed:
+it covers the fallback selection, playback, a pane resize, an unsaved edit and
+a lost-and-restored canvas context under the nested path.
 
 ### Measured result
 
@@ -161,13 +166,13 @@ webgl2 pixels:  320x160, 257 colours, 6% coverage, centroid 80,87.9
   with a diagnostic when the package was never built. A Chromium snapshot of a
   presenting canvas can lag the latest present, so plan pixels are compared in
   the package readback harness rather than from the stage canvas.
-- One device and one surface per stage. A lost device falls back rather than
-  rebuilding in place; a surface loss is recovered in place.
-- Selection, the fallback package and the lifecycle are separate modules. The
-  studio still mounts `WebGpuStage.tsx`, so Rust mode chooses WebGPU only: the
-  WebGL2 generation is reached through `selectBackend` and is not yet the stage's
-  own path. Wiring it in, together with the lifecycle's restore handling, is the
-  integration pass after the navigation merge.
+- One device and one surface per generation. A lost device falls back rather
+  than rebuilding in place; a surface loss is recovered in place; a lost canvas
+  context is rebuilt through the lifecycle from the current document.
+- Rust mode is one remembered choice (`?renderer=webgpu`) over two backends.
+  WebGPU is attempted first and the WebGL2 package presents on a canvas of its
+  own when WebGPU is missing or refuses; the status line names the backend that
+  presents, and only a browser with neither falls back to PixiJS.
 - The fallback package is built on demand by `build-webgl.sh`, so a checkout
   that never built it ships no `webgl2/` directory and reports the localized
   "package unavailable" sentence instead.

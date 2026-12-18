@@ -127,6 +127,34 @@ async function failurePage(init, expected, query = "") {
   return status;
 }
 
+/**
+ * A page whose WebGPU attempt cannot work: the fallback has to take over.
+ *
+ * The status line must name WebGL2 and the presenting canvas must belong to the
+ * stage, so a browser without a GPU adapter still gets a Rust frame.
+ */
+async function fallbackBackend(init) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(40_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(init);
+  await page.goto(`${entry}?renderer=webgpu`);
+  await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+  const line = page.locator("[data-renderer-status]");
+  await line.filter({ hasText: "WebGL2" }).waitFor();
+  assert.equal(
+    await line.getAttribute("data-renderer-backend"),
+    "webgl2",
+    "the fallback backend presents",
+  );
+  assert.deepEqual(errors, [], "a fallback backend raises no page error");
+  const status = await line.innerText();
+  await context.close();
+  return status;
+}
+
 try {
   // A real GPU compositor is required: a headless SwiftShader WebGPU canvas
   // presents nothing readable, which would make a blank canvas indistinguishable
@@ -209,7 +237,8 @@ try {
   );
   await context.close();
 
-  // 6. The browser exposes no WebGPU at all.
+  // 6. The browser exposes neither Rust backend: WebGPU and WebGL2 are both
+  // impossible, so the studio reports PixiJS in one localized sentence.
   const unsupported = await failurePage(
     () => {
       // Shadow the instance, never the native accessor: patching the prototype
@@ -218,12 +247,27 @@ try {
         value: undefined,
         configurable: true,
       });
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        if (type === "webgl2") return null;
+        return getContext.call(this, type, ...rest);
+      };
     },
     /exposes no WebGPU/,
   );
 
-  // 7. An adapter request that fails.
-  const noAdapter = await failurePage(
+  // 7. No WebGPU, but WebGL2: the fallback package presents instead of PixiJS.
+  const noWebgpu = await fallbackBackend(
+    () => {
+      Object.defineProperty(window.navigator, "gpu", {
+        value: undefined,
+        configurable: true,
+      });
+    },
+  );
+
+  // 8. An adapter request that fails also hands the stage to WebGL2.
+  const noAdapter = await fallbackBackend(
     () => {
       Object.defineProperty(window.navigator, "gpu", {
         value: {
@@ -234,10 +278,9 @@ try {
         configurable: true,
       });
     },
-    /No usable WebGPU adapter/,
   );
 
-  // 8. A lost device: present once, destroy the device, keep the document.
+  // 9. A lost device: present once, destroy the device, keep the document.
   const lostDevice = await (async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
@@ -281,7 +324,9 @@ try {
   })();
 
   console.log(
-    `fallback copy: ${unsupported.length}/${noAdapter.length}/${lostDevice.length} characters, localized and explicit`,
+    `fallback copy: ${unsupported.length} characters; ` +
+    `WebGL2 took over without WebGPU (${noWebgpu.length}) and after a failed adapter ` +
+    `(${noAdapter.length}); lost device: "${lostDevice}"`
   );
 } finally {
   await browser?.close();
