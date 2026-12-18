@@ -221,6 +221,9 @@ suites live in `animator/mcp/tests` and are listed in the
   It owns deterministic clip sampling, pose overlay, forward kinematics,
   constraints, slot resolution, playback events, motion diagnostics, procedural
   clips and clip retargeting.
+- [`crates/render/`](crates/render/README.md) — `avengine-animator-render`.
+  Optional native draw list in presentation pixels plus a `wgpu =30.0.1` type
+  mapping behind an off-by-default `wgpu` feature; no device or pipeline.
 - [`crates/document/`](crates/document/README.md) — `avengine-animator-document`.
   It owns the atomic command/revision store, bounded undo/redo, change
   subscriptions and the JSON wire envelopes.
