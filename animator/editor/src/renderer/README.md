@@ -99,6 +99,14 @@ webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 ```
 
+## Clean capture
+
+[`../capture/README.md`](../capture/README.md) describes the independent capture
+path: an offscreen `BrowserRenderer.create` target, an explicit camera, time and
+background alpha, and `read_pixels` instead of a canvas snapshot. It shares the
+Rust frame preparation with this stage but owns no canvas, so it is the contract
+PNG and video workers use for reproducible pixels.
+
 ### Deliberate gaps
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot

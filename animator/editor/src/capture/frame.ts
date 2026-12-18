@@ -1,0 +1,297 @@
+// Independent clean capture through the shared Rust WASM offscreen renderer.
+//
+// This path never touches the editor's stage, canvas, camera or transport. One
+// offscreen `BrowserRenderer` is created for a target size, the document text is
+// loaded once, asset textures are uploaded once, and then every requested frame
+// is encoded, recorded and read back from the renderer's own colour target.
+// There is no canvas to snapshot, so a capture cannot lag a seek, a loop wrap or
+// a document edit: the pixels are exactly the frame the request named.
+//
+// The returned receipt keeps the integer counts from the shared Rust frame. No
+// draw list, vertex, index or tint crosses the boundary.
+
+import { loadGpuPackage } from "../renderer/gpuPackage";
+import { decodeRgba8 } from "../renderer/textures";
+import { applyBackgroundAlpha } from "./alpha";
+import {
+  CAPTURE_FLIP_HEIGHT,
+  CaptureRequestError,
+  capturePlan,
+  normalizeCaptureRequest,
+  type CaptureRequest,
+  type CaptureRequestInput,
+} from "./request";
+
+/** Integer receipt for one encoded frame, straight from the shared Rust frame. */
+export type CaptureReceipt = {
+  items: number;
+  quads: number;
+  meshes: number;
+  mesh_vertices: number;
+  mesh_indices: number;
+  planned_draws: number;
+  /** Playhead time the shared sampler actually used, after loop wrapping. */
+  time_s: number;
+};
+
+/** Image assets a document may reference; the caller owns them. */
+export type CaptureAssets = {
+  ids(): readonly string[];
+  file(id: string): Blob | undefined;
+};
+
+/** The document text and assets one capture session renders. */
+export type CaptureSource = {
+  /** Current document as RON, including unsaved edits. */
+  readonly ron: string;
+  readonly assets: CaptureAssets;
+};
+
+/** One captured frame after the requested background alpha. */
+export type CaptureFrame = {
+  readonly width: number;
+  readonly height: number;
+  /** Playhead the shared sampler used, from the receipt. */
+  readonly time_s: number;
+  /** Background alpha that was applied. */
+  readonly alpha: number;
+  /** Pixels that matched the shared clear colour before the alpha pass. */
+  readonly background: number;
+  readonly receipt: CaptureReceipt;
+  /** Top-down RGBA8, `width * height * 4` bytes. */
+  readonly rgba: Uint8Array;
+};
+
+/** The narrow offscreen surface this module uses from the WASM package. */
+type OffscreenRenderer = {
+  readonly adapter_name: string;
+  readonly resident_textures: number;
+  readonly device_is_lost: boolean;
+  readonly device_lost_message: string;
+  load_ron(source: string): void;
+  upload_texture(asset: string, width: number, height: number, rgba8: Uint8Array): void;
+  set_plan(plan: string): void;
+  clear_frames(): void;
+  encode_plan_frame(
+    time_s: number,
+    scale: number,
+    origin_x: number,
+    origin_y: number,
+  ): CaptureReceipt;
+  draw(): number;
+  read_pixels(): Promise<Uint8Array>;
+  resize(width: number, height: number): void;
+  free(): void;
+};
+
+/** The part of the loaded WASM package an offscreen capture needs. */
+type OffscreenModule = {
+  BrowserRenderer: {
+    create(width: number, height: number): Promise<OffscreenRenderer>;
+  };
+};
+
+/** One reusable capture session: one device, one document, many frames. */
+export type CaptureSession = {
+  /** Adapter the browser granted, for the receipt. */
+  readonly adapter: string;
+  /** Current target size in pixels. */
+  readonly width: number;
+  readonly height: number;
+  /** Textures resident for the loaded document and its uploads. */
+  readonly resident_textures: number;
+  /** Capture one frame through the loaded offscreen renderer. */
+  frame(request: CaptureRequestInput): Promise<CaptureFrame>;
+  /** Replace the document and its textures; the device and session stay. */
+  reload(source: CaptureSource): Promise<void>;
+  /** Release the device, target and staging buffers. */
+  close(): void;
+};
+
+/** Session options: the target size and a loaded-package test seam. */
+export type CaptureOptions = {
+  readonly width: number;
+  readonly height: number;
+  /** Already loaded WASM package; the default loads the built one lazily. */
+  readonly module?: unknown;
+};
+
+async function offscreenModule(module: unknown): Promise<OffscreenModule> {
+  const loaded = module ?? (await loadGpuPackage());
+  return loaded as OffscreenModule;
+}
+
+/**
+ * Open one offscreen capture session for a document.
+ *
+ * The device, the colour target and every resident texture live for the whole
+ * session, so a video worker seeking across a clip creates one device and pays
+ * one upload, not one per frame.
+ */
+export async function openCapture(
+  source: CaptureSource,
+  options: CaptureOptions,
+): Promise<CaptureSession> {
+  const module = await offscreenModule(options.module);
+  const renderer = await module.BrowserRenderer.create(options.width, options.height);
+  let current: CaptureSource = source;
+  let width = options.width;
+  let height = options.height;
+  let uploaded = new Set<string>();
+  let plan: string | null = null;
+  let closed = false;
+
+  const upload = async () => {
+    for (const id of current.assets.ids()) {
+      if (uploaded.has(id)) continue;
+      const file = current.assets.file(id);
+      if (!file) continue;
+      const image = await decodeRgba8(file);
+      renderer.upload_texture(id, image.width, image.height, image.data);
+      uploaded.add(id);
+    }
+  };
+
+  const load = async (next: CaptureSource) => {
+    try {
+      renderer.load_ron(next.ron);
+    } catch (error) {
+      throw new CaptureRequestError(
+        "invalid_request",
+        `capture document: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    current = next;
+    uploaded = new Set();
+    plan = null;
+    await upload();
+  };
+
+  await load(source);
+
+  return {
+    get adapter() {
+      return renderer.adapter_name;
+    },
+    get width() {
+      return width;
+    },
+    get height() {
+      return height;
+    },
+    get resident_textures() {
+      return renderer.resident_textures;
+    },
+    async frame(input: CaptureRequestInput): Promise<CaptureFrame> {
+      if (closed) {
+        throw new CaptureRequestError("readback_failed", "the capture session is closed");
+      }
+      const request: CaptureRequest = normalizeCaptureRequest(input);
+      if (renderer.device_is_lost) {
+        throw new CaptureRequestError(
+          "device_lost",
+          renderer.device_lost_message || "the WebGPU device is lost",
+        );
+      }
+      if (request.width !== width || request.height !== height) {
+        renderer.resize(request.width, request.height);
+        width = request.width;
+        height = request.height;
+      }
+      const nextPlan = capturePlan(request);
+      if (nextPlan !== plan) {
+        try {
+          renderer.set_plan(nextPlan);
+        } catch (error) {
+          throw new CaptureRequestError(
+            "invalid_request",
+            `capture plan: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        plan = nextPlan;
+      }
+      let receipt: CaptureReceipt;
+      try {
+        renderer.clear_frames();
+        receipt = renderer.encode_plan_frame(
+          request.time_s,
+          request.camera.scale,
+          request.camera.origin_px[0],
+          // The shared entry flips around its own frame height, so the caller's
+          // target-local origin is shifted back onto that fixed axis.
+          request.camera.origin_px[1] + (CAPTURE_FLIP_HEIGHT - request.height),
+        );
+      } catch (error) {
+        throw new CaptureRequestError(
+          "invalid_request",
+          `capture frame: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const code = renderer.draw();
+      if (code !== 0) {
+        throw new CaptureRequestError(
+          code === 4 ? "device_lost" : "draw_failed",
+          `offscreen draw returned ${code}`,
+        );
+      }
+      const pixels = await renderer.read_pixels();
+      const expected = request.width * request.height * 4;
+      if (pixels.length !== expected) {
+        throw new CaptureRequestError(
+          "readback_failed",
+          `readback returned ${pixels.length} bytes, expected ${expected}`,
+        );
+      }
+      const { background } = applyBackgroundAlpha(pixels, request.alpha);
+      return {
+        width: request.width,
+        height: request.height,
+        time_s: receipt.time_s,
+        alpha: request.alpha,
+        background,
+        receipt,
+        rgba: pixels,
+      };
+    },
+    async reload(next: CaptureSource): Promise<void> {
+      if (closed) {
+        throw new CaptureRequestError("readback_failed", "the capture session is closed");
+      }
+      await load(next);
+    },
+    close(): void {
+      if (closed) return;
+      closed = true;
+      uploaded.clear();
+      try {
+        renderer.free();
+      } catch {
+        // A lost device has nothing left to release.
+      }
+    },
+  };
+}
+
+/**
+ * Capture exactly one frame and release the device.
+ *
+ * A single PNG capture does not need a reusable session; a video or sheet worker
+ * that seeks repeatedly should call [`openCapture`] once instead.
+ */
+export async function captureFrame(
+  source: CaptureSource,
+  request: CaptureRequestInput,
+  options: { module?: unknown } = {},
+): Promise<CaptureFrame> {
+  const normalized = normalizeCaptureRequest(request);
+  const session = await openCapture(source, {
+    width: normalized.width,
+    height: normalized.height,
+    module: options.module,
+  });
+  try {
+    return await session.frame(normalized);
+  } finally {
+    session.close();
+  }
+}
