@@ -123,7 +123,9 @@ export function Gizmos({ posing, selected, select, base, view, preview, pathPoin
   }
   const screen = (p: Vec2) => ({ x: x + p.x * scale, y: y - p.y * scale });
   const overlay = "pathId" in posing
-    ? pathOverlay(posing.pathId, posing.constraint, screen, active.current?.handle.id, draft?.point)
+    ? posing.constraint.kind === "bone_path"
+      ? pathOverlay(posing.pathId, posing.constraint, screen, active.current?.handle.id, draft?.point)
+      : { items: [], curve: undefined }
     : { items: handles(posing, draft?.sample ?? base, selected, scale), curve: undefined };
   const { curve } = overlay;
   const items = pathPoints?.length ? [...overlay.items, ...pathPoints] : overlay.items;

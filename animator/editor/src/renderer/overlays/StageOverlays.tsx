@@ -26,7 +26,7 @@ import {
 import { worldToScreen as overlayWorldToScreen } from "./transform.ts";
 import type { Handle, StagePosing } from "../../gizmo/pose";
 import { handles as poseHandles, previewGesture } from "../../gizmo/pose";
-import { pathOverlay as posePathOverlay } from "../../gizmo/path";
+import { pathOverlay as posePathOverlay, deformOverlay } from "../../gizmo/path";
 import { fitOverlayCanvas, paintOverlay } from "./canvas";
 import { liveOverlays, type SkeletonBoneLength } from "./live";
 
@@ -132,10 +132,22 @@ export function StageOverlays(props: StageOverlaysProps) {
     const posing = props.posing;
     if (!posing) return [] as Handle[];
     if ("pathId" in posing) {
+      if (posing.deform) {
+        const { clip, time_s, keys } = posing.deform;
+        const key = keys.find((entry) => entry.time_s === time_s);
+        const overlay = deformOverlay(
+          clip,
+          posing.pathId,
+          posing.constraint,
+          time_s,
+          key,
+        );
+        return [...overlay.items, ...(props.pathPoints ?? [])];
+      }
       const screen = (point: Vec2) => overlayWorldToScreen(view, point);
       const overlay = posePathOverlay(
         posing.pathId,
-        posing.constraint,
+        posing.constraint as BonePath,
         screen,
         draft?.id,
         draft?.point,

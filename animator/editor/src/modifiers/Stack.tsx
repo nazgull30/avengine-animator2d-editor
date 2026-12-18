@@ -1,7 +1,8 @@
 import { useLayoutEffect, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { chainError } from "../ConstraintSetup";
-import type { Clip, Constraint, Interpolation, Node, PathKeyChannel, ScalarKey } from "../session/types";
+import type { Clip, Constraint, Interpolation, Node, PathDeform, PathDeformKey, PathKeyChannel, ScalarKey } from "../session/types";
+import { offsetMap, sampleOffset, trackPoints } from "../pathDeform.ts";
 import { defaultModifier, modifierLabels } from "./defaults";
 import { Parameters } from "./Parameters";
 import { SecondaryMotion } from "./SecondaryMotion";
@@ -11,7 +12,7 @@ import "./stack.css";
 export type StackEntry = Omit<Constraint, "kind"> & { kind: Constraint["kind"] | ModifierKind };
 export type StackClip = Pick<Clip, "id" | "name" | "duration_s"> & {
   influence_tracks?: readonly { constraint: string; keys: readonly ScalarKey[] }[];
-  path_tracks?: readonly { constraint: string; start: readonly ScalarKey[]; spacing: readonly ScalarKey[] }[];
+  path_tracks?: readonly { constraint: string; start: readonly ScalarKey[]; spacing: readonly ScalarKey[]; deform?: PathDeform }[];
 };
 export type StackIntent =
   | { type: "matchPose"; to: "ik" | "fk"; id: string; clipId: string; time_s: number }
@@ -24,6 +25,8 @@ export type StackIntent =
   | { type: "removeKey"; id: string; clipId: string; time_s: number }
   | { type: "setPathKey"; id: string; clipId: string; channel: PathKeyChannel; key: ScalarKey }
   | { type: "removePathKey"; id: string; clipId: string; channel: PathKeyChannel; time_s: number }
+  | { type: "setPathDeformKey"; id: string; clipId: string; key: PathDeformKey }
+  | { type: "removePathDeformKey"; id: string; clipId: string; time_s: number }
   | { type: "seek"; clipId: string; time_s: number }
   | { type: "bake"; clipId: string; fps: number }
   | { type: "addIK" }
@@ -183,6 +186,101 @@ function PathKeys({ entry, clip, playhead, onIntent }: Pick<StackProps, "playhea
   </div>;
 }
 
+/// Sparse knots and handles keyed on the path itself.
+///
+/// The key list is this constraint's timeline inside the clip, the readout is
+/// the value the runtime samples at the playhead, and the curve preview spans
+/// the clip's whole time range. Adding a key at the playhead replaces that
+/// time's offsets instead of touching any other key, so re-keying never
+/// reorders or drops existing deformation, position or spacing keys.
+function PathDeformKeys({ entry, clip, playhead, onIntent }: Pick<StackProps, "playhead" | "onIntent"> & {
+  entry: StackEntry; clip: StackClip;
+}) {
+  const id = entry.id, clipId = clip.id;
+  const kind = entry.kind;
+  const path = kind.kind === "bone_path" || kind.kind === "weighted_path" ? kind : undefined;
+  const track = clip.path_tracks?.find(t => t.constraint === id);
+  const deform = track?.deform;
+  const keys = deform?.keys ?? [];
+  const points = path ? trackPoints(deform, path) : [];
+  const [point, choosePoint] = useState(0);
+  const current = keys.find(k => k.time_s === playhead);
+  const valid = playhead >= 0 && playhead <= clip.duration_s && !!path;
+  const authored = offsetMap(current).get(point) ?? { x: 0, y: 0 };
+  const sampled = sampleOffset(keys, playhead, point);
+  // Both offset channels over the clip, sampled with each key's interpolation.
+  const polyline = (index: number, axis: "x" | "y") => {
+    const steps = 32;
+    return Array.from({ length: steps + 1 }, (_, step) => {
+      const time = clip.duration_s * (step / steps);
+      const value = sampleOffset(keys, time, index)[axis];
+      const scale = Math.max(1, ...keys.map(k => Math.abs(offsetMap(k).get(index)?.[axis] ?? 0)));
+      return `${(100 * step) / steps},${40 - ((value / scale) * 18 + 20)}`;
+    }).join(" ");
+  };
+  return <div className="ms-keys">
+    <strong>Deform keys · {clip.name || clipId}</strong>
+    <small>Sparse knots and handles of the curve itself, over {displayNumber(clip.duration_s)} s. Position and spacing keys stay untouched.</small>
+    {!keys.length && <small>No deform keys. Every clip uses the authored curve.</small>}
+    {keys.map(k => {
+      const count = k.offsets.length;
+      return <div className="ms-row" key={k.time_s}>
+        <button type="button" className="ms-grow" aria-current={current === k}
+          title={`${k.time_s} s · ${count} points · ${k.interpolation.mode}`}
+          aria-label={`Deform key at ${k.time_s} s · ${count} points · ${k.interpolation.mode}`}
+          onClick={() => onIntent({ type: "seek", clipId, time_s: k.time_s })}>
+          {displayTime(k.time_s)} s · {count} {count === 1 ? "point" : "points"} · {k.interpolation.mode}
+        </button>
+        <button type="button" aria-label={`Remove deform key at ${k.time_s} s`}
+          onClick={() => onIntent({ type: "removePathDeformKey", clipId, id, time_s: k.time_s })}><X size={14} /></button>
+      </div>;
+    })}
+    {keys.length > 0 && <svg className="ms-curve" viewBox="0 0 100 40" role="img" aria-label="Deform curve"
+      data-point={point} data-keys={keys.length} data-duration-s={clip.duration_s}>
+      <line x1="0" y1="20" x2="100" y2="20" className="ms-curve-axis" />
+      {(["x", "y"] as const).map(axis => <polyline key={axis} points={polyline(point, axis)}
+        className="ms-curve-line" data-axis={axis} fill="none" />)}
+      <line x1={(100 * playhead) / (clip.duration_s || 1)} y1="0" x2={(100 * playhead) / (clip.duration_s || 1)}
+        y2="40" className="ms-curve-playhead" />
+    </svg>}
+    {path && <form key={JSON.stringify([clipId, point, playhead, current, authored])} onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const mode = String(data.get("mode"));
+      const interpolation = current?.interpolation.mode === mode ? current.interpolation : curve(mode);
+      const offset = { x: Number(data.get("x")), y: Number(data.get("y")) };
+      const offsets = keys.length && current
+        ? [...offsetMap(current)].map(([index, value]) => index === point ? [index, offset] as [number, { x: number; y: number }] : [index, value] as [number, { x: number; y: number }])
+        : (offset.x || offset.y ? [[point, offset] as [number, { x: number; y: number }]] : []);
+      const sparse = offsets.filter(([, value]) => value.x !== 0 || value.y !== 0)
+        .sort(([a], [b]) => a - b).map(([index, value]) => ({ point: index, offset: value }));
+      onIntent({ type: "setPathDeformKey", clipId, id,
+        key: { time_s: playhead, offsets: sparse, interpolation } });
+    }}>
+      <div className="ms-pair">
+        <label>Point<select aria-label="Deform point" name="point" value={point}
+          onChange={event => choosePoint(Number(event.currentTarget.value))}>
+          {points.map((_, index) => <option key={index} value={index}>{index}</option>)}
+        </select></label>
+        <label>Offset X (u)<input type="number" name="x" required step="any" defaultValue={displayNumber(authored.x)} /></label>
+      </div>
+      <div className="ms-pair">
+        <label>Offset Y (u)<input type="number" name="y" required step="any" defaultValue={displayNumber(authored.y)} /></label>
+        <label>Interpolation<select aria-label="Deform interpolation" name="mode" defaultValue={current?.interpolation.mode ?? "linear"}>
+          <option value="stepped">Stepped</option><option value="linear">Linear</option><option value="cubic_bezier">Cubic</option>
+        </select></label>
+      </div>
+      <small>Point {point} at {displayTime(playhead)} s samples {displayNumber(sampled.x)}, {displayNumber(sampled.y)} u.</small>
+      <button disabled={!valid}>{current ? "Update" : "Add"} deform key · {displayTime(playhead)} s</button>
+      <button type="button" disabled={!valid || !current}
+        onClick={() => onIntent({ type: "setPathDeformKey", clipId, id,
+          key: { time_s: playhead, offsets: [], interpolation: current?.interpolation ?? { mode: "linear" } } })}>
+        Key rest state · {displayTime(playhead)} s
+      </button>
+    </form>}
+  </div>;
+}
+
 export function Stack({ constraints, nodes, clips, activeClipId, playhead, selectedNodeId, onIntent, selectPath }: StackProps) {
   const [expanded, expand] = useState<string | null>(null);
   const pathId = constraints.find(c => c.id === expanded && c.kind.kind === "bone_path")?.id;
@@ -241,8 +339,10 @@ export function Stack({ constraints, nodes, clips, activeClipId, playhead, selec
           </> : k.kind === "transform" ? <small>{k.node} → {k.target}</small> :
             <Parameters key={id} nodes={nodes} duration={duration} value={k} onChange={kind => onIntent({ type: "patch", id, changes: { kind } })} />}
           {clip && <Keys {...{ entry, clip, playhead, onIntent }} />}
-          {clip && (k.kind === "bone_path" || k.kind === "weighted_path") &&
-            <PathKeys {...{ entry, clip, playhead, onIntent }} />}
+          {clip && (k.kind === "bone_path" || k.kind === "weighted_path") && <>
+            <PathKeys {...{ entry, clip, playhead, onIntent }} />
+            <PathDeformKeys {...{ entry, clip, playhead, onIntent }} />
+          </>}
         </div>}
       </article>;
     })}
