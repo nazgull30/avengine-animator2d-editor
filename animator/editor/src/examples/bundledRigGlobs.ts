@@ -4,8 +4,9 @@
 // Both globs are optional by construction: Vite expands a glob over the files
 // that exist at build time, so a checkout with no `examples/` directory yields an
 // empty table and the studio builds and runs with no example rig instead of
-// failing on a missing import. Nothing is fetched at module load: every value is
-// a lazy loader, so opening the studio still reads no rig document or image.
+// failing on a missing import. No rig document, licence or image is fetched at
+// module load: a document and a licence are lazy loaders, and a part URL is a
+// string the build already resolved, so opening the studio downloads no art.
 //
 // A pack is one directory under `examples/` that holds an optional rig document
 // (`animator.ron`) and, when the rig is drawn from art rather than procedural
@@ -23,9 +24,21 @@ const rigDocuments = import.meta.glob<string>(
   { query: "?raw", import: "default" },
 );
 
+// The part URLs are resolved eagerly so the build emits one URL map instead
+// of a module per part: a lazy `?url` glob costs a script request before each
+// image request, which is a round trip of its own on a real host. Eager here
+// only inlines the URL strings; an image is still downloaded when, and only
+// when, a document that declares it is opened.
 const rigParts = import.meta.glob<string>(
   "../../../../examples/*/parts/**/*.{webp,png}",
-  { query: "?url", import: "default" },
+  { query: "?url", import: "default", eager: true },
+);
+
+/** Lazy loaders over the build-time URL map, one per part path. */
+const rigPartLoaders = Object.freeze(
+  Object.fromEntries(
+    Object.entries(rigParts).map(([path, url]) => [path, async () => url]),
+  ),
 );
 
 // A licensed pack ships its terms as `license.txt` beside `animator.ron`. The
@@ -39,7 +52,7 @@ const rigLicenses = import.meta.glob<string>(
 /** Optional example packs: empty when the studio carries no `examples/` tree. */
 export const BUNDLED_RIG_TABLE: BundledRigTable = rigTableFrom(
   rigDocuments,
-  rigParts,
+  rigPartLoaders,
   rigLicenses,
 );
 

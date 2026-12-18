@@ -51,6 +51,13 @@ export type BundledRigTable = Readonly<Record<string, RigSources>>;
  */
 const LICENSE_PATH = "license.txt";
 
+/**
+ * How many part files one binding reads at a time. A rig of a hundred parts
+ * would otherwise serialize a round trip per part; a small bound keeps the
+ * burst from starving the rest of the page on a slow connection.
+ */
+const PARALLEL_PART_READS = 8;
+
 /** A rig or skin id: a plain directory-level identifier, never a path. */
 const CHARACTER_ID = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
@@ -327,7 +334,11 @@ export type PackBindingRequest = {
   /** Require every id the document asks for to be declared and present. */
   readonly strict?: boolean;
   readonly signal?: AbortSignal;
-  /** Called with the processed and declared image counts, in first-use order. */
+  /**
+   * Called with the settled and declared image counts. A rig settles each part
+   * as its bytes arrive rather than in document order, so the caller counts
+   * completions instead of assuming the next index landed.
+   */
   readonly onProgress?: (completed: number, total: number) => void;
 };
 
@@ -381,9 +392,51 @@ export async function bindPackCharacter(
   const ids = documentImageIds(document);
   const total = ids.length;
   request.onProgress?.(0, total);
+  // Bytes first, with bounded concurrency: a rig with tens of parts would
+  // otherwise spend one round trip per part in document order, and on a real
+  // host that waterfall, not decoding, dominates the open. Publishing stays in
+  // document order below, so the bound/unbound lists and the one failure the
+  // shell reports are exactly what a sequential bind produced.
+  const declared = ids
+    .map((id) => ({ id, path: textures[id] }))
+    .filter((part): part is { id: AssetId; path: string } => part.path !== undefined);
+  const fetched = new Map<AssetId, { file?: File; error?: unknown }>();
+  const settled = new Set<AssetId>();
+  // A part whose document declares no path needs no bytes, so it is settled
+  // before the first read rather than counted later in document order.
+  for (const id of ids) if (textures[id] === undefined) settled.add(id);
+  let reported = 0;
+  const report = () => {
+    // A cancelled bind reports nothing more, even if a read is still landing.
+    if (request.signal?.aborted) return;
+    if (settled.size === reported) return;
+    reported = settled.size;
+    request.onProgress?.(reported, total);
+  };
+  let next = 0;
+  const readParts = async () => {
+    while (next < declared.length) {
+      if (request.signal?.aborted) return;
+      const { id, path } = declared[next++];
+      let result: { file?: File; error?: unknown };
+      try {
+        result = { file: await pack.partFile(declaredCharacter, path) };
+      } catch (error) {
+        result = { error };
+      }
+      fetched.set(id, result);
+      settled.add(id);
+      report();
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(PARALLEL_PART_READS, declared.length) },
+      readParts,
+    ),
+  );
   for (const id of ids) {
     if (request.signal?.aborted) throw request.signal.reason;
-    request.onProgress?.(bound.length + unbound.length, total);
     const path = textures[id];
     if (path === undefined) {
       if (strict)
@@ -399,16 +452,14 @@ export async function bindPackCharacter(
     // line the shell shows still identifies the missing art instead of a bare
     // reader error. Nothing was published for this id, so the registry keeps
     // exactly the ids bound before it.
-    let file: File | undefined;
-    try {
-      file = await pack.partFile(declaredCharacter, path);
-    } catch (error) {
+    const read = fetched.get(id);
+    if (!read || read.error !== undefined)
       throw new CharacterPackError(
         "texture_missing",
         `${pack.id}/${declaredCharacter}: cannot read "${id}" from "${path}"`,
-        { cause: error },
+        { cause: read?.error },
       );
-    }
+    const file = read.file;
     if (!file) {
       if (strict)
         throw new CharacterPackError(
@@ -436,7 +487,7 @@ export async function bindPackCharacter(
     }
     bound.push(id);
   }
-  request.onProgress?.(total, total);
+  report();
   return { bound, unbound };
 }
 
