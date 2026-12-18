@@ -222,6 +222,55 @@ export function traceAlphaContours(
 }
 
 /**
+ * One clean capture's pixel-to-document mapping.
+ *
+ * `unit` is capture pixels per document unit, `originX`/`originY` the capture
+ * pixel of the document origin before the renderer's single Y flip, and
+ * `height` the target height that flip uses. The capture camera is built from
+ * the same numbers, so a traced ring and the artwork it came from share one
+ * document-space frame.
+ */
+export type CaptureOutlineView = {
+  readonly unit: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly height: number;
+};
+
+/**
+ * Convert one clean capture's RGBA pixels into document-space contours.
+ *
+ * The attribution of the target matches the renderer: columns grow from
+ * `originX`, rows are flipped around the target `height`, and document Y stays
+ * Y-up. Reversing the traced rings puts outer contours counter-clockwise and
+ * leaves a transparent hole clockwise, so the overlay paints the hole unfilled
+ * exactly like it did when the PixiJS stage read its own pixels back.
+ */
+export function outlineFromCapturePixels(
+  pixels: ArrayLike<number>,
+  width: number,
+  height: number,
+  view: CaptureOutlineView,
+): OverlayContour[] {
+  if (!(width > 0 && height > 0)) return [];
+  if (!(view.unit > 0) || !Number.isFinite(view.unit)) return [];
+  const alpha = new Uint8Array(width * height);
+  for (let index = 0; index < alpha.length; index++) {
+    alpha[index] = pixels[index * 4 + 3] ?? 0;
+  }
+  return traceAlphaContours(alpha, width, height)
+    .map((contour) =>
+      contour
+        .map((point) => ({
+          x: (point.x - view.originX) / view.unit,
+          y: (view.height - point.y - view.originY) / view.unit,
+        }))
+        .reverse(),
+    )
+    .filter((contour) => contour.length >= 3 && contour.every(finite));
+}
+
+/**
  * Convert extracted RGBA pixels for a scene-space frame into document-space
  * silhouette contours. Scene Y is negated because document space is Y-up, and
  * reversing the traced rings puts outer contours counter-clockwise.
@@ -252,6 +301,66 @@ export function outlineFromPixels(
 }
 
 const CIRCLE_SEGMENTS = 32;
+
+/** Largest side a silhouette portrait asks an offscreen target for. */
+export const MAX_SILHOUETTE_SIDE = 512;
+
+/** Two pixels of margin keep an outer stroke off the target edge. */
+const SILHOUETTE_MARGIN = 2;
+
+/** Smallest accepted portrait side; a capture target needs at least one pixel. */
+const SILHOUETTE_MIN_SIDE = 8;
+
+/** One document-space camera for a silhouette portrait. */
+export type SilhouetteCapture = {
+  readonly width: number;
+  readonly height: number;
+  /** Capture camera that frames the bounds inside the target. */
+  readonly camera: { scale: number; origin_px: [number, number] };
+  /** Mapping from target pixels back to document space. */
+  readonly view: CaptureOutlineView;
+};
+
+/**
+ * Frame one document-space box through the clean capture camera.
+ *
+ * The portrait shows the whole pose and at most `maxSide` on its longer axis.
+ * `scale` is target pixels per project unit before the document's own
+ * `pixels_per_unit`: the renderer multiplies that in, so the camera keeps the
+ * artwork at one exact size independent of the project's unit.
+ */
+export function silhouetteCapture(
+  bounds: OverlayBounds,
+  pixels_per_unit: number,
+  maxSide = MAX_SILHOUETTE_SIDE,
+): SilhouetteCapture {
+  const unit = Number.isFinite(pixels_per_unit) && pixels_per_unit > 0
+    ? pixels_per_unit
+    : 1;
+  const safe = (value: number) => (Number.isFinite(value) ? value : 0);
+  const side = Math.max(SILHOUETTE_MIN_SIDE, Math.round(safe(maxSide)));
+  const spanX = Math.max(Math.abs(safe(bounds.maxX) - safe(bounds.minX)) * unit, 1e-3);
+  const spanY = Math.max(Math.abs(safe(bounds.maxY) - safe(bounds.minY)) * unit, 1e-3);
+  const factor =
+    Math.max(SILHOUETTE_MIN_SIDE - SILHOUETTE_MARGIN * 2, side - SILHOUETTE_MARGIN * 2) /
+    Math.max(spanX, spanY);
+  const width = Math.min(
+    side,
+    Math.max(SILHOUETTE_MIN_SIDE, Math.ceil(spanX * factor) + SILHOUETTE_MARGIN * 2),
+  );
+  const height = Math.min(
+    side,
+    Math.max(SILHOUETTE_MIN_SIDE, Math.ceil(spanY * factor) + SILHOUETTE_MARGIN * 2),
+  );
+  const originX = SILHOUETTE_MARGIN - safe(bounds.minX) * unit * factor;
+  const originY = height - SILHOUETTE_MARGIN - safe(bounds.maxY) * unit * factor;
+  return {
+    width,
+    height,
+    camera: { scale: factor, origin_px: [originX, originY] },
+    view: { unit: unit * factor, originX, originY, height },
+  };
+}
 
 type Affine = {
   m11: number;
@@ -380,11 +489,13 @@ export function meshOutline(
 /**
  * Outer silhouette rings of one sampled pose, in document space.
  *
- * The rings come from the same sampled geometry the Rust stage draws: a rect
- * or image contributes its four corners, a circle a polygon on its radius, a
- * polygon its own points and a mesh the loops of its boundary triangles. A
- * texture's own alpha, a clip mask and a blend mode are not part of a
- * geometric outline, so a masked or alpha-cut slot keeps its attachment shape.
+ * This is the bounded fallback for a surface that cannot read a real frame
+ * back: the rings come from the same sampled geometry the Rust stage draws, so
+ * a rect or image contributes its four corners, a circle a polygon on its
+ * radius, a polygon its own points and a mesh the loops of its boundary
+ * triangles. A texture's own alpha, a clip mask and a blend mode are not part
+ * of a geometric outline, so a masked or alpha-cut slot keeps its attachment
+ * shape; the rendered path in `capture/silhouette.ts` covers those.
  */
 export function silhouetteFromSample(sample: StageSample): OverlayContour[] {
   const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
@@ -468,19 +579,36 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Silhouette the editor traced from a real Rust render of the same pose.
+ *
+ * `error` means the pixel path could not produce a frame (no offscreen device,
+ * an older package or a readback failure), so the caller still owns a truthful
+ * geometric approximation. An empty contour list without `error` is a real
+ * result: the rendered artwork covered no pixels at the captured camera.
+ */
+export type RenderedSilhouette = {
+  readonly contours: OverlayContour[];
+  readonly error?: string;
+};
+
 /** Build the truthful overlay model for one selected frame. */
 export function buildBalanceOverlay(
   sample: StageSample,
   loadBalance: () => BalanceReport,
+  rendered?: RenderedSilhouette,
 ): BalanceOverlay {
-  // The live stage has no pixel readback, so the silhouette is traced from the
-  // same sampled geometry the Rust canvas draws.
-  const silhouette = silhouetteFromSample(sample);
-  const result: BalanceOverlay = { silhouette };
-  if (!silhouette.length)
-    result.silhouetteError = hasVisibleGeometry(sample)
-      ? "Silhouette unavailable: no drawn outline"
-      : "Silhouette unavailable: no visible geometry";
+  const result: BalanceOverlay =
+    rendered && !rendered.error
+      ? { silhouette: rendered.contours }
+      : { silhouette: silhouetteFromSample(sample) };
+  if (!result.silhouette.length)
+    result.silhouetteError =
+      rendered && !rendered.error
+        ? "Silhouette unavailable: no rendered pixels"
+        : hasVisibleGeometry(sample)
+          ? "Silhouette unavailable: no drawn outline"
+          : "Silhouette unavailable: no visible geometry";
   try {
     result.report = loadBalance();
   } catch (error) {

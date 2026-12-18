@@ -83,11 +83,15 @@ import {
   buildBalanceOverlay,
   formatBalanceDistance,
   formatOverlayPoint,
+  sampleBounds,
+  type RenderedSilhouette,
 } from "./silhouetteBalance";
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
 import { angleForStage, sampleForStage } from "./sampleForStage";
 import { previewPosePlan } from "./video/capture/preview";
+import { documentAssets } from "./capture/assets";
+import { SilhouetteProbe } from "./capture/silhouette";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
 import { RigSemantics } from "./RigSemantics";
@@ -623,17 +627,157 @@ function AnimatorEditor({
       (keyTime) => sampleForStage(session, { clip: clip.id, skin, pose: null, time_s: keyTime }),
     );
   }, [mode, speedOn, clip, skin, selected, session, snapshot, time_s, autoKey, playing, sampleError, sample]);
+  // The live canvas refuses a readback, so the balance silhouette is traced
+  // from a clean offscreen render of the same plan and playhead. The device
+  // exists only while the overlay is on, and no frame asks for a readback
+  // while it is off or while the transport is playing.
+  const silhouetteProbe = useRef<SilhouetteProbe | null>(null);
+  // The probe owns one offscreen device across edits, so it reads the document
+  // and its assets from a ref that every edit refreshes instead of from the
+  // render that first opened it.
+  const silhouetteHost = useRef({
+    ron: gpuRon,
+    assets: documentAssets(images, imageIds),
+    revision,
+    clip: clip?.id ?? null,
+    skin,
+  });
+  useEffect(() => {
+    silhouetteHost.current = {
+      ron: gpuRon,
+      assets: documentAssets(images, imageIds),
+      revision,
+      clip: clip?.id ?? null,
+      skin,
+    };
+  }, [gpuRon, images, imageIds, revision, clip?.id, skin]);
+  const [renderedSilhouette, setRenderedSilhouette] = useState<{
+    key: string;
+    silhouette: RenderedSilhouette;
+  }>();
+  const balancePixelKey = JSON.stringify([
+    revision,
+    gpuPlan,
+    setup ? 0 : time_s,
+  ]);
+  useEffect(() => {
+    if (
+      mode !== "Animate" ||
+      !balanceOn ||
+      playing ||
+      preview ||
+      !gpuStage ||
+      !sample ||
+      sampleError
+    )
+      return;
+    const bounds = sampleBounds(sample);
+    if (!bounds) return;
+    const probe = (silhouetteProbe.current ??= new SilhouetteProbe({
+      source: () => ({
+        ron: silhouetteHost.current.ron,
+        assets: silhouetteHost.current.assets,
+      }),
+      revision: () => silhouetteHost.current.revision,
+      current: () => ({
+        clip: silhouetteHost.current.clip,
+        skin: silhouetteHost.current.skin,
+      }),
+    }));
+    let live = true;
+    probe
+      .request({
+        bounds,
+        pixels_per_unit: doc.units.pixels_per_unit,
+        plan: gpuPlan,
+        skin,
+        time_s: setup ? 0 : time_s,
+      })
+      .then((result) => {
+        if (!live) return;
+        setRenderedSilhouette({
+          key: balancePixelKey,
+          silhouette: {
+            contours: result.contours,
+            ...(result.error === undefined ? {} : { error: result.error }),
+          },
+        });
+      })
+      .catch((error: unknown) => {
+        if (!live) return;
+        setRenderedSilhouette({
+          key: balancePixelKey,
+          silhouette: { contours: [], error: String(error) },
+        });
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    mode,
+    balanceOn,
+    balancePixelKey,
+    playing,
+    preview,
+    gpuStage,
+    sample,
+    sampleError,
+    gpuRon,
+    gpuPlan,
+    skin,
+    time_s,
+    setup,
+    revision,
+    images,
+    imageIds,
+    clip?.id,
+    doc.units.pixels_per_unit,
+  ]);
+  useEffect(() => {
+    if (balanceOn) return;
+    // Turning the overlay off releases the portrait device and drops the last
+    // traced frame; the next enable opens a fresh one.
+    silhouetteProbe.current?.close();
+    silhouetteProbe.current = null;
+    setRenderedSilhouette(undefined);
+  }, [balanceOn]);
+  useEffect(
+    () => () => {
+      silhouetteProbe.current?.close();
+      silhouetteProbe.current = null;
+    },
+    [],
+  );
   const balanceOverlay = React.useMemo(() => {
     if (mode !== "Animate" || !balanceOn || !sample || sampleError)
       return undefined;
-    return buildBalanceOverlay(sample, () =>
-      session.balance(
-        clip
-          ? { clip: clip.id, pose: null, skin, time_s }
-          : { pose: null, skin },
-      ),
+    return buildBalanceOverlay(
+      sample,
+      () =>
+        session.balance(
+          clip
+            ? { clip: clip.id, pose: null, skin, time_s }
+            : { pose: null, skin },
+        ),
+      // A traced frame from an earlier playhead is not this pose: keep the
+      // geometric approximation until the matching portrait arrives.
+      renderedSilhouette?.key === balancePixelKey
+        ? renderedSilhouette.silhouette
+        : undefined,
     );
-  }, [mode, balanceOn, sample, sampleError, session, clip, skin, time_s, snapshot]);
+  }, [
+    mode,
+    balanceOn,
+    sample,
+    sampleError,
+    session,
+    clip,
+    skin,
+    time_s,
+    snapshot,
+    renderedSilhouette,
+    balancePixelKey,
+  ]);
   const overlays = React.useMemo(() => {
     if (mode !== "Animate" || !sample) return undefined;
     const base =
