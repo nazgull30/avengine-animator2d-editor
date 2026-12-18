@@ -1,0 +1,366 @@
+# Native rendering contract
+
+Status: **contract defined, no adapter implemented.** This document maps one
+sampled animator frame to a generic GPU draw list and then to the conventions the
+two Rust hosts use, the Avengine project checkout and the VFX player checkout. It
+is documentation and read-only investigation: no Rust crate, no document field,
+no SDK and no external repository changed. The animator stays independent of a
+particular engine; the host owns the device, the backend, the target and the
+window.
+
+## Verified versions
+
+All three trees were read on 2026-12-18 (Asia/Krasnoyarsk) from the three
+checkouts, without network access.
+
+| Component | Source | Revision | GPU stack |
+| --- | --- | --- | --- |
+| Animator | this repository | `49ca9e6`, equal to `main` | none: browser-only, PixiJS 8.13, `wasm-bindgen` 0.2.130 |
+| Rust for the animator | [`rust-toolchain.toml`](../rust-toolchain.toml) | channel `1.99.1`, `wasm32-unknown-unknown` | edition 2024 |
+| Avengine | the Avengine project checkout | `1f3a555` on `main` | `wgpu =30.0.1`, `default-features = false`, features `std,dx12,vulkan,metal,gles,wgsl`; `winit =0.30.13`; `glam =0.33.12` |
+| VFX player | the VFX project checkout | `429468d` | `wgpu =30.0.1`, `rust-version = 1.99`, edition 2024 |
+
+`wgpu 30.0.1` is the same pin in both hosts, so one adapter source can serve
+them. The VFX measured numbers quoted below come from the VFX `docs/RENDERING.md`
+at commit `4eeae8c`, not from the verified revision, so they describe a revision
+rather than a date.
+
+## What one frame owns
+
+| Artefact | Owner | Contract |
+| --- | --- | --- |
+| Document, revision, undo history | Animator | One immutable revision; a host must not mix revisions in one frame |
+| Pose sampling, skinning, clip and layer resolution | Animator runtime | Deterministic for `(document revision, time_s)` |
+| Draw list (drawables, meshes, clip outlines) | Animator | Derived, engine-neutral, back-to-front, no GPU types |
+| Device, queue, backend, surface, target, present mode | **Host** | Backend selection never lives in the animator |
+| Pipelines, WGSL, instancing, texture upload, blend state | Host adapter | A host may reuse its own renderer, as the VFX host does |
+| Texture bytes and decoding | **Host** | The document stores relative PNG/WebP references only |
+
+The animator's public crates therefore stay `wgpu`-free. An adapter consumes the
+sample envelopes that `animator/crates/wasm` and the runtime already emit.
+
+### Sampled drawing data
+
+`Sample::drawables` is already sorted ascending by `(layer array index,
+effective draw_order, slot array index)` and the renderer must not re-sort it.
+Each drawable carries:
+
+| Field | Meaning |
+| --- | --- |
+| `slot`, `layer`, `draw_order` | Identity and ordering, resolved for this frame |
+| `attachment_id`, `kind` | `rect`, `circle`, `polygon`, `image` or `mesh` payload |
+| `attachment_world` | `bone_world * T(pivot.offset) * R(pivot.rotation_rad)`, document space |
+| `tint` | Evaluated straight RGBA multiplier, omitted when white |
+| `blend_mode` | `normal` (default), `additive`, `multiply` or `screen` |
+| `clip_mask` | Optional `SlotRangeMask` id this drawable must be clipped by |
+
+`Sample::meshes` (via `mesh_drawables`) adds one pre-skinned mesh per visible
+mesh slot: `positions` are document-space, Y-up, already skinned, so the adapter
+places them under an identity transform and never re-applies
+`attachment_world`; `uvs` are region-relative `0..=1` with the region's top-left
+at `(0,0)` and Y down; `indices` are counter-clockwise triples; `source_attachment`
+addresses shared geometry of a linked mesh.
+
+`Sample::slot_clips` holds each active mask as `{ id, bone, range, invert,
+polygon }` with the polygon already transformed into document space by the mask
+bone's sampled world matrix. One slot is clipped by at most one mask.
+
+### Space and units
+
+- Animator document space is rig units, right-handed, `+X` right and `+Y` up.
+  `units.pixels_per_unit` is the presentation conversion.
+- The VFX host works in pixels, origin top-left, `+X` right, `+Y` down, and its
+  `vfx-runtime` camera is a fixed-bounds orthographic *contain* fit
+  (`scale_px`, `offset_px`).
+- Avengine's world is metres with `+Z` up under the frozen
+  `orthographic-iso35-v1` projection contract (`projection.rs`: elevation
+  35.264389°, azimuth −45°, half-view height 5.75 m, DirectX 0..1 depth, image
+  `+U` right and `+V` down).
+
+The adapter performs the single Y flip at presentation, never in the sample:
+
+```text
+pixel = (p_rig * pixels_per_unit) * scale + (offset_x, offset_y)
+pixel.y = frame_height - pixel.y        # one flip, once, at the end
+```
+
+## Draw list contract
+
+A host receives, per frame, an ordered list of items and an ordered list of clip
+regions:
+
+| Item | Payload |
+| --- | --- |
+| `quad` | Centre, size in pixels, UV rect, straight RGBA colour, layer key, blend, texture id, optional clip id |
+| `mesh` | Skinned positions in pixels, UVs, triangle indices, layer key, blend, texture id, optional clip id |
+| `shape` | Rect, circle or polygon triangulated by the animator, same fields as `mesh` |
+
+`quad` is the VFX `QuadInstance` shape exactly: 12 `f32`, 48 bytes, no padding,
+`center_px`, `size_px`, `uv_rect`, straight-alpha `color`. A shape or mesh that a
+host only supports as quads is either rejected by the adapter or converted by it
+before upload; the animator never assumes instancing.
+
+Rules an adapter must keep:
+
+1. **Order is input.** Batches may merge only *adjacent* items sharing
+   `(texture, blend, clip)`. No sorting, no z-buffer, no depth attachment.
+2. **Immutability.** A sampled frame is read-only. Repeated frames of one time
+   value and revision produce identical bytes.
+3. **Texture identity.** Bind one texture per draw. Region sub-rects are already
+   folded into UVs, so a host binds the whole asset once per stable asset id.
+4. **Features.** Request `wgpu::Features::empty()` and
+   `wgpu::Limits::downlevel_defaults().using_resolution(adapter)`; the VFX host
+   does exactly this and a regression test enforces the empty feature set.
+5. **No optional hardware.** Vertex and fragment stages only; no compute, no
+   storage buffers or textures, no binding arrays, no indirect draws, no MSAA,
+   no depth/stencil, one mip level, no anisotropic filtering.
+6. **Present mode and backend belong to the host.** Avengine does this already:
+   `avengine-render/src/backends.rs` picks `METAL` on Apple,
+   `VULKAN | DX12` on Windows and `VULKAN | GL` elsewhere, overridable by
+   `AVENGINE_WGPU_BACKEND` or a `--metal`/`--vulkan`/`--dx12`/`--gles` flag, then
+   falls back to `PresentMode::Fifo` when `Mailbox` is unavailable.
+
+## Colour
+
+The document's blend formulas are stated on straight (non-premultiplied),
+`0..=1` RGBA and clamp per channel after compositing; a renderer premultiplies
+before blending. `normal`, `additive`, `multiply` and `screen` are specified in
+`animator/crates/schema/src/document.rs`.
+
+The VFX host fixes the convention to reproduce: straight alpha in, fixed-function
+blend state (never the shader), normal = `src_alpha, 1-src_alpha` colour with
+`one, 1-src_alpha` alpha, additive = `src_alpha, one` colour with `zero, one`
+alpha so added light never creates coverage, and the `Rgba8Unorm` target stores
+*associated* colour that the host composes onto its own backdrop.
+
+Consequences for an adapter:
+
+- Blend in the encoded (non-linear) channel space the editor and VFX host use.
+  The animator's `0..=1` formulas and the Pixi preview are defined there.
+- `multiply` and `screen` have **no** reference-host blend state. The VFX
+  pipeline implements `normal` and `additive` only. An adapter must declare which
+  of the four modes it implements and reject a frame that needs another, rather
+  than silently drawing it as `normal`.
+- Avengine's own surface path prefers an sRGB format
+  (`caps.formats.iter().find(|f| f.is_srgb())`) and its material maps declare
+  `Rgba8Srgb` for base colour, so an Avengine-hosted 2D pass that relies on the
+  swapchain's sRGB conversion would blend in linear space and change edge values.
+  Blending there must happen in encoded space on a non-sRGB target, or the
+  difference has to be measured and accepted explicitly. This is unverified on
+  Avengine and stays an open item.
+
+## Clipping
+
+Neither host offers per-draw clipping:
+
+| Host | Clipping support |
+| --- | --- |
+| Animator preview | Pixi mask per drawable (`clip_mask`, `slot_clips`) |
+| VFX host | none: `vfx-render::Scene` carries ordered quads and a background; no scissor, stencil or mask |
+| Avengine | one full-target `set_scissor_rect` for the UI pass only, no per-object scissor or stencil |
+
+So clipping is mapped to **geometry**, which both hosts already accept:
+
+1. The animator ships each `SlotRangeMask` outline as a document-space polygon
+   plus `invert`.
+2. The adapter clips each source triangle or quad against that polygon on the
+   CPU, emitting a triangle list. Output stays deterministic and independent of
+   winding (the VFX pipeline disables culling).
+3. `invert` is the complement of the polygon within the item's own bounds, so a
+   clamped source rectangle plus the polygon is enough; no target-sized mask
+   texture and no second sampler binding is required.
+4. A host that later gains a stencil or scissor capability may use it, as long as
+   the result matches the CPU clip within the parity tolerance.
+
+For irregular regions the runtime already provides the pieces: `alpha_contours`
+traces deterministic rectilinear rings from coverage
+(`MAX_ALPHA_MASK_DIMENSION` 8192, `MAX_ALPHA_MASK_PIXELS` 16 777 216) and
+`alpha_triangulation` turns a contour set into a mesh, rejecting the whole set on
+any defect and bounded at 4 096 input vertices, 65 536 mesh vertices and 131 072
+triangles. Clipping is therefore a rendering concern only, exactly as the schema
+states: clipped drawables stay resolved and drawn, and only the covered area
+changes.
+
+## Textures
+
+- `textures` maps `AssetId` to a canonical relative `.png`/`.webp` path resolved
+  against the document directory. Absolute paths, backslashes, `..`, query and
+  percent escapes are rejected, and the map is declarative: the schema never
+  opens or decodes an image.
+- Ownership: the document names bytes, the host resolves them. An adapter must
+  not read outside the project root and must not fetch over a network.
+- Upload contract: `Rgba8Unorm`, one mip level, linear min/mag filtering,
+  clamp-to-edge addressing, uploaded once per stable asset id, released when the
+  project closes. `image` and `mesh` attachments carry `region` as
+  `[x, y, width, height]` source pixels; UVs already exclude the region offset.
+- Size limits: the Avengine resolver caps a resource dimension at
+  `MAX_RESOURCE_DIMENSION` (2048) and the renderer refuses a document target
+  larger than `device.limits().max_texture_dimension_2d`; the animator caps an
+  alpha mask at 8192 px. An adapter checks the smallest of these before upload
+  instead of failing inside a pass.
+
+## Backend matrix
+
+| Target | Backend | Status in the two hosts | Evidence |
+| --- | --- | --- | --- |
+| Android, primary | Vulkan 1.1 | `avengine-render` compiles `vulkan` and defaults to `VULKAN \| GL` on Linux/Android | no Vulkan API version is requested at device creation or recorded in the host docs; no 2D pass exists |
+| Android, allowed | Vulkan 1.0 capable driver | contract keeps the mobile Vulkan 1.0 capability envelope (VFX "Mobile Vulkan 1.0 baseline") | not tested on a device |
+| Android, fallback | GLES 3.0 | `gles` is a compiled wgpu feature and the Android build requires "Vulkan or GLES 3" | untested for 2D |
+| Android, ARMv7 | none | the host ships `arm64-v8a` and `x86_64` only and states a 32-bit-only device is unsupported | contradicts this task card's ARMv7 requirement; see limitations |
+| Android, device receipt | Vulkan | one real receipt: Mate 20 Pro, Android 10, Mali-G76, cold start, touch, orbit, jump, 60/30 Hz cap | explicitly makes no FPS, thermal or battery claim |
+| Windows | Vulkan **and** DX12 | `platform_default()` = `VULKAN \| DX12`, both compiled in; `--dx12` is a supported flag | policy requires native evidence per candidate; not measured here |
+| macOS | Metal | `platform_default()` = `METAL`; VFX capture measured on Apple M1 with backend `Metal` | desktop only |
+| Browser | WebGPU (Dawn) | VFX harness measured: `BrowserWebGpu`, `Bgra8Unorm` canvas surface, `Rgba8Unorm` offscreen, features empty | Chromium only, via `--enable-unsafe-webgpu` |
+| Browser, fallback | WebGL 2 (Pixi) | the editor's video stage already opens Pixi with `preference: "webgl"` | current shipped path; no WebGPU fallback test |
+
+Galaxy A10 (Mali-G71 MP2, 64-bit, Vulkan 1.1-capable on paper) is **not** tested
+by either host; the only Android receipt in Avengine is the Mali-G76 device
+above. A Galaxy A10 receipt has to be produced on the device, not inferred from
+the driver generation.
+
+Conservative fallback: one capability envelope covers every row above — features
+empty, `downlevel_defaults()` limits widened only by the adapter resolution,
+vertex plus fragment stages, one texture and one sampler per draw, two bind
+groups, no storage, no compute, no indirect or multiview draws, triangle lists
+only, one mip, no MSAA, no depth. A frame that fits this envelope runs on every
+listed backend; anything richer needs a declared capability and a fallback.
+
+## Performance budgets
+
+Measured numbers come from the committed benchmark at
+[`animator/bench/README.md`](../animator/bench/README.md) (2026-12-17, Apple M1,
+8 GiB, shared host at 1-minute load 5.7–7.3) and from one re-run in this
+repository on 2026-12-18 (load 3.6). Nothing else here was measured.
+
+### Measured
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| In-process frame sample, 1 152 rest vertices | 2.36 ms median, 2.42 ms p95, 3.56 ms max | this repository, `run.mjs --scenario sample` |
+| Same sample through the MCP JSON envelope | 7.99 ms median, 13.35 ms p95 | this repository |
+| Equivalent single-thread sampling rate | 423.7 frames/s at the median | this repository |
+| In-process frame sample, recorded run | 2.49 ms median, 3.24 ms p95 | bench README |
+| Mesh sweep, 96 vertices | 0.41 ms sample, renderer main 3.8–4.3 ms, GPU process 0.7 ms | bench README |
+| Mesh sweep, 1 152 vertices | 2.4–2.7 ms sample, renderer main 5.4–5.7 ms | bench README |
+| Mesh sweep, 9 216 vertices | 17.6–18.0 ms sample, renderer main 12.9–13.5 ms | bench README |
+| Mesh sweep, 36 864 vertices | 73.6–75.4 ms sample, paced interval 105–110 ms | bench README |
+| Browser playback cadence, hardware | 16.7 ms median, 16.8 ms p95, 0 of 897 long frames | bench README |
+| Browser playback cadence, SwiftShader | 16.7 ms median, 3.6 % frames over 25 ms | bench README |
+| VFX reference scene, 512×384 | 4 draw calls, 10 instances, byte-identical native and Chromium frames | VFX `RENDERING.md` |
+| Reference fixtures as sampled text metrics | 22 samples over `chain`, `gate`, `marionette`, `mesh` and `orbit`: 140 drawables, 5 mesh entries | `node --test reference/projects.test.mjs` |
+
+Two limits belong to those numbers: frame pacing is vsync-limited, so any cost
+below about 14 ms is invisible in it; and no hardware GPU execution time exists
+anywhere in either host — the benchmark reports GPU-process task time and says so.
+
+### Proposed (not measured)
+
+Budgets a native adapter should be held to before it can replace or shadow the
+Pixi preview for one workload class. They are proposals derived from the
+measured table, not results.
+
+| Budget | Proposal | Basis |
+| --- | --- | --- |
+| Draw-list build per frame | ≤ 0.5 ms at 1 152 vertices and 33 drawables | 2.36 ms total sample leaves room |
+| Instance bytes per frame | ≤ 1.5 MiB (32 768 × 48 B) | VFX instance layout |
+| Draw calls per frame | ≤ 256 | 4 draws for 10 quads today; leaves room for clip splits |
+| Distinct textures per frame | ≤ 16 | one bind group per texture per draw |
+| Uploaded texture memory, one character set | ≤ 32 MiB resident (two 2048² RGBA8, or eight 1024²) | host upload cache |
+| Frame time, 512×512, desktop | ≤ 8 ms | 16.7 ms cadence with headroom |
+| Frame time, 720×720, desktop | ≤ 16.6 ms | 60 Hz preset |
+| Frame time, Android 512×512 | ≤ 33 ms | Android build caps at 60/30 Hz |
+| Frame time, ARMv7/GLES fallback | ≤ 33 ms at 512×512 | fallback class, unverified |
+| Parity to the Pixi preview | channel mean ≤ 2/255, no pixel over 4/255 | VFX comparison tolerance is 2 per channel |
+
+## Reference fixtures
+
+| Fixture | Covers | Command |
+| --- | --- | --- |
+| `reference/metrics.json` over `reference/{chain,marionette,gate,mesh}` and `examples/{orbit,fabric}` | chain, constrained rig, shape-only artwork, skinned mesh with and without bytes, textured mesh | `node --test reference/projects.test.mjs` |
+| Default bench project: 32 clips, 60 nodes, 384 mesh tracks, 1 152 rest vertices, 3.09 MiB JSON | sampling and draw-list scale | `node animator/bench/run.mjs --scenario sample --json` |
+| Orbit example (`examples/orbit`) | the shipped rig, 12 nodes and 11 drawables at 0.75 s | documented in the top-level README |
+| VFX fixture: 10 quads, 4 draws, 512×384, seed 42, tick 12, 3 generated textures with FNV-1a content hashes and zero-alpha borders | the only host-side pixel fixture with published probe values | VFX `capture` binary and browser harness |
+| Avengine courtyard product | the Avengine document/resource bridge, not 2D quads | `cargo run` in that workspace |
+
+Text metrics are the primary acceptance signal: `reference/metrics.json` is
+compared verbatim, and every VFX report records probes as numbers, so a parity
+review can be done without inspecting an image. Pixels are the second signal, and
+this contract's own checks are text-only.
+
+## Reproducible verification
+
+Run from the repository root. These are the checks this document's claims rest
+on, and the ones actually run are marked.
+
+```sh
+node --test reference/projects.test.mjs                       # run: 33 passed
+node animator/bench/run.mjs --scenario sample --json           # run: 2.36 ms core median
+git diff --check main...HEAD                                   # run before commit
+```
+
+```sh
+# Not run for this revision, listed so the claim is repeatable.
+npm --prefix animator/editor ci && npm --prefix animator/editor run build
+node animator/bench/browser-metrics.mjs --modes gpu --frames 300 --json
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+cargo test --locked --manifest-path animator/Cargo.toml
+```
+
+Host-side verification, read-only, run inside each project's own checkout:
+
+```sh
+# VFX player checkout at 429468d
+export CARGO_TARGET_DIR="$PWD/runs/vfx-target"
+cargo build --locked -j 2 -p vfx-render --bin capture
+cargo test --locked -j 2 -p vfx-render     # enforces the empty feature set
+
+# Avengine checkout at 1f3a555
+cargo test --locked -p avengine-render backends
+```
+
+## Rollback plan
+
+1. **Now.** This change is documentation only. Revert this commit and nothing
+   else moves: no crate, no document field, no sample byte and no host repository
+   is touched, and the editor keeps drawing through Pixi.
+2. **When an adapter lands.** Keep the Pixi preview as the default and enable the
+   native draw list behind a flag per host. A frame that the adapter cannot draw
+   under the declared capability set (an unimplemented blend mode, a texture
+   above the device limit) must fall back to the Pixi path for that frame and
+   report it, not degrade silently.
+3. **Data.** No migration is needed in either direction: the contract adds no
+   document or sample field, `clip_mask` and `slot_clips` stay optional and
+   omitted when unused, so documents authored with an adapter still open in the
+   current editor byte for byte.
+4. **Hosts.** Adopting the contract in Avengine or the VFX host is a per-host
+   change with its own native receipt. Removing it restores the untouched
+   pipelines, and neither host gains a dependency on the animator.
+5. **Budgets.** A budget that fails on the target device is a reason to keep the
+   current renderer for that class, not to relax the measured baselines above.
+
+## Limitations and open items
+
+- Avengine has no 2D sprite pipeline; its document bridge is relief geometry and
+  a 3D `orthographic-iso35-v1` camera. The Avengine mapping here targets its
+  backend policy, resource caps and sRGB surface conventions, not a ready 2D
+  pass, and the 2D pass itself is future host work.
+- No 32-bit Android target exists in the host (`arm64-v8a`, `x86_64` only), so
+  the card's ARMv7 requirement needs a host change that this task must not make.
+  The contract keeps 32-bit-safe shapes anyway: `u32` indices, ≤ 1.5 MiB instance
+  bytes and no requirement above a 4 GiB address space.
+- No Vulkan API version is requested at device creation or recorded in the
+  Avengine docs, no Galaxy A10 receipt exists and the single real Android
+  receipt makes no performance claim. Vulkan 1.0 and GLES 3.0 paths are allowed
+  by the envelope and untested.
+- `multiply` and `screen` blend modes have no reference-host blend state.
+  Implementations must declare support and reject the rest.
+- Blending in encoded versus linear space is decided here on the VFX precedent
+  and the animator's stated formulas, and it conflicts with Avengine's sRGB
+  swapchain preference. Not measured on Avengine.
+- No browser check was run for this revision, so the browser half of the
+  benchmark was not re-measured and no image was opened; text metrics carry the
+  acceptance signal instead.
+- The VFX measured table belongs to commit `4eeae8c`, not the verified
+  `429468d`; the VFX capture binary was not rebuilt for this revision.
+- Proposed budgets are proposals. None is backed by a measurement on Android,
+  ARMv7, GLES, DX12 or a WebGPU fallback.
