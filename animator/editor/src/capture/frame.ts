@@ -11,7 +11,8 @@
 // draw list, vertex, index or tint crosses the boundary.
 
 import { loadGpuPackage } from "../renderer/gpuPackage";
-import { decodeRgba8 } from "../renderer/textures";
+import { uploadBytes } from "../renderer/textures";
+import { decodeImage, type DecodedImage } from "../decodedImage";
 import { applyBackgroundAlpha } from "./alpha";
 import {
   CAPTURE_FLIP_HEIGHT,
@@ -38,6 +39,12 @@ export type CaptureReceipt = {
 export type CaptureAssets = {
   ids(): readonly string[];
   file(id: string): Blob | undefined;
+  /**
+   * Already decoded image the editor shares with its stage, when it holds one.
+   * The session uploads these texels instead of decoding the blob a second
+   * time; `file` stays the fallback for a source without a decoder registry.
+   */
+  decoded?(id: string): DecodedImage | undefined;
 };
 
 /** The document text and assets one capture session renders. */
@@ -81,6 +88,15 @@ type OffscreenRenderer = {
   draw(): number;
   read_pixels(): Promise<Uint8Array>;
   resize(width: number, height: number): void;
+  /** Optional in an older package: the capture falls back to its default flip. */
+  set_presentation?(
+    scale: number,
+    origin_x: number,
+    origin_y: number,
+    frame_height: number,
+    mirror_x: boolean,
+    mirror_y: boolean,
+  ): void;
   free(): void;
 };
 
@@ -144,10 +160,22 @@ export async function openCapture(
   const upload = async () => {
     for (const id of current.assets.ids()) {
       if (uploaded.has(id)) continue;
+      const shared = current.assets.decoded?.(id);
+      if (shared && !shared.disposed) {
+        const image = await uploadBytes(shared);
+        renderer.upload_texture(id, image.width, image.height, image.data);
+        uploaded.add(id);
+        continue;
+      }
       const file = current.assets.file(id);
       if (!file) continue;
-      const image = await decodeRgba8(file);
-      renderer.upload_texture(id, image.width, image.height, image.data);
+      const decoded = await decodeImage(file);
+      try {
+        const image = await uploadBytes(decoded);
+        renderer.upload_texture(id, image.width, image.height, image.data);
+      } finally {
+        decoded.dispose();
+      }
       uploaded.add(id);
     }
   };
@@ -210,16 +238,38 @@ export async function openCapture(
         }
         plan = nextPlan;
       }
+      // A package with `set_presentation` frames the pane the host drew, so the
+      // target's own height carries the single Y flip and a mirrored stage
+      // reflects about the same origin. Without it the shared entry keeps its
+      // fixed flip height and only an explicit origin works.
+      const presented = typeof renderer.set_presentation === "function";
+      if (!presented && request.camera.mirror_x === true) {
+        throw new CaptureRequestError(
+          "unsupported",
+          "this WebGPU package cannot mirror a clean capture",
+        );
+      }
       let receipt: CaptureReceipt;
       try {
         renderer.clear_frames();
+        if (presented) {
+          renderer.set_presentation!(
+            request.camera.scale,
+            request.camera.origin_px[0],
+            request.camera.origin_px[1],
+            request.height,
+            request.camera.mirror_x === true,
+            false,
+          );
+        }
         receipt = renderer.encode_plan_frame(
           request.time_s,
           request.camera.scale,
           request.camera.origin_px[0],
           // The shared entry flips around its own frame height, so the caller's
           // target-local origin is shifted back onto that fixed axis.
-          request.camera.origin_px[1] + (CAPTURE_FLIP_HEIGHT - request.height),
+          request.camera.origin_px[1] +
+            (presented ? 0 : CAPTURE_FLIP_HEIGHT - request.height),
         );
       } catch (error) {
         throw new CaptureRequestError(

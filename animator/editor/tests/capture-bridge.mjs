@@ -24,7 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { spawnServer } from "./mcp-process.mjs";
-import { decodePng } from "./png-metrics.mjs";
+import { decodePng, paintMetrics } from "./png-metrics.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const editor = resolve(HERE, "..");
@@ -105,6 +105,91 @@ function clean(frame) {
     frame.corner[2] === CLEAR[2] &&
     frame.corner[3] === CLEAR[3]
   );
+}
+
+/** Painted metrics and a short hash for one base64 PNG. */
+function paint(png) {
+  const image = decodePng(Buffer.from(png, "base64"));
+  return {
+    metrics: paintMetrics(image),
+    sha256: createHash("sha256").update(image.pixels).digest("hex").slice(0, 16),
+  };
+}
+
+/**
+ * Normalised shape of the painted artwork: coverage share, bounding box and
+ * centroid. Comparing these between the presented canvas and the screenshot
+ * checks that the same pixels moved to the same place even though the capture
+ * may be scaled down to stay inside the bridge budget.
+ */
+function shape(metrics) {
+  const total = metrics.width * metrics.height;
+  let sumX = 0;
+  let sumY = 0;
+  let count = 0;
+  for (const cell of metrics.cells) {
+    count += cell.count;
+    sumX += cell.count * cell.x;
+    sumY += cell.count * cell.y;
+  }
+  const [x0, y0, x1, y1] = metrics.bbox ?? [0, 0, 0, 0];
+  return {
+    coverage: metrics.coverage / total,
+    bbox: [x0 / metrics.width, y0 / metrics.height, (x1 + 1) / metrics.width, (y1 + 1) / metrics.height],
+    centroid: [sumX / count / metrics.width, sumY / count / metrics.height],
+  };
+}
+
+/**
+ * Fail unless the screenshot shows the artwork where the canvas presents it.
+ *
+ * A tolerance of three percent of the axis covers the uniform downscale and
+ * antialiasing at the edges; a refitted or unmirrored capture moves artwork far
+ * beyond that, so this cannot pass by looking roughly plausible.
+ */
+function aligned(label, screenshot, canvas) {
+  const shot = shape(screenshot.metrics);
+  const shown = shape(canvas);
+  const close = (actual, expected, tolerance) =>
+    Math.abs(actual - expected) <= tolerance;
+  for (let edge = 0; edge < 4; edge += 1) {
+    assert(
+      close(shot.bbox[edge], shown.bbox[edge], 0.03),
+      `${label}: screenshot bbox ${shot.bbox.map((n) => n.toFixed(3))} ` +
+        `does not match canvas ${shown.bbox.map((n) => n.toFixed(3))}`,
+    );
+  }
+  assert(
+    close(shot.coverage, shown.coverage, 0.03),
+    `${label}: screenshot coverage ${shot.coverage.toFixed(3)} != canvas ${shown.coverage.toFixed(3)}`,
+  );
+  assert(
+    close(shot.centroid[0], shown.centroid[0], 0.02) &&
+      close(shot.centroid[1], shown.centroid[1], 0.02),
+    `${label}: screenshot centroid ${shot.centroid.map((n) => n.toFixed(3))} ` +
+      `!= canvas ${shown.centroid.map((n) => n.toFixed(3))}`,
+  );
+  return shot;
+}
+
+/** Next animation frames until the presented WebGPU canvas settles. */
+async function stageMetrics(page) {
+  const canvas = page.locator('[data-renderer="webgpu"] canvas').first();
+  await canvas.waitFor({ state: "visible" });
+  let previous;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    const text = await canvas.evaluate((element) => element.toDataURL("image/png"));
+    const metrics = paintMetrics(
+      decodePng(Buffer.from(text.slice(text.indexOf(",") + 1), "base64")),
+    );
+    const key = JSON.stringify([metrics.bbox, metrics.grid]);
+    if (previous === key && metrics.coverage > 0) return metrics;
+    previous = key;
+  }
+  assert.fail("the WebGPU canvas never settled on a painted frame");
 }
 
 const vitePort = await freePort();
@@ -251,6 +336,50 @@ try {
     `unsaved edit r${edited.revision}: screenshot and preview differ, envelope revision matches, ` +
       `${dialogs.length} permission prompts answered`,
   );
+
+  // --- a screenshot keeps the stage camera instead of refitting the artwork
+  await tool("view", { zoom: 1.6, pan: { x: 36, y: -18 } });
+  const zoomedShot = paint(screenshotImage(await tool("screenshot")));
+  const zoomedCanvas = await stageMetrics(page);
+  const zoomed = aligned("zoomed", zoomedShot, zoomedCanvas);
+  console.log(
+    `zoomed screenshot ${zoomedShot.metrics.width}x${zoomedShot.metrics.height}: ` +
+      `bbox ${zoomed.bbox.map((n) => n.toFixed(3)).join("/")}, ` +
+      `coverage ${(zoomed.coverage * 100).toFixed(1)}%, canvas 16x16 grid matched`,
+  );
+
+  await tool("view", { time_s: 0.25 });
+  const seekShot = paint(screenshotImage(await tool("screenshot")));
+  assert.notEqual(seekShot.sha256, zoomedShot.sha256, "a seek did not change the zoomed screenshot");
+  aligned("seeked", seekShot, await stageMetrics(page));
+
+  await page.locator(".trackNames").getByRole("button", { name: "Root", exact: true }).click();
+  const zoomRotation = page.getByLabel("Rotation", { exact: true });
+  await zoomRotation.fill("70");
+  await zoomRotation.press("Enter");
+  const editedShot = paint(screenshotImage(await tool("screenshot")));
+  assert.notEqual(editedShot.sha256, seekShot.sha256, "an unsaved edit did not change the stage screenshot");
+  const editedShape = aligned("edited", editedShot, await stageMetrics(page));
+  const zoomEnvelope = JSON.parse((await tool("screenshot")).result.content[0].text);
+  assert(zoomEnvelope.revision > edited.revision, "the zoomed screenshot reported a stale revision");
+  console.log(
+    `zoomed seek and edit r${zoomEnvelope.revision}: screenshot aligned with the canvas, ` +
+      `centroid ${editedShape.centroid.map((n) => n.toFixed(3)).join("/")}`,
+  );
+
+  // --- the preview mirror reaches both the canvas and the screenshot
+  await button("Preview").click();
+  await button("Angle").click();
+  await button("Mirror").click();
+  const mirrorShot = paint(screenshotImage(await tool("screenshot")));
+  assert.notEqual(mirrorShot.sha256, editedShot.sha256, "mirroring did not change the screenshot");
+  aligned("mirrored", mirrorShot, await stageMetrics(page));
+  console.log(
+    `mirrored screenshot ${mirrorShot.metrics.width}x${mirrorShot.metrics.height}: ` +
+      `aligned with the mirrored canvas, pinned pose unavailable on the WebGPU stage`,
+  );
+  // Leave the preview toggles so the overlay and PixiJS routes run unchanged.
+  await button("Animate").click();
 
   // --- overlays keep the existing canvas route
   const bones = metrics(previewImage(await preview([0.5], { bones: true })));

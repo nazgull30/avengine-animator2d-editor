@@ -19,6 +19,7 @@ the frame the request named.
 | [`alpha.ts`](alpha.ts) | Background alpha over the shared clear colour, with the matched count |
 | [`sheet.ts`](sheet.ts) | Deterministic row-major cells for a multi-timestamp sheet |
 | [`fit.ts`](fit.ts) | Artwork bounds from a readback, and the camera that fits them |
+| [`stageView.ts`](stageView.ts) | The shared editor stage camera mapped onto a capture target |
 | [`handler.ts`](handler.ts) | One hosted session across requests, reloaded when the document revision changes |
 | [`png.ts`](png.ts) | Bare base64 PNG from one frame or sheet, in an `OffscreenCanvas` |
 | [`preview.ts`](preview.ts) | PNG worker entry point and the fitted, stateful preview handler |
@@ -67,16 +68,23 @@ its uploaded textures for unchanged ids are the only state a session keeps.
 ## Camera, time and alpha are explicit
 
 - **Camera** is `{ scale, origin_px }` in target pixels and multiplies the
-  document's `pixels_per_unit`. A capture never reads the editor's zoom or pan,
-  so the same request renders the same frame in a browser and in a later run.
+  document's `pixels_per_unit`; `mirror_x` optionally reflects the frame. A
+  preview never reads the editor's viewport, so the same request renders the
+  same frame in a browser and in a later run, and an omitted camera is fitted.
+  A screenshot instead carries the stage's own [`StageView`](../editorCamera.ts)
+  through [`stageView.ts`](stageView.ts): zoom, pan and mirror become the same
+  device-pixel scale and origin the canvas drew with, scaled down uniformly
+  when the backing store exceeds the capture budget, so the image lines up with
+  the presented canvas instead of refitting the artwork.
   The shared offscreen API exposes counts rather than bounds, so [`fit.ts`](fit.ts)
   measures artwork from one opaque readback: pixels that differ from the clear
   colour form a union, and a probe that reaches an edge shrinks and repeats
   before it is trusted. The fitted camera centres that union and leaves the
-  same padding the editor preview uses. The shared entry always flips around
-  its own 160-pixel frame height, so this module shifts the caller's
-  target-local origin back onto that axis and the browser check at a 160x80
-  target fails if the constant ever changes.
+  same padding the editor preview uses. An older package without
+  `set_presentation` keeps the shared entry's fixed 160-pixel flip height, so
+  this module shifts the caller's target-local origin back onto that axis and
+  the browser check at a 160x80 target fails if the constant ever changes; a
+  mirror request on such a package is rejected instead of captured wrongly.
 - **Time** is the only per-frame input. The plan carries no time, so a video
   worker installs it once per clip/skin/pose and seeks freely. The receipt
   reports the time the sampler actually used, which differs from the request
@@ -115,7 +123,7 @@ Both handlers take the document from a host (`source`, `revision`, `current`)
 and never write it. The editor's `Connection` wires them when the Rust renderer
 is selected: `onPreview` captures the named timestamps on the offscreen
 renderer, and `animator_screenshot` captures the current playhead, selected clip
-and skin at the stage's capped pixel size. Requests that ask for bones or
+and skin through the stage's own camera. Requests that ask for bones or
 diagnostic overlays keep the existing Pixi canvas route, and a Pixi default, an
 unusable package or a missing adapter also falls back to it. The handlers read
 the live session, so an unsaved edit reaches the very next capture without
@@ -159,8 +167,12 @@ pass from a Pixi canvas. It seeks the playhead, makes an unsaved inspector
 edit, and checks that both captures change, that the screenshot envelope
 revision follows the session, that bones and overlay previews still come from
 the canvas route, and that switching the renderer back to PixiJS restores the
-canvas screenshot. Without a built package, Playwright or a GPU adapter it
-prints one `skip:` line and exits zero.
+canvas screenshot. It then zooms and pans the stage, seeks and edits again, and
+compares each screenshot with the presented WebGPU canvas: the normalized
+bounding box, coverage share and painted centroid must match, and the same
+check runs after mirroring in Preview. Pixels are decoded only into text
+metrics. Without a built package, Playwright or a GPU adapter it prints one
+`skip:` line and exits zero.
 
 ### Measured result
 
@@ -200,18 +212,24 @@ served by Vite in dev, Orbit project:
 
 ```text
 preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
-screenshot:   760x167 (stage-capped), t=0 and t=0.5 differ by hash
+screenshot:   760x167 (stage backing store), t=0 and t=0.5 differ by hash
 unsaved edit: r0 -> r1, screenshot hash changed, envelope revision matched
+zoom+pan:     bbox 0.000/0.000/0.505/1.000, coverage 35.7%, canvas 16x16 grid matched
+zoomed seek:  t=0.25 differs by hash, then an unsaved edit r2; centroid
+              0.137/0.575 matched the canvas
+mirror:       1024x234 preview pane, screenshot and canvas mirrored together
 overlays:     bones and overlays render 489 colours on the canvas route
-pixi switch:  760x363 stage pixels, 296 colours, corner 0/0/0/0
+pixi switch:  760x363 stage pixels, 342 colours, corner 0/0/0/0
 prompts:      4 screenshot permissions answered, no page errors
 ```
 
 ### Deliberate gaps
 
-- The wired screenshot frames the fitted artwork at the stage's capped pixel
-  size; it does not reproduce the editor's zoom, pan, pinned pose, ghost layers
-  or reference backdrop, which stay on the canvas route.
+- The wired screenshot keeps the stage's zoom, pan, mirror, active setup or
+  animated pose and the document revision, but not the pinned reference pose,
+  ghost layers or the reference backdrop, which have no WebGPU stage drawing
+  and stay on the canvas route. A mirrored capture needs a package with
+  `set_presentation`; an older package falls back to the canvas screenshot.
 - Overlays and bones always take the canvas preview route, and any clean capture
   failure falls back to it, so a call never fails because the GPU path is
   unavailable.

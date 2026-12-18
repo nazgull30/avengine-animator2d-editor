@@ -633,6 +633,9 @@ function AnimatorEditor({
       skin,
       dirty,
       renderer: rendererChoice,
+      camera,
+      pixelsPerUnit: doc.units.pixels_per_unit,
+      mirrored: angle.active && angle.view.mirrored,
       checkpoints,
       assets: {
         current() {

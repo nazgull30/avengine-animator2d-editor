@@ -17,10 +17,13 @@ import { renderPreview } from "./preview";
 import type { AnimatorSession } from "./session";
 import { executeView, type EditorView } from "./bridge/view";
 import { screenshotFailure } from "./bridge/screenshot";
+import { stageView, type Camera } from "./editorCamera";
 import {
   createScreenshotHandler,
+  MAX_BRIDGE_CAPTURE_SIDE,
   type ScreenshotHandler,
 } from "./capture/bridge";
+import { stageCapture } from "./capture/stageView";
 import type { CaptureHost } from "./capture/handler";
 import { createPreviewHandler, type PreviewHandler } from "./capture/preview";
 
@@ -32,6 +35,12 @@ export type ActiveEditor = {
   dirty: boolean;
   /** Renderer selected for the stage; `webgpu` also renders clean captures. */
   renderer: "pixi" | "webgpu";
+  /** Camera the stage draws with, so a screenshot keeps zoom, pan and mirror. */
+  camera: Camera;
+  /** Document rig units per stage unit the camera multiplies. */
+  pixelsPerUnit: number;
+  /** Preview reflection currently applied to the stage. */
+  mirrored: boolean;
   view: EditorView;
   assets: AssetHost;
   checkpoints: CheckpointStore;
@@ -113,6 +122,9 @@ export function useConnection() {
               assets: {
                 ids: () => editor.images.ids(),
                 file: (id) => editor.images.blob(id),
+                // The stage already decoded these; a capture borrows the same
+                // texels instead of decoding every blob a second time.
+                decoded: (id) => editor.images.decoded(id),
               },
             };
           } catch {
@@ -212,18 +224,25 @@ export function useConnection() {
           if (!editor || client.current !== peer) return null;
           // The canvas route owns Pixi and every unsupported request shape.
           if (editor.renderer !== "webgpu" || !session.loaded) return null;
-          const stage = document.querySelector<HTMLCanvasElement>(
-            ".stage > canvas",
+          const stage =
+            document.querySelector<HTMLCanvasElement>(
+              '[data-renderer="webgpu"] canvas',
+            ) ?? document.querySelector<HTMLCanvasElement>(".stage > canvas");
+          if (!stage) return null;
+          // The screenshot takes the camera the stage actually drew with, so a
+          // zoom, pan or mirror reaches the capture instead of being refitted.
+          const ratio = Math.min(globalThis.devicePixelRatio || 1, 2);
+          const target = stageCapture(
+            stageView(
+              editor.camera,
+              editor.pixelsPerUnit,
+              stage.clientWidth || 1,
+              stage.clientHeight || 1,
+              ratio,
+              editor.mirrored,
+            ),
+            MAX_BRIDGE_CAPTURE_SIDE,
           );
-          const scale = stage
-            ? Math.min(1, 1024 / Math.max(stage.width, stage.height))
-            : 1;
-          const width = stage
-            ? Math.max(1, Math.round(stage.width * scale))
-            : 1024;
-          const height = stage
-            ? Math.max(1, Math.round(stage.height * scale))
-            : 1024;
           if (
             !window.confirm(
               "Share the current stage with the connected MCP client? This includes visible project artwork and stage overlays, but not the reference backdrop or editor panels.",
@@ -238,13 +257,14 @@ export function useConnection() {
           const { view } = editor;
           try {
             return await screenshot.screenshot({
-              width,
-              height,
+              width: target.width,
+              height: target.height,
               // The clean capture has no canvas to snapshot, so the playhead,
               // selection and revision are read here and named in the request.
               time_s: view.state.time_s,
               clip: editor.clip,
               skin: editor.skin,
+              camera: target.camera,
             });
           } catch {
             // A missing package or adapter keeps the canvas screenshot route.
