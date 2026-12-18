@@ -183,12 +183,38 @@ pub fn evidence_path(name: &str) -> PathBuf {
 pub mod host {
     use std::sync::Mutex;
 
-    use avengine_animator_render::{DrawList, GpuAtlas, PreparedFrame, TargetFormat, TextureImage};
+    use avengine_animator_render::{
+        BatchKey, DrawKind, DrawList, GpuAtlas, HostBatches, PreparedFrame, TargetFormat,
+        TextureImage,
+    };
     use wgpu::{Device, Queue, Texture, TextureView};
 
     use super::{CaptureImage, padded_bytes_per_row, tight_rows};
     use crate::common::host_device_info;
+    use crate::common::mesh_host::{MeshHost, MeshPipelines};
     use crate::common::sprite_host::{SpriteHost, SpritePipeline};
+
+    /// Host stand-in that selects the published sprite pipeline for quad
+    /// batches and the triangle pipeline for indexed mesh batches, recording one
+    /// shared draw log so the interleaved order stays observable.
+    struct InterleavedHost<'a> {
+        sprite: SpriteHost<'a>,
+        mesh: MeshHost<'a>,
+        draws: &'a Mutex<Vec<(BatchKey, DrawKind)>>,
+    }
+
+    impl HostBatches for InterleavedHost<'_> {
+        fn begin_batch(&self, pass: &mut wgpu::RenderPass<'_>, key: &BatchKey, kind: DrawKind) {
+            self.draws
+                .lock()
+                .expect("draw log")
+                .push((key.clone(), kind));
+            match kind {
+                DrawKind::InstancedQuads => self.sprite.begin_batch(pass, key, kind),
+                DrawKind::Triangles => self.mesh.begin_batch(pass, key, kind),
+            }
+        }
+    }
 
     /// An offscreen `Rgba8Unorm` target a host can capture any number of times.
     pub struct CaptureHost {
@@ -199,8 +225,11 @@ pub mod host {
         texture: Texture,
         view: TextureView,
         pipeline: SpritePipeline,
+        mesh: MeshPipelines,
         sampler: wgpu::Sampler,
         atlas: GpuAtlas,
+        cull: Option<bool>,
+        draws: Vec<(BatchKey, DrawKind)>,
     }
 
     impl CaptureHost {
@@ -211,6 +240,7 @@ pub mod host {
         pub fn new(size: [u32; 2]) -> Option<Self> {
             let (device, queue, adapter) = host_device_info()?;
             let pipeline = SpritePipeline::new(&device);
+            let mesh = MeshPipelines::new(&device);
             let sampler = GpuAtlas::sampler(&device);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("animator capture target"),
@@ -237,8 +267,11 @@ pub mod host {
                 texture,
                 view,
                 pipeline,
+                mesh,
                 sampler,
                 atlas: GpuAtlas::new(),
+                cull: None,
+                draws: Vec::new(),
             })
         }
 
@@ -252,6 +285,23 @@ pub mod host {
         #[must_use]
         pub fn size(&self) -> [u32; 2] {
             self.size
+        }
+
+        /// Select a culling triangle pipeline instead of the draw-both one.
+        ///
+        /// `Some(true)` names `Cw` as front-facing, `Some(false)` names `Ccw`.
+        /// A document-space counter-clockwise triangle reaches clip space
+        /// counter-clockwise, because the presentation Y flip is undone by the
+        /// pixel-to-clip flip, so `Ccw` draws it and `Cw` culls it.
+        pub fn set_cull(&mut self, cull: Option<bool>) {
+            self.cull = cull;
+        }
+
+        /// Batch keys and geometry shapes recorded by the last capture, in draw
+        /// order.
+        #[must_use]
+        pub fn draws(&self) -> &[(BatchKey, DrawKind)] {
+            &self.draws
         }
 
         /// Record `list` into the host's own pass, submit, map the target back
@@ -277,22 +327,39 @@ pub mod host {
                 texture,
                 view,
                 pipeline,
+                mesh,
                 sampler,
                 atlas,
+                cull,
+                draws,
                 ..
             } = self;
             let (entry, _) = atlas.ensure(device, queue, image);
             let format = TargetFormat::new(wgpu::TextureFormat::Rgba8Unorm).expect("format");
             let prepared =
                 PreparedFrame::prepare(device, queue, format, list).expect("prepared frame");
-            let host = SpriteHost {
-                device,
-                pipeline,
-                view: entry.view(),
-                sampler,
-                atlas_px: entry.size(),
-                target_px: [size[0] as f32, size[1] as f32],
-                draws: Mutex::new(Vec::new()),
+            let log = Mutex::new(Vec::new());
+            let host = InterleavedHost {
+                sprite: SpriteHost {
+                    device,
+                    pipeline,
+                    view: entry.view(),
+                    sampler,
+                    atlas_px: entry.size(),
+                    target_px: [size[0] as f32, size[1] as f32],
+                    draws: Mutex::new(Vec::new()),
+                },
+                mesh: MeshHost {
+                    device,
+                    pipelines: mesh,
+                    view: entry.view(),
+                    sampler,
+                    atlas_px: entry.size(),
+                    target_px: [size[0] as f32, size[1] as f32],
+                    cull: *cull,
+                    draws: Mutex::new(Vec::new()),
+                },
+                draws: &log,
             };
 
             let stride = padded_bytes_per_row(size[0]);
@@ -365,6 +432,7 @@ pub mod host {
             let tight = tight_rows(&mapped, size[0], size[1]);
             drop(mapped);
             staging.unmap();
+            *draws = log.into_inner().expect("draw log");
             tight
         }
 
