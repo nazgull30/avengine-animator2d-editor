@@ -142,6 +142,14 @@ keys bracketing the sampled deform time. The canvas takes no pointer input, so
 the weight stroke; they receive the centred camera the Rust pane uses, which
 keeps their input aligned under zoom and a device-pixel pane.
 
+A clean stage screenshot has no canvas to read, so
+[`../../capture/overlay.ts`](../../capture/overlay.ts) consumes the same
+descriptions: it derives a device-pixel `ViewTransform` from the capture target,
+builds the bones and motion guide from the capture's own seek and paints them
+with the shared Canvas2D painter over the Rust readback. `animator_screenshot`
+therefore keeps its requested overlays on the captured frame without mounting or
+reading a PixiJS stage.
+
 ## Stage overlay checks
 
 ```sh
