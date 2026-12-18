@@ -490,6 +490,7 @@ npm run build:pages                       # emits webgpu/ and webgl2/ for every 
 node tests/webgpu-stage.mjs               # production pixels, both switches, failures
 node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
+node tests/renderer-large-project.mjs      # generated large project on both Rust backends, placeholder batches, pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibility.mjs  # browser/adapter matrix, recovery, switching, device counts, timing
