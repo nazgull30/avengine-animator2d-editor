@@ -32,6 +32,15 @@ export const GPU_MANIFEST = "manifest.json";
 /** Manifest format this build understands. */
 const MANIFEST_VERSION = 1;
 
+/**
+ * How long one backend may take to open before the next is tried.
+ *
+ * A browser that exposes `navigator.gpu` can still leave `requestAdapter`,
+ * `requestDevice` or a wasm future pending forever; without a budget the
+ * stage would stay on "starting" with no way to reach WebGL2 or PixiJS.
+ */
+export const BACKEND_START_TIMEOUT_MS = 8_000;
+
 /** Every renderer the stage can present with. */
 export type BackendKind = "webgpu" | "webgl2" | "pixi";
 
@@ -174,6 +183,14 @@ export function attemptFailure(error: unknown): {
   return { failure, detail: error instanceof Error ? error.message : String(error) };
 }
 
+/** Rejection for an attempt that exceeded its start budget. */
+function stalledAttempt(backend: RustBackend, timeoutMs: number) {
+  return Object.assign(
+    new Error(`${backend} did not start within ${timeoutMs} ms`),
+    { failure: "timeout" as RendererFailure },
+  );
+}
+
 /** Result of the ordered selection. */
 export type BackendSelection<TRenderer> =
   | {
@@ -196,17 +213,29 @@ export type BackendSelection<TRenderer> =
  * It may await the package, create the host and reject with anything: every
  * rejection becomes an attempt record and the next backend is tried. Nothing
  * here reads or writes the document, so a fallback cannot lose an edit.
+ *
+ * An attempt that never settles is abandoned after `timeoutMs` and counts as a
+ * `timeout` failure, so a browser whose WebGPU adapter or wasm future never
+ * resolves reaches the next backend instead of staying on the status line.
+ * The abandoned attempt is not cancelled - a hung browser call cannot be - so
+ * a host that arrives late is handed to `release` and never adopted.
  */
 export async function selectBackend<TRenderer>({
   capabilities,
   open,
   size = { width: 1, height: 1 },
   documentLike,
+  timeoutMs = BACKEND_START_TIMEOUT_MS,
+  release,
 }: {
   capabilities: BackendCapabilities;
   open: (backend: RustBackend, canvas: HTMLCanvasElement) => Promise<TRenderer>;
   size?: { width: number; height: number };
   documentLike?: Pick<Document, "createElement">;
+  /** Budget for one attempt; `0` waits indefinitely. */
+  timeoutMs?: number;
+  /** Free a host that settled after its attempt was abandoned. */
+  release?: (renderer: TRenderer) => void;
 }): Promise<BackendSelection<TRenderer>> {
   const attempts: BackendAttempt[] = [];
   for (const backend of backendOrder(capabilities)) {
@@ -215,13 +244,44 @@ export async function selectBackend<TRenderer>({
       size.height,
       documentLike ?? document,
     );
+    const attempt = open(backend, canvas);
+    let abandoned = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline =
+      timeoutMs > 0
+        ? new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              abandoned = true;
+              reject(stalledAttempt(backend, timeoutMs));
+            }, timeoutMs);
+          })
+        : undefined;
     try {
-      const renderer = await open(backend, canvas);
+      const renderer = await (deadline ? Promise.race([attempt, deadline]) : attempt);
       attempts.push({ backend, ok: true });
       return { kind: backend, renderer, canvas, attempts };
     } catch (error) {
       const { failure, detail } = attemptFailure(error);
       attempts.push({ backend, ok: false, failure, detail });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (abandoned) {
+        // The stalled call may still open a device: free it instead of
+        // leaking it or letting it present on a canvas nobody adopted.
+        void attempt.then(
+          (renderer) => {
+            try {
+              release?.(renderer);
+            } catch {
+              // An abandoned host that refuses to free is already gone.
+            }
+          },
+          () => {
+            // Its rejection arrived after the deadline; the fallback owns
+            // the failure and there is no host to release.
+          },
+        );
+      }
     }
   }
   const last = attempts[attempts.length - 1];

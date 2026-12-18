@@ -547,6 +547,54 @@ try {
     await context.close();
   }
 
+  // 3b. WebGPU present but `requestAdapter` never settles inside the budget:
+  // the stage leaves the starting status on its own and presents WebGL2. The
+  // adapter answers late and late; that result must not add a canvas, a second
+  // presentation or an unhandled rejection.
+  {
+    const { context, page, own } = await open(() => {
+      if (!navigator.gpu) return;
+      const gpu = navigator.gpu;
+      Object.defineProperty(navigator, "gpu", {
+        configurable: true,
+        value: {
+          // Longer than the startup budget, so the attempt is abandoned before
+          // the adapter answers; the answer is `null`, a declined adapter.
+          requestAdapter: () =>
+            new Promise((answer) => setTimeout(() => answer(null), 9_000)),
+          getPreferredCanvasFormat: (...args) => gpu.getPreferredCanvasFormat(...args),
+          wgslLanguageFeatures: gpu.wgslLanguageFeatures,
+        },
+      });
+    });
+    const started = Date.now();
+    await page.goto(`${entry}?renderer=webgpu`);
+    await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+    await waitStage(page);
+    const elapsedMs = Date.now() - started;
+    const backend = await page
+      .locator("[data-renderer-status]")
+      .getAttribute("data-renderer-backend");
+    assert.equal(backend, "webgl2", "a stalled WebGPU attempt hands the stage to WebGL2");
+    assert.ok(elapsedMs < 25_000, `the stall resolves promptly: ${elapsedMs} ms`);
+    assert.equal(await pixiHidden(page), true, "the PixiJS canvas is hidden behind the fallback");
+    const metrics = await pixels(page.locator('[data-renderer="webgpu"] canvas'), page);
+    // The late adapter answer arrives after this line; wait past it and check
+    // the abandoned attempt stayed invisible.
+    await page.waitForTimeout(3_000);
+    const canvases = await page.evaluate(
+      () => document.querySelectorAll('[data-renderer="webgpu"] canvas').length,
+    );
+    assert.equal(canvases, 1, "a late adapter result adds no canvas to the stage");
+    evidence.coverage.stalledWebgpu = { backend, elapsedMs, metrics, canvases };
+    note(
+      `stalled WebGPU adapter: ${backend} after ${(elapsedMs / 1000).toFixed(1)} s; ` +
+        `${metrics.colours} colours; late answer added no canvas`,
+    );
+    assert.deepEqual(own, [], "no page error while a stalled attempt is abandoned");
+    await context.close();
+  }
+
   // 4. WebGPU shadowed: the WebGL2 package presents, no WebGPU code is fetched,
   // the PixiJS canvas stays hidden, and the frame survives resize.
   {

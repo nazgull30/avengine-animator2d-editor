@@ -425,6 +425,17 @@ export function WebGpuStage(props: WebGpuStageProps) {
             const opened = await openRustRenderer(backend, target, width, height);
             return { ...opened, canvas: target, uploaded: new Set(), ready: false };
           },
+          // A stalled backend is abandoned for the next one. If its host ever
+          // arrives, free it here: the stage never mounted that canvas, so a
+          // late device must not stay resident behind a PixiJS presentation.
+          release: (generation) => {
+            generation.canvas.remove();
+            try {
+              generation.renderer.free();
+            } catch {
+              // Already freed or lost; nothing else owns it.
+            }
+          },
         });
         if (selection.kind === "pixi") {
           throw new BackendPackageError(selection.failure, selection.detail);

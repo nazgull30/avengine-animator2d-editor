@@ -30,6 +30,7 @@ export type RendererFailure =
   | "adapter"
   | "device-lost"
   | "surface-lost"
+  | "timeout"
   | "exception";
 
 /** Which Rust backend is presenting; PixiJS has no backend of its own. */
@@ -71,6 +72,10 @@ export const RENDERER_FAILURES: Record<
   exception: {
     en: "The WebGPU renderer stopped unexpectedly. The stage fell back to PixiJS.",
     ru: "Рендерер WebGPU неожиданно остановился. Сцена перешла на PixiJS.",
+  },
+  timeout: {
+    en: "The Rust renderer did not start in time. The stage moved to PixiJS; your edits are kept and you can retry.",
+    ru: "Рендерер Rust не запустился вовремя. Сцена перешла на PixiJS, правки сохранены; можно попробовать снова.",
   },
 };
 
