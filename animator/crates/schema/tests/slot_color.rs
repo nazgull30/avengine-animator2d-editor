@@ -7,7 +7,7 @@
 use avengine_animator_schema::{
     AnimDocument, ContractError, Interpolation, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SlotColor,
-    SlotColorKey, SlotColorTrack,
+    SlotColorKey, SlotColorTrack, SlotTintLayer,
     ValidationError,
 };
 
@@ -31,6 +31,7 @@ fn color(r: f64, g: f64, b: f64, a: f64) -> SlotColor {
 fn track(slot: &str, keys: Vec<SlotColorKey>) -> SlotColorTrack {
     SlotColorTrack {
         slot: slot.into(),
+        layer: SlotTintLayer::Light,
         keys,
     }
 }
