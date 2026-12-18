@@ -27,6 +27,7 @@ use avengine_animator_schema::{AnimDocument, AssetId, BlendMode, Vec2};
 use serde_json::{Map, Value, json};
 
 pub mod bench;
+pub mod browser;
 
 /// Metric grid the comparison records, matching the editor's pixel reference.
 pub const GRID: [usize; 2] = [16, 16];
@@ -124,6 +125,18 @@ impl Tolerance {
             // Textured sprites at a small zoom: anti-aliased part edges are the
             // only difference, so a narrow bound covers it.
             "sprites" => Self {
+                coverage: 0.02,
+                grid_l1: 0.02,
+                mean: 6,
+                colour: 2.0,
+                colour_max: 16,
+                ..Self::BASE
+            },
+            // The exported Orbit parts are plain RGBA image quads drawn through
+            // both hosts' upload path: the same pixels, so only anti-aliased
+            // edges differ and a white-envelope fallback cannot pass the colour
+            // bound.
+            "orbit" => Self {
                 coverage: 0.02,
                 grid_l1: 0.02,
                 mean: 6,
@@ -924,6 +937,23 @@ impl DeviceHost {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
+        self.capture_with_clear(list, resources, width, height, wgpu::Color::TRANSPARENT)
+    }
+
+    /// Render one draw list into a fresh host target cleared to `clear`.
+    ///
+    /// The Pixi comparison clears transparent, so a PNG with the stage's own
+    /// background shares one backdrop. The browser comparison passes the
+    /// browser host's opaque backdrop instead, because both products then
+    /// carry an identical alpha channel and the same clear colour.
+    fn capture_with_clear(
+        &self,
+        list: &avengine_animator_render::DrawList,
+        resources: &RenderResources,
+        width: u32,
+        height: u32,
+        clear: wgpu::Color,
+    ) -> Result<Vec<u8>, String> {
         let format = TargetFormat::new(wgpu::TextureFormat::Rgba8Unorm)
             .map_err(|error| format!("target format: {error}"))?;
         let prepared = PreparedFrame::prepare(&self.device, &self.queue, format, list)
@@ -968,9 +998,7 @@ impl DeviceHost {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // Transparent, so the Pixi stage's transparent background
-                        // and this target share one backdrop.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1499,8 +1527,30 @@ mod tests {
     }
 
     #[test]
+    fn a_white_envelope_is_rejected_for_the_orbit_artwork() {
+        // The artwork case declares document colour, so the plain-white envelopes
+        // the Rust stages drew before the parts shipped must fail on the same
+        // geometry the real parts paint.
+        let reference = metrics_of(4, 4, &block());
+        let mut white = vec![0_u8; 4 * 4 * 4];
+        for y in 1..3 {
+            for x in 1..3 {
+                let offset = (y * 4 + x) * 4;
+                white[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let envelope = metrics_of(4, 4, &white);
+        assert_eq!(envelope.coverage, reference.coverage);
+        assert_eq!(envelope.bbox, reference.bbox);
+        assert!(
+            !reasons(&reference, &envelope, &Tolerance::for_case("orbit"), true).is_empty(),
+            "a white envelope must not pass the orbit colour bound"
+        );
+    }
+
+    #[test]
     fn every_case_tolerance_is_tighter_than_pixel_equality_claims() {
-        for id in ["sprites", "tint", "meshes", "mask", "motion"] {
+        for id in ["sprites", "tint", "meshes", "mask", "motion", "orbit"] {
             let tolerance = Tolerance::for_case(id);
             assert!(tolerance.coverage < 0.10, "{id}: coverage bound");
             assert!(tolerance.grid_l1 < 0.10, "{id}: grid bound");

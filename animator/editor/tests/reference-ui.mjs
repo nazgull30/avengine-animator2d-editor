@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, readFile } from 'node:fs/promises';
+import { defaults, mapSourceTime } from '../src/reference/media.ts';
 import { preview } from 'vite';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -10,8 +11,11 @@ await mkdir(dir, { recursive: true });
 const server = await preview({ build: { outDir }, preview: { host: '127.0.0.1', port: 0, open: false } });
 let browser;
 try {
+  // Software WebGL is only a fallback; forcing ANGLE to swiftshader breaks
+  // video seeking and video-to-canvas readback, as the reference-video control
+  // records.
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+    args: ['--enable-unsafe-swiftshader'] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15000);
   const errors = [];
@@ -74,22 +78,67 @@ try {
   await page.waitForFunction(left => Math.abs(document.querySelector('.axis.y').getBoundingClientRect().x - left - 33) < 1, start);
   const second = await pick(movie);
   await page.waitForFunction(() => document.querySelector('.ghostMedia video')?.readyState >= 2);
+  const duration = await video.evaluate(v => v.duration);
+  assert(Number.isFinite(duration) && duration >= 2, `unexpected footage duration ${duration}`);
   const ruler = page.getByRole('slider', { name: 'Frame' });
   const width = (await ruler.boundingBox()).width;
   await ruler.click({ position: { x: width / 4, y: 5 } });
   const fps = Number.parseFloat(await page.getByText(/^\d+ fps$/).innerText());
   const time = async () => Number(await ruler.getAttribute('aria-valuenow')) / fps;
+  const expected = t => mapSourceTime(t, duration, defaults);
   const target = await time();
   assert(target > 0);
   const synced = t => page.waitForFunction(t => {
     const v = document.querySelector('.ghostMedia video');
     return v.paused && v.muted && !v.seeking && Math.abs(v.currentTime - t) < 0.01;
+  }, expected(t));
+  // Read the frame the element actually presents and compare it with an
+  // independent decode of the same source at the editor-mapped time, so a
+  // lost or stale decode cannot pass on the reported currentTime alone.
+  const presented = t => page.evaluate(async t => {
+    const v = document.querySelector('.ghostMedia video');
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 16;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const read = image => {
+      ctx.drawImage(image, 0, 0, 16, 16);
+      return Array.from(ctx.getImageData(0, 0, 16, 16).data);
+    };
+    const shown = read(v);
+    const copy = document.createElement('video');
+    copy.muted = true;
+    copy.preload = 'auto';
+    copy.src = v.currentSrc;
+    await new Promise((resolve, reject) => {
+      copy.addEventListener('loadedmetadata', resolve, { once: true });
+      copy.addEventListener('error', () => reject(new Error('independent decode failed')), { once: true });
+    });
+    copy.currentTime = Math.min(t, copy.duration);
+    await new Promise((resolve, reject) => {
+      copy.addEventListener('seeked', resolve, { once: true });
+      copy.addEventListener('error', () => reject(new Error('independent seek failed')), { once: true });
+    });
+    const wanted = read(copy);
+    copy.removeAttribute('src');
+    copy.load();
+    let worst = 0;
+    for (let i = 0; i < shown.length; i += 1) worst = Math.max(worst, Math.abs(shown[i] - wanted[i]));
+    return { worst, width: v.videoWidth, height: v.videoHeight };
   }, t);
-  await synced(target);
+  async function verify(label) {
+    const t = await time();
+    await synced(t);
+    const frame = await presented(expected(t));
+    assert(frame.width > 0 && frame.height > 0, `${label}: the reference presents no video frame`);
+    assert(frame.worst <= 4, `${label}: editor ${t.toFixed(3)}s maps to ${expected(t).toFixed(3)}s `
+      + `but the element shows another frame (pixel delta ${frame.worst})`);
+  }
+  await verify('seek');
   await button('Play').click();
-  await page.waitForFunction(t => document.querySelector('.ghostMedia video').currentTime > t + 0.05, target);
+  await page.waitForFunction(t => document.querySelector('.ghostMedia video').currentTime > t + 0.05, expected(target));
   await button('Pause').click();
-  await synced(await time());
+  await verify('pause');
   console.log('Scrub and playback:', target, await time());
   await capture('video');
   await button('Show reference').focus();

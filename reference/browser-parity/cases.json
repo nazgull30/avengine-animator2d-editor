@@ -1,0 +1,167 @@
+{
+  "backdrop": [
+    10,
+    13,
+    18,
+    255
+  ],
+  "cases": [
+    {
+      "camera": {
+        "center_x": 58.67279052734375,
+        "center_y": 539.1270513534546,
+        "zoom": 0.2286438154341274
+      },
+      "clip": "walk",
+      "colour": true,
+      "frames": [
+        0,
+        0.42,
+        0.84
+      ],
+      "height": 320,
+      "id": "sprites",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 146.5848293116608,
+        "origin_y": 36.73193397479541,
+        "scale": 0.2286438154341274
+      },
+      "project": "examples/raptor",
+      "skin": "raptor",
+      "width": 320,
+      "wrong_index": 1
+    },
+    {
+      "camera": {
+        "center_x": -29.802825927734375,
+        "center_y": 438.03388595581055,
+        "zoom": 0.1891119575338388
+      },
+      "clip": "roar",
+      "colour": true,
+      "frames": [
+        0,
+        0.7,
+        1.6
+      ],
+      "height": 320,
+      "id": "tint",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 165.6360707512341,
+        "origin_y": 77.16255436074236,
+        "scale": 0.1891119575338388
+      },
+      "project": "examples/raptor",
+      "skin": "raptor",
+      "width": 320,
+      "wrong_index": 1
+    },
+    {
+      "camera": {
+        "center_x": 0,
+        "center_y": -72.58628845214844,
+        "zoom": 1.8847467687877928
+      },
+      "clip": "breeze",
+      "colour": true,
+      "frames": [
+        0.3,
+        0.6,
+        1.2
+      ],
+      "height": 320,
+      "id": "meshes",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 160,
+        "origin_y": 296.8067726184854,
+        "scale": 1.8847467687877928
+      },
+      "project": "examples/fabric",
+      "skin": "fabric",
+      "width": 320,
+      "wrong_index": 2
+    },
+    {
+      "camera": {
+        "center_x": 0.0009002685546875,
+        "center_y": 110.67147636413574,
+        "zoom": 1.6982056738362048
+      },
+      "clip": "wave",
+      "colour": false,
+      "frames": [
+        0,
+        0.75,
+        1.4
+      ],
+      "height": 320,
+      "id": "mask",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 159.99847115883244,
+        "origin_y": -27.942929093404757,
+        "scale": 1.6982056738362048
+      },
+      "project": "reference/marionette",
+      "skin": "marionette",
+      "width": 320,
+      "wrong_index": 1
+    },
+    {
+      "camera": {
+        "center_x": 29.285659790039062,
+        "center_y": 320.07187390327454,
+        "zoom": 0.45888703606669384
+      },
+      "clip": "run",
+      "colour": true,
+      "frames": [
+        0,
+        0.3,
+        0.6
+      ],
+      "height": 320,
+      "id": "motion",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 146.56119037969142,
+        "origin_y": 13.123166456213767,
+        "scale": 0.45888703606669384
+      },
+      "project": "examples/spineboy",
+      "skin": "spineboy",
+      "width": 320,
+      "wrong_index": 1
+    },
+    {
+      "camera": {
+        "center_x": 13.260623931884766,
+        "center_y": 151.68279385566711,
+        "zoom": 0.9600757164205982
+      },
+      "clip": "wave",
+      "colour": true,
+      "frames": [
+        0,
+        0.5,
+        1.5
+      ],
+      "height": 320,
+      "id": "orbit",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 147.26879697841161,
+        "origin_y": 14.37303302034249,
+        "scale": 0.9600757164205982
+      },
+      "project": "examples/orbit",
+      "skin": "orbit",
+      "width": 320,
+      "wrong_index": 1
+    }
+  ],
+  "format": 1
+}
