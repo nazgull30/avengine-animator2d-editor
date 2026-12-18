@@ -368,6 +368,14 @@ const fn is_true(value: &bool) -> bool {
 /// without a tint keeps its exact RON and JSON bytes. A keyed
 /// [`SlotColorTrack`] in a clip overrides this base value for that clip.
 /// Requires schema v7.
+///
+/// `dark_tint` is the optional dark end of a two-color tint. When it is
+/// present the renderer interpolates from `dark_tint` at the darkest source
+/// pixels to `tint` at the brightest, weighted by Rec. 709 luminance in
+/// straight RGBA; see [`SlotColor::two_color`]. When it is absent the slot
+/// keeps the plain single-tint multiplier, so the field is skipped while
+/// unset and every legacy document round-trips byte-compatibly. Requires
+/// schema v7.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slot {
@@ -382,6 +390,9 @@ pub struct Slot {
     pub blend_mode: BlendMode,
     #[serde(default, skip_serializing_if = "SlotColor::is_white")]
     pub tint: SlotColor,
+    /// Optional dark end of a two-color tint; omitted while unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_tint: Option<SlotColor>,
 }
 
 /// Skin: a named collection of attachments grouped by owning slot.
@@ -1230,8 +1241,9 @@ pub struct Clip {
     /// vertex per key rather than one entry per vertex.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mesh_deform_tracks: Vec<MeshDeformTrack>,
-    /// Continuous per-slot RGBA tint tracks, at most one track per slot.
-    /// A keyed color overrides `Slot::tint` for that clip and is interpolated
+    /// Continuous per-slot RGBA tint tracks, at most one track per slot and
+    /// tint layer. A keyed light color overrides `Slot::tint` and a keyed dark
+    /// color overrides `Slot::dark_tint` for that clip; both are interpolated
     /// in straight RGBA. Omitted by default so clips without color serialize
     /// exactly as before. Requires schema v7.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

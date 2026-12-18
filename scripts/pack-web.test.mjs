@@ -8,6 +8,7 @@
 // build output. Everything it writes stays under $TMPDIR and is removed again.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +35,49 @@ async function writeAt(root, relativePath, data) {
   const absPath = path.join(root, relativePath);
   await mkdir(path.dirname(absPath), { recursive: true });
   await writeFile(absPath, data);
+}
+
+/** Glue, module and package marker every lazy GPU package carries. */
+const GPU_JS = "export default async () => {};\n";
+const GPU_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+const GPU_MARKER = '{ "type": "module" }\n';
+
+/** The manifest a Pages build emits beside one served package. */
+function gpuManifest(jsData = GPU_JS, wasmData = GPU_WASM) {
+  const files = [
+    { name: "avengine_animator_wasm_render.js", bytes: Buffer.byteLength(jsData), sha256: sha256Bytes(jsData) },
+    { name: "avengine_animator_wasm_render_bg.wasm", bytes: wasmData.length, sha256: sha256Bytes(wasmData) },
+    { name: "package.json", bytes: Buffer.byteLength(GPU_MARKER), sha256: sha256Bytes(GPU_MARKER) },
+  ];
+  return `${JSON.stringify(
+    { format: 1, entry: "avengine_animator_wasm_render.js", wasm: "avengine_animator_wasm_render_bg.wasm", files },
+    null,
+    2,
+  )}\n`;
+}
+
+/**
+ * One prebuilt crate package and the bundle copy a Pages build emits from it.
+ *
+ * Both sides carry the same bytes because the fixture stands for a release that
+ * built the renderer from this checkout before packing: the packer compares the
+ * two and refuses a bundle that ships anything else.
+ */
+async function writeGpuPackage(root, served, sourceRel) {
+  const write = (relativePath, data) => writeAt(root, relativePath, data);
+  for (const [name, data] of [
+    ["avengine_animator_wasm_render.js", GPU_JS],
+    ["avengine_animator_wasm_render_bg.wasm", GPU_WASM],
+    ["package.json", GPU_MARKER],
+  ]) {
+    await write(`${sourceRel}/${name}`, data);
+    await write(`animator/editor/dist/${served}/${name}`, data);
+  }
+  await write(`animator/editor/dist/${served}/manifest.json`, gpuManifest());
+}
+
+function sha256Bytes(data) {
+  return createHash("sha256").update(data).digest("hex");
 }
 
 async function makeFixture(prefix = "web-fixture-") {
@@ -63,6 +107,10 @@ async function makeFixture(prefix = "web-fixture-") {
   await write("examples/vine/license.txt", "Copyright (c) 2016, Example LLC\r\n\r\nMay not be used for commercial use.\r\n");
   await write("examples/tank/animator.ron", "(fixture)\n");
   await write("examples/tank/license.txt", "Copyright (c) 2016, Example LLC\r\n\r\nMay not be used for commercial use.\r\n");
+  // The release ships its own renderer: both lazy GPU packages are built from
+  // this checkout and emitted beside the Pages bundle.
+  await writeGpuPackage(root, "webgpu", "animator/crates/wasm-render/pkg");
+  await writeGpuPackage(root, "webgl2", "animator/crates/wasm-render/pkg-webgl");
   return root;
 }
 
@@ -111,22 +159,17 @@ test("ships the lazy GPU packages and refuses anything else beside them", async 
   const root = await makeFixture();
   try {
     const gpu = [
-      ["manifest.json", '{ "format": 1 }\n'],
-      ["avengine_animator_wasm_render.js", "export default async () => {};\n"],
-      ["avengine_animator_wasm_render_bg.wasm", "\0asm"],
-      ["package.json", '{ "type": "module" }\n'],
+      "avengine_animator_wasm_render.js",
+      "avengine_animator_wasm_render_bg.wasm",
+      "package.json",
+      "manifest.json",
     ];
     // The WebGPU host and the WebGL2 fallback ship from one allowlisted shape,
     // each in its own directory beside the bundle.
-    for (const served of ["webgpu", "webgl2"]) {
-      for (const [name, data] of gpu) {
-        await writeAt(root, `animator/editor/dist/${served}/${name}`, data);
-      }
-    }
     const { files } = await collectStaticWeb({ root });
     const shipped = paths(files);
     for (const served of ["webgpu", "webgl2"]) {
-      for (const [name] of gpu) {
+      for (const name of gpu) {
         assert.ok(shipped.includes(`${served}/${name}`), `missing ${served}/${name}`);
       }
       assert.ok(
@@ -147,6 +190,51 @@ test("ships the lazy GPU packages and refuses anything else beside them", async 
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses a bundle whose renderer packages were not refreshed", async () => {
+  const cases = [
+    {
+      what: "the bundle has no fallback package",
+      breakIt: (root) =>
+        rm(path.join(root, "animator/editor/dist/webgl2"), { recursive: true, force: true }),
+      message: /static web bundle has no webgl2\//,
+    },
+    {
+      what: "the checkout never built the fallback",
+      breakIt: (root) =>
+        rm(path.join(root, "animator/crates/wasm-render/pkg-webgl"), { recursive: true, force: true }),
+      message: /build-webgl\.sh/,
+    },
+    {
+      what: "the module changed after its manifest was written",
+      breakIt: (root) =>
+        writeAt(
+          root,
+          "animator/editor/dist/webgpu/avengine_animator_wasm_render_bg.wasm",
+          Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x02]),
+        ),
+      message: /changed after its manifest was written/,
+    },
+    {
+      what: "the bundle carries a renderer this checkout did not build",
+      breakIt: async (root) => {
+        const stale = "export default 1;\n";
+        await writeAt(root, "animator/editor/dist/webgpu/avengine_animator_wasm_render.js", stale);
+        await writeAt(root, "animator/editor/dist/webgpu/manifest.json", gpuManifest(stale));
+      },
+      message: /not the package animator\/crates\/wasm-render\/pkg built/,
+    },
+  ];
+  for (const { what, breakIt, message } of cases) {
+    const root = await makeFixture();
+    try {
+      await breakIt(root);
+      await assert.rejects(() => collectStaticWeb({ root }), message, what);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }
 });
 

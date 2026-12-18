@@ -42,7 +42,7 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId,
-    SlotColor, SlotId, Transform2d, Vec2,
+    SlotColor, SlotId, SlotTintLayer, Transform2d, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
@@ -644,23 +644,30 @@ fn mixed_discrete_tracks(
             {
                 continue;
             }
-            // A keyed color is relative to the slot's static tint, so an
+            // A keyed color is relative to the matching static tint end, so an
             // additive layer contributes only its difference from that base
             // and an override layer fades toward the sampled color.
-            let base = document
-                .slots
-                .iter()
-                .find(|slot| slot.id == track.slot)
-                .map_or(SlotColor::WHITE, |slot| slot.tint);
+            let slot = document.slots.iter().find(|slot| slot.id == track.slot);
+            let (base, colors) = match track.layer {
+                SlotTintLayer::Light => (
+                    slot.map_or(SlotColor::WHITE, |slot| slot.tint),
+                    &mut tracks.colors,
+                ),
+                SlotTintLayer::Dark => (
+                    slot.and_then(|slot| slot.dark_tint)
+                        .unwrap_or(SlotColor::WHITE),
+                    &mut tracks.dark_colors,
+                ),
+            };
             let sampled = sample_slot_color_channel(&track.keys, layer.time_s);
-            let current = tracks.colors.get(&track.slot).copied().unwrap_or(base);
+            let current = colors.get(&track.slot).copied().unwrap_or(base);
             let next = match layer.request.mode {
                 MixLayerMode::Override => current.lerp(sampled, layer.request.weight),
                 MixLayerMode::Additive => {
                     current.add_delta_from(sampled, base, layer.request.weight)
                 }
             };
-            tracks.colors.insert(track.slot.clone(), next);
+            colors.insert(track.slot.clone(), next);
         }
         }
     }

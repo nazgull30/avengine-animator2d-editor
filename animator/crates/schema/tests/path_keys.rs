@@ -90,6 +90,7 @@ fn v8_path_track_roundtrips_through_ron_and_json() {
                 value: 0.5,
                 interpolation: Interpolation::Stepped,
             }],
+            deform: None,
         }];
     });
     document.validate().expect("v8 path track validates");
@@ -125,6 +126,7 @@ fn path_tracks_require_schema_v8() {
                 constraint: "chain_on_path".into(),
                 start: vec![key(0.0, 0.0)],
                 spacing: Vec::new(),
+                deform: None,
             }];
         });
         document.schema_version = version;
@@ -143,6 +145,7 @@ fn path_tracks_require_schema_v8() {
             constraint: "chain_on_path".into(),
             start: vec![key(0.0, 0.0)],
             spacing: Vec::new(),
+            deform: None,
         }];
     });
     v1.schema_version = SCHEMA_VERSION;
@@ -162,11 +165,13 @@ fn path_track_channels_are_independently_optional() {
             constraint: "chain_on_path".into(),
             start: vec![key(0.0, 1.0)],
             spacing: Vec::new(),
+            deform: None,
         },
         PathTrack {
             constraint: "chain_on_path".into(),
             start: Vec::new(),
             spacing: vec![key(0.0, 1.0)],
+            deform: None,
         },
     ] {
         let document = with_path_track(|doc| doc.clips[0].path_tracks = vec![track]);
@@ -183,6 +188,7 @@ fn empty_path_tracks_and_duplicates_are_rejected() {
             constraint: "chain_on_path".into(),
             start: Vec::new(),
             spacing: Vec::new(),
+            deform: None,
         }];
     });
     assert!(matches!(
@@ -196,11 +202,13 @@ fn empty_path_tracks_and_duplicates_are_rejected() {
                 constraint: "chain_on_path".into(),
                 start: vec![key(0.0, 0.0)],
                 spacing: Vec::new(),
+                deform: None,
             },
             PathTrack {
                 constraint: "chain_on_path".into(),
                 start: vec![key(0.0, 0.0)],
                 spacing: Vec::new(),
+                deform: None,
             },
         ];
     });
@@ -214,6 +222,7 @@ fn empty_path_tracks_and_duplicates_are_rejected() {
             constraint: "missing".into(),
             start: vec![key(0.0, 0.0)],
             spacing: Vec::new(),
+            deform: None,
         }];
     });
     assert!(matches!(
@@ -240,6 +249,7 @@ fn empty_path_tracks_and_duplicates_are_rejected() {
         constraint: "look".into(),
         start: vec![key(0.0, 0.0)],
         spacing: Vec::new(),
+        deform: None,
     }];
     assert!(matches!(
         not_a_path.validate(),
@@ -254,6 +264,7 @@ fn path_key_times_and_spacing_are_validated() {
             constraint: "chain_on_path".into(),
             start: vec![key(0.5, 0.0), key(0.25, 1.0)],
             spacing: Vec::new(),
+            deform: None,
         }];
     });
     assert!(matches!(
@@ -266,6 +277,7 @@ fn path_key_times_and_spacing_are_validated() {
             constraint: "chain_on_path".into(),
             start: Vec::new(),
             spacing: vec![key(1.5, 0.5)],
+            deform: None,
         }];
     });
     assert!(matches!(
@@ -279,6 +291,7 @@ fn path_key_times_and_spacing_are_validated() {
                 constraint: "chain_on_path".into(),
                 start: Vec::new(),
                 spacing: vec![key(0.0, bad)],
+                deform: None,
             }];
         });
         assert!(
@@ -292,6 +305,7 @@ fn path_key_times_and_spacing_are_validated() {
             constraint: "chain_on_path".into(),
             start: vec![key(0.0, -3.0)],
             spacing: Vec::new(),
+            deform: None,
         }];
     });
     negative_start
@@ -306,6 +320,7 @@ fn unknown_path_track_fields_are_rejected() {
             constraint: "chain_on_path".into(),
             start: vec![key(0.0, 0.0)],
             spacing: Vec::new(),
+            deform: None,
         }];
     });
     let json = document.to_json().expect("JSON serialization");

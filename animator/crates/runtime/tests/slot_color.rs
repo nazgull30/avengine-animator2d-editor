@@ -8,7 +8,7 @@
 use avengine_animator_runtime::{Sample, SampleRequest, crossfade, sample};
 use avengine_animator_schema::{
     AnimDocument, BlendMode, Interpolation, SCHEMA_VERSION_V7, SlotColor, SlotColorKey,
-    SlotColorTrack,
+    SlotColorTrack, SlotTintLayer,
 };
 
 const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -34,6 +34,7 @@ fn key(time_s: f64, color: SlotColor) -> SlotColorKey {
 fn color_track(slot: &str, keys: Vec<SlotColorKey>) -> SlotColorTrack {
     SlotColorTrack {
         slot: slot.into(),
+        layer: SlotTintLayer::Light,
         keys,
     }
 }

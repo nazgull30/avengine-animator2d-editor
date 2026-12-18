@@ -8,17 +8,26 @@ else: no `npm install`, no Rust toolchain, no registry or network access.
 node scripts/pack-editor.mjs /absolute/path/animator-portable.zip
 ```
 
-Only the editor bundle has to be built; the packer never builds, installs or
-fetches:
+The packer never builds, installs or fetches; build the editor bundle and both
+renderer packages first:
 
 ```sh
 npm --prefix animator/editor run build                   # animator/editor/dist
 ```
 
 The prebuilt WebAssembly package at `animator/crates/wasm/pkg` is tracked, so no
-Rust toolchain or `build.sh` run is needed. The packer ships those committed
-bytes as they are and refuses a bundle built against a different module (see
-[Validation](#validation)).
+Rust toolchain or `build.sh` run is needed for the standalone MCP server. The two
+browser renderer packages are not tracked: build them from the same commit before
+packing, because the folder serves the bundle a browser opens:
+
+```sh
+animator/crates/wasm-render/build.sh       # animator/crates/wasm-render/pkg
+animator/crates/wasm-render/build-webgl.sh # animator/crates/wasm-render/pkg-webgl
+npm --prefix animator/editor run build     # emits dist/webgpu and dist/webgl2
+```
+
+The packer ships the committed JSON adapter bytes as they are and refuses a
+bundle built against a different module (see [Validation](#validation)).
 
 The archive is written by `scripts/portable-zip.mjs` with `node:zlib`, so the
 command needs no system `zip` and no installed npm package. Entries are sorted,
@@ -54,7 +63,7 @@ a directory copy:
 | `animator/launcher/*.mjs` | `start`, `server`, `build`, `ipc`, `call`, `export` |
 | `animator/mcp/*` | stdio server, protocol, tools list, standalone store, browser bridge |
 | `animator/mcp/node_modules/<dep>` | only dependencies `animator/mcp/package.json` declares |
-| `animator/editor/dist/**` | the production editor bundle, including the lazy `webgpu/` and `webgl2/` renderer packages when they were built |
+| `animator/editor/dist/**` | the production editor bundle, including the required lazy `webgpu/` and `webgl2/` renderer packages |
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
 
 `animator/editor/dist/webgpu/` is the WebGPU renderer and
@@ -62,8 +71,10 @@ a directory copy:
 The studio presents with them and reports the localized package sentence with a
 retry when neither starts. They ship so a user does not need a Rust toolchain,
 and each resolves relatively from the bundle's own directory. Both directories
-are limited to their manifest, glue, wasm module and ESM marker, and a build
-without the prebuilt package simply omits that directory.
+are required and limited to their manifest, glue, wasm module and ESM marker;
+both are validated by the same check the static web packer runs, so a portable
+folder cannot carry a stage that can never start or a renderer older than the
+source it was packed with.
 
 Everything else stays out: the source tree, the Cargo workspace and lockfiles,
 tests and fixtures, the documentation tree, the `examples/` directory itself,
@@ -132,7 +143,20 @@ The two halves of the folder must be one build. Collection refuses:
 - a bundle whose embedded module is not byte-identical to
   `animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm`, with both SHA-256
   values in the message. That is a bundle built before the current package: the
-  browser would load one module and the MCP server another.
+  browser would load one module and the MCP server another;
+- a bundle whose `webgpu/` or `webgl2/` directory is missing, incomplete, carries
+  a file beyond the four package files, or whose emitted `manifest.json` does not
+  hash the files shipped beside it;
+- a renderer glue or module that is not byte-identical to
+  `animator/crates/wasm-render/pkg` or `pkg-webgl`, or a bundle that carries a
+  package while its prebuilt directory is absent. Each message names the
+  `build.sh` or `build-webgl.sh` command that fixes it.
+
+The renderer check is `scripts/gpu-packages.mjs`, shared with
+`scripts/pack-web.mjs`: both packers refuse a missing, stale or foreign renderer
+package. It proves the bundle carries the bytes this checkout built; keeping
+those prebuilt directories newer than the Rust edits is the release build order
+described above, not a packer decision.
 
 After writing, the archive is read back and compared entry by entry against the
 source bytes: count, length, SHA-256 and mode. The written file is compared with
@@ -155,6 +179,9 @@ PORTABLE_LAUNCHER_SMOKE=1 node --test --test-name-pattern "loopback origin" scri
 ```
 
 The suite assembles a fixture checkout from the real launcher, MCP and
-WebAssembly files plus a stand-in editor bundle, so it runs before
-`animator/editor/dist` exists and never touches shared build output. The optional
-smoke test starts and stops a loopback launcher.
+WebAssembly files plus a stand-in editor bundle carrying both renderer packages,
+so it runs before `animator/editor/dist` exists and never touches shared build
+output. It covers a complete folder, a missing fallback package, an unbuilt
+prebuilt package, a module changed after its manifest, a foreign glue and an
+extra file beside a package. The optional smoke test starts and stops a loopback
+launcher.

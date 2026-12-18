@@ -96,7 +96,7 @@
         "title": "The page will not load a project",
         "paragraphs": [
           "The editor imports its engine package from a local build directory and has no external fallback. If that package was never built, or was built for a different toolchain version, the editor cannot validate or sample a project and reports the failure instead of showing an empty stage.",
-          "Rebuild the engine package with the documented build script for this workspace, then reload the page. Use a desktop browser with WebGL, because the stage requires it.",
+          "Rebuild the engine package with the documented build script for this workspace, then reload the page. Use a desktop browser with WebGPU; the stage falls back to WebGL2 when WebGPU is missing, and shows the localized failure sentence with a retry when neither backend starts.",
           "A project that fails validation is a different case. The error names the offending field or identifier, the current project stays loaded and its history is untouched."
         ]
       },

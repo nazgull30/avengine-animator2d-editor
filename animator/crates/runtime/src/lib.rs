@@ -41,7 +41,8 @@ use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
     ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
     PathTrack, Pivot, PoseId,
-    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
+    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, SlotTintLayer, Transform2d, Vec2,
+    Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 use clip_time::source_time;
@@ -68,6 +69,7 @@ mod motion_variants;
 mod noise_motion;
 mod parameter;
 mod path;
+mod path_deform;
 mod periodic_motion;
 mod path_smoothing;
 mod playback;
@@ -156,6 +158,7 @@ pub use motion_variants::{
     MotionVariantsRequest, SupportDrift, SupportPoint, VariantChannelOffsets,
     bake_motion_variant_interval, generate_motion_variants,
 };
+pub use path_deform::{PathDeformSample, clip_path_deform_offsets, sample_path_deform_offsets};
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
     PATH_MAX_SUBDIVISION_DEPTH, PATH_MIN_TANGENT_SPEED, PATH_PARAMETER_BISECTION_STEPS,
@@ -443,6 +446,11 @@ pub struct SlotSample {
     /// white, so legacy samples keep their exact JSON bytes.
     #[serde(default, skip_serializing_if = "SlotColor::is_white")]
     pub tint: SlotColor,
+    /// Effective dark end of a two-color tint, combining the slot's static dark
+    /// tint with any keyed dark clip color. Omitted when the slot has no dark
+    /// end, so a slot without one keeps its exact legacy sample bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_tint: Option<SlotColor>,
     /// Resolved attachment id in the active skin, `None` when hidden.
     pub attachment_id: Option<AttachmentId>,
     pub pivot: Option<Pivot>,
@@ -472,6 +480,9 @@ pub struct Drawable {
     /// Effective straight RGBA multiplier; omitted when it is the identity.
     #[serde(default, skip_serializing_if = "SlotColor::is_white")]
     pub tint: SlotColor,
+    /// Effective dark end of a two-color tint; omitted when the slot has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_tint: Option<SlotColor>,
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
@@ -823,6 +834,31 @@ fn keyed_path_track<'a>(
             .find(|track| &track.constraint == constraint)
     })
     .filter(|track| !track.is_empty())
+}
+
+/// Interpolated live-point deformation of one path constraint at the sampled
+/// time.
+///
+/// A clip without a deformation block, or one whose block is empty, yields an
+/// empty vector, so a deformation-free document takes no extra work. `time_s` in
+/// the influence context is already the source key time, so the block is never
+/// retimed twice.
+fn path_deformation(
+    influence: Option<InfluenceContext<'_>>,
+    constraint: &ConstraintId,
+) -> Vec<Vec2> {
+    influence
+        .and_then(|context| {
+            context.clip.and_then(|clip| {
+                path_deform::clip_path_deform_offsets_at_source_time(
+                    clip,
+                    constraint,
+                    0,
+                    context.time_s,
+                )
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// Effective `spacing` and `start` of one path constraint at the clip-local
@@ -1293,18 +1329,21 @@ fn apply_constraints(
                 start,
                 mode,
             } => {
-                // Keyed placement is interpolated first, then the evaluated
-                // path is solved with the sampled distance and spacing, so an
-                // open path still clamps and a closed path still wraps.
+                // Keyed placement and the keyed curve deformation are resolved
+                // first, then the evaluated path is solved with the sampled
+                // distance and spacing, so an open path still clamps and a
+                // closed path still wraps.
                 let (spacing, start) =
                     path_placement(influence, &constraint.id, *spacing, *start);
+                let path =
+                    path_deform::offset_path_spec(path, &path_deformation(influence, &constraint.id));
                 let solved = modifier::solve_bone_path(
                     &solve_context,
                     &constraint.id,
                     locals,
                     &worlds,
                     chain,
-                    path,
+                    &path,
                     spacing,
                     start,
                     *mode,
@@ -1320,10 +1359,12 @@ fn apply_constraints(
                 start,
                 mode,
             } => {
-                // The live curve is resolved before this entry solves it; the
-                // keyed placement is interpolated on the same pre-solve step.
+                // The live curve and its deformation are resolved before this
+                // entry solves it; the keyed placement is interpolated on the
+                // same pre-solve step.
                 let (spacing, start) =
                     path_placement(influence, &constraint.id, *spacing, *start);
+                let deformation = path_deformation(influence, &constraint.id);
                 let solved = modifier::solve_weighted_path(
                     &solve_context,
                     &constraint.id,
@@ -1331,6 +1372,7 @@ fn apply_constraints(
                     &worlds,
                     chain,
                     path,
+                    &deformation,
                     spacing,
                     start,
                     *mode,
@@ -2275,6 +2317,7 @@ struct DiscreteTracks {
     attachments: HashMap<SlotId, Option<AttachmentId>>,
     draw_orders: HashMap<SlotId, i32>,
     colors: HashMap<SlotId, SlotColor>,
+    dark_colors: HashMap<SlotId, SlotColor>,
 }
 
 fn clip_discrete_tracks(
@@ -2310,9 +2353,11 @@ fn clip_discrete_tracks(
         if !mask_allows_slot(clip_mask, &track.slot) || track.keys.is_empty() {
             continue;
         }
-        tracks
-            .colors
-            .insert(track.slot.clone(), sample_slot_color_channel(&track.keys, time_s));
+        let sampled = sample_slot_color_channel(&track.keys, time_s);
+        match track.layer {
+            SlotTintLayer::Light => tracks.colors.insert(track.slot.clone(), sampled),
+            SlotTintLayer::Dark => tracks.dark_colors.insert(track.slot.clone(), sampled),
+        };
     }
     tracks
 }
@@ -2461,6 +2506,11 @@ fn resolve_slots(
         };
 
         let tint = discrete.colors.get(&slot.id).copied().unwrap_or(slot.tint);
+        let dark_tint = discrete
+            .dark_colors
+            .get(&slot.id)
+            .copied()
+            .or(slot.dark_tint);
         if visible {
             drawables.push((
                 layer_position,
@@ -2473,6 +2523,7 @@ fn resolve_slots(
                     draw_order,
                     blend_mode: slot.blend_mode,
                     tint,
+                    dark_tint,
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
@@ -2488,6 +2539,7 @@ fn resolve_slots(
             draw_order,
             blend_mode: slot.blend_mode,
             tint,
+            dark_tint,
             attachment_id,
             pivot,
             kind,

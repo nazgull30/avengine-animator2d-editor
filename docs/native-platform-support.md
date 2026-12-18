@@ -1,16 +1,18 @@
 # Native host platform support
 
-Status: **published evidence, desktop Metal and Android GLES measured; no
-Windows or Linux GPU run.** This document consolidates what the committed native
-hosts prove, which devices produced the receipts, and what remains unmeasured. It
+Status: **published evidence, desktop Metal, Android GLES and Chromium WebGPU or
+WebGL 2 measured; no Windows, Linux or WebKit GPU run.** This document
+consolidates what the committed native hosts prove, which devices produced the
+receipts, and what remains unmeasured. It
 is the platform half of
 [`docs/native-render-contract.md`](native-render-contract.md): the contract fixes
 what one frame owns, this page records where that ownership has actually run.
 
-Evidence revision: `main` at `d0d19c4` (2026-12-18, Asia/Krasnoyarsk), equal to
-this branch's parent. Documentation only: no crate, document, editor or device
-setting changed. At that revision the editor still drew through PixiJS with
-`preference: "webgl"` and the native path was not wired into the editor.
+Evidence revision: `2ff481d`, which retires PixiJS and presents, previews and
+exports through the Rust renderer in both the browser and the native consumers.
+The native receipts below date from `d0d19c4` and were not re-measured on a
+device in this pass; the browser rows and the published-bundle section were
+measured at `2ff481d`.
 
 Since `3df7f2d` the editor presents through the browser Rust renderer instead:
 the WebGPU package and its WebGL2 generation described in
@@ -92,11 +94,35 @@ cargo test --offline --manifest-path animator/Cargo.toml -p avengine-animator-re
 | Windows x64 | none | Vulkan | **untested**: no manifest enables `vulkan` for a Windows host | target compiles only; no device |
 | Windows x64 | none | DX12 | **untested**: no committed animator host enables `wgpu`'s `dx12` feature and none was run | none |
 | Linux x64 | none | Vulkan | **untested**: no manifest enables `vulkan` for a Linux host | target compiles only; no device |
-| Browser fallback | Chromium via Playwright | WebGL 2 (wasm host) | **shipped**: the browser half of the parity comparison, a wasm build rather than a native device | `reference/browser-parity` captures feed the comparison |
+| Browser, WebGPU | Chromium 141, Apple M1, `metal-3` adapter, 23 features | WebGPU (wasm host) | **shipped and measured**: still and animated frames, device recovery, timing | `animator/editor/tests/browser-renderer-compatibility.md`, capture in `runs/browser-compatibility` |
+| Browser, fallback | Chromium 141, `ANGLE (Apple, ANGLE Metal Renderer: Apple M1)` | WebGL 2 (wasm host, same crate plus `webgl`) | **shipped and measured**: the fallback that runs when `navigator.gpu` is missing or refuses | `reference/browser-parity` captures plus the same compatibility matrix |
+| Browser, neither backend | Chromium with WebGPU shadowed and WebGL 2 disabled | none | **shipped**: one localized sentence and a retry, no canvas, no crash | same matrix, "neither backend" row |
+
+## What a published bundle ships
+
+The web archive is a static bundle plus two lazy renderer packages emitted from
+the same checkout: `webgpu/` for the WebGPU host and `webgl2/` for the fallback
+built from `crates/wasm-render` with `--features wgpu,webgl`. Each is a
+wasm-bindgen module (2.4 MB and 6.1 MB) with a `manifest.json` of per-file
+SHA-256, and a browser fetches only the one it selects. The packer refuses a
+bundle whose package is missing, inconsistent with its manifest, or different
+from the prebuilt directory, so a release cannot ship a stage that never starts
+or a module older than the source beside it; `docs/releasing.md` step 3 rebuilds
+both first. The portable folder carries the same two directories inside
+`animator/editor/dist` and serves them from its loopback launcher.
+
+There is no native fallback in the browser: a page without either backend keeps
+unsaved edits, revision and history, reports one localized sentence naming the
+cause (`unsupported`, `package`, `adapter`, `device-lost`, `surface-lost`,
+`timeout`, `exception`) and retries by remounting the stage. Chromium's
+WebGL 2 is itself ANGLE over Metal on this macOS host, so the fallback receipt
+covers the ANGLE path and not a native GL driver.
 
 The only attached physical Android device is the Galaxy A10 above. No Windows,
-Linux, iOS, arm64 Android or WebGPU host produced a pixel receipt, and no
-receipt is inferred from the loader's version string: `vkEnumerateInstanceVersion`
+Linux, iOS or arm64 Android *native* host produced a pixel receipt, and the
+browser WebGPU row above is a wasm host rather than a native one, so no
+native WebGPU receipt exists. No receipt is inferred from the loader's version
+string: `vkEnumerateInstanceVersion`
 reports 1.1.0 on that device while `vkEnumeratePhysicalDevices` returns zero
 through `libvulkan.so`. The vendor module opened by absolute path does enumerate
 one Mali-G71 at API 1.1.108, but it exports no
@@ -252,6 +278,12 @@ features compile for Windows and Linux is likewise not a run.
 WebGPU or its WebGL2 generation, and nothing in the editor constructs a native
 instance, adapter or device. Every native result above comes from a consumer
 binary, never from the shipped editor path.
+- **Browser breadth.** The browser receipts are Chromium 141 on Apple silicon only:
+  WebGPU on a `metal-3` adapter and its ANGLE-over-Metal WebGL 2 fallback. No
+  Firefox, Safari or WebKit run was made in this pass because the local
+  Playwright cache holds no WebKit build, and no Windows, Linux, Android or iOS
+  browser was measured. A browser without `navigator.gpu` falls back to WebGL 2,
+  and one without either reports the localized sentence instead of a stage.
 - **Windows and Linux.** Vulkan and DX12 have no runtime receipt. The committed
   consumer manifests enable Metal (host, parity, preview) or GLES plus Vulkan
   (Android); a Windows or Linux receipt needs a host built with that backend and

@@ -9,7 +9,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [animator/](animator/README.md) | Cargo workspace, document format and compatibility rules |
 | [schema](animator/crates/schema/), [document](animator/crates/document/README.md), [runtime](animator/crates/runtime/README.md) | Parsing and validation, revisioned edits and history, pose sampling and constraints |
 | [wasm](animator/crates/wasm/README.md), [cli](animator/crates/cli/README.md), [mcp](animator/mcp/README.md) | Browser bindings, batch commands, the Node stdio MCP server and its loopback bridge |
-| [animator/editor/](animator/editor/README.md) | React, TypeScript and PixiJS editor, in-app Help and browser tests |
+| [animator/editor/](animator/editor/README.md) | React and TypeScript editor on the Rust browser renderer, in-app Help and browser tests |
 | [animator/launcher/](animator/launcher/) | Node build steps, loopback server and browser bridge |
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
 | [.agents/skills/codegraph/](.agents/skills/codegraph/SKILL.md) | Skill for navigating the Rust and Node source with the optional CodeGraph CLI |
