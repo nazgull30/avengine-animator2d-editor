@@ -182,13 +182,14 @@ Measured in this worktree on Apple Silicon macOS, Chromium 1260 from Playwright
 1.66.0 (headed, host GPU), Pages bundle served from `/releases/v0.1.0/`:
 
 ```text
-webgpu package: wasm 2507043 B, glue 88634 B, 3 files, manifest format 1
+webgpu package: wasm 2520343 B sha256 8312e47a62ad…, 3 files, manifest format 1
 pixi default:   0 requests under /webgpu/, no canvas element
 webgpu switch:  manifest + glue + one wasm request, draw code 0
-webgpu canvas pixels: 760x196, 22 colours, 4.7% non-uniform, 100.0% opaque
-repeat switch:  22 colours, 4.7% non-uniform
+webgpu canvas pixels: 760x196, 144 colours, 20.4% non-uniform, 100.0% opaque
+repeat switch:  144 colours, 20.4% non-uniform
 unsaved edit:   note survived both switches, document name unchanged
-fallback copy:  93 / 75 / 90 characters (unsupported / adapter / device lost)
+fallback copy:  93 characters with neither backend; WebGL2 takes over when
+                 WebGPU is missing or refused; a lost device: 90 characters
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror
@@ -196,11 +197,13 @@ viewport DPR 1:  backing 760x196, wheel zoom 2.117x, drag pan 60,-40 px,
                  painted blocks 22/59 classified picks, stable in 2 captures
 viewport DPR 2:  backing 1520x392, CSS coverage 29514 vs 29508 at DPR 1,
                  painted blocks 22/47 classified picks, stable in 2 captures
-webgl2 package: wasm 6385903 B sha256 f467232aca3c… under /releases/v0.1.0/
+webgl2 package: wasm 6386960 B sha256 c93b87e862ea… under /releases/v0.1.0/
 webgl2 select:  webgpu:adapter -> webgl2:ok, one canvas per attempt, draw code 0
 webgl2 restore: generation 2, replayed the unsaved note, document unchanged,
                  paint codes 0,0,0, readbacks 0, texture uploads 1->1
 webgl2 pixels:  320x160, 257 colours, 6% coverage, centroid 80,87.9
+webgl2 stage:   real editor, backend webgl2, playback 0.000->0.083 s,
+                 resize 760x187->580x131, restore generation 2, edit exported
 ```
 
 ### Deliberate gaps
