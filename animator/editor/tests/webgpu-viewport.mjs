@@ -147,23 +147,25 @@ function probesFrom(metrics, width, height) {
     for (let column = 0; column < 8; column += 1) {
       let count = 0;
       let total = 0;
-      let sumX = 0;
-      let sumY = 0;
+      let representative = null;
+      let best = 0;
       for (const dy of [0, 1]) {
         for (const dx of [0, 1]) {
           const index = (row * 2 + dy) * 16 + column * 2 + dx;
           const cell = metrics.cells[index];
           count += cell.count;
-          sumX += cell.x * cell.count;
-          sumY += cell.y * cell.count;
+          if (cell.count > best && cell.representative) {
+            best = cell.count;
+            representative = cell.representative;
+          }
         }
       }
       total = (width / 8) * (height / 8);
       probes.push({
         at: `${row},${column}`,
         fraction: total ? count / total : 0,
-        x: count ? sumX / count : (column + 0.5) * (width / 8),
-        y: count ? sumY / count : (row + 0.5) * (height / 8),
+        x: representative ? representative[0] : (column + 0.5) * (width / 8),
+        y: representative ? representative[1] : (row + 0.5) * (height / 8),
       });
     }
   }
@@ -187,6 +189,7 @@ async function checkAlignment(page, host, canvas, metrics, label) {
       y: probe.y * factor,
     }));
     const picks = await hitMap(page, host, canvas, probes);
+    const missInfo = probes.map((probe, at) => [probe, picks[at]]).find(([probe, pick]) => probe.fraction > 0.03 && !pick.bone);
     let checked = 0;
     let painted = 0;
     let empties = 0;
@@ -200,7 +203,8 @@ async function checkAlignment(page, host, canvas, metrics, label) {
         if (!picks[at].bone) {
           last =
             `${label}: painted block ${probe.at} picks nothing ` +
-            `(world ${JSON.stringify(picks[at].world)}, painted ${probe.fraction.toFixed(3)})`;
+            `(world ${JSON.stringify(picks[at].world)}, painted ${probe.fraction.toFixed(3)}, ` +
+            `extent ${JSON.stringify(await host.getAttribute("data-pick"))})`;
           break;
         }
       } else if (
@@ -273,11 +277,7 @@ async function seek(page, frame, total) {
 async function openStage(page) {
   await page.goto(entry);
   await page.locator(".stage canvas").first().waitFor();
-  await page.getByRole("button", { name: "Examples", exact: true }).click();
-  const item = page.getByRole("menuitem", { name: /^Mix and Match/ });
-  await item.waitFor();
-  await item.click();
-  await page.locator(".stage canvas").first().waitFor();
+  await page.getByRole("button", { name: "Animate", exact: true }).first().click();
   await page.getByLabel("Renderer").selectOption("webgpu");
   const canvas = page.locator('[data-renderer="webgpu"] canvas');
   await canvas.waitFor();

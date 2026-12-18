@@ -118,9 +118,10 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn
 `tests/editor-camera.mjs` needs no browser and no GPU: it checks CSS and device
 positions, zoom, pan, resize, four device pixel ratios, mirroring, the pixi
 placement and analytic picking against a synthetic sample. `tests/webgpu-viewport.mjs`
-serves the Pages bundle, opens two device pixel ratios, and compares the painted
-pixels of each frame with the pointer picks on an 8x8 grid of painted-cell
-centroids, after seeking, zooming, drag-panning, resizing and mirroring.
+serves the Pages bundle, opens the default project in Animate at device pixel
+ratio 1 and 2, and compares each presented frame with the pointer picks on an
+8x8 grid of painted pixels, after seeking, zooming, drag-panning, resizing and
+mirroring.
 
 `tests/renderer-choice.mjs` needs no browser and no GPU. `tests/webgpu-stage.mjs`
 serves `dist` under `/releases/v0.1.0/`, so the lazy package has to resolve
@@ -144,10 +145,10 @@ fallback copy:  93 / 75 / 90 characters (unsupported / adapter / device lost)
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror
-viewport DPR 1:  backing 760x196, zoom 2.117x, drag pan 60,-40 px,
-                 painted blocks 8/64 classified picks, stable in 2 captures, CSS coverage 2430
-viewport DPR 2:  backing 1520x392,
-                 painted blocks 8/63 classified picks, stable in 2 captures, CSS coverage 2425
+viewport DPR 1:  backing 760x196, wheel zoom 2.117x, drag pan 60,-40 px,
+                 painted blocks 22/59 classified picks, stable in 2 captures
+viewport DPR 2:  backing 1520x392, CSS coverage 29514 vs 29508 at DPR 1,
+                 painted blocks 22/47 classified picks, stable in 2 captures
 ```
 
 ### Deliberate gaps
