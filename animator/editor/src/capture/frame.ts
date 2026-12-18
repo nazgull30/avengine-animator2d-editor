@@ -11,7 +11,7 @@
 // draw list, vertex, index or tint crosses the boundary.
 
 import { loadGpuPackage } from "../renderer/gpuPackage";
-import { decodeRgba8 } from "../renderer/textures";
+import { decodeImage } from "../decodedImage";
 import { applyBackgroundAlpha } from "./alpha";
 import {
   CAPTURE_FLIP_HEIGHT,
@@ -146,9 +146,14 @@ export async function openCapture(
       if (uploaded.has(id)) continue;
       const file = current.assets.file(id);
       if (!file) continue;
-      const image = await decodeRgba8(file);
-      renderer.upload_texture(id, image.width, image.height, image.data);
-      uploaded.add(id);
+      const image = await decodeImage(file);
+      try {
+        const rgba = await image.rgba8();
+        renderer.upload_texture(id, rgba.width, rgba.height, rgba.data);
+        uploaded.add(id);
+      } finally {
+        image.dispose();
+      }
     }
   };
 
