@@ -17,6 +17,11 @@
 //
 // Without a built package, Playwright or a usable adapter the run reports that
 // gap and exits zero; clean capture stays opt-in.
+//
+// The stage and the clean capture load the same prebuilt package directory, so
+// both must come from the current crate source: a stale package can fail to
+// restore the stage surface, fall back to PixiJS and leave only the canvas
+// route. The run below reports that fallback instead of its clear colour.
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -320,6 +325,33 @@ try {
       null,
       { timeout: 30000 },
     );
+  }
+  if (BACKEND === "webgpu") {
+    // The clean capture runs only while the Rust stage is live. A package
+    // that cannot restore its canvas surface (for example a prebuilt one
+    // older than the source) falls back to PixiJS, and every request then
+    // takes the canvas route; report that instead of measuring its clear
+    // colour as if the clean capture produced it.
+    try {
+      await page.waitForFunction(
+        () =>
+          ["webgpu", "recovered"].includes(
+            document.querySelector("[data-renderer-status]")?.dataset
+              .rendererStatus ?? "",
+          ),
+        null,
+        { timeout: 30000 },
+      );
+    } catch {
+      const reason = await page.evaluate(() => {
+        const status = document.querySelector("[data-renderer-status]");
+        return status?.textContent?.trim() || null;
+      });
+      assert.fail(
+        `the WebGPU stage did not mount${reason ? `: ${reason}` : ""}; ` +
+          `rebuild the package with ${BUILD_HINT}`,
+      );
+    }
   }
   await page.locator("canvas").first().waitFor();
   await page.addStyleTag({ content: ".animatorHint { display: none }" });
