@@ -255,10 +255,11 @@ choose the `vine` folder containing `animator.ron`.
   `vine-control` bones bend the curve, and the thirteen `vine1`…`vine13` bones
   ride it, each one stretching to reach the next arc-length sample. Select a
   control bone and open **Graph** to see the rotation and scale keys that shape
-  the growth; the chain bones themselves carry no transform keys.
+  the growth. Only the first chain bone, `vine1`, also has scale keys.
 - **Grow** also keys the path spacing under **Path**, so the chain starts
-  collapsed and lengthens as the vine grows, and it fades the slot from a warm
-  stem colour to near white at 10.37 s in **Slot colour**.
+  nearly collapsed and lengthens as the vine grows. The spacing curve compensates
+  for differences in arc-length sampling along the bends. **Slot colour** fades
+  the stem from warm gold to near white by 10.37 s.
 - Scrub the **Frame** ruler: the driver keys advance in sequence, so the curl
   appears to unroll from the root outward instead of the whole stem moving at
   once.
@@ -270,6 +271,9 @@ choose the `vine` folder containing `animator.ron`.
 Grow and Sway keys, the colour track and the reopen round trip through the
 standalone MCP surface, and compares sampled landmarks with the upstream Spine
 timeline when `ANIMATOR_VINE_REFERENCE` names a generated landmark file.
+When generating landmarks, evaluate each scale axis with its own Bézier controls:
+the first four values describe X and the next four describe Y. Using X controls
+for both axes distorts the driver poses between keys.
 
 The art is third-party material under a noncommercial licence: see
 [`examples/vine/license.txt`](vine/license.txt). Keep that file beside `animator.ron` in

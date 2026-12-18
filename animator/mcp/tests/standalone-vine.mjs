@@ -167,11 +167,14 @@ describe("vine example", () => {
       const grown = await at(7.6);
       const last = await at(GROW_END);
       assert.ok(Math.hypot(first.base.tx, first.base.ty) < 12);
-      assert.ok(grown.tip.ty > 820, `grown tip y ${grown.tip.ty}`);
       assert.ok(last.tip.ty > 780, `settled tip y ${last.tip.ty}`);
-      assert.ok(grown.tip.tx < 200 && grown.tip.tx > -200);
       const middle = await at(3.4);
-      assert.ok(middle.tip.ty > 950);
+      // Check the last bone's origin both between driver scale keys and at
+      // full extension of the drivers. Small spacing errors compound over 12 spans.
+      for (const [pose, x, y] of [[middle, 48.27, 1001.56], [grown, 7.49, 876.82]]) {
+        const drift = Math.hypot(pose.tip.tx - x, pose.tip.ty - y);
+        assert.ok(drift < 4, `Grow tip drift ${drift} near (${x}, ${y})`);
+      }
       for (const pose of [first, grown, last, middle]) {
         for (const point of [pose.base, pose.tip]) {
           assert.ok(Number.isFinite(point.tx) && Number.isFinite(point.ty));
@@ -200,8 +203,8 @@ describe("vine example", () => {
     const reference = JSON.parse(await readFile(referencePath, "utf8"));
     const { tools } = await open();
     try {
-      // A few units of arc-length drift are expected: ours samples exact arc
-      // length while Spine integrates each curve with ten chords.
+      // The reference estimates segment lengths with four chords, then
+      // subdivides each cubic into ten chords for distance lookup.
       const tolerance = 40;
       let worst = 0;
       for (const sample of reference.samples) {
