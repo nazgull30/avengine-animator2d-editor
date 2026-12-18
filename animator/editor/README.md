@@ -491,7 +491,7 @@ node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
-NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibility.mjs  # browser/adapter matrix, recovery, switching, timing
+NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibility.mjs  # browser/adapter matrix, recovery, switching, device counts, timing
 ```
 
 Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):

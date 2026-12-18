@@ -18,7 +18,8 @@ and exits zero, because the PixiJS stage is still a correct studio.
 
 ## Measured coverage
 
-One run on the host, Chromium 161.0.8219.4 (Playwright 1.66.1, headed, Metal):
+Four runs on the host, Chromium 160.0.8195.19 (Playwright 1.66.0, headed, Metal);
+the switching rows repeat in every run and the rest come from the first:
 
 | Browser surface | Value |
 | --- | --- |
@@ -34,7 +35,11 @@ One run on the host, Chromium 161.0.8219.4 (Playwright 1.66.1, headed, Metal):
 | `navigator.gpu` deleted (as a real browser without WebGPU) | WebGL2 | 60 colours, resize 75 colours, context restore generation 2 with 75 colours, 120 frames p50 16.7 ms / p95 18.5 ms, no `webgpu/` request |
 | WebGPU and WebGL2 both unavailable | PixiJS | localized sentence, 506 colours |
 | WebGPU device destroyed | PixiJS | localized "device was lost" sentence, unsaved edit exported |
-| Repeated example opens (Orbit, Fabric, Ribbon ×2) on WebGL2 | WebGL2 | one wasm fetch, one Rust canvas per host, 5 fresh host nodes, +10.6 to +17.8 MiB JS heap over six opens |
+| Repeated project opens (Orbit, Fabric, Ribbon ×2) on forced WebGL2 | WebGL2 | six opens, one wasm fetch, 5 to 6 fresh host nodes, 6 WebGL2 devices, +3.7 to +8.4 MiB JS heap, no page error |
+| Repeated project opens on WebGPU | WebGPU | six opens, one wasm fetch, 5 to 6 fresh host nodes, 6 WebGPU devices, +3.9 to +10.0 MiB JS heap, no page error |
+| Three opens in one burst on WebGL2 (superseded builds) | WebGL2 | 3 devices requested, one canvas, a presented frame, no page error |
+| A lost context and a project open racing the restore | WebGL2 | the new stage presents on WebGL2, no fallback, no page error |
+| Stored `webgpu` choice, no query override, then a project open | WebGL2 | backend unchanged, storage still `webgpu` |
 | Default start | PixiJS | no GPU package requested |
 
 The `webgpu/` package is fetched once on the WebGPU path and never on the
@@ -44,21 +49,32 @@ Rust canvas cannot be masked by PixiJS.
 
 ## Findings
 
-- **Intermittent wasm-bindgen closure error on the WebGL2 stage.** While the
-  editor remounts the stage on repeated example opens, the page can throw
-  `closure invoked recursively or after being dropped` as an uncaught error.
-  It reproduced in 5 of 6 probe runs and 4 of 4 harness runs (1–2 errors per
-  six opens), and never on the WebGPU backend in three probe runs. The
+- **The wasm-bindgen closure error on the WebGL2 stage is fixed at the
+  source.** While the editor remounted the stage on repeated example opens, the
+  page could throw `closure invoked recursively or after being dropped`. The
   `webgl2` host registers `webglcontextlost` / `webglcontextrestored` closures
-  on the canvas and returns them with the renderer; the JS listeners are not
-  removed before the closures are freed, so a late context event calls a
-  dropped closure. Reported, not fixed here: the fix belongs in
-  `crates/wasm-render/src/browser.rs`.
+  on the canvas; the stage detached the canvas and then freed the generation,
+  and dropping the surface reports a loss, so the browser called a closure
+  wasm-bindgen had already freed. `BrowserRenderer` now removes every canvas
+  listener in its own `Drop` before those closures are freed, so the error
+  cannot occur instead of being tolerated: all four runs after the fix raised
+  no uncaught page error, and the harness fails on any page error at all.
 - **A new Rust device per project open.** Opening an example remounts the
   editor (`key={generation}` in `main.tsx`), so the stage host, its canvas and
-  its GPU device are rebuilt. The JS heap grew 10.6–17.8 MiB over six opens.
-  GPU memory is not measurable from the page, so this is a JS-heap observation,
-  not a proven GPU leak.
+  its GPU device are rebuilt. Four runs measured one device per open on both
+  backends (six opens, six devices) and a JS heap growth of 3.7–10.0 MiB.
+  Reusing the device would mean hoisting the generation out of the remounted
+  editor while keeping its checkpoint namespace, texture replacements and
+  context restoration intact: that is independent work, recorded here rather
+  than attempted. GPU memory is not measurable from the page, so this is a
+  JS-heap observation, not a proven GPU leak.
+- **The remembered renderer choice survives a supported project switch.**
+  With `avengine.animator.renderer` set to `webgpu` and no `?renderer=`
+  override, opening another project keeps the WebGL2 stage and leaves the
+  stored value alone. A test that starts without either is initialization, not
+  preference loss. A fallback does write `pixi` to storage (`onFallback` in
+  `main.tsx`), so a fixture the host cannot replay reports `exception` and
+  forgets the choice; the harness distinguishes the two by reading storage.
 - **A lost WebGPU device returns to PixiJS, not WebGL2**, even when WebGL2 is
   available. That matches the localized copy and the fallback contract; it is
   recorded because it is the one step that does not try the ordered backends

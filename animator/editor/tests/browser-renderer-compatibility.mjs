@@ -7,10 +7,14 @@
 // The run covers WebGPU, WebGPU present but refusing an adapter, WebGPU shadowed
 // so the WebGL2 fallback presents, neither backend (PixiJS), a lost WebGPU
 // device, a lost and restored WebGL2 context, repeated example (project)
-// switching and a frame-timing and heap-growth sample on each backend.
+// switching on both Rust backends, a burst of superseded opens, and a
+// frame-timing and heap-growth sample on each backend.
 //
 // It records the actual browser build and the adapter strings it found, so the
-// evidence says which engine and GPU the result belongs to. Every measurement is
+// evidence says which engine and GPU the result belongs to. Each switching run
+// counts the GPU devices the stage created and the JS heap it grew, and any
+// uncaught page error fails the run: a known wasm-bindgen message is no longer
+// tolerated. Every measurement is
 // text captured from the page or computed from a canvas screenshot in Node; no
 // image is attached to the report.
 //
@@ -210,6 +214,158 @@ async function frameTiming(page, frames = 120) {
 const heap = (page) =>
   page.evaluate(() => globalThis.performance?.memory?.usedJSHeapSize ?? null);
 
+/** A browser without `navigator.gpu`, which is the fallback's own audience. */
+const withoutWebgpu = () => {
+  delete Navigator.prototype.gpu;
+  delete window.navigator.gpu;
+};
+
+/**
+ * Count the devices the stage creates, per backend.
+ *
+ * One presenting generation is one device: the WebGL2 fallback asks the
+ * canvas the stage classed `webgpuCanvas` for a context, and WebGPU asks an
+ * adapter for one. The throwaway canvases used to probe capabilities carry no
+ * such class, so a probe never inflates the count.
+ */
+const countDevices = () => {
+  const counters = { webgl2: 0, webgpu: 0 };
+  globalThis.__compatDevices = counters;
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+    const context = getContext.call(this, type, ...rest);
+    if (type === "webgl2" && context && String(this.className).includes("webgpuCanvas")) {
+      counters.webgl2 += 1;
+    }
+    return context;
+  };
+  const gpu = navigator.gpu;
+  if (!gpu) return;
+  const requestAdapter = gpu.requestAdapter.bind(gpu);
+  gpu.requestAdapter = async (...args) => {
+    const adapter = await requestAdapter(...args);
+    if (!adapter) return adapter;
+    const requestDevice = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (...rest) => {
+      counters.webgpu += 1;
+      return requestDevice(...rest);
+    };
+    return adapter;
+  };
+};
+
+/** Device creations counted so far in the page that counted them. */
+const devices = (page) =>
+  page.evaluate(() => ({ ...(globalThis.__compatDevices ?? { webgl2: 0, webgpu: 0 }) }));
+
+/** The six opens every switching run performs, alternating three examples. */
+const skins = ["orbit", "fabric", "ribbon", "orbit", "fabric", "ribbon"];
+const exampleLabels = { orbit: "Orbit", fabric: "Fabric", ribbon: "Ribbon" };
+
+/** Click one example in the Examples menu; the caller waits for its stage. */
+async function openExample(page, skin) {
+  await page.getByRole("button", { name: "Examples", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Examples" });
+  await menu.waitFor();
+  const items = menu.getByRole("menuitem");
+  const count = await items.count();
+  for (let item = 0; item < count; item += 1) {
+    if ((await items.nth(item).innerText()).startsWith(exampleLabels[skin])) {
+      await items.nth(item).click();
+      return;
+    }
+  }
+  assert.fail(`example ${skin} is listed in the menu`);
+}
+
+/** One presented project open, read from the stage's own receipts. */
+const stageFacts = (page, skin) =>
+  page.evaluate((name) => {
+    const host = document.querySelector('[data-renderer="webgpu"]');
+    return {
+      skin: name,
+      generation: Number(host?.getAttribute("data-renderer-generation")),
+      paints: Number(host?.getAttribute("data-paints")),
+      items: Number(host?.getAttribute("data-items")),
+      canvases: host?.querySelectorAll("canvas").length ?? 0,
+      // The workspace remounts the editor per opened project, so the host node
+      // and its Rust device are replaced while the generation number restarts.
+      remounted: host?.dataset.compatTag !== "kept",
+    };
+  }, skin);
+
+/** Open every listed example in order and measure what the run cost. */
+async function switchProjects(page, order) {
+  const countsBefore = await devices(page);
+  const before = await heap(page);
+  await page.evaluate(() => {
+    const host = document.querySelector('[data-renderer="webgpu"]');
+    if (host) host.dataset.compatTag = "kept";
+  });
+  const stages = [];
+  for (const skin of order) {
+    await openExample(page, skin);
+    await page.waitForFunction(
+      (value) => document.querySelector('select[aria-label="Skin"]')?.value === value,
+      skin,
+      { timeout: 90_000 },
+    );
+    await waitStage(page);
+    stages.push(await stageFacts(page, skin));
+  }
+  const after = await heap(page);
+  const countsAfter = await devices(page);
+  return { stages, before, after, countsBefore, countsAfter };
+}
+
+/**
+ * Assert one switching run and return what it measured.
+ *
+ * A remounted editor builds a fresh generation, so the device count grows by
+ * one per remount rather than staying fixed. Recording both numbers is what
+ * makes that cost visible; nothing here pretends the device is reused.
+ */
+function checkSwitching(measured, wasm, backend) {
+  const { stages, before, after, countsBefore, countsAfter } = measured;
+  const created = {
+    webgl2: countsAfter.webgl2 - countsBefore.webgl2,
+    webgpu: countsAfter.webgpu - countsBefore.webgpu,
+  };
+  assert.ok(stages.length >= 6, `at least six project opens: ${stages.length}`);
+  for (const stage of stages) {
+    assert.ok(stage.generation >= 1, `a generation presents after opening ${stage.skin}`);
+    assert.equal(stage.canvases, 1, `one Rust canvas presents for ${stage.skin}`);
+    assert.ok(stage.items > 0, `${stage.skin} draws items`);
+    assert.ok(stage.paints > 0, `${stage.skin} paints at least one frame`);
+  }
+  assert.equal(wasm, 1, "one wasm fetch for all switches");
+  assert.ok(
+    created[backend] >= 1 && created[backend] <= stages.length,
+    `one ${backend} device per project open: ${JSON.stringify(created)}`,
+  );
+  const growthMb = before === null || after === null ? null : (after - before) / 1048576;
+  if (growthMb !== null) assert.ok(growthMb < 64, `heap growth stays bounded: ${growthMb.toFixed(1)} MiB`);
+  return {
+    backend,
+    switches: stages.length,
+    freshHosts: stages.filter((stage) => stage.remounted).length,
+    devicesCreated: created,
+    heapBefore: before,
+    heapAfter: after,
+    growthMb,
+  };
+}
+
+/** The heap sentence of one switching run, or the gap it left. */
+function heapNote(summary) {
+  if (summary.growthMb === null) return "heap unmeasured";
+  return (
+    `heap ${(summary.heapBefore / 1048576).toFixed(1)} -> ` +
+    `${(summary.heapAfter / 1048576).toFixed(1)} MiB ` +
+    `(${summary.growthMb >= 0 ? "+" : ""}${summary.growthMb.toFixed(1)})`
+  );
+}
+
 let browser;
 try {
   // A real compositor is required for readable GPU pixels: launch headed, as the
@@ -223,7 +379,7 @@ try {
   evidence.browser = { version: browser.version(), chromium: browser.version() };
 
   const errors = [];
-  const open = async (init) => {
+  const open = async (...inits) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(90_000);
@@ -233,7 +389,7 @@ try {
       own.push(error.message);
     });
     page.on("request", (request) => request.url());
-    if (init) await page.addInitScript(init);
+    for (const init of inits.flat()) await page.addInitScript(init);
     return { context, page, own };
   };
 
@@ -516,15 +672,12 @@ try {
     await context.close();
   }
 
-  // 7. Repeated example (project) switching on the fallback: one generation, one
-  // Rust canvas, one wasm fetch, bounded heap growth and live frames each time.
+  // 7. Repeated example (project) switching on the forced WebGL2 fallback: every
+  // open presents one canvas, fetches the wasm once, builds one device, keeps the
+  // heap bounded and raises no page error; then a burst of opens is superseded
+  // before any of them presents, and one stage remains.
   {
-    const { context, page, own } = await open(() => {
-      // A real browser without WebGPU has no property at all, so delete it
-      // instead of shadowing the value: capability detection checks presence.
-      delete Navigator.prototype.gpu;
-      delete window.navigator.gpu;
-    });
+    const { context, page, own } = await open(countDevices, withoutWebgpu);
     const requests = [];
     page.on("request", (request) => requests.push(request.url()));
     page.on("dialog", async (dialog) => dialog.accept());
@@ -532,110 +685,199 @@ try {
     await page.locator('[data-renderer="webgpu"] canvas').waitFor();
     await waitStage(page);
 
-    const skins = ["orbit", "fabric", "ribbon", "orbit", "fabric", "ribbon"];
-    const items = page.getByRole("menu", { name: "Examples" }).getByRole("menuitem");
-    const labels = { orbit: "Orbit", fabric: "Fabric", ribbon: "Ribbon" };
-    const before = await heap(page);
+    const measured = await switchProjects(page, skins);
+    const wasm = requests.filter((url) => url.includes("/webgl2/") && url.endsWith("_bg.wasm"));
+    const summary = checkSwitching(measured, wasm.length, "webgl2");
+    if (summary.growthMb === null) {
+      evidence.limitations.push("heap growth not measured: performance.memory unavailable");
+    }
+    evidence.coverage.switching = summary;
+    note(
+      `switching (WebGL2 fallback): ${summary.switches} project opens, one wasm fetch, ` +
+        `${summary.freshHosts} fresh host node(s), ` +
+        `${summary.devicesCreated.webgl2} WebGL2 device(s), ${heapNote(summary)}`,
+    );
+    assert.deepEqual(own, [], "no page error while the WebGL2 stage is remounted");
+
+    // Cancellation: three opens requested before the first one presents. The
+    // lifecycle drops the superseded host instead of adopting it, so one canvas
+    // and one presenting device remain.
+    const burstBefore = await devices(page);
+    await openExample(page, "orbit");
+    await openExample(page, "fabric");
+    await openExample(page, "ribbon");
+    await page.waitForFunction(
+      () => document.querySelector('select[aria-label="Skin"]')?.value === "ribbon",
+      undefined,
+      { timeout: 90_000 },
+    );
+    await waitStage(page);
+    const burstAfter = await devices(page);
+    const burstStage = await stageFacts(page, "ribbon");
+    assert.equal(burstStage.canvases, 1, "one canvas after a burst of project opens");
+    assert.ok(burstStage.paints > 0, "the burst presents a frame");
+    const burstDevices = burstAfter.webgl2 - burstBefore.webgl2;
+    assert.ok(
+      burstDevices >= 1 && burstDevices <= 3,
+      `a burst of three opens builds at most three devices: ${burstDevices}`,
+    );
+    evidence.coverage.rapidRemounts = {
+      opens: 3,
+      devices: burstDevices,
+      canvases: burstStage.canvases,
+      paints: burstStage.paints,
+    };
+    note(
+      `rapid remounts: 3 opens in a burst, ${burstDevices} WebGL2 device(s), ` +
+        `${burstStage.canvases} canvas, ${burstStage.paints} paint(s)`,
+    );
+    assert.deepEqual(own, [], "no page error on rapid remounts");
+
+    // A surface restore racing a project switch: the presenting context is
+    // lost, another project is opened before the restore lands, and the new
+    // stage must present on WebGL2 rather than fall back to PixiJS. The
+    // restored event belongs to a canvas the switched editor already
+    // detached, so it must reach no freed closure and rebuild nothing.
     await page.evaluate(() => {
-      document.querySelector('[data-renderer="webgpu"]').dataset.compatTag = "kept";
+      const canvas = document.querySelector('[data-renderer="webgpu"] canvas');
+      const gl = canvas?.getContext("webgl2");
+      const lose = gl?.getExtension("WEBGL_lose_context");
+      if (!lose) throw new Error("WEBGL_lose_context is unavailable");
+      canvas.dataset.restore = "pending";
+      canvas.addEventListener("webglcontextrestored", () => {
+        canvas.dataset.restore = "yes";
+      });
+      lose.loseContext();
+      setTimeout(() => lose.restoreContext(), 250);
     });
-    const stages = [];
-    for (const [index, skin] of skins.entries()) {
-      await page.getByRole("button", { name: "Examples", exact: true }).click();
-      const menu = page.getByRole("menu", { name: "Examples" });
-      await menu.waitFor();
-      const count = await items.count();
-      let target = -1;
-      for (let item = 0; item < count; item += 1) {
-        if ((await items.nth(item).innerText()).startsWith(labels[skin])) {
-          target = item;
-          break;
-        }
-      }
-      assert.ok(target >= 0, `example ${skin} is listed`);
-      await items.nth(target).click();
+    await openExample(page, "fabric");
+    await page.waitForFunction(
+      () => document.querySelector('select[aria-label="Skin"]')?.value === "fabric",
+      undefined,
+      { timeout: 90_000 },
+    );
+    await waitStage(page);
+    await page.waitForTimeout(600);
+    const restoreStatus = page.locator("[data-renderer-status]");
+    assert.equal(
+      await restoreStatus.getAttribute("data-renderer-backend"),
+      "webgl2",
+      "a restore racing a project switch keeps presenting on WebGL2",
+    );
+    assert.match(await restoreStatus.innerText(), /WebGL2/);
+    evidence.coverage.restoreDuringSwitch = {
+      backend: await restoreStatus.getAttribute("data-renderer-backend"),
+      statusText: await restoreStatus.innerText(),
+    };
+    note(`restore during a project switch: ${await restoreStatus.innerText()}`);
+    assert.deepEqual(own, [], "no page error when a restore races a project switch");
+    await context.close();
+  }
+
+  // 7b. The same switching run on a real WebGPU adapter, so a driver-level
+  // device is counted on the path the studio prefers.
+  {
+    const { context, page, own } = await open(countDevices);
+    const requests = [];
+    page.on("request", (request) => requests.push(request.url()));
+    page.on("dialog", async (dialog) => dialog.accept());
+    await page.goto(`${entry}?renderer=webgpu`);
+    await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+    await waitStage(page);
+    const backend = await page
+      .locator("[data-renderer-status]")
+      .getAttribute("data-renderer-backend");
+    if (backend !== "webgpu") {
+      evidence.limitations.push("WebGPU switching needs a real WebGPU adapter");
+      note("switching (WebGPU): no adapter, so only the WebGL2 run covered remounts");
+    } else {
+      const measured = await switchProjects(page, skins);
+      const wasm = requests.filter((url) => url.includes("/webgpu/") && url.endsWith("_bg.wasm"));
+      const summary = checkSwitching(measured, wasm.length, "webgpu");
+      evidence.coverage.switchingWebgpu = summary;
+      note(
+        `switching (WebGPU): ${summary.switches} project opens, one wasm fetch, ` +
+          `${summary.freshHosts} fresh host node(s), ` +
+          `${summary.devicesCreated.webgpu} WebGPU device(s), ${heapNote(summary)}`,
+      );
+      // Cancellation on the preferred backend as well: one open supersedes
+      // another before its device finishes presenting.
+      const burstBefore = await devices(page);
+      await openExample(page, "orbit");
+      await openExample(page, "fabric");
       await page.waitForFunction(
-        (value) => document.querySelector('select[aria-label="Skin"]')?.value === value,
-        skin,
+        () => document.querySelector('select[aria-label="Skin"]')?.value === "fabric",
+        undefined,
         { timeout: 90_000 },
       );
       await waitStage(page);
-      stages.push({
-        skin,
-        generation: Number(
-          await page.evaluate(() =>
-            document.querySelector('[data-renderer="webgpu"]')?.getAttribute(
-              "data-renderer-generation",
-            ),
-          ),
-        ),
-        paints: Number(
-          await page.evaluate(() =>
-            document.querySelector('[data-renderer="webgpu"]')?.getAttribute("data-paints"),
-          ),
-        ),
-        items: Number(
-          await page.evaluate(() =>
-            document.querySelector('[data-renderer="webgpu"]')?.getAttribute("data-items"),
-          ),
-        ),
-        canvases: await page.locator('[data-renderer="webgpu"] canvas').count(),
-        // The workspace remounts the editor per opened project, so the host node
-        // and its Rust device are replaced while the generation number restarts.
-        remounted: !(await page.evaluate(
-          () =>
-            document.querySelector('[data-renderer="webgpu"]')?.dataset.compatTag ===
-            "kept",
-        )),
-        index,
-      });
-    }
-    const after = await heap(page);
-    for (const stage of stages) {
-      assert.ok(stage.generation >= 1, "a generation presents after every open");
-      assert.equal(stage.canvases, 1, "one Rust canvas presents");
-      assert.ok(stage.items > 0, "each example draws items");
-    }
-    for (const stage of stages) {
-      assert.ok(stage.paints > 0, "each example paints at least one frame");
-    }
-    const wasm = requests.filter((url) => url.includes("/webgl2/") && url.endsWith("_bg.wasm"));
-    assert.equal(wasm.length, 1, "one wasm fetch for all switches");
-    if (before !== null && after !== null) {
-      const growthMb = (after - before) / (1024 * 1024);
-      assert.ok(growthMb < 64, `heap growth stays bounded: ${growthMb.toFixed(1)} MiB`);
-      evidence.coverage.switching = { skins, heapBefore: before, heapAfter: after, growthMb };
-      note(
-        `switching: ${skins.length} example opens, one wasm fetch, ` +
-          `${stages.filter((stage) => stage.remounted).length} fresh host node(s), ` +
-          `heap ${(before / 1048576).toFixed(1)} -> ${(after / 1048576).toFixed(1)} MiB ` +
-          `(${growthMb >= 0 ? "+" : ""}${growthMb.toFixed(1)})`,
+      const burstAfter = await devices(page);
+      const burstStage = await stageFacts(page, "fabric");
+      const burstDevices = burstAfter.webgpu - burstBefore.webgpu;
+      assert.equal(burstStage.canvases, 1, "one canvas after a WebGPU burst");
+      assert.ok(burstStage.paints > 0, "the WebGPU burst presents a frame");
+      assert.ok(
+        burstDevices >= 1 && burstDevices <= 2,
+        `a two-open burst builds at most two WebGPU devices: ${burstDevices}`,
       );
-    } else {
-      evidence.limitations.push("heap growth not measured: performance.memory unavailable");
-      note(`switching: ${skins.length} example opens, one wasm fetch, heap unmeasured`);
+      evidence.coverage.rapidRemountsWebgpu = {
+        opens: 2,
+        devices: burstDevices,
+        canvases: burstStage.canvases,
+        paints: burstStage.paints,
+      };
     }
-    // An intermittent wasm-bindgen closure error appears while the editor is
-    // remounted with the WebGL2 stage mounted; record it instead of hiding it.
-    const unexpected = own.filter(
-      (message) => !/closure invoked recursively or after being dropped/.test(message),
-    );
-    assert.deepEqual(unexpected, [], "only the known closure error may appear");
-    const closureErrors = own.length - unexpected.length;
-    evidence.coverage.switching = {
-      ...evidence.coverage.switching,
-      freshHosts: stages.filter((stage) => stage.remounted).length,
-      closureErrors,
+    assert.deepEqual(own, [], "no page error while the WebGPU stage is remounted");
+    await context.close();
+  }
+
+  // 7c. The remembered choice survives a project switch. With `webgpu` stored
+  // and no query override, opening another example remounts the editor on the
+  // same Rust backend and leaves the stored preference alone; a page that never
+  // stored anything starting on PixiJS is initialization, not preference loss.
+  {
+    const chooseRust = () => {
+      try {
+        globalThis.localStorage.setItem("avengine.animator.renderer", "webgpu");
+      } catch {
+        // The first document is about:blank, where storage is unavailable.
+      }
     };
-    if (closureErrors > 0) {
-      evidence.limitations.push(
-        `${closureErrors} intermittent wasm-bindgen closure error(s) while the editor remounts the WebGL2 stage on repeated example opens`,
-      );
-      note(
-        `switching: ${closureErrors} intermittent wasm-bindgen closure error(s) on the WebGL2 stage; ` +
-          "the host node and its Rust device are replaced per project open",
-      );
-    }
+    const { context, page, own } = await open(countDevices, withoutWebgpu, chooseRust);
+    page.on("dialog", async (dialog) => dialog.accept());
+    await page.goto(entry);
+    await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+    await waitStage(page);
+    const status = page.locator("[data-renderer-status]");
+    assert.equal(
+      await status.getAttribute("data-renderer-backend"),
+      "webgl2",
+      "a stored choice opens on the Rust fallback without a query override",
+    );
+
+    const stored = () =>
+      page.evaluate(() => globalThis.localStorage.getItem("avengine.animator.renderer"));
+    const choiceBefore = await stored();
+    await openExample(page, "fabric");
+    await page.waitForFunction(
+      () => document.querySelector('select[aria-label="Skin"]')?.value === "fabric",
+      undefined,
+      { timeout: 90_000 },
+    );
+    await waitStage(page);
+    assert.equal(
+      await status.getAttribute("data-renderer-backend"),
+      "webgl2",
+      "a project switch keeps presenting with the remembered Rust backend",
+    );
+    assert.equal(await stored(), choiceBefore, "a supported switch never rewrites the choice");
+    evidence.coverage.rememberedChoice = {
+      choice: await stored(),
+      backend: await status.getAttribute("data-renderer-backend"),
+      switches: 1,
+    };
+    note(`remembered choice: webgl2 kept across a project switch, storage ${await stored()}`);
+    assert.deepEqual(own, [], "no page error while the remembered choice is kept");
     await context.close();
   }
 
