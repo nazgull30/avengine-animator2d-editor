@@ -277,6 +277,9 @@ export function WebGpuStage(props: WebGpuStageProps) {
         paints.current += 1;
         host.current.dataset.paints = String(paints.current);
         host.current.dataset.meshes = String(receipt.meshes);
+        // How the canvas composites: an opaque surface cannot show the guide
+        // layer or the stage chrome behind it, so a probe can tell them apart.
+        host.current.dataset.surfaceAlpha = generation.renderer.canvas_alpha_mode;
         // A document may name artwork this stage never received; the count is
         // published so a placeholder silhouette stays visible to a probe.
         host.current.dataset.missingTextures = String(

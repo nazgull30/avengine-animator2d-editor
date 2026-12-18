@@ -47,6 +47,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Stage, zoomBy, type Camera } from "./Stage";
+import { stageGrid } from "./editorCamera";
 import {
   RendererChoiceSelect,
   RendererStatusLine,
@@ -379,6 +380,9 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
+  // Grid cell, grid placement and world-axis offsets shared with the PixiJS
+  // stage, so the Rust pane reproduces the same stage chrome.
+  const stageChrome = stageGrid(camera, doc.units.pixels_per_unit);
   // An automatic camera keeps the whole live clip framed. Choosing another clip
   // refits once, while a manual zoom or pan leaves the view where the user put
   // it and keeps it there across clip switches.
@@ -1317,8 +1321,30 @@ function AnimatorEditor({
             onRetry={() => chooseRenderer("webgpu")}
           />
           {gpuStage && (
-            <div className="rustStagePane">
+            <div
+              className={"rustStagePane" + (grid && !preview ? " grid" : "")}
+              style={
+                grid && !preview
+                  ? {
+                      backgroundSize: stageChrome.backgroundSize,
+                      backgroundPosition: stageChrome.backgroundPosition,
+                    }
+                  : undefined
+              }
+            >
             <StageGuides {...guideProps} />
+            {!preview && grid && (
+              <div className="stageAxes" aria-hidden="true">
+                <i
+                  className="axis x"
+                  style={{ top: `calc(50% + ${stageChrome.axisX}px)` }}
+                />
+                <i
+                  className="axis y"
+                  style={{ left: `calc(50% + ${stageChrome.axisY}px)` }}
+                />
+              </div>
+            )}
             <WebGpuStage
               ron={gpuRon}
               plan={gpuPlan}

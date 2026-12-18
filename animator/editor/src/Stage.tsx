@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Application, Bounds, Circle, Container, Graphics, Rectangle } from "pixi.js";
 import { destroyApp } from "./pixiApp";
-import { cameraProjection as projection, zoomBy, type Camera } from "./editorCamera";
+import { cameraProjection as projection, stageGrid, zoomBy, type Camera } from "./editorCamera";
 import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
@@ -438,7 +438,7 @@ export function Stage(props: Props) {
   const drag = useRef<Camera | null>(null),
     { camera: c, setCamera } = props,
     { x, y, scale } = projection(c, props.pixelsPerUnit),
-    step = 24 * 2 ** (Math.log2(scale) - Math.floor(Math.log2(scale)));
+    grid = stageGrid(c, props.pixelsPerUnit);
   return (
     <div
       ref={host}
@@ -448,8 +448,8 @@ export function Stage(props: Props) {
         (props.pan ? "hand" : "")
       }
       style={{
-        backgroundSize: `${step}px ${step}px`,
-        backgroundPosition: `calc(50% + ${(x % step) + step / 2}px) calc(50% + ${(y % step) + step / 2}px)`,
+        backgroundSize: grid.backgroundSize,
+        backgroundPosition: grid.backgroundPosition,
       }}
       onWheel={(e) =>
         setCamera({
@@ -485,8 +485,8 @@ export function Stage(props: Props) {
       )}
       {!props.preview && props.grid && (
         <>
-          <i className="axis x" style={{ top: `calc(50% + ${y}px)` }} />
-          <i className="axis y" style={{ left: `calc(50% + ${x}px)` }} />
+          <i className="axis x" style={{ top: `calc(50% + ${grid.axisX}px)` }} />
+          <i className="axis y" style={{ left: `calc(50% + ${grid.axisY}px)` }} />
         </>
       )}
       {error && <p>Canvas unavailable. Enable WebGL and reload.</p>}

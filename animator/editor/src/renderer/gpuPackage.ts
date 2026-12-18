@@ -82,6 +82,8 @@ export type GpuRenderer = {
   adapter_name: string;
   adapter_backend: string;
   surface_format: string;
+  /** Alpha mode the canvas surface presents with; empty offscreen. */
+  canvas_alpha_mode: string;
   presents_to_canvas: boolean;
   device_is_lost: boolean;
   device_lost_message: string;

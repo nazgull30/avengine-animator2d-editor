@@ -52,6 +52,28 @@ export function cameraProjection(camera: Camera, pixelsPerUnit = 1) {
   };
 }
 
+/**
+ * Stage chrome geometry for one camera: the grid cell in CSS pixels, the
+ * pane placement of the grid background and the two world-axis offsets.
+ *
+ * The PixiJS stage paints its grid as a CSS background and its axes as two
+ * absolutely positioned lines. The Rust pane reproduces both from these
+ * numbers, so switching renderer never moves the grid or an axis.
+ */
+export function stageGrid(camera: Camera, pixelsPerUnit = 1) {
+  const { x, y, scale } = cameraProjection(camera, pixelsPerUnit);
+  const step = 24 * 2 ** (Math.log2(scale) - Math.floor(Math.log2(scale)));
+  return {
+    step,
+    backgroundSize: `${step}px ${step}px`,
+    backgroundPosition: `calc(50% + ${(x % step) + step / 2}px) calc(50% + ${(y % step) + step / 2}px)`,
+    /** Offset of the world X axis from the pane's vertical centre. */
+    axisX: y,
+    /** Offset of the world Y axis from the pane's horizontal centre. */
+    axisY: x,
+  };
+}
+
 export type World = { x: number; y: number };
 export type Screen = { x: number; y: number };
 

@@ -1902,9 +1902,19 @@ p {
   display: flex;
   flex: 1;
   min-height: 0;
-  /* The stage colour lives behind the guide canvas, so transparent artwork
-     pixels reveal the reference instead of a painted canvas. */
-  background: #0a0d12;
+  /* The stage backdrop, grid and world axes live here behind the guide canvas,
+     so transparent artwork pixels reveal the reference instead of a painted
+     canvas, and the Rust pane shows the same stage colour as the PixiJS one.
+     The capture and export clear stays #0a0d12; this is display chrome only. */
+  background-color: #191c22;
+}
+/* World axes over the guide canvas and under the Rust artwork: the PixiJS
+   stage draws them below its canvas, so the Rust pane does the same. */
+.stageAxes {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
 }
 .webgpuStage {
   position: relative;
@@ -1918,8 +1928,8 @@ p {
   width: 100%;
   height: 100%;
   display: block;
-  /* Transparent, so the guide canvas behind shows through; the pane keeps the
-     stage colour the clear used to paint. */
+  /* Transparent, so the guide canvas and the stage chrome behind it show
+     through; the pane keeps the backdrop the clear used to paint. */
   background: transparent;
 }
 .rendererStatus {
