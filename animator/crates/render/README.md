@@ -44,10 +44,11 @@ The host owns the device and the backend. The animator publishes what to draw.
   `QuadInstance` layout instead. Tints, blend modes, clips, texture assets and
   regions are copied unchanged from the sample.
 - `ClipRegion` carries each resolved `SlotRangeMask` outline in presentation
-  pixels, so a host adapter can clip triangles on the CPU as the contract
-  requires. Clipping never removes a drawable. The `wgpu` adapter does not
-  apply the intersection yet; it rejects a clipped frame instead of drawing
-  it unclipped.
+  pixels, and the `clip` module applies it on the CPU as the contract requires:
+  `ClipRegion::convex_pieces` triangulates the outline, `ClipRegion::clip`
+  intersects or, for `invert`, subtracts it with interpolated region-relative
+  UVs, and `clipped_geometry` resolves one item. Clipping never removes a
+  drawable; a fully covered item just draws no geometry.
 - `DrawList::batches()` merges only *adjacent* items sharing `(texture, region,
   blend, clip)`; `FramePlan` additionally splits triangle runs when the
   per-draw tint changes, because a mesh tint is a draw uniform.
@@ -100,9 +101,9 @@ The camera, sprite and pixel checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
 
 | Command | Result |
 | --- | --- |
-| `cargo test --locked -p avengine-animator-render` | 54 passed in 11 suites |
-| `cargo test --offline -p avengine-animator-render --features wgpu` | 85 passed in 11 suites |
-| `cargo test --locked` (workspace) | 1260 passed |
+| `cargo test --locked -p avengine-animator-render` | 65 passed in 16 suites |
+| `cargo test --offline -p avengine-animator-render --features wgpu` | 111 passed in 16 suites |
+| `cargo test --locked` (workspace) | 1271 passed |
 | `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
 
 `Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
@@ -140,6 +141,51 @@ safely:
 | `InvalidPolygon` | fewer than three points or no valid ear |
 | `InvalidClip` | a clip outline has fewer than three points or a non-finite point |
 | `MeshBinding`, `Sample` | the shared runtime rejected the sample or the mesh bind |
+
+### Slot range clipping
+
+`animator/crates/render/src/clip.rs` is the production intersection, engine
+neutral and device free. It keeps the runtime's semantics rather than
+re-deriving them: a slot is clipped when its slot position falls inside the
+mask's inclusive `range.first..=range.last` run, so a slot before the range and
+a slot after it draw unclipped, a resolved mask that covers no drawable changes
+nothing, and the schema's non-overlap rule means a slot never needs a second
+clip.
+
+- `ClipRegion::convex_pieces()` triangulates the outline with the same
+  deterministic ear clipping as `triangulate_polygon`, so a concave rectilinear
+  range mask stays exact and a mask with no ear is rejected.
+- `ClipRegion::clip(&geometry)` is Sutherland–Hodgman against those convex
+  pieces. New vertices interpolate the region-relative UV from both source
+  ends, so a clipped sprite keeps sampling the texel its unclipped corner
+  covered; the atlas region clamp is unaffected because the UVs never leave
+  `0..=1`.
+- `invert` is the complement *inside the item's own bounds*: each source
+  triangle is split by the outline's edges into disjoint convex pieces. No
+  target-sized mask texture, no stencil, no second sampler binding.
+- A clipped quad becomes a triangle list because a mask can turn a rectangle
+  into a non-rectangular outline. An unclipped quad stays a 48-byte instance.
+- A fully covered item yields `None` and contributes no draw. `ClipError`
+  reports a mask the list does not carry (`Missing`), an outline that is not a
+  simple polygon (`InvalidOutline`), inconsistent item topology
+  (`InconsistentGeometry`) or more than `MAX_CLIPPED_PIECES` pieces
+  (`TooComplex`), and `PreparedFrame::prepare` turns each into
+  `PrepareError::Clip` instead of drawing the item unclipped.
+
+The adapter plans clipped items as `DrawKind::Triangles`, validates the source
+topology *before* clipping so a broken mesh cannot look like a covered one, and
+keeps the draw list order, tint, blend mode and batched `clip` identity
+untouched.
+
+Host state stays the host's. Because clipping is geometry, a target needs no
+stencil attachment, no intermediate mask target, no `set_scissor_rect` per item
+and no extra pass; the caller keeps its load operation, viewport, scissor,
+sample count and submission. A host that prefers a stencil or scissor path may
+add one, provided it matches this CPU clip within the parity tolerance: it
+would need a per-item stencil write pass (or one scissor rectangle per item),
+which is exactly the intermediate state this path avoids, and it must keep the
+premultiplied blend state, the region clamp and the item order identical. A
+depth or stencil format is still rejected by `TargetFormat::new`.
 
 ## Optional `wgpu` feature
 
@@ -497,6 +543,8 @@ cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-r
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test mesh
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test mesh
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test blending
+cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test clipping
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test clipping_capture
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
 ```
 
@@ -526,6 +574,14 @@ mirror combinations, zoom about an anchor, panning, attachment axes, the
 `tests/sprite.rs` covers the sprite uniform, its rejects, camera quad and mesh
 UV orientation on Orbit and Owl through all mirror combinations, adjacent
 batches split by region, and the Metal readback checks listed above.
+`tests/clipping.rs` covers the inclusive mask range and its untouched
+neighbours, a translated and a rotated mask bone, a mirrored presentation, UV
+interpolation across a clipped quad edge, the `invert` complement, a disjoint
+and a covering mask, a resolved mask with no drawable, a concave outline, and
+the reported `ClipError` variants. `tests/clipping_capture.rs` reads the host
+target back through the published sprite and mesh pipelines for a clipped quad
+and a clipped circle mesh in one frame, for an inverted mask, for a draw-order
+swap, and for a fully masked slot that records no draw at all.
 
 The `wgpu` tests stand in for a real host: a test-only `wgpu` dev-dependency
 with one backend and WGSL builds a trivial pipeline, requests a device, fills a
@@ -537,9 +593,12 @@ tests print a skip reason; the CPU planning tests always run.
 
 ## Deliberate gaps
 
-- No CPU clip application: a frame with a clipped item is rejected by
-  `PreparedFrame::prepare` instead of drawn unclipped, and the intersection
-  that emits clipped triangles is still adapter work.
+- Clipping is CPU geometry only: a mask that exceeds `MAX_CLIPPED_PIECES`
+  convex pieces is rejected rather than approximated, a sub-pixel sliver below
+  `MIN_CLIPPED_TRIANGLE_AREA_PX` is dropped, and a clipped quad loses its
+  instanced form, so a host that draws quads only must convert the clipped
+  triangle list. No stencil, scissor or intermediate mask target is emitted, so
+  a host that prefers one has to prove it matches this path.
 - No pipeline, shader or in-crate blend application: the host owns the device,
   backend, pipeline and pass, and decodes its own image into RGBA8 bytes.
   `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, `MeshUniforms` and the vertex
@@ -574,12 +633,11 @@ tests print a skip reason; the CPU planning tests always run.
   creates a target, copies it or writes a PNG, and `png` is a test-only
   dependency. A host that wants the same path reuses `SpriteHost`, `MeshHost`
   and the row-padding helper, or implements the copy itself.
-- Capture covers the sprite and triangle passes, but not a frame that mixes
-  an untextured shape with a mesh: the capture host binds one atlas per frame,
-  so an untextured draw would sample it. Mesh captures therefore filter to
-  textured mesh items, and the mixed check uses a textured quad and a textured
-  mesh against one atlas. Owl is still captured through its `body` texture quad
-  rather than its full mesh rig.
+- Capture binds one atlas per frame, so a mixed frame samples it for every
+  item: the clipping captures use a one-texel white atlas and per-slot tints,
+  which keeps a pixel attributable to the slot that drew it but does not
+  exercise texture content inside a clipped region. The clipped-region UV
+  claims are checked at the geometry level in `tests/clipping.rs`.
 - The Owl capture needs the Git LFS assets: without `git lfs pull` the test
   fails on a missing file instead of skipping.
 - Orbit ships no texture bytes or image attachments, so its GPU receipt uses a

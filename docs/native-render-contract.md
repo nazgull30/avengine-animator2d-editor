@@ -198,6 +198,47 @@ So clipping is mapped to **geometry**, which both hosts already accept:
 4. A host that later gains a stencil or scissor capability may use it, as long as
    the result matches the CPU clip within the parity tolerance.
 
+### How the renderer applies it
+
+`avengine-animator-render` implements this mapping in its `clip` module, so a
+host does not re-derive it:
+
+- A slot is clipped exactly when its slot position falls inside the mask's
+  inclusive `range.first..=range.last` run. A resolved mask that covers no
+  visible drawable changes nothing, and the schema's non-overlap rule means a
+  slot is never subject to two masks, so draw order never decides which clip
+  wins. Masks are not animated yet: a mask is active or absent for the frame.
+- `ClipRegion::convex_pieces()` triangulates the transformed, presentation-pixel
+  outline once; `ClipRegion::clip()` intersects a quad or triangle mesh against
+  those pieces with Sutherland–Hodgman, interpolating the region-relative UV
+  from both source ends so a clipped sprite keeps sampling the texel it covered.
+- `invert` subtracts the outline from each source triangle into disjoint convex
+  pieces, which is the complement inside the item's own bounds.
+- A clipped quad is emitted as a triangle list, because a mask can make a
+  rectangle non-rectangular. An unclipped quad stays the 48-byte instance.
+- An item the mask covers completely draws no geometry and keeps its place in
+  the list. A mask the frame does not carry, an outline that is not a simple
+  polygon, inconsistent topology or more than 4 096 convex pieces is reported as
+  an error, never drawn unclipped.
+
+Requirements this path imposes on a host:
+
+- **No stencil or intermediate target.** The outline never becomes a mask
+  texture, a stencil attachment or a second sampler binding, so a target stays
+  one colour attachment with no depth or stencil format, one pass, one mip and
+  no MSAA. `TargetFormat::new` still rejects depth/stencil and sRGB formats.
+- **Host state stays host state.** The adapter applies clipping while planning
+  CPU geometry; it never sets a scissor, begins a pass, clears, stores or
+  submits. A host that adds a stencil or scissor path of its own owns that
+  state and must restore it.
+- **Parity.** A stencil or scissor host must reproduce this CPU result within
+  the parity tolerance and keep item order, premultiplied blend state, the
+  region clamp and per-item tints unchanged.
+- **Budget.** Clipping is CPU work per clipped item: the outline is triangulated
+  once per item unless the host caches `convex_pieces()`, and the piece cap
+  bounds the emitted triangles. Mobile hosts should cache the pieces per mask
+  per frame.
+
 For irregular regions the runtime already provides the pieces: `alpha_contours`
 traces deterministic rectilinear rings from coverage
 (`MAX_ALPHA_MASK_DIMENSION` 8192, `MAX_ALPHA_MASK_PIXELS` 16 777 216) and
@@ -432,8 +473,12 @@ cargo test --locked -p avengine-render backends
   `runs/native-capture/` and checks 37-pixel row padding, top-down orientation,
   transparent clears and repeat captures on `Apple M1 (Metal)`. No crate API
   submits, and `png` stays a test-only dependency.
-- A frame with a clip mask is still rejected by `PreparedFrame::prepare`; the
-  sprite pipeline does not apply the clip intersection.
+- Slot range clipping is implemented as CPU geometry in `avengine-animator-render`
+  and was read back on `Apple M1 (Metal)` through the production sprite and mesh
+  passes. No Avengine, VFX, Vulkan, GLES, DX12 or mobile receipt exists, no
+  stencil or scissor path was measured, and masks are still static: an animated
+  mask range or polygon is not authored yet, so a mask is active or absent for a
+  whole frame.
 - Blending in encoded versus linear space is decided here on the VFX precedent
   and the animator's stated formulas, and it conflicts with Avengine's sRGB
   swapchain preference. Not measured on Avengine.

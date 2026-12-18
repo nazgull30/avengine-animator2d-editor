@@ -13,9 +13,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use avengine_animator_render::{
-    BatchKey, DrawItem, DrawKind, DrawList, FramePlan, Geometry, HostBatches, MeshVertex,
-    PrepareError, PreparedFrame, QuadInstance, TargetError, TargetFormat, UNIT_QUAD_INDICES,
-    UNIT_QUAD_VERTICES,
+    BatchKey, ClipError, ClipRegion, DrawItem, DrawKind, DrawList, FramePlan, Geometry,
+    HostBatches, MeshVertex, PrepareError, PreparedFrame, QuadInstance, TargetError, TargetFormat,
+    UNIT_QUAD_INDICES, UNIT_QUAD_VERTICES,
 };
 use avengine_animator_schema::{BlendMode, SlotColor};
 use wgpu::TextureFormat;
@@ -121,7 +121,59 @@ fn plan_offsets_every_mesh_index_into_the_shared_vertex_buffer() {
 }
 
 #[test]
-fn clipped_frames_are_rejected_instead_of_drawn_unclipped() {
+fn clipped_items_are_planned_as_triangles() {
+    // The mask keeps the top four rows of the 8x8 quad.
+    let region = ClipRegion {
+        id: "clip_body".into(),
+        invert: false,
+        polygon_px: vec![[0.0, 0.0], [24.0, 0.0], [24.0, 4.0], [0.0, 4.0]],
+    };
+    let clipped = DrawItem {
+        clip: Some("clip_body".into()),
+        ..item(BlendMode::Normal, quad(), None)
+    };
+    let list = DrawList {
+        items: vec![clipped],
+        clips: vec![region],
+    };
+    let plan = FramePlan::from_draw_list(&list).expect("plan");
+    assert!(plan.quad_instances.is_empty(), "a clipped quad is a mesh");
+    assert_eq!(plan.draws.len(), 1);
+    assert_eq!(plan.draws[0].kind, DrawKind::Triangles);
+    assert_eq!(
+        plan.draws[0].key.clip.as_ref().map(|clip| clip.as_str()),
+        Some("clip_body")
+    );
+    assert_eq!(plan.mesh_vertices.len(), plan.mesh_indices.len());
+    assert!(
+        plan.mesh_indices.len() >= 6,
+        "the kept band is triangulated"
+    );
+    let area = plan
+        .mesh_indices
+        .chunks_exact(3)
+        .map(|triangle| {
+            let a = plan.mesh_vertices[triangle[0] as usize].position_px;
+            let b = plan.mesh_vertices[triangle[1] as usize].position_px;
+            let c = plan.mesh_vertices[triangle[2] as usize].position_px;
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+        })
+        .sum::<f32>();
+    assert!(
+        (area - 32.0).abs() < 1.0e-4,
+        "8x4 pixels stay covered: {area}"
+    );
+    for vertex in &plan.mesh_vertices {
+        assert!(
+            vertex.position_px[1] <= 4.0,
+            "{:?} stays inside the mask",
+            vertex
+        );
+    }
+}
+
+#[test]
+fn a_missing_mask_is_rejected_instead_of_drawn_unclipped() {
     let clipped = DrawItem {
         clip: Some("clip_body".into()),
         ..item(BlendMode::Normal, quad(), None)
@@ -130,13 +182,15 @@ fn clipped_frames_are_rejected_instead_of_drawn_unclipped() {
         items: vec![clipped],
         clips: Vec::new(),
     };
-    match FramePlan::from_draw_list(&list) {
-        Err(PrepareError::Clipped { index, clip }) => {
-            assert_eq!(index, 0);
-            assert_eq!(clip.as_str(), "clip_body");
-        }
-        other => panic!("expected a clipped-frame rejection, got {other:?}"),
-    }
+    assert_eq!(
+        FramePlan::from_draw_list(&list),
+        Err(PrepareError::Clip {
+            index: 0,
+            error: ClipError::Missing {
+                clip: "clip_body".into()
+            },
+        })
+    );
 }
 
 #[test]

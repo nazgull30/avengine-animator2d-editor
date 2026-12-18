@@ -16,7 +16,9 @@
 //!   and Y flip;
 //! - [`DrawItem`] with a [`Geometry`] of either a 48-byte [`QuadInstance`]
 //!   layout or a triangle [`Geometry::Mesh`];
-//! - [`ClipRegion`] polygons in pixels for CPU clipping by the adapter;
+//! - [`ClipRegion`] polygons in pixels and the [`clip`] module, which clips a
+//!   quad or mesh against them on the CPU with interpolated UVs, `invert`
+//!   included, as the contract requires;
 //! - [`Capabilities`] and [`DrawList::validate`], so a frame that a host cannot
 //!   draw is rejected instead of silently degraded;
 //! - [`DrawList::batches`], which merges only adjacent items sharing texture,
@@ -57,6 +59,7 @@ use avengine_animator_schema::{
 
 mod camera;
 mod capability;
+mod clip;
 
 #[cfg(feature = "wgpu")]
 #[path = "gpu_atlas.rs"]
@@ -67,6 +70,7 @@ pub use camera::{
     VIEWPORT_Y_AXIS, Viewport, WORLD_X_AXIS, WORLD_Y_AXIS,
 };
 pub use capability::{BlendSupport, Capabilities, CapabilityError};
+pub use clip::{ClipError, MAX_CLIPPED_PIECES, MIN_CLIPPED_TRIANGLE_AREA_PX, clipped_geometry};
 
 mod texture_atlas;
 
@@ -319,6 +323,20 @@ impl DrawItem {
             self.tint.b.clamp(0.0, 1.0) as f32,
             self.tint.a.clamp(0.0, 1.0) as f32,
         ]
+    }
+    /// Geometry this item draws once its clip mask is applied.
+    ///
+    /// Borrows the item's own geometry when it carries no mask, and reports a
+    /// mask the list does not carry instead of drawing the item unclipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`ClipError`] that [`clipped_geometry`] reports.
+    pub fn clipped_geometry<'a>(
+        &'a self,
+        list: &DrawList,
+    ) -> Result<Option<std::borrow::Cow<'a, Geometry>>, ClipError> {
+        clipped_geometry(self, list)
     }
 }
 
