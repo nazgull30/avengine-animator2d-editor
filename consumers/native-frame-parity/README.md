@@ -60,7 +60,8 @@ export CARGO_PROFILE_TEST_DEBUG=0
   node tests/native-frame-parity.mjs ../../runs/native-parity)
 
 # Native half: replay on Metal, compare, write the report and its PNGs.
-cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml -- runs/native-parity
+cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin avengine-animator-native-frame-parity -- runs/native-parity
 cargo test --offline --manifest-path consumers/native-frame-parity/Cargo.toml
 
 # Frame-cost benchmark: release profile, 10 warmup and 40 measured frames per case.
