@@ -16,10 +16,17 @@ and portable folder are all published from one revision.
   keys and curves, poses, IK and two-bone switching, editing locks, mesh
   vertices, influences and deformation, motion variants, a motion library,
   autosave with recovery, and in-app Help.
-- Document format with a versioned schema, validation, atomic revisioned edits,
-  bounded undo/redo, and RON and JSON round-tripping.
+- Document format with a versioned schema up to v8 (keyed path `start` and
+  `spacing` tracks), validation that accepts every v1-v8 document, atomic
+  revisioned edits, bounded undo/redo, and RON and JSON round-tripping.
+- Stage camera that frames a clip's full motion when the clip changes and a
+  manual pan or zoom survives playback, edits and clip switches until an
+  explicit fit.
 - Pose sampling with constraints and modifier stacks, shared by the editor, the
   launcher and the CLI through one prebuilt WebAssembly package.
+- Keyed path-constraint and slot-property timelines: weighted paths drive
+  chains and treads, and slot colour, attachment and draw order keep their own
+  keyed tracks.
 - Export to GIF, animated WebP, MP4/WebM video with transparency, PNG sequence
   ZIP, sprite sheet, project folder and package ZIP.
 - Standalone MCP server with 14 tools and an authenticated editor bridge with 20
@@ -45,8 +52,10 @@ and portable folder are all published from one revision.
   Recovery drafts live in one browser profile.
 - Available video encoders vary by browser. The GitHub Pages build has no MCP
   bridge, so bridge-only tools need a connected local editor.
-- The portable folder still runs locally only, and the reference `mesh` document
-  carries no texture bytes, so textured meshes are covered by `fabric`.
+- The portable folder runs locally only. Reference `mesh` documents carry no
+  texture bytes, so textured meshes are covered by `fabric`. Compatibility is
+  checked against committed text pose metrics and browser pixel metrics; no
+  exact parity with any upstream reference implementation is claimed.
 
 ### Documentation
 

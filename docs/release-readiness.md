@@ -62,7 +62,7 @@ described "the nineteen `tools/list` definitions" while `animator/mcp/tools.json
 
 ## Supported workflows
 
-- Open one of the five example packs, pose and key the rig, and export GIF, WebP, video,
+- Open one of the ten example packs, pose and key the rig, and export GIF, WebP, video,
   PNG sequence or sprite sheet.
 - Author a rig from scratch, bind artwork in slots, save a project folder or package ZIP,
   and reopen either without a Rust toolchain.
