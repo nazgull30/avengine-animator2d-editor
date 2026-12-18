@@ -3,9 +3,12 @@
 //
 //   npm run build:pages   # or build animator/crates/wasm-render/pkg
 //   node tests/capture-frame.mjs
+//   AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-frame.mjs
 //
 // The page loads the editor's own transpiled capture modules and the built
-// WebGPU package. Every capture is read back from the renderer's colour target,
+// package for the selected backend. With `AVENGINE_CAPTURE_BACKEND=webgl2`
+// `navigator.gpu` is hidden before any page script, so the same PNG, sheet and
+// seek checks run through the WebGL2 fallback package and its offscreen target. Every capture is read back from the renderer's colour target,
 // so the checks assert what a seek actually produced: the same request twice is
 // byte identical, a different time differs, a different camera differs, an
 // opaque request is fully opaque, a transparent request clears only the shared
@@ -30,12 +33,24 @@ import { compileModules } from "./transpile-modules.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const editor = resolve(HERE, "..");
 const root = resolve(editor, "../..");
-const pkg = resolve(process.env.AVENGINE_WASM_RENDER_PKG ?? join(root, "animator/crates/wasm-render/pkg"));
+const pkg = resolve(
+  process.env.AVENGINE_WASM_RENDER_PKG ??
+    join(
+      root,
+      process.env.AVENGINE_CAPTURE_BACKEND === "webgl2"
+        ? "animator/crates/wasm-render/pkg-webgl"
+        : "animator/crates/wasm-render/pkg",
+    ),
+);
+const BACKEND = process.env.AVENGINE_CAPTURE_BACKEND === "webgl2" ? "webgl2" : "webgpu";
 const project = join(root, "examples/fabric");
 
 const BUILD_HINT =
-  `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
-  `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build.sh "$PWD/runs/wasm-render"`;
+  BACKEND === "webgl2"
+    ? `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
+      `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build-webgl.sh "$PWD/animator/crates/wasm-render/pkg-webgl"`
+    : `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
+      `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build.sh "$PWD/runs/wasm-render"`;
 
 const ENTRY = "avengine_animator_wasm_render.js";
 const WASM = "avengine_animator_wasm_render_bg.wasm";
@@ -47,7 +62,7 @@ try {
   entryBytes = null;
 }
 if (!entryBytes) {
-  console.log(`skip: the WebGPU package is not built at ${pkg}`);
+  console.log(`skip: the ${BACKEND === "webgl2" ? "WebGL2" : "WebGPU"} package is not built at ${pkg}`);
   console.log(`build it with: ${BUILD_HINT}`);
   process.exit(0);
 }
@@ -80,7 +95,9 @@ const compiled = await compileModules(editor, scratch, [
   "src/video/sheet/plan.ts",
   "src/video/render/plan.ts",
   "src/renderer/gpuPackage.ts",
+  "src/renderer/backends.ts",
   "src/renderer/textures.ts",
+  "src/decodedImage.ts",
 ]);
 
 async function manifest() {
@@ -194,6 +211,7 @@ const harness = `<!doctype html>
           rgba: transparent.rgba,
         });
         const adapter = session.adapter;
+        const backend = session.backend;
         const resident = session.resident_textures;
         session.close();
         const sheet = await capturePreviewPng(source, {
@@ -264,6 +282,7 @@ const harness = `<!doctype html>
         const pngBytes = atob(opaquePng).length;
         return {
           adapter,
+          backend,
           resident,
           canvasElements: document.querySelectorAll("canvas").length,
           projectRequests,
@@ -368,10 +387,10 @@ const server = createServer((request, response) => {
   } else if (pathname.startsWith("/src/")) {
     const name = pathname.slice("/src/".length);
     path = compiled.get(`src/${name.replace(/\.mjs$/, ".ts")}`) ?? join(scratch, "src", name);
-  } else if (pathname === "/webgpu/manifest.json") {
+  } else if (pathname === `/${BACKEND}/manifest.json`) {
     path = join(scratch, "manifest.json");
-  } else if (pathname.startsWith("/webgpu/")) {
-    path = join(pkg, pathname.slice("/webgpu/".length));
+  } else if (pathname.startsWith(`/${BACKEND}/`)) {
+    path = join(pkg, pathname.slice(`/${BACKEND}/`.length));
   } else if (pathname.startsWith("/project/")) {
     path = join(project, pathname.slice("/project/".length));
   } else {
@@ -388,7 +407,13 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 
 const launchOptions = {
   headless: true,
-  args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
+  args:
+    BACKEND === "webgl2"
+      ? [
+          "--use-angle=swiftshader",
+          "--enable-unsafe-swiftshader",
+        ]
+      : ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
 };
 if (process.env.CHROMIUM_PATH) launchOptions.executablePath = process.env.CHROMIUM_PATH;
 
@@ -408,6 +433,14 @@ function check(condition, message) {
 
 try {
   const page = await browser.newPage();
+  if (BACKEND === "webgl2") {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        configurable: true,
+        get: () => undefined,
+      });
+    });
+  }
   page.on("console", (message) => {
     if (message.type() === "error") console.log(`page console: ${message.text()}`);
   });
@@ -613,8 +646,9 @@ try {
       );
     }
 
+    check(result.backend === BACKEND, `capture backend expected ${BACKEND}, got ${result.backend}`);
     console.log("clean capture receipt");
-    console.log(`adapter: ${result.adapter}`);
+    console.log(`adapter: ${result.adapter}, backend: ${result.backend}`);
     console.log(
       `target 320x160, coverage ${result.coverage.covered}, opacity ${opaqueMetrics.opaque}, ` +
         `colours ${opaqueMetrics.colours}`,

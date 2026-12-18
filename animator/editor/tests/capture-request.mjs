@@ -29,6 +29,7 @@ const written = await compileModules(editor, scratch, [
   "src/capture/frame.ts",
   "src/decodedImage.ts",
   "src/capture/fit.ts",
+  "src/capture/stageView.ts",
   "src/capture/handler.ts",
   "src/capture/preview.ts",
   "src/video/sheet/plan.ts",
@@ -36,7 +37,9 @@ const written = await compileModules(editor, scratch, [
   "src/capture/bridge.ts",
   "src/video/render/fit.ts",
   "src/renderer/gpuPackage.ts",
+  "src/renderer/backends.ts",
   "src/renderer/textures.ts",
+  "src/decodedImage.ts",
 ]);
 
 const load = (file) => import(pathToFileURL(written.get(file)).href);
@@ -45,6 +48,7 @@ const alpha = await load("src/capture/alpha.ts");
 const sheet = await load("src/capture/sheet.ts");
 const preview = await load("src/capture/preview.ts");
 const bridge = await load("src/capture/bridge.ts");
+const stage = await load("src/capture/stageView.ts");
 
 const camera = { scale: 0.5, origin_px: [160, 80] };
 const base = { width: 320, height: 160, skin: "fabric", time_s: 0.25, camera };
@@ -61,6 +65,15 @@ test("a capture request resolves every default explicitly", () => {
     camera: { scale: 0.5, origin_px: [160, 80] },
     alpha: 1,
   });
+  const mirrored = request.normalizeCaptureRequest({
+    ...base,
+    camera: { scale: 0.5, origin_px: [160, 80], mirror_x: true },
+  });
+  assert.deepEqual(mirrored.camera, {
+    scale: 0.5,
+    origin_px: [160, 80],
+    mirror_x: true,
+  });
 });
 
 test("a request rejects what the offscreen path cannot honour", () => {
@@ -75,6 +88,7 @@ test("a request rejects what the offscreen path cannot honour", () => {
     [{ ...base, camera: { scale: 0, origin_px: [0, 0] } }, /camera.scale/],
     [{ ...base, camera: { scale: 1, origin_px: [0] } }, /camera.origin_px/],
     [{ ...base, camera: { scale: 1, origin_px: [0, Number.POSITIVE_INFINITY] } }, /origin_px\[1\]/],
+    [{ ...base, camera: { scale: 1, origin_px: [0, 0], mirror_x: "yes" } }, /camera.mirror_x/],
     [{ ...base, alpha: 2 }, /alpha must be in 0..1/],
     [{ ...base, camera: undefined }, /camera must be an object/],
     [[], /must be an object/],
@@ -110,6 +124,45 @@ test("the plan carries the document ids but no time", () => {
 
 test("the shared clear colour is the value the capture treats as background", () => {
   assert.deepEqual([...request.CAPTURE_CLEAR_RGBA8], [10, 13, 18, 255]);
+});
+
+const presented = {
+  widthCss: 400,
+  heightCss: 200,
+  width: 800,
+  height: 400,
+  ratio: 2,
+  pixelsPerUnit: 1,
+  zoom: 1.5,
+  scale: 1.5,
+  unit: 3,
+  signX: 1,
+  pivotX: 0,
+  pivotY: 0,
+  offsetX: 123.5,
+  offsetY: 456.25,
+  frameHeight: 400,
+  mirrored: false,
+  originX: 0,
+  originY: 0,
+};
+
+test("a stage capture keeps the presented camera it was drawn with", () => {
+  const full = stage.stageCapture(presented, 1024);
+  assert.equal(full.factor, 1);
+  assert.equal(full.width, 800);
+  assert.equal(full.height, 400);
+  assert.deepEqual(full.camera, { scale: 3, origin_px: [123.5, 456.25] });
+  const capped = stage.stageCapture({ ...presented, mirrored: true }, 400);
+  assert.equal(capped.factor, 0.5);
+  assert.equal(capped.width, 400);
+  assert.equal(capped.height, 200);
+  assert.deepEqual(capped.camera, {
+    scale: 1.5,
+    origin_px: [61.75, 228.125],
+    mirror_x: true,
+  });
+  assert.throws(() => stage.stageCapture({ ...presented, pixelsPerUnit: 0 }, 1024), /pixels-per-unit/);
 });
 
 test("an opaque capture leaves every readback byte unchanged", () => {

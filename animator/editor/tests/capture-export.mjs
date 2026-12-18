@@ -51,6 +51,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/export.ts",
   "src/renderer/choice.ts",
   "src/renderer/gpuPackage.ts",
+  "src/renderer/backends.ts",
   "src/renderer/textures.ts",
   "src/video/render/plan.ts",
   "src/video/sheet/plan.ts",

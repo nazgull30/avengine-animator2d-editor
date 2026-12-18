@@ -524,6 +524,8 @@ function AnimatorEditor({
     });
   }, [skin, setup, clip?.id, preview, angle.active, mix]);
   const [meshPreview, showMeshPreview] = React.useState<ReturnType<typeof sampleForStage>>();
+  /** Draft document the Rust stage presents while a gizmo drag is live. */
+  const [stageDraft, setStageDraft] = React.useState<{ ron: string }>();
   const { sample, sampleError } = React.useMemo(() => {
     try {
       if (previewPose) return { sample: previewPose.sample(skin, time_s) };
@@ -665,6 +667,10 @@ function AnimatorEditor({
       clip: setup ? null : clip?.id ?? null,
       skin,
       dirty,
+      renderer: rendererChoice,
+      camera,
+      pixelsPerUnit: doc.units.pixels_per_unit,
+      mirrored: angle.active && angle.view.mirrored,
       checkpoints,
       assets: {
         current() {
@@ -1268,6 +1274,8 @@ function AnimatorEditor({
               pan={pan || preview}
               preview={preview}
               sample={meshPreview ?? sample}
+              draftRon={stageDraft?.ron}
+              revision={revision}
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
@@ -1305,6 +1313,7 @@ function AnimatorEditor({
                     : undefined
                 }
                 pathPoints={pathPoints}
+                onDraft={(next) => setStageDraft(next ? { ron: next.ron } : undefined)}
                 select={select}
               />
             )}

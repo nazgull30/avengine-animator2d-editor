@@ -24,7 +24,7 @@ import {
 } from "../../editorCamera";
 import { worldToScreen as overlayWorldToScreen } from "./transform.ts";
 import type { Handle, StagePosing } from "../../gizmo/pose";
-import { handles as poseHandles } from "../../gizmo/pose";
+import { handles as poseHandles, previewGesture } from "../../gizmo/pose";
 import { pathOverlay as posePathOverlay } from "../../gizmo/path";
 import { fitOverlayCanvas, paintOverlay } from "./canvas";
 import { liveOverlays, type SkeletonBoneLength } from "./live";
@@ -53,10 +53,17 @@ export type StageOverlaysProps = {
   posing?: StagePosing;
   /** Direct motion-path points authored outside the playhead. */
   pathPoints?: Handle[];
+  /**
+   * Publish the live draft a drag is previewing, or `undefined` when no
+   * drag is active. The Rust stage renders it before the release commits.
+   */
+  onDraft?(draft: DraftPose | undefined): void;
   select?(id: string): void;
 };
 
 type Draft = { id: string; point: Vec2 };
+/** One live pose and the draft document the Rust stage renders for it. */
+export type DraftPose = { sample: StageSample; ron: string };
 type Gesture = {
   pointer: number;
   target: HTMLElement;
@@ -65,6 +72,8 @@ type Gesture = {
   startScreen: Vec2;
   startWorld: Vec2;
   moved: boolean;
+  /** Draft sampler; a path point only moves its key, not the pose. */
+  scratch?: ReturnType<typeof previewGesture>;
 };
 
 function ratioNow() {
@@ -75,10 +84,14 @@ function ratioNow() {
 export function StageOverlays(props: StageOverlaysProps) {
   const host = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
-    gesture = useRef<Gesture | null>(null);
+    gesture = useRef<Gesture | null>(null),
+    draftSink = useRef(props.onDraft);
+  draftSink.current = props.onDraft;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [ratio, setRatio] = useState(ratioNow);
   const [draft, setDraft] = useState<Draft>();
+  /** Live pose from the draft document while a drag is in flight. */
+  const [live, setLive] = useState<StageSample>();
   const [hint, setHint] = useState(""),
     [refusal, setRefusal] = useState("");
   useEffect(() => {
@@ -110,6 +123,8 @@ export function StageOverlays(props: StageOverlaysProps) {
     [props.camera, props.pixelsPerUnit, size.width, size.height, ratio, mirror],
   );
   const view = useMemo(() => overlayTransform(stage), [stage]);
+  // One pose for the overlay and the draft the Rust stage presents.
+  const sample = live ?? props.sample;
   const grips = useMemo(() => {
     const posing = props.posing;
     if (!posing) return [] as Handle[];
@@ -126,19 +141,19 @@ export function StageOverlays(props: StageOverlaysProps) {
     }
     const items = poseHandles(
       posing,
-      props.sample,
+      sample,
       props.selected,
       Math.abs(view.scale),
     );
     return props.pathPoints?.length
       ? [...items, ...props.pathPoints]
       : items;
-  }, [props.posing, props.sample, props.selected, props.pathPoints, view, draft]);
+  }, [props.posing, sample, props.selected, props.pathPoints, view, draft]);
   const draws = useMemo(() => {
     if (!size.width || !size.height) return [];
     return liveOverlays({
       view,
-      sample: props.sample,
+      sample,
       skeleton: props.skeleton,
       selected: props.selected,
       bones: props.bones,
@@ -151,6 +166,7 @@ export function StageOverlays(props: StageOverlaysProps) {
     });
   }, [
     view,
+    sample,
     props.sample,
     props.skeleton,
     props.selected,
@@ -193,12 +209,24 @@ export function StageOverlays(props: StageOverlaysProps) {
     window.addEventListener("keydown", cancel);
     return () => window.removeEventListener("keydown", cancel);
   });
+  // A stage that outlives this layer must not keep the last draft.
+  useEffect(
+    () => () => {
+      gesture.current?.scratch?.dispose();
+      gesture.current = null;
+      draftSink.current?.(undefined);
+    },
+    [],
+  );
   function finish(point: Vec2 | undefined, apply: boolean) {
     const drag = gesture.current;
     gesture.current = null;
     setDraft(undefined);
+    setLive(undefined);
     setHint("");
     if (!drag) return;
+    props.onDraft?.(undefined);
+    drag.scratch?.dispose();
     if (drag.target.hasPointerCapture(drag.pointer))
       drag.target.releasePointerCapture(drag.pointer);
     if (!apply || !point) return;
@@ -227,6 +255,12 @@ export function StageOverlays(props: StageOverlaysProps) {
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
     const startScreen = overlayWorldToScreen(view, handle.point);
+    // A detached path point writes its own key, so the playhead pose stays
+    // committed; every other handle previews a draft document live.
+    const scratch =
+      props.posing && handle.time_s === undefined
+        ? previewGesture(props.posing)
+        : undefined;
     gesture.current = {
       pointer: event.pointerId,
       target,
@@ -235,6 +269,7 @@ export function StageOverlays(props: StageOverlaysProps) {
       startScreen,
       startWorld: stageScreenToWorld(stage, startScreen),
       moved: false,
+      scratch,
     };
   }
   function move(event: React.PointerEvent<HTMLElement>, finishDrag: boolean) {
@@ -261,9 +296,22 @@ export function StageOverlays(props: StageOverlaysProps) {
     };
     if (finishDrag) finish(point, true);
     else {
+      if (drag.scratch) {
+        // The same command the release would apply, sampled and serialized
+        // without touching the committed revision.
+        try {
+          const next = drag.scratch.preview(drag.handle.command(point));
+          setLive(next.sample);
+          props.onDraft?.(next);
+        } catch (error) {
+          finish(undefined, false);
+          setRefusal(String(error));
+          return;
+        }
+      }
       setDraft({ id: drag.handle.id, point });
       setHint(
-        `${drag.handle.label}   ·   ${point.x.toFixed(2)}, ${point.y.toFixed(2)}`,
+        `${drag.handle.label}   ·   ${point.x.toFixed(2)}, ${point.y.toFixed(2)}`
       );
     }
   }
