@@ -9,7 +9,9 @@
 // A host is reusable while its device and, on WebGL2, its canvas context are
 // alive. A lost host is freed instead of being handed to the next project, so a
 // real loss always requests a new device rather than presenting through a dead
-// generation.
+// generation. A browser restoring the canvas context does not change that: the
+// loss already destroyed the device and its textures, so only a rebuilt
+// generation presents again.
 
 import type { FallbackModule, RustBackend } from "./backends";
 import type { GpuModule, GpuRenderer } from "./gpuPackage";
@@ -33,7 +35,13 @@ function free(host: StageHost) {
   }
 }
 
-/** Whether a host can present another project without a new device or context. */
+/**
+ * Whether a host can present another project without a new device or context.
+ *
+ * A WebGL2 context the browser restored is still excluded: the loss destroyed the
+ * GL device and every resource behind it, so the renderer reports the loss for
+ * the rest of its life and only a new generation can present again.
+ */
 export function usableStageHost(host: StageHost): boolean {
   return !host.renderer.device_is_lost && !host.renderer.context_lost;
 }

@@ -328,6 +328,13 @@ export function WebGpuStage(props: WebGpuStageProps) {
           recoverDevice();
           return code;
         }
+        if (code === 5) {
+          // The canvas context is gone, and neither the surface nor the device
+          // can be reconfigured in place. The browser's restore event rebuilds
+          // the generation, so this generation only stops presenting; a
+          // fallback here would drop a backend the restore brings back.
+          return code;
+        }
         if (code !== 0) {
           // A lost or outdated surface costs one reconfigure, not a device.
           generation.renderer.recover_surface();
@@ -427,6 +434,17 @@ export function WebGpuStage(props: WebGpuStageProps) {
         // limit, so the next resize never asks for a texture the device rejects.
         if (generation.renderer.max_texture_dimension > 0) {
           surfaceLimit.current = generation.renderer.max_texture_dimension;
+        }
+        // A rebuilt generation publishes its own receipts. The counts belong to
+        // the generation that published them, so inheriting them here would let
+        // a restore look painted while the new canvas has presented nothing.
+        if (host.current) {
+          delete host.current.dataset.drawCode;
+          delete host.current.dataset.frameTime;
+          delete host.current.dataset.items;
+          delete host.current.dataset.paints;
+          delete host.current.dataset.meshes;
+          delete host.current.dataset.missingTextures;
         }
         // The pane presents one canvas at a time, and a rebuilt generation
         // replaces the surface of the one it replayed.

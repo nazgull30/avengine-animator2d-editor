@@ -56,7 +56,10 @@ The stage writes receipt attributes a browser check can read without pixels:
 `data-view` (presentation numbers), `data-paints` (paint counter), `data-frame-time`
 (the shared clock's sampled time) and `data-pick` (the last picked bone, slot,
 attachment, kind and world point). `data-plan`, `data-items` and
-`data-draw-code` remain as before.
+`data-draw-code` remain as before. A generation that adopts the pane clears
+`data-draw-code`, `data-frame-time`, `data-items`, `data-paints`, `data-meshes`
+and `data-missing-textures` as it does, so a check that waits for a rebuilt
+generation reads that generation's own receipt instead of the one it replaced.
 
 A generation presents only after its textures are resident. Drawing a plan frame
 whose textured batch has no resident asset traps the WASM host, which looked
@@ -85,7 +88,7 @@ size without a per-frame readback.
 | No build package | Fallback: the manifest is missing from this build |
 | Adapter request fails | Fallback: "No usable WebGPU adapter", then the next generation |
 | Surface lost or outdated | Reconfigured in place; prepared frames and textures are kept |
-| Canvas context lost, then restored | The lost host is discarded and a new generation is built on a fresh canvas with the current document, plan and playhead |
+| Canvas context lost, then restored | The lost host is discarded and a new generation is built on a fresh canvas with the current document, plan and playhead; the renderer reports the loss for the rest of its life, because a restored context is still the dead device the loss left behind |
 | Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
 | Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try WebGPU** retry |
 | Import or exception | Fallback with the exception message |
