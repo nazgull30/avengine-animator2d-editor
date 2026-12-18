@@ -565,8 +565,10 @@ fn place_chain_on_path(
         };
         let translation = inverse_parent.transform_point(sample.position);
         let parent_rotation = decompose_world(frame).rotation_rad;
-        let rotation_rad = nearest_equivalent(
-            sample.tangent.y.atan2(sample.tangent.x) - parent_rotation,
+        let rotation_rad = tangent_rotation(
+            sample.tangent.y.atan2(sample.tangent.x),
+            parent_rotation,
+            pre.shear.y,
             pre.rotation_rad,
         );
         if !translation.x.is_finite() || !translation.y.is_finite() || !rotation_rad.is_finite() {
@@ -579,7 +581,7 @@ fn place_chain_on_path(
             translation,
             rotation_rad,
             scale: pre.scale,
-            shear: Vec2::ZERO,
+            shear: pre.shear,
         };
         parent_world = frame.mul(Affine2::from_transform(candidate));
         solved.push((index, candidate));
@@ -645,8 +647,10 @@ fn place_chain_spanning_path(
         let terminal = position + 1 == indices.len();
         let (rotation_rad, scale) = if terminal {
             (
-                nearest_equivalent(
-                    sample.tangent.y.atan2(sample.tangent.x) - parent_rotation,
+                tangent_rotation(
+                    sample.tangent.y.atan2(sample.tangent.x),
+                    parent_rotation,
+                    pre.shear.y,
                     pre.rotation_rad,
                 ),
                 pre.scale,
@@ -685,7 +689,7 @@ fn place_chain_spanning_path(
             translation,
             rotation_rad,
             scale,
-            shear: Vec2::ZERO,
+            shear: pre.shear,
         };
         parent_world = frame.mul(Affine2::from_transform(candidate));
         solved.push((index, candidate));
@@ -698,8 +702,9 @@ fn place_chain_spanning_path(
 ///
 /// The child offset stays untouched, so the bone's world length becomes the
 /// distance to the next sample by construction. With the local transform
-/// `T * R * S` the authored offset already resolves to
-/// `a = (sx * child_offset.x, sy * child_offset.y)` in the parent frame; one
+/// `T * R * Sh * S` the authored offset already resolves to
+/// `a = (sx * child_offset.x + shx * sy * child_offset.y,
+/// shy * sx * child_offset.x + sy * child_offset.y)` in the parent frame; one
 /// extra length factor `k = |u| / |a|` applied to both scale axes and a rotation
 /// that turns `a` onto `u = inverse(frame) * (next_world - frame *
 /// pre.translation)` spans the sample exactly. Solving in the parent frame is
@@ -723,8 +728,8 @@ fn spanning_local(
     let u = Vec2::new(local_next.x - local_origin.x, local_next.y - local_origin.y);
     let target_length = u.x.hypot(u.y);
     let a = Vec2::new(
-        pre.scale.x * child_offset.x,
-        pre.scale.y * child_offset.y,
+        pre.scale.x * child_offset.x + pre.shear.x * pre.scale.y * child_offset.y,
+        pre.shear.y * pre.scale.x * child_offset.x + pre.scale.y * child_offset.y,
     );
     let authored_length = a.x.hypot(a.y);
     if !target_length.is_finite()
@@ -1814,6 +1819,26 @@ fn uniform_positive_scale(scale: Vec2) -> Option<f64> {
 /// Place `angle` on the `2*pi`-equivalent branch closest to `reference`.
 fn nearest_equivalent(angle: f64, reference: f64) -> f64 {
     reference + wrap_angle(angle - reference)
+}
+
+/// Rotation that aligns the local `+X` axis with `target_angle` inside a
+/// parent frame rotated by `parent_rotation`.
+///
+/// The local composition applies shear before rotation, so the x axis follows
+/// `R(rotation) * (1, shear_y)` rather than `R(rotation) * (1, 0)`; subtracting
+/// `atan2(shear_y, 1)` keeps a sheared joint on the same tangent a shear-free
+/// joint would take. Zero shear makes the correction vanish, so existing
+/// results stay bit-identical.
+fn tangent_rotation(
+    target_angle: f64,
+    parent_rotation: f64,
+    shear_y: f64,
+    reference: f64,
+) -> f64 {
+    nearest_equivalent(
+        target_angle - parent_rotation - shear_y.atan2(1.0),
+        reference,
+    )
 }
 
 /// Clamp the magnitude of one raw local rotation into `+-max_angle_rad`.
