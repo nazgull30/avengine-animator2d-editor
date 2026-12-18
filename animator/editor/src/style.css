@@ -219,10 +219,9 @@ header > .headerModes > nav {
 nav {
   gap: 4px;
 }
-.controls {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+/* Playback controls stay in the transport flow, between its two spacers, so
+   they cannot cover the Motion analysis trigger on narrow windows. */
+.transport .controls {
   gap: 4px;
 }
 nav button {
