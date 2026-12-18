@@ -1,5 +1,6 @@
 // Production WebGPU renderer choice: real canvas pixels, both switches, an
-// unsupported adapter, an adapter failure, a lost device and a nested path.
+// unsupported adapter, an adapter failure, a lost device that is replaced, a
+// device that cannot be, and a nested path.
 //
 //   npm run build:pages
 //   node tests/webgpu-stage.mjs
@@ -280,16 +281,21 @@ try {
     },
   );
 
-  // 9. A lost device: present once, destroy the device, keep the document.
-  const lostDevice = await (async () => {
+  // 9. A lost device is replaced: the stage asks for exactly one new device,
+  // replays the current document and presents real pixels again, and the
+  // remembered renderer choice is left alone.
+  const recovered = await (async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(20_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(() => {
+      // A stored preference is what a loss must not rewrite.
+      localStorage.setItem("avengine.animator.renderer", "webgpu");
       const gpu = navigator.gpu;
       if (!gpu) return;
+      window.__webgpuDevices = [];
       const requestAdapter = gpu.requestAdapter.bind(gpu);
       gpu.requestAdapter = async (...args) => {
         const adapter = await requestAdapter(...args);
@@ -297,7 +303,110 @@ try {
         const requestDevice = adapter.requestDevice.bind(adapter);
         adapter.requestDevice = async (...deviceArgs) => {
           const device = await requestDevice(...deviceArgs);
-          window.__webgpuDevice = device;
+          window.__webgpuDevices.push(device);
+          return device;
+        };
+        return adapter;
+      };
+    });
+    await page.goto(`${entry}?renderer=webgpu`);
+    const stageCanvas = () => page.locator('[data-renderer="webgpu"] canvas');
+    await stageCanvas().waitFor();
+    const before = await waitForPixels(stageCanvas(), page);
+    await page.getByRole("button", { name: "Add note" }).click();
+    await page.getByLabel("Note text").fill("device loss check");
+    await page.getByRole("button", { name: "Save note" }).click();
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Unsaved changes"),
+      undefined,
+      { timeout: 10_000 },
+    );
+    assert.equal(await page.evaluate(() => window.__webgpuDevices.length), 1);
+    const host = page.locator('[data-renderer="webgpu"]');
+    const generationBefore = Number(
+      await host.getAttribute("data-renderer-generation"),
+    );
+    await page.evaluate(() => window.__webgpuDevices[0].destroy());
+    await page.waitForFunction(
+      (previous) =>
+        Number(
+          document
+            .querySelector('[data-renderer="webgpu"]')
+            ?.getAttribute("data-renderer-generation"),
+        ) > previous,
+      generationBefore,
+      { timeout: 40_000 },
+    );
+    const status = page.locator("[data-renderer-status]");
+    assert.equal(
+      await status.getAttribute("data-renderer-status"),
+      "recovered",
+      "a lost device is replaced instead of handing the stage back to PixiJS",
+    );
+    assert.equal(await status.getAttribute("data-renderer-backend"), "webgpu");
+    assert.equal(
+      await page.evaluate(() => window.__webgpuDevices.length),
+      2,
+      "one lost device asks for exactly one replacement",
+    );
+    const after = await waitForPixels(stageCanvas(), page);
+    assert.equal(
+      await page.locator('[data-renderer="webgpu"]').getAttribute("data-draw-code"),
+      "0",
+      "the replacement presented",
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        globalThis.localStorage.getItem("avengine.animator.renderer"),
+      ),
+      "webgpu",
+      "the renderer preference survives a lost device",
+    );
+    assert.equal(
+      await page.locator('[aria-label="Renderer"]').inputValue(),
+      "webgpu",
+      "the select still names the chosen renderer",
+    );
+    assert.match(
+      await page.locator(".documentName").locator("..").innerText(),
+      /Unsaved changes/,
+    );
+    assert.deepEqual(errors, [], "a lost device raises no page error");
+    const line = (await status.innerText()).replace(/\s+/g, " ");
+    await context.close();
+    return { before, after, line };
+  })();
+
+  // 10. A device that cannot be replaced: no replacement adapter is offered and
+  // this browser has no WebGL2 generation to hand the stage to, so the studio
+  // presents on PixiJS, keeps the preference for the retry and stays quiet.
+  const unrecoverable = await (async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      localStorage.setItem("avengine.animator.renderer", "webgpu");
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        // With no WebGL2 generation a lost device has nowhere else to go.
+        if (type === "webgl2") return null;
+        return getContext.call(this, type, ...rest);
+      };
+      const gpu = navigator.gpu;
+      if (!gpu) return;
+      window.__webgpuDevices = [];
+      window.__denyAdapter = false;
+      const requestAdapter = gpu.requestAdapter.bind(gpu);
+      gpu.requestAdapter = async (...args) => {
+        if (window.__denyAdapter) return null;
+        const adapter = await requestAdapter(...args);
+        if (!adapter) return adapter;
+        const requestDevice = adapter.requestDevice.bind(adapter);
+        adapter.requestDevice = async (...deviceArgs) => {
+          const device = await requestDevice(...deviceArgs);
+          window.__webgpuDevices.push(device);
           return device;
         };
         return adapter;
@@ -306,27 +415,43 @@ try {
     await page.goto(`${entry}?renderer=webgpu`);
     await page.locator('[data-renderer="webgpu"] canvas').waitFor();
     await waitForPixels(page.locator('[data-renderer="webgpu"] canvas'), page);
-    await page.evaluate(() => window.__webgpuDevice?.destroy());
-    await page.waitForFunction(
-      () =>
-        document.querySelector("[data-renderer-status]")?.dataset.rendererStatus ===
-        "fallback",
-      undefined,
-      { timeout: 40_000 },
-    );
-    const status = await page.locator("[data-renderer-status]").innerText();
-    assert.match(status, /device was lost/);
+    await page.evaluate(() => {
+      window.__denyAdapter = true;
+      window.__webgpuDevices[0].destroy();
+    });
+    const status = page.locator("[data-renderer-status]");
+    await status
+      .filter({ hasText: "device was lost" })
+      .waitFor({ timeout: 40_000 });
+    assert.equal(await status.getAttribute("data-renderer-status"), "fallback");
     assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
     await page.locator(".stage canvas").first().waitFor();
-    assert.deepEqual(errors, [], "a lost device raises no page error");
+    assert.equal(
+      await page.locator('[aria-label="Renderer"]').inputValue(),
+      "webgpu",
+      "a fallback keeps the chosen renderer for the retry",
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        globalThis.localStorage.getItem("avengine.animator.renderer"),
+      ),
+      "webgpu",
+      "a fallback does not overwrite the stored preference",
+    );
+    await page.getByRole("button", { name: "Try WebGPU" }).waitFor();
+    assert.deepEqual(errors, [], "an unrecoverable loss raises no page error");
+    const line = (await status.innerText()).replace(/\s+/g, " ");
     await context.close();
-    return status;
+    return line;
   })();
 
   console.log(
     `fallback copy: ${unsupported.length} characters; ` +
     `WebGL2 took over without WebGPU (${noWebgpu.length}) and after a failed adapter ` +
-    `(${noAdapter.length}); lost device: "${lostDevice}"`
+    `(${noAdapter.length}); lost device: "${recovered.line}", replaced on ` +
+    `${recovered.after.colours} colours ` +
+    `${(recovered.after.nonUniform * 100).toFixed(1)}% non-uniform ` +
+    `(was ${recovered.before.colours}); unrecoverable: "${unrecoverable}"`
   );
 } finally {
   await browser?.close();
