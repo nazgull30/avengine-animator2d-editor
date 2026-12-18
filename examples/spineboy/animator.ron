@@ -1,5 +1,5 @@
 (
-    schema_version: 2,
+    schema_version: 7,
     name: "Spineboy",
     units: (
         pixels_per_unit: 1.0,
@@ -2293,6 +2293,12 @@
             default_attachment: None,
             draw_order: 47,
             blend_mode: additive,
+            tint: (
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.0,
+            ),
         ),
         (
             id: "muzzle-ring",
@@ -2302,6 +2308,12 @@
             default_attachment: None,
             draw_order: 48,
             blend_mode: additive,
+            tint: (
+                r: 0.8470588235294118,
+                g: 0.7294117647058823,
+                b: 1.0,
+                a: 1.0,
+            ),
         ),
         (
             id: "muzzle-ring2",
@@ -2311,6 +2323,12 @@
             default_attachment: None,
             draw_order: 49,
             blend_mode: additive,
+            tint: (
+                r: 0.8470588235294118,
+                g: 0.7294117647058823,
+                b: 1.0,
+                a: 1.0,
+            ),
         ),
         (
             id: "muzzle-ring3",
@@ -2320,6 +2338,12 @@
             default_attachment: None,
             draw_order: 50,
             blend_mode: additive,
+            tint: (
+                r: 0.8470588235294118,
+                g: 0.7294117647058823,
+                b: 1.0,
+                a: 1.0,
+            ),
         ),
         (
             id: "muzzle-ring4",
@@ -2329,6 +2353,12 @@
             default_attachment: None,
             draw_order: 51,
             blend_mode: additive,
+            tint: (
+                r: 0.8470588235294118,
+                g: 0.7294117647058823,
+                b: 1.0,
+                a: 1.0,
+            ),
         ),
     ],
     skins: [
@@ -67117,7 +67147,7 @@
                             time_s: 0.0,
                             value: (
                                 x: 15.154296875004135,
-                                y: -3.7709480465550033e-13,
+                                y: -3.770948046555004e-13,
                             ),
                             interpolation: (
                                 mode: "linear",
@@ -72774,7 +72804,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.225,
+                            time_s: 0.9,
                             attachment: Some("mouth.mouth-grind"),
                         ),
                         (
@@ -87481,6 +87511,246 @@
                 ),
             ],
             draw_order_tracks: [],
+            color_tracks: [
+                (
+                    slot: "muzzle",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            color: (
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.2,
+                            color: (
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 0.3843137254901961,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "muzzle-glow",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            color: (
+                                r: 1.0,
+                                g: 0.04705882352941176,
+                                b: 0.04705882352941176,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.03333333,
+                            color: (
+                                r: 1.0,
+                                g: 0.788235294117647,
+                                b: 0.6784313725490196,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.2548387,
+                                    y: 0.764635,
+                                ),
+                                control2: (
+                                    x: 0.2731183,
+                                    y: 0.3981355,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 0.3,
+                            color: (
+                                r: 1.0,
+                                g: 0.25098039215686274,
+                                b: 0.04705882352941176,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.6333333,
+                            color: (
+                                r: 1.0,
+                                g: 0.04705882352941176,
+                                b: 0.04705882352941176,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "muzzle-ring",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            color: (
+                                r: 0.8470588235294118,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.20246167,
+                                    y: 0.9962264,
+                                ),
+                                control2: (
+                                    x: 0.2138418,
+                                    y: 0.21132076,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 0.23333333,
+                            color: (
+                                r: 0.8431372549019608,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "muzzle-ring2",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            color: (
+                                r: 0.8470588235294118,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.17427363,
+                                    y: 0.9962264,
+                                ),
+                                control2: (
+                                    x: 0.18375705,
+                                    y: 0.21132076,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 0.2,
+                            color: (
+                                r: 0.8431372549019608,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "muzzle-ring3",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            color: (
+                                r: 0.8470588235294118,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.17427363,
+                                    y: 0.9962264,
+                                ),
+                                control2: (
+                                    x: 0.18375705,
+                                    y: 0.21132076,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 0.2,
+                            color: (
+                                r: 0.8431372549019608,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "muzzle-ring4",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            color: (
+                                r: 0.8470588235294118,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.17427363,
+                                    y: 0.9962264,
+                                ),
+                                control2: (
+                                    x: 0.18375705,
+                                    y: 0.21132076,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 0.2,
+                            color: (
+                                r: 0.8431372549019608,
+                                g: 0.7294117647058823,
+                                b: 1.0,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+            ],
             events: [],
         ),
         (
