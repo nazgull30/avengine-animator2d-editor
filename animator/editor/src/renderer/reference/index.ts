@@ -10,3 +10,4 @@ export * from "./media.ts";
 export * from "./ghosts.ts";
 export * from "./plan.ts";
 export * from "./render.ts";
+export * from "./browser.ts";

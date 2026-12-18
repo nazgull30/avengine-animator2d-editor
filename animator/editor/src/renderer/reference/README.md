@@ -13,6 +13,7 @@ PixiJS stages and a future WebGPU overlay encoder draw the same thing.
 | [`ghosts.ts`](ghosts.ts) | Onion window and tints through an injected frame provider, pinned pose, shared joint marker |
 | [`plan.ts`](plan.ts) | One plan from source settings, clock and frame provider; the guides-free export plan |
 | [`render.ts`](render.ts) | Sink-driven rendering of the plan in layer order, plus the clean export entry point |
+| [`browser.ts`](browser.ts) | Isolated browser draw surface: canvas, reference image or paused video frame, tinted joint guides, seek and disposal |
 
 ## Layer contract
 
@@ -62,6 +63,33 @@ a document, history, autosave draft or export. `withoutGuides()` returns the pla
 an export may render, `renderReferenceExport` draws nothing, and a hidden or
 zero-opacity reference is skipped even when the plan carries it.
 
+The source and the paused frame stay in the video element or an
+external frame provider.
+
+## Browser drawing layer
+
+`createGuideBrowserLayer({host, view, ratio, camera})` appends one absolutely
+positioned canvas to a positioned host and draws a plan through
+`renderReferenceLayers`, so the bottom-to-top order and the hidden and
+zero-opacity skips are the same code the Node tests exercise. The reference
+image or paused video frame is composited into `plan.media.rect` at the planned
+opacity, then every ghost and pinned node is projected with the shared
+`ViewTransform` into a tinted dot and the selected marker into its screen-space
+circle. Body and mesh painting stays with the overlay painters; the layer draws
+only the plain guide primitives.
+
+`createGuideMedia(source)` builds the detached media element and the layer owns
+it. `present(plan)` waits for the decode, seeks a paused video once to
+`plan.media.seek_s` (clamped to the duration), waits two frames and redraws, so
+a plan time maps to the presented frame. `setMedia` releases the previous
+element. `dispose()` marks the layer disposed, settles pending decode and seek
+waits as `false`, pauses the video, removes its source, reloads the decoder,
+clears and removes the canvas: a project switch leaves no canvas, no playing
+video and no late draw behind.
+
+`renderExport()` clears the surface and renders `withoutGuides()`; an export
+sink receives nothing.
+
 ## Verification
 
 ```sh
@@ -69,9 +97,10 @@ cd animator/editor
 node --experimental-strip-types --test tests/renderer-reference-media.mjs
 node --experimental-strip-types --test tests/renderer-reference-ghosts.mjs
 node --experimental-strip-types --test tests/renderer-reference-render.mjs
+node tests/reference-draw.mjs
 ```
 
-The tests need neither a browser nor a GPU. They check the contain fit and
+The Node tests need neither a browser nor a GPU. They check the contain fit and
 placement against the DOM transform, opacity and scale clamping, offset, speed
 and loop seeks, the onion window at the clip start, middle and end, wrapped
 loops, widened per-side windows and a refusing frame provider, the pinned pose
@@ -79,15 +108,29 @@ keeping its captured sample, marker projection through the shared camera, the
 bottom-to-top order and a guides-free export plan. Fixtures live in
 [`tests/fixtures/webgpu-reference.mjs`](../../../tests/fixtures/webgpu-reference.mjs).
 
+`tests/reference-draw.mjs` runs in loopback Chromium with Playwright. It draws a
+real PNG and a generated WebM on the canvas and checks pixels, not screenshots
+of intent: the contain fit and the `0.5` opacity alpha, a hidden and a
+zero-opacity reference drawing nothing, the ghost, pin and reference order at a
+shared world point against the tint composition, the presented video frame for
+speed, offset and loop seeks, the released decoder and seek wait on disposal, a
+clean export canvas, and one Chromium screenshot decoded in Node to confirm the
+layer paints the page at the planned opacity. Install Playwright and Chromium
+for the browser suite; the Node tests above need neither a browser nor a GPU.
+
 ## Deliberate gaps
 
 - Nothing here is wired into `Stage.tsx`, `main.tsx`, `preview/` or
-  `renderer/WebGpuStage.tsx`; shared stage integration and browser acceptance
-  belong to a follow-up task after the overlay work lands.
-- No DOM, canvas or WebGPU draw call lives here: a sink is supplied by the
-  caller, and the tests use a recording sink.
+  `renderer/WebGpuStage.tsx`. The interface for final wiring is
+  `createGuideBrowserLayer` plus the existing
+  `planReferenceLayers(input, frames)`; the stage still needs to create the
+  layer on mount, call `render` or `present` from its frame loop, pass its
+  camera and view, and call `dispose` when the project changes.
+- No WebGPU draw call lives here: the layer is Canvas2D only, and its sink can
+  be replaced by an overlay encoder that consumes the same `ReferencePlan`.
 - The plan does not upload a decoded video frame; the renderer keeps owning
   texture uploads and the paused frame stays in the video element or an
   external frame provider.
-- No browser acceptance was run for this milestone; only the focused Node tests
-  above.
+- The layer draws ghost and pinned joint dots and the selected marker, not the
+  tinted body artwork; that painter is the PixiJS stage's, so a WebGPU ghost
+  body needs its own encoder step.
