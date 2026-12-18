@@ -10,8 +10,13 @@
 // a clean frame carries the shared Rust clear colour, which the Pixi canvas
 // route never paints.
 //
-// Without a built WebGPU package, Playwright or a usable adapter the run
-// reports that gap and exits zero; clean capture stays opt-in.
+// `AVENGINE_CAPTURE_BACKEND=webgl2` hides `navigator.gpu` before any page script
+// runs, so the stage and every clean capture must use the WebGL2 fallback
+// package and its own offscreen device. Both runs assert the same pixels, seek,
+// mirror and revision, so one request cannot quietly drop to the canvas route.
+//
+// Without a built package, Playwright or a usable adapter the run reports that
+// gap and exits zero; clean capture stays opt-in.
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -29,17 +34,29 @@ import { decodePng, paintMetrics } from "./png-metrics.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const editor = resolve(HERE, "..");
 const root = resolve(editor, "../..");
-const pkg = resolve(process.env.AVENGINE_WASM_RENDER_PKG ?? join(root, "animator/crates/wasm-render/pkg"));
+const pkg = resolve(
+  process.env.AVENGINE_WASM_RENDER_PKG ??
+    join(
+      root,
+      process.env.AVENGINE_CAPTURE_BACKEND === "webgl2"
+        ? "animator/crates/wasm-render/pkg-webgl"
+        : "animator/crates/wasm-render/pkg",
+    ),
+);
+const BACKEND = process.env.AVENGINE_CAPTURE_BACKEND === "webgl2" ? "webgl2" : "webgpu";
 const CLEAR = [10, 13, 18, 255];
 
 const BUILD_HINT =
-  `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
-  `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build.sh "$PWD/runs/wasm-render"`;
+  BACKEND === "webgl2"
+    ? `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
+      `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build-webgl.sh "$PWD/animator/crates/wasm-render/pkg-webgl"`
+    : `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
+      `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build.sh "$PWD/runs/wasm-render"`;
 
 try {
   await stat(join(pkg, "avengine_animator_wasm_render_bg.wasm"));
 } catch {
-  console.log(`skip: the WebGPU package is not built at ${pkg}`);
+  console.log(`skip: the ${BACKEND === "webgl2" ? "WebGL2" : "WebGPU"} package is not built at ${pkg}`);
   console.log(`build it with: ${BUILD_HINT}`);
   process.exit(0);
 }
@@ -172,7 +189,7 @@ function aligned(label, screenshot, canvas) {
   return shot;
 }
 
-/** Next animation frames until the presented WebGPU canvas settles. */
+/** Next animation frames until the presented stage canvas settles. */
 async function stageMetrics(page) {
   const canvas = page.locator('[data-renderer="webgpu"] canvas').first();
   await canvas.waitFor({ state: "visible" });
@@ -181,15 +198,25 @@ async function stageMetrics(page) {
     await page.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
-    const text = await canvas.evaluate((element) => element.toDataURL("image/png"));
-    const metrics = paintMetrics(
-      decodePng(Buffer.from(text.slice(text.indexOf(",") + 1), "base64")),
-    );
+    // A WebGL2 drawing buffer is not guaranteed to survive compositing, so the
+    // fallback reads the canvas as the browser presents it. WebGPU keeps the
+    // exact backing-store PNG the earlier runs measured.
+    const metrics =
+      BACKEND === "webgl2"
+        ? paintMetrics(decodePng(await canvas.screenshot()))
+        : paintMetrics(
+            decodePng(
+              Buffer.from(
+                (await canvas.evaluate((element) => element.toDataURL("image/png"))).split(",")[1],
+                "base64",
+              ),
+            ),
+          );
     const key = JSON.stringify([metrics.bbox, metrics.grid]);
     if (previous === key && metrics.coverage > 0) return metrics;
     previous = key;
   }
-  assert.fail("the WebGPU canvas never settled on a painted frame");
+  assert.fail(`the ${BACKEND} canvas never settled on a painted frame`);
 }
 
 const vitePort = await freePort();
@@ -264,15 +291,35 @@ try {
     dialogs.push(dialog.message());
     dialog.accept();
   });
+  if (BACKEND === "webgl2") {
+    // Forced fallback: no page script may see `navigator.gpu`, so the stage and
+    // the capture host both have to choose the WebGL2 package on their own.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        configurable: true,
+        get: () => undefined,
+      });
+    });
+  }
   await page.goto(`${origin}/?renderer=webgpu`);
   const adapter = await page.evaluate(async () => {
     if (!navigator.gpu) return null;
     const found = await navigator.gpu.requestAdapter().catch(() => null);
     return found ? found.info.vendor : null;
   });
-  if (!adapter) {
+  if (BACKEND === "webgpu" && !adapter) {
     console.log("skip: no WebGPU adapter was offered to this Chromium");
     process.exit(0);
+  }
+  if (BACKEND === "webgl2") {
+    assert.equal(adapter, null, "forced WebGL2 still exposed navigator.gpu");
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-renderer="webgpu"]')?.dataset.rendererBackend ===
+        "webgl2",
+      null,
+      { timeout: 30000 },
+    );
   }
   await page.locator("canvas").first().waitFor();
   await page.addStyleTag({ content: ".animatorHint { display: none }" });
@@ -288,7 +335,7 @@ try {
 
   const inspect = (await tool("inspect")).body;
   assert.equal(inspect.summary.name, "Orbit");
-  console.log(`connected ${origin} with adapter ${adapter}, Orbit r${inspect.revision}`);
+  console.log(`connected ${origin} with ${BACKEND} backend ${adapter ?? "Gl"}, Orbit r${inspect.revision}`);
 
   // --- a clean preview at a named time
   const preview = (times_s, extra = {}) =>
@@ -376,7 +423,7 @@ try {
   aligned("mirrored", mirrorShot, await stageMetrics(page));
   console.log(
     `mirrored screenshot ${mirrorShot.metrics.width}x${mirrorShot.metrics.height}: ` +
-      `aligned with the mirrored canvas, pinned pose unavailable on the WebGPU stage`,
+      `aligned with the mirrored canvas, pinned pose unavailable on the ${BACKEND} stage`,
   );
   // Leave the preview toggles so the overlay and PixiJS routes run unchanged.
   await button("Animate").click();

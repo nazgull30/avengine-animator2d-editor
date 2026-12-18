@@ -138,6 +138,8 @@ export type GpuModule = {
   default(): Promise<unknown>;
   webgpu_available(): boolean;
   BrowserRenderer: {
+    /** Offscreen colour target for readback; the capture path's entry. */
+    create(width: number, height: number): Promise<GpuRenderer>;
     create_for_canvas(
       canvas: HTMLCanvasElement,
       width: number,

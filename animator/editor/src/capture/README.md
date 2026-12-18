@@ -6,6 +6,12 @@ explicit playhead and an explicit background alpha. Nothing in this directory
 touches the editor stage, the PixiJS scene, the presentation canvas, the
 document or its history.
 
+The offscreen session is the same code on either Rust generation: WebGPU when
+the page exposes `navigator.gpu`, and the WebGL2 fallback package when it does
+not or when the WebGPU package, adapter or device is unavailable. A request, a
+camera, a decoded image and a reload are identical on both, and a caller sees
+which one opened through `session.backend`.
+
 A presented canvas can lag the pose that was just requested, which is why the
 editor's canvas snapshot is not a capture contract. This path has no canvas to
 snapshot: the frame is encoded by the shared Rust sampler, recorded into a
@@ -15,7 +21,7 @@ the frame the request named.
 | Module | Responsibility |
 | --- | --- |
 | [`request.ts`](request.ts) | Explicit, validated request: size, clip, skin, pose, time, camera, alpha |
-| [`frame.ts`](frame.ts) | One offscreen session: load once, upload once, seek and read back |
+| [`frame.ts`](frame.ts) | One offscreen session on WebGPU or WebGL2: load once, upload once, seek and read back |
 | [`alpha.ts`](alpha.ts) | Background alpha over the shared clear colour, with the matched count |
 | [`sheet.ts`](sheet.ts) | Deterministic row-major cells for a multi-timestamp sheet |
 | [`fit.ts`](fit.ts) | Artwork bounds from a readback, and the camera that fits them |
@@ -49,6 +55,7 @@ const capture = await capturePreviewPng(
 ```ts
 const session = await openCapture({ ron, assets }, { width, height });
 try {
+  // session.backend is "webgpu" or "webgl2" for the receipt and diagnostics.
   for (const time_s of times) {
     const frame = await session.frame({ ...request, time_s });
     // frame.rgba is top-down RGBA8, width * height * 4 bytes
@@ -64,6 +71,14 @@ One session owns one device and one texture set, so a seek costs one encode,
 one record and one readback — not a new adapter, document parse or upload. A
 document edit replaces the text through `session.reload(source)`; the device and
 its uploaded textures for unchanged ids are the only state a session keeps.
+
+Both generations expose the same `openCapture`, `captureFrame`,
+`capturePreviewPng` and handler API, so a PNG, sheet or video worker does not
+branch on the backend: `openCapture` asks WebGPU only when the page offers it
+and falls through to WebGL2 when that package, adapter or device is missing. A
+caller that already holds a loaded package can pass it as `module`; the
+constructor it exposes selects the generation. A browser with neither reports a
+localized capture error instead of rendering nothing.
 
 ## Camera, time and alpha are explicit
 
@@ -135,7 +150,8 @@ reopening the device, and the screenshot envelope keeps the document revision.
 node --test tests/capture-request.mjs      # request, alpha, sheet, envelopes; no browser
 node tests/capture-frame.mjs               # real offscreen pixels, seek and document state
 node tests/capture-handlers.mjs            # fitted camera, immediate seek, edit freshness
-node tests/capture-bridge.mjs              # real editor, real bridge tool calls, route switch
+node tests/capture-bridge.mjs              # real editor, real bridge tool calls, WebGPU route
+AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-bridge.mjs  # same flow, forced WebGL2
 ```
 
 `tests/capture-frame.mjs` needs the built GPU package
@@ -168,11 +184,18 @@ edit, and checks that both captures change, that the screenshot envelope
 revision follows the session, that bones and overlay previews still come from
 the canvas route, and that switching the renderer back to PixiJS restores the
 canvas screenshot. It then zooms and pans the stage, seeks and edits again, and
-compares each screenshot with the presented WebGPU canvas: the normalized
+compares each screenshot with the presented canvas: the normalized
 bounding box, coverage share and painted centroid must match, and the same
 check runs after mirroring in Preview. Pixels are decoded only into text
 metrics. Without a built package, Playwright or a GPU adapter it prints one
 `skip:` line and exits zero.
+
+`AVENGINE_CAPTURE_BACKEND=webgl2` runs that whole flow again with
+`navigator.gpu` hidden before any page script: the stage must report the WebGL2
+backend and every clean preview and screenshot must still carry the Rust clear
+colour, change after a seek, follow an unsaved edit and mirror with the canvas.
+The same assertions therefore fail if a supported request silently drops to the
+canvas route, while the WebGPU run keeps the WebGPU pixel receipts.
 
 ### Measured result
 
@@ -181,14 +204,14 @@ host WebGPU adapter, `examples/fabric`, package built through
 `animator/crates/wasm-render/build.sh`:
 
 ```text
-capture target:   320x160, coverage 3042 pixels, 28 colours, fully opaque
-seek:             t=0 repeated byte for byte; t=0.5 differs by 5294 bytes;
+capture target:   320x160, coverage 3042 pixels, 31 colours, fully opaque
+seek:             t=0 repeated byte for byte; t=0.5 differs by 5292 bytes;
                   camera 0.2/0.4 differs by 9486 bytes
 receipts:         items 2, meshes 1, planned draws 2 at t=0, 0.5 and back to 0
 request time:     receipt 0 and 0.5 exactly as requested, no lag
-png:              opaque 2172 B, transparent 7405 B with 48169 cleared pixels
-sheet:            320x160, 160x80 cells, timestamp cells differ by 1301 bytes,
-                  repeated timestamp identical, 12052 / 12057 / 12052 background
+png:              opaque 2687 B, transparent 8628 B with 48169 cleared pixels
+sheet:            320x160, 160x80 cells, timestamp cells differ by 1291 bytes,
+                  repeated timestamp identical, 12052 / 12059 / 12052 background
 canvas elements:  0 in the capture page
 immutable state:  project fetched twice, one resident texture, source RON and
                   asset ids unchanged; an earlier frame keeps its own bytes
@@ -223,11 +246,27 @@ pixi switch:  760x363 stage pixels, 342 colours, corner 0/0/0/0
 prompts:      4 screenshot permissions answered, no page errors
 ```
 
+Forced WebGL2, same platform, `navigator.gpu` hidden before any page script and
+the fallback package built through
+`animator/crates/wasm-render/build-webgl.sh`:
+
+```text
+backend:      Gl, stage data-renderer-backend="webgl2"
+preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
+screenshot:   760x159 (fallback backing store), t=0 and t=0.5 differ by hash
+unsaved edit: r0 -> r1, screenshot and preview changed, envelope revision matched
+zoom+pan:     bbox 0.000/0.000/0.500/1.000, coverage 35.5%, canvas grid matched
+zoomed seek:  t=0.25 differs by hash, then an edit r2; centroid 0.138/0.568
+mirror:       1024x234 screenshot and canvas mirrored together
+overlays:     bones and overlays stay on the canvas route
+pixi switch:  the Pixi canvas screenshot route still answers
+```
+
 ### Deliberate gaps
 
 - The wired screenshot keeps the stage's zoom, pan, mirror, active setup or
   animated pose and the document revision, but not the pinned reference pose,
-  ghost layers or the reference backdrop, which have no WebGPU stage drawing
+  ghost layers or the reference backdrop, which have no Rust stage drawing
   and stay on the canvas route. A mirrored capture needs a package with
   `set_presentation`; an older package falls back to the canvas screenshot.
 - Overlays and bones always take the canvas preview route, and any clean capture

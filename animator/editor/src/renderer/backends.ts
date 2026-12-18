@@ -72,6 +72,7 @@ export type FallbackModule = {
   default(): Promise<unknown>;
   webgl2_available(): boolean;
   BrowserRenderer: {
+    create_webgl2(width: number, height: number): Promise<FallbackRenderer>;
     create_webgl2_for_canvas(
       canvas: HTMLCanvasElement,
       width: number,
