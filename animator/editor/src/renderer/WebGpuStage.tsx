@@ -6,12 +6,18 @@
 // browser surface — `draw()` records into the canvas texture and presents it —
 // so no frame is read back to the CPU.
 //
+// The same camera transform that places the PixiJS stage also builds the frame
+// presentation and inverts pointer positions, so drawing, hit testing and every
+// zoom, pan, resize or device-pixel-ratio change stay aligned by construction.
+// Pointer selection and panning live here; editing overlays stay on the PixiJS
+// stage for the dedicated overlay tasks.
+//
 // Recovery is explicit and bounded:
 // - a lost or outdated surface is reconfigured in place, keeping the document
 //   and resident textures;
 // - a lost device falls back to PixiJS with a localized sentence, because a
 //   device generation cannot be reused;
-// - a missing package, a missing adapter or an exception also falls back,
+// - a missing package, a missing adapter or an exception also fall back,
 //   leaving every edit untouched.
 
 import React from "react";
@@ -23,6 +29,16 @@ import {
   type GpuRenderer,
 } from "./gpuPackage";
 import { decodeRgba8 } from "./textures";
+import { pickDrawable } from "./pick";
+import {
+  presentationOf,
+  screenToWorld,
+  stageView,
+  zoomBy,
+  type Camera,
+  type Screen,
+} from "../editorCamera";
+import type { StageSample } from "../sampleStage";
 
 /** Presentation numbers the shared renderer needs besides the document. */
 export type WebGpuStageProps = {
@@ -43,6 +59,19 @@ export type WebGpuStageProps = {
     ids(): readonly string[];
     file(id: string): Blob | undefined;
   };
+  /** Editor camera shared with the PixiJS stage and the hit test. */
+  camera: Camera;
+  /** Document rig units per CSS pixel conversion. */
+  pixels_per_unit: number;
+  /** Preview reflection, exactly as the PixiJS stage applies it. */
+  mirrored?: boolean;
+  /** Pan tool or preview: no pointer selection, the same as the PixiJS stage. */
+  pan?: boolean;
+  preview?: boolean;
+  /** Sample the hit test walks; the same runtime sample the plan evaluates. */
+  sample?: StageSample;
+  select(id: string): void;
+  setCamera(camera: Camera): void;
   onStatus(status: RendererStatus): void;
   onFallback(failure: RendererFailure, detail: string): void;
 };
@@ -52,6 +81,8 @@ type Generation = {
   renderer: GpuRenderer;
   uploaded: Set<string>;
   pending: Promise<void>;
+  /** Textures and the first plan are loaded; only then may a frame present. */
+  ready: boolean;
 };
 
 /** Capped device pixel ratio, matching the PixiJS stage. */
@@ -66,6 +97,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
   const present = React.useRef<() => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
+  const drag = React.useRef<{ camera: Camera; x: number; y: number } | null>(null);
 
   const size = () => {
     const element = host.current;
@@ -75,6 +107,19 @@ export function WebGpuStage(props: WebGpuStageProps) {
       height: Math.max(1, Math.round((element?.clientHeight ?? 1) * scale)),
       scale,
     };
+  };
+
+  /** Shared presentation for the current pane, camera and mirror state. */
+  const view = () => {
+    const element = host.current;
+    return stageView(
+      props_.current.camera,
+      props_.current.pixels_per_unit,
+      element?.clientWidth ?? 1,
+      element?.clientHeight ?? 1,
+      ratio(),
+      !!props_.current.mirrored,
+    );
   };
 
   // The surface size follows the canvas backing store, so it is set here and
@@ -96,6 +141,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
     if (!element || !container) return;
     let stopped = false;
     let observer: ResizeObserver | undefined;
+    let media: MediaQueryList | undefined;
     const alive = () => !stopped;
 
     const drop = () => {
@@ -110,6 +156,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
 
     const fail = (failure: RendererFailure, detail: string) => {
       if (!alive()) return;
+      if (host.current) host.current.dataset.failure = detail;
       stopped = true;
       drop();
       props_.current.onFallback(failure, detail);
@@ -135,8 +182,10 @@ export function WebGpuStage(props: WebGpuStageProps) {
 
     const paint = () => {
       const current = generation.current;
-      if (!alive() || !current) return;
-      const { width, height, scale } = size();
+      // A frame prepared before its textures are resident would ask the host
+      // for a missing asset, so a generation paints only once it is ready.
+      if (!alive() || !current || !current.ready) return;
+      const frame = view();
       const time = props_.current.time_s;
       // One playhead step paints one frame: the stage owns no clock, so the
       // editor's transport cannot be advanced twice per animation frame.
@@ -146,16 +195,41 @@ export function WebGpuStage(props: WebGpuStageProps) {
         host.current.dataset.frameTime = String(receipt.time_s);
         host.current.dataset.items = String(receipt.items);
         host.current.dataset.meshes = String(receipt.meshes);
+        host.current.dataset.view = JSON.stringify({
+          width: frame.width,
+          height: frame.height,
+          ratio: frame.ratio,
+          scale: frame.scale,
+          unit: frame.unit,
+          offsetX: frame.offsetX,
+          offsetY: frame.offsetY,
+          frameHeight: frame.frameHeight,
+          pivotX: frame.pivotX,
+          pivotY: frame.pivotY,
+          originX: frame.originX,
+          originY: frame.originY,
+          mirrored: frame.mirrored,
+        });
       };
+      const presentation = presentationOf(frame);
       try {
+        current.renderer.set_presentation(
+          presentation.scale,
+          presentation.offsetX,
+          presentation.offsetY,
+          presentation.frameHeight,
+          presentation.mirrorX,
+          false,
+        );
         const encode = () => {
           current.renderer.clear_frames();
-          return current.renderer.encode_plan_frame(
+          const receipt = current.renderer.encode_plan_frame(
             time,
-            scale,
-            width / 2,
-            height / 2,
+            presentation.scale,
+            presentation.offsetX,
+            presentation.offsetY,
           );
+          return receipt;
         };
         const receipt = encode();
         const code = current.renderer.draw();
@@ -181,7 +255,15 @@ export function WebGpuStage(props: WebGpuStageProps) {
         fail("surface-lost", String(error));
       }
     };
-    present.current = paint;
+    let scheduled = 0;
+    const schedule = () => {
+      if (scheduled || !alive()) return;
+      scheduled = requestAnimationFrame(() => {
+        scheduled = 0;
+        paint();
+      });
+    };
+    present.current = schedule;
 
     // A lost device has no frame of its own, so the watchdog is the only way to
     // notice one while the studio is idle: one boolean read, no readback.
@@ -192,6 +274,34 @@ export function WebGpuStage(props: WebGpuStageProps) {
         fail("device-lost", current.renderer.device_lost_message);
       }
     }, 250);
+
+    const resize = () => {
+      const next = generation.current;
+      if (!next || !alive()) return;
+      const sized = applySize();
+      const width = sized?.width ?? 1;
+      const height = sized?.height ?? 1;
+      try {
+        next.renderer.resize(width, height);
+      } catch (error) {
+        fail("surface-lost", String(error));
+        return;
+      }
+      paint();
+    };
+
+    // A window moved between displays changes the device pixel ratio without a
+    // pane resize; the backing store follows it exactly like a resize.
+    const watchRatio = () => {
+      if (!alive()) return;
+      media?.removeEventListener("change", onRatio);
+      media = globalThis.matchMedia?.(`(resolution: ${globalThis.devicePixelRatio}dppx)`);
+      media?.addEventListener("change", onRatio);
+    };
+    const onRatio = () => {
+      resize();
+      watchRatio();
+    };
 
     const start = async () => {
       try {
@@ -213,6 +323,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
           renderer,
           uploaded: new Set(),
           pending: Promise.resolve(),
+          ready: false,
         };
         generation.current = current;
         renderer.load_ron(props_.current.ron);
@@ -226,27 +337,16 @@ export function WebGpuStage(props: WebGpuStageProps) {
         current.pending = uploadAll(current);
         await current.pending;
         if (!alive()) return;
+        current.ready = true;
         props_.current.onStatus({
           kind: "webgpu",
           adapter: renderer.adapter_name,
           format: renderer.surface_format,
         });
         paint();
-        observer = new ResizeObserver(() => {
-          const next = generation.current;
-          if (!next || !alive()) return;
-          const sized = applySize();
-          const width = sized?.width ?? 1;
-          const height = sized?.height ?? 1;
-          try {
-            next.renderer.resize(width, height);
-          } catch (error) {
-            fail("surface-lost", String(error));
-            return;
-          }
-          paint();
-        });
+        observer = new ResizeObserver(resize);
         observer.observe(container);
+        watchRatio();
       } catch (error) {
         if (!alive()) return;
         const failure: RendererFailure =
@@ -259,7 +359,9 @@ export function WebGpuStage(props: WebGpuStageProps) {
     return () => {
       stopped = true;
       clearInterval(watchdog);
+      if (scheduled) cancelAnimationFrame(scheduled);
       observer?.disconnect();
+      media?.removeEventListener("change", onRatio);
       present.current = () => {};
       drop();
     };
@@ -339,13 +441,110 @@ export function WebGpuStage(props: WebGpuStageProps) {
     present.current();
   }, [props.time_s]);
 
+  // Zoom and pan paint from the same shared transform as the PixiJS stage.
+  const cameraKey = JSON.stringify([
+    props.camera.x,
+    props.camera.y,
+    props.camera.zoom,
+    props.camera.center,
+    props.pixels_per_unit,
+    props.mirrored,
+  ]);
+  React.useEffect(() => {
+    present.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraKey]);
+
+  const pointer = (event: React.PointerEvent): Screen => {
+    const box = canvas.current?.getBoundingClientRect();
+    return {
+      x: event.clientX - (box?.left ?? 0),
+      y: event.clientY - (box?.top ?? 0),
+    };
+  };
+
+  const selectAt = (event: React.PointerEvent) => {
+    if (props.pan || props.preview || !props.sample) return;
+    const at = pointer(event);
+    const shared = view();
+    const world = screenToWorld(shared, at);
+    const hit = pickDrawable(props.sample, world);
+    if (host.current) {
+      host.current.dataset.pick = JSON.stringify({
+        bone: hit?.slot.bone ?? "",
+        slot: hit?.drawable.slot ?? "",
+        attachment: hit?.drawable.attachment_id ?? "",
+        kind: hit?.drawable.kind.kind ?? "",
+        x: at.x,
+        y: at.y,
+        world: [world.x, world.y],
+        originY: shared.originY,
+        unit: shared.unit,
+        zoom: shared.zoom,
+        count: props.sample.drawables.length,
+        time: props.time_s,
+        nearest: (() => {
+          let best = null;
+          for (const drawable of props.sample.drawables) {
+            const m = drawable.attachment_world;
+            const distance = Math.hypot(m.tx - world.x, m.ty - world.y);
+            if (!best || distance < best.distance) {
+              best = {
+                distance: Math.round(distance * 10) / 10,
+                kind: drawable.kind.kind,
+                size:
+                  drawable.kind.kind === "rect" || drawable.kind.kind === "image"
+                    ? [drawable.kind.size.x, drawable.kind.size.y]
+                    : null,
+                origin: [Math.round(m.tx), Math.round(m.ty)],
+              };
+            }
+          }
+          return best;
+        })(),
+      });
+    }
+    if (hit?.slot.bone) props.select(hit.slot.bone);
+  };
+
   return (
     <div
-      className="stage webgpuStage"
+      className={"stage webgpuStage" + (props.pan ? " hand" : "")}
       ref={host}
       data-renderer="webgpu"
       role="img"
       aria-label="WebGPU stage"
+      onWheel={(event) => {
+        props.setCamera({
+          ...zoomBy(
+            props.camera,
+            Math.exp(-Math.max(-500, Math.min(500, event.deltaY)) * 0.0015),
+          ),
+          follow: false,
+        });
+      }}
+      onPointerDown={(event) => {
+        if (props.pan || event.button === 1 || event.altKey) {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = {
+            camera: { ...props.camera, follow: false },
+            x: event.clientX,
+            y: event.clientY,
+          };
+          return;
+        }
+        if (event.button === 0) selectAt(event);
+      }}
+      onPointerMove={(event) => {
+        const started = drag.current;
+        if (!started) return;
+        props.setCamera({
+          ...started.camera,
+          x: started.camera.x + event.clientX - started.x,
+          y: started.camera.y + event.clientY - started.y,
+        });
+      }}
+      onLostPointerCapture={() => (drag.current = null)}
     >
       <canvas ref={canvas} className="webgpuCanvas" />
     </div>

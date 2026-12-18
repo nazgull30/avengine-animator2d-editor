@@ -108,3 +108,76 @@ export function captureMetrics(image) {
     nonUniform: total ? 1 - dominant / total : 0,
   };
 }
+
+/**
+ * Painted coverage, extent and a 16x16 occupancy grid, as text.
+ *
+ * "Painted" means noticeably different from the median corner colour, the same
+ * rule the reference pixel checks use, so a WebGPU alignment report never needs
+ * an image attached to it.
+ */
+export function paintMetrics(image) {
+  const { width, height, pixels } = image;
+  const corners = [
+    0,
+    (width - 1) * 4,
+    (height - 1) * width * 4,
+    ((height - 1) * width + width - 1) * 4,
+  ].map((offset) => [
+    pixels[offset],
+    pixels[offset + 1],
+    pixels[offset + 2],
+    pixels[offset + 3],
+  ]);
+  const backdrop = [0, 1, 2, 3].map((channel) => {
+    const values = corners.map((corner) => corner[channel]).sort((a, b) => a - b);
+    return values[1];
+  });
+  const columns = 16;
+  const rows = 16;
+  const counts = new Array(columns * rows).fill(0);
+  const totals = new Array(columns * rows).fill(0);
+  const sumsX = new Array(columns * rows).fill(0);
+  const sumsY = new Array(columns * rows).fill(0);
+  let coverage = 0;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    const row = Math.min(rows - 1, Math.floor((y * rows) / height));
+    for (let x = 0; x < width; x += 1) {
+      const at = (y * width + x) * 4;
+      const cell = row * columns + Math.min(columns - 1, Math.floor((x * columns) / width));
+      totals[cell] += 1;
+      const distance =
+        Math.abs(pixels[at] - backdrop[0]) +
+        Math.abs(pixels[at + 1] - backdrop[1]) +
+        Math.abs(pixels[at + 2] - backdrop[2]) +
+        Math.abs(pixels[at + 3] - backdrop[3]);
+      if (distance <= 24) continue;
+      coverage += 1;
+      counts[cell] += 1;
+      sumsX[cell] += x;
+      sumsY[cell] += y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  return {
+    width,
+    height,
+    coverage,
+    bbox: coverage ? [minX, minY, maxX, maxY] : null,
+    /** Painted fraction per 16x16 cell, row-major. */
+    grid: counts.map((count, index) => count / Math.max(1, totals[index])),
+    /** Painted-pixel centroid per cell, so a probe can land inside the art. */
+    cells: counts.map((count, index) => ({
+      count,
+      x: count ? sumsX[index] / count : 0,
+      y: count ? sumsY[index] / count : 0,
+    })),
+  };
+}
