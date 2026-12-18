@@ -1,11 +1,12 @@
 # avengine-animator-render
 
 Engine-neutral native draw list for one sampled animator frame, plus an
-optional `wgpu` mapping. It implements the crate half of
+optional `wgpu` mapping and adapter. It implements the crate half of
 [`docs/native-render-contract.md`](../../../docs/native-render-contract.md) and
-stops there: no instance, adapter, device, queue, surface, pipeline, shader,
-texture upload, swapchain or present mode exists in this crate, and none is
-created by it.
+stops there: no instance, device, queue, surface, window, pipeline, shader or
+texture upload exists in this crate, and none is created by it. The adapter
+borrows a host-owned device, queue, colour target format and pass to upload
+one frame's geometry and record its draws.
 
 The host owns the device and the backend. The animator publishes what to draw.
 
@@ -36,8 +37,10 @@ The host owns the device and the backend. The animator publishes what to draw.
   `QuadInstance` layout instead. Tints, blend modes, clips, texture assets and
   regions are copied unchanged from the sample.
 - `ClipRegion` carries each resolved `SlotRangeMask` outline in presentation
-  pixels, so an adapter clips triangles on the CPU as the contract requires.
-  Clipping never removes a drawable.
+  pixels, so a host adapter can clip triangles on the CPU as the contract
+  requires. Clipping never removes a drawable. The `wgpu` adapter does not
+  apply the intersection yet; it rejects a clipped frame instead of drawing
+  it unclipped.
 - `DrawList::batches()` merges only *adjacent* items sharing `(texture, blend,
   clip)`.
 - `Capabilities` plus `DrawList::validate` reject a frame that needs an
@@ -101,9 +104,40 @@ on `wgpu =30.0.1` with `default-features = false` and only maps types:
 - `capabilities_from_limits(&limits)` derives the draw-list capability set.
 - `REQUIRED_FEATURES` is `Features::empty()`.
 
+### Host-owned device, target and pass
+
+`PreparedFrame` is the adapter that borrows everything a host owns:
+
+```rust
+let target = TargetFormat::new(wgpu::TextureFormat::Rgba8Unorm)?;
+let frame = PreparedFrame::prepare(&device, &queue, target, &draw_list)?;
+// later, inside the host's own pass:
+frame.draw(&mut pass, &host_batches);
+```
+
+- `TargetFormat::new` accepts a non-sRGB colour format and rejects an sRGB
+  format, because the document and the editor preview blend in encoded
+  channel space, and rejects a depth or stencil format.
+- `FramePlan::from_draw_list` is pure CPU work: quad instances, mesh vertices
+  and indices, and one `PlannedDraw` per adjacent run sharing
+  `(texture, blend, clip)` and geometry shape. Order is the draw list's.
+- `PreparedFrame::prepare` validates the frame against the device's
+  capability set and limits, then creates the frame buffers and fills them
+  with `Queue::write_buffer`. It submits nothing; the writes are flushed by
+  the host's next submit.
+- `PreparedFrame::draw` records into a caller-owned `wgpu::RenderPass`. The
+  caller keeps its load operation, viewport, scissor and sample count, and the
+  adapter never clears, ends or submits. It binds vertex slot 0 plus instance
+  slot 1 or mesh slot 0, the index buffer and the `draw_indexed` call, and
+  asks the host's `HostBatches` for the pipeline and bind groups of each
+  batch.
+- Two prepared frames may be built from one host device and recorded into one
+  host pass: nothing in the crate owns a device, queue, surface or window, so
+  a second animator instance cannot create its own device.
+
 Because Cargo features are additive, the host still selects its own wgpu
 backends and features through its own dependency. Nothing here forces a backend
-or a device request.
+or a device request in a production build.
 
 `avengine-animator-schema` and `avengine-animator-runtime` do not depend on this
 crate, so they keep building without `wgpu`, without a browser dependency and
@@ -140,17 +174,34 @@ non-square viewports, project/unproject round trips across pixel ratios and
 mirror combinations, zoom about an anchor, panning, attachment axes, the
 `Presentation` bridge and every rejected input.
 
+The `wgpu` tests stand in for a real host: a test-only `wgpu` dev-dependency
+with one backend and WGSL builds a trivial pipeline, requests a device, fills a
+target with a sentinel, records two prepared frames from one device into one
+caller-owned pass, and reads the target back as numbers. A discarded encoder
+must leave the target byte for byte unchanged, which proves that preparation
+and recording neither submit nor clear. When no adapter is available the GPU
+tests print a skip reason; the CPU planning tests always run.
+
 ## Deliberate gaps
 
-- No CPU clip application: outlines and item geometry are published, but the
-  intersection that emits clipped triangles is adapter work.
-- No texture decoding, upload or bind group, no pipeline, shader or blend
-  application, and no pixel parity check.
+- No CPU clip application: a frame with a clipped item is rejected by
+  `PreparedFrame::prepare` instead of drawn unclipped, and the intersection
+  that emits clipped triangles is still adapter work.
+- No texture decoding, texture upload or bind group, and no pipeline, shader
+  or blend application: the host's `HostBatches` selects those per batch, and
+  the adapter's only pixel check is the test host's own readback.
 - `multiply` and `screen` are const-expressible but not implemented, matching
-  both reference hosts.
+  both reference hosts, so a frame needing one is rejected before upload.
+- A target must not be an sRGB format until blending in linear space is
+  measured against the editor preview; the rejection is deliberate.
 - Quad instances stay axis-aligned; a rotated or mirrored rect is emitted as a
   mesh, so a host that only draws quads must convert it.
+- The vertex layouts are fixed: unit quad in slot 0 plus instances in slot 1,
+  or `MeshVertex` in slot 0. A host shader must match them; mismatches surface
+  as `wgpu` validation errors at the draw call.
 - `Frame::from_document` samples without a deformation override, so a host that
   composes a crossfade calls `mesh_drawables_with_deform` and `Frame::from_sample`
   itself. The frame never keeps the sampled nodes or slots, only the draw list
   and the sampling context.
+- `PreparedFrame::prepare` takes a `DrawList`, so a host passes `&frame.list`;
+  the adapter keeps no sampling context.
