@@ -160,12 +160,41 @@ async function lstatOrNull(absPath) {
   }
 }
 
-/** The built bundle may only contain root files and the two emitted trees. */
+/**
+ * The built bundle may only contain root files, the emitted asset and Help trees,
+ * and the optional lazy WebGPU renderer package.
+ *
+ * `webgpu/` holds the opt-in GPU renderer. The studio downloads none of it while
+ * it presents with PixiJS, and the ZIP must carry it beside the bundle because a
+ * nested Pages path resolves it relatively.
+ */
 function assertBundlePath(relativePath) {
-  const [first] = relativePath.split("/");
   if (ROOT_FILES.has(relativePath)) return;
   if (relativePath.startsWith("assets/") || relativePath.startsWith("help/")) return;
+  if (WEBGPU_DIR_PREFIX && relativePath.startsWith(WEBGPU_DIR_PREFIX)) {
+    assertWebgpuFile(relativePath);
+    return;
+  }
   throw webError(`refusing to ship ${relativePath}: it is outside the static web allowlist`);
+}
+
+/** Top-level directory the lazy WebGPU package ships in. */
+const WEBGPU_DIR_PREFIX = "webgpu/";
+
+/** The exact files the package may contain; no typings, maps or extra files. */
+const WEBGPU_FILES = new Set([
+  `${WEBGPU_DIR_PREFIX}manifest.json`,
+  `${WEBGPU_DIR_PREFIX}avengine_animator_wasm_render.js`,
+  `${WEBGPU_DIR_PREFIX}avengine_animator_wasm_render_bg.wasm`,
+  `${WEBGPU_DIR_PREFIX}package.json`,
+]);
+
+function assertWebgpuFile(relativePath) {
+  if (!WEBGPU_FILES.has(relativePath)) {
+    throw webError(
+      `refusing to ship ${relativePath}: the lazy WebGPU package ships only its manifest, glue, wasm module and package marker`,
+    );
+  }
 }
 
 /**

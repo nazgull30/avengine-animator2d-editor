@@ -119,6 +119,17 @@ async function main() {
         !types.includes("mesh_json") && !types.includes("vertices_json"),
         "the GPU package exposes no mesh JSON per frame",
       );
+      check(
+        /create_for_canvas\(canvas: HTMLCanvasElement, width: number, height: number\): Promise<BrowserRenderer>;/.test(
+          types,
+        ),
+        "the package presents to a caller-owned canvas",
+      );
+      check(
+        types.includes("recover_surface(): boolean;") &&
+          types.includes("readonly device_is_lost: boolean;"),
+        "the package reports surface recovery and a lost device",
+      );
       let message = "";
       try {
         await module.BrowserRenderer.create(320, 160);
