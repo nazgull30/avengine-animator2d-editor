@@ -1,0 +1,20 @@
+[package]
+name = "avengine-animator-native-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Isolated native host that samples a real animator clip, renders two instances through one caller-owned wgpu device and verifies the readback pixels without a window"
+
+# Its own workspace root so it is not a member of `animator/Cargo.toml`. The
+# only avengine crates it names are the ones a native host needs.
+[workspace]
+
+[dependencies]
+avengine-animator-render = { path = "../../animator/crates/render", features = ["wgpu"] }
+avengine-animator-runtime = { path = "../../animator/crates/runtime" }
+avengine-animator-schema = { path = "../../animator/crates/schema" }
+# Host-side image decoding only. The render crate itself never decodes a file.
+png = "=0.18.1"
+# The host chooses the backend and the device. This consumer pins Metal, the
+# backend of the machine its receipt was measured on.
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }

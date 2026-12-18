@@ -17,6 +17,7 @@ animator/editor/dist/
 /untitled.todo
 /untitled.todos
 
-# The standalone draw-list consumer is a verification probe, not part of the
-# workspace build, so it keeps no pinned lockfile.
+# The standalone consumers are verification probes, not part of the workspace
+# build, so they keep no pinned lockfile.
 /consumers/native-drawlist/Cargo.lock
+/consumers/native-render-host/Cargo.lock
