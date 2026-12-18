@@ -22,7 +22,8 @@ import {
   type GpuModule,
   type GpuRenderer,
 } from "./gpuPackage";
-import { decodeRgba8 } from "./textures";
+import { uploadBytes } from "./textures";
+import type { DecodedImage } from "../decodedImage";
 
 /** Presentation numbers the shared renderer needs besides the document. */
 export type WebGpuStageProps = {
@@ -41,7 +42,7 @@ export type WebGpuStageProps = {
   /** Image assets the document may reference. */
   assets: {
     ids(): readonly string[];
-    file(id: string): Blob | undefined;
+    decoded(id: string): DecodedImage | undefined;
   };
   onStatus(status: RendererStatus): void;
   onFallback(failure: RendererFailure, detail: string): void;
@@ -115,21 +116,28 @@ export function WebGpuStage(props: WebGpuStageProps) {
       props_.current.onFallback(failure, detail);
     };
 
+    // One decoded image per asset feeds both the GPU upload and the Pixi
+    // adapter, so this path never decodes the file a second time.
+    const upload = async (current: Generation, id: string) => {
+      const image = props_.current.assets.decoded(id);
+      if (!image) return;
+      const bytes = await uploadBytes(image);
+      if (!alive() || generation.current !== current) return;
+      current.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
+      current.uploaded.add(id);
+    };
+
     // Upload every asset once per generation; a document reload resets the set.
     const uploadAll = async (current: Generation) => {
       for (const id of props_.current.assets.ids()) {
         if (current.uploaded.has(id)) continue;
-        const file = props_.current.assets.file(id);
-        if (!file) continue;
         try {
-          const image = await decodeRgba8(file);
-          if (!alive() || generation.current !== current) return;
-          current.renderer.upload_texture(id, image.width, image.height, image.data);
-          current.uploaded.add(id);
+          await upload(current, id);
         } catch (error) {
           fail("exception", String(error));
           return;
         }
+        if (!alive() || generation.current !== current) return;
       }
     };
 
@@ -293,11 +301,12 @@ export function WebGpuStage(props: WebGpuStageProps) {
           return props_.current.assets.ids().reduce(async (chain, id) => {
             await chain;
             if (generation.current !== current) return;
-            const file = props_.current.assets.file(id);
-            if (!file || current.uploaded.has(id)) return;
-            const image = await decodeRgba8(file);
+            if (current.uploaded.has(id)) return;
+            const image = props_.current.assets.decoded(id);
+            if (!image) return;
+            const bytes = await uploadBytes(image);
             if (generation.current !== current) return;
-            current.renderer.upload_texture(id, image.width, image.height, image.data);
+            current.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
             current.uploaded.add(id);
           }, Promise.resolve());
         })

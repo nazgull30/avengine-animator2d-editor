@@ -1,19 +1,21 @@
 import { ImageSource, Rectangle, Texture } from "pixi.js";
 import { imageHeaderPixels } from "./imageHeader";
+import { decodeImage, type DecodedImage } from "./decodedImage";
 
 export type AssetId = string;
 export type ImageRegion = readonly [number, number, number, number];
 type Entry = {
   file: File;
-  bitmap: ImageBitmap;
-  texture: Texture;
+  image: DecodedImage;
+  /** Built on first `resolve`, so a GPU-only consumer never uploads to Pixi. */
+  texture: Texture | null;
   frames: Map<string, Texture>;
 };
 
 function release(entry: Entry) {
   for (const frame of entry.frames.values()) frame.destroy();
-  entry.texture.destroy(true);
-  entry.bitmap.close();
+  entry.texture?.destroy(true);
+  entry.image.dispose();
 }
 
 async function decode(file: File) {
@@ -21,10 +23,23 @@ async function decode(file: File) {
   const header = new Uint8Array(await file.slice(0, 30).arrayBuffer());
   // Dimensions are bounded before untrusted bytes reach the bitmap decoder.
   imageHeaderPixels(header);
-  return createImageBitmap(file, { premultiplyAlpha: "premultiply" });
+  return decodeImage(file);
 }
 
-/** Caller-owned. Textures returned by resolve are borrowed until replacement. */
+/**
+ * Temporary PixiJS adapter: the same decoded bitmap the GPU path uploads,
+ * wrapped as a texture with the factory's scale mode and premultiplied alpha.
+ */
+function pixiTexture(image: DecodedImage): Texture {
+  return new Texture({
+    source: new ImageSource({
+      resource: image.bitmap,
+      alphaMode: "premultiplied-alpha",
+      scaleMode: "nearest", // Do not sample neighboring atlas regions.
+    }),
+  });
+}
+
 export class ImageAssets {
   private entries = new Map<AssetId, Entry>();
   private pending = new Map<AssetId, symbol>();
@@ -87,26 +102,21 @@ export class ImageAssets {
     this.started++;
     this.pending.set(id, request);
     let next: Entry;
-    let bitmap: ImageBitmap | undefined;
+    let image: DecodedImage | undefined;
     try {
-      bitmap = await decode(file);
+      image = await decode(file);
       if (this.pending.get(id) !== request) {
-        bitmap.close();
+        image.dispose();
         return false;
       }
-      const source = new ImageSource({
-        resource: bitmap,
-        alphaMode: "premultiplied-alpha",
-        scaleMode: "nearest", // Do not sample neighboring atlas regions.
-      });
       next = {
         file,
-        bitmap,
-        texture: new Texture({ source }),
+        image,
+        texture: null,
         frames: new Map(),
       };
     } catch (error) {
-      bitmap?.close();
+      image?.dispose();
       if (this.pending.get(id) !== request) return false;
       this.pending.delete(id);
       const message = `${id}: invalid PNG/WebP`;
@@ -142,11 +152,19 @@ export class ImageAssets {
     return true;
   }
 
+  /** The decoded image a GPU upload reads; borrowed until replacement. */
+  decoded(id: AssetId): DecodedImage | undefined {
+    const entry = this.entries.get(id);
+    return entry && !entry.image.disposed ? entry.image : undefined;
+  }
+
   resolve(id: AssetId, region?: ImageRegion | null): Texture | string {
     const entry = this.entries.get(id);
-    if (!entry) return this.failures.get(id) ?? `${id}: missing image`;
-    if (region == null) return entry.texture;
-    const { texture, frames } = entry;
+    if (!entry || entry.image.disposed)
+      return this.failures.get(id) ?? `${id}: missing image`;
+    const texture = entry.texture ?? (entry.texture = pixiTexture(entry.image));
+    if (region == null) return texture;
+    const { frames } = entry;
     if (
       !Array.isArray(region) ||
       region.length !== 4 ||

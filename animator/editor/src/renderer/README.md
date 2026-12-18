@@ -9,7 +9,7 @@ package is never downloaded unless the user picks WebGPU.
 | [`choice.ts`](choice.ts) | The remembered choice, the `?renderer=` override, the failure codes and their English/Russian copy |
 | [`gpuPackage.ts`](gpuPackage.ts) | Manifest read, one lazy `import()`, one cached rejection |
 | [`WebGpuStage.tsx`](WebGpuStage.tsx) | The isolated canvas, presentation, surface recovery, device-loss watchdog |
-| [`textures.ts`](textures.ts) | One RGBA8 decode per asset, uploaded once |
+| [`textures.ts`](textures.ts) | Straight-alpha RGBA8 upload bytes from the decoded image ImageAssets already owns; no second decode per asset |
 | [`Status.tsx`](Status.tsx) | The localized renderer select and the status/fallback line |
 | [`../../vite.webgpu.ts`](../../vite.webgpu.ts) | Emits the package into a build and serves the same URLs in dev |
 
