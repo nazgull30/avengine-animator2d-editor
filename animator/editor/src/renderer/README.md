@@ -10,7 +10,7 @@ package is downloaded unless the user picks a Rust renderer.
 | [`choice.ts`](choice.ts) | The remembered choice, the `?renderer=` override, the failure codes and their English/Russian copy |
 | [`gpuPackage.ts`](gpuPackage.ts) | Manifest read, one lazy `import()`, one cached rejection |
 | [`WebGpuStage.tsx`](WebGpuStage.tsx) | The isolated canvas, presentation, surface recovery, device-loss watchdog |
-| [`textures.ts`](textures.ts) | One RGBA8 decode per asset, uploaded once |
+| [`textures.ts`](textures.ts) | Straight-alpha RGBA8 upload bytes from the decoded image ImageAssets already owns; no second decode per asset |
 | [`Status.tsx`](Status.tsx) | The localized renderer select and the status/fallback line |
 | [`../../vite.gpuPackage.ts`](../../vite.gpuPackage.ts) | The reproducible collector and plugin both packages use |
 | [`../../vite.webgpu.ts`](../../vite.webgpu.ts), [`../../vite.webgl2.ts`](../../vite.webgl2.ts) | Emit `webgpu/` and `webgl2/` into a build and serve the same URLs in dev |
