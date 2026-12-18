@@ -1888,15 +1888,6 @@ p {
 .layerManager .lmDelete { color: #ffb6ad; justify-self: start; }
 .layerManager [role=alert] { padding: 12px 20px; color: #ffca9e; background: #392d29; max-height: 85px; overflow: auto; }
 
-/* Renderer choice. The PixiJS stage stays mounted behind a WebGPU canvas, so a
-   switch back is instant and never resets the document or the selection. */
-.viewport.webgpu > .stage:not(.webgpuStage) {
-  /* Mounted for an instant switch, but out of flow so the Rust pane owns the
-     size and pointer input. Overlays live in the pane, not here. */
-  position: absolute;
-  inset: 0;
-  visibility: hidden;
-}
 .rustStagePane {
   position: relative;
   display: flex;
@@ -1904,12 +1895,11 @@ p {
   min-height: 0;
   /* The stage backdrop, grid and world axes live here behind the guide canvas,
      so transparent artwork pixels reveal the reference instead of a painted
-     canvas, and the Rust pane shows the same stage colour as the PixiJS one.
-     The capture and export clear stays #0a0d12; this is display chrome only. */
+     canvas. The capture and export clear stays #0a0d12; this is display
+     chrome only. */
   background-color: #191c22;
 }
-/* World axes over the guide canvas and under the Rust artwork: the PixiJS
-   stage draws them below its canvas, so the Rust pane does the same. */
+/* World axes over the guide canvas and under the artwork. */
 .stageAxes {
   position: absolute;
   inset: 0;

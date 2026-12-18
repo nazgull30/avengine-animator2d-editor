@@ -1,4 +1,3 @@
-import { ImageSource, Rectangle, Texture } from "pixi.js";
 import { imageHeaderPixels } from "./imageHeader";
 import { decodeImage, type DecodedImage } from "./decodedImage";
 
@@ -27,17 +26,12 @@ export type ImageView = {
 type Entry = {
   file: File;
   image: DecodedImage;
-  /** Built on first `resolve`, so a GPU-only consumer never uploads to Pixi. */
-  texture: Texture | null;
-  frames: Map<string, Texture>;
   /** Neutral views, cached so repeated region requests share one object. */
   views: Map<string, ImageView>;
 };
 
 function release(entry: Entry) {
   entry.views.clear();
-  for (const frame of entry.frames.values()) frame.destroy();
-  entry.texture?.destroy(true);
   entry.image.dispose();
 }
 
@@ -47,20 +41,6 @@ async function decode(file: File) {
   // Dimensions are bounded before untrusted bytes reach the bitmap decoder.
   imageHeaderPixels(header);
   return decodeImage(file);
-}
-
-/**
- * Temporary PixiJS adapter: the same decoded bitmap the GPU path uploads,
- * wrapped as a texture with the factory's scale mode and premultiplied alpha.
- */
-function pixiTexture(image: DecodedImage): Texture {
-  return new Texture({
-    source: new ImageSource({
-      resource: image.bitmap,
-      alphaMode: "premultiplied-alpha",
-      scaleMode: "nearest", // Do not sample neighboring atlas regions.
-    }),
-  });
 }
 
 /**
@@ -163,8 +143,6 @@ export class ImageAssets {
       next = {
         file,
         image,
-        texture: null,
-        frames: new Map(),
         views: new Map(),
       };
     } catch (error) {
@@ -189,7 +167,7 @@ export class ImageAssets {
     return true;
   }
 
-  /** Drop one texture and its bytes; a pending load for it can no longer publish. */
+  /** Drop one image and its bytes; a pending load for it can no longer publish. */
   clear(id: AssetId): boolean {
     if (this.disposed) return false;
     const hadPending = this.pending.delete(id);
@@ -236,28 +214,6 @@ export class ImageAssets {
       entry.views.set(key, view);
     }
     return view;
-  }
-
-  resolve(id: AssetId, region?: ImageRegion | null): Texture | string {
-    const entry = this.entries.get(id);
-    if (!entry || entry.image.disposed)
-      return this.failures.get(id) ?? `${id}: missing image`;
-    const texture = entry.texture ?? (entry.texture = pixiTexture(entry.image));
-    if (region == null) return texture;
-    const rect = regionRect(id, entry.image, region);
-    if (typeof rect === "string") return rect;
-    const { x, y, width, height } = rect;
-    const key = `${x},${y},${width},${height}`;
-    const { frames } = entry;
-    let frame = frames.get(key);
-    if (!frame) {
-      frame = new Texture({
-        source: texture.source,
-        frame: new Rectangle(x, y, width, height),
-      });
-      frames.set(key, frame);
-    }
-    return frame;
   }
 
   dispose() {

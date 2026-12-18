@@ -46,7 +46,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { Stage, zoomBy, type Camera } from "./Stage";
+import { zoomBy, type Camera } from "./editorCamera";
 import { stageGrid } from "./editorCamera";
 import {
   RendererChoiceSelect,
@@ -67,7 +67,7 @@ import {
   type RendererChoice,
   type RendererStatus,
 } from "./renderer/choice";
-import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
+import { ReferenceControls, useReferenceMedia } from "./reference";
 import { StageGuides } from "./renderer/reference/StageGuides";
 import { AudioReferenceControls, useReferenceAudio } from "./audio";
 import { fps, modes, type Mode } from "./model";
@@ -75,7 +75,6 @@ import { overlaySampler, speedPathSampler } from "./overlays";
 import {
   pinPose,
   pinnedPoseLabel,
-  pinnedStageSample,
   type PinnedPose,
 } from "./pinnedPose";
 import { formatSpeed, speedGradientCss } from "./motionPath";
@@ -87,7 +86,6 @@ import {
 } from "./silhouetteBalance";
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
-import type { StageSample } from "./sampleStage";
 import { angleForStage, sampleForStage } from "./sampleForStage";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
@@ -380,8 +378,8 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
-  // Grid cell, grid placement and world-axis offsets shared with the PixiJS
-  // stage, so the Rust pane reproduces the same stage chrome.
+  // Grid cell, grid placement and world-axis offsets the stage chrome paints
+  // in the DOM, so the Rust pane reproduces the stage grid.
   const stageChrome = stageGrid(camera, doc.units.pixels_per_unit);
   // An automatic camera keeps the whole live clip framed. Choosing another clip
   // refits once, while a manual zoom or pan leaves the view where the user put
@@ -509,7 +507,7 @@ function AnimatorEditor({
     };
   }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
 
-  // The WebGPU stage evaluates the same Preview mix the PixiJS stage does.
+  // The Rust stage evaluates the committed Preview mix through one plan.
   // The plan carries no time: the transport alone advances the playhead, so
   // the stage never runs a second clock and never double-advances one frame.
   const gpuPlan = React.useMemo(() => {
@@ -982,7 +980,7 @@ function AnimatorEditor({
     const rect = e.currentTarget.getBoundingClientRect();
     seek(Math.round((end * (e.clientX - rect.left)) / rect.width));
   }
-  // The PixiJS stage, the Rust canvas and the overlay layer share one pose.
+  // The Rust canvas and the overlay layer share one pose.
   const stagePosing =
     pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
       ? { session, snapshot, clip: setup ? null : clip ?? null, skin,
@@ -1333,6 +1331,9 @@ function AnimatorEditor({
               }
             >
             <StageGuides {...guideProps} />
+            {setup && bones && sample && (
+              <SetupBones doc={doc} camera={camera} nodes={sample.nodes} selected={selected} />
+            )}
             {!preview && grid && (
               <div className="stageAxes" aria-hidden="true">
                 <i
@@ -1466,37 +1467,7 @@ function AnimatorEditor({
               </div>}
             </div>
           )}
-          {sample ? (
-            <Stage
-              influenceMesh={influenceMesh}
-              meshEditing={meshEditing}
-              brush={meshBrush}
-              backdrop={gpuStage ? undefined : <ReferenceLayer controller={ghost} time_s={time_s} />}
-              setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
-                <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}
-              posing={stagePosing}
-              {...{
-                sample: meshPreview ?? sample,
-                pathPoints,
-                overlays,
-                pinned: pinnedStageSample(pinned, pinnedShown),
-                selected,
-                select,
-                images,
-                pixelsPerUnit: doc.units.pixels_per_unit,
-                camera,
-                setCamera,
-                grid,
-                bones,
-                pan: pan || preview,
-                preview,
-                mirrored: angle.active && angle.view.mirrored,
-                previewBones: angle.active && angle.view.bones,
-              }}
-            />
-          ) : (
-            <p role="alert">{sampleError}</p>
-          )}
+          {!sample && <p role="alert">{sampleError}</p>}
           {!preview && pinned && pinnedShown && (
             <div className="pinnedLegend" role="group" aria-label="Pinned pose">
               {pinnedPoseLabel(pinned)}
