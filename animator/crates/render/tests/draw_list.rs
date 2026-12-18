@@ -217,6 +217,7 @@ fn only_adjacent_items_with_the_same_key_batch() {
         batches[0].key,
         BatchKey {
             texture: Some("t1".into()),
+            region: None,
             blend: BlendMode::Normal,
             clip: None
         }

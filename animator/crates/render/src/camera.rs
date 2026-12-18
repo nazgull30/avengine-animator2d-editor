@@ -26,10 +26,10 @@
 //! Mirroring is explicit and independent per axis. The default `(false, false)`
 //! is the presentation mapping above; `mirror_x` negates the viewport X
 //! direction and `mirror_y` negates Y, which turns the world `+Y` up mapping
-//! into down. A camera with either mirror set cannot be expressed as a
-//! [`Presentation`], because that conversion has one signed scale for both
-//! axes; [`Camera::presentation`] returns `None` there and the adapter uses
-//! [`Camera::world_to_viewport`] instead.
+//! into down. [`Camera::presentation`] carries both mirrors as the
+//! [`Presentation`]'s own axis signs, so a mirrored frame keeps the same
+//! conversion path and the draw list keeps a positive quad instead of falling
+//! back to a mesh.
 //!
 //! Attachment geometry is resolved before projection: one point is
 //! `bone_world * T(pivot.offset) * R(pivot.rotation_rad) * local`, exactly the
@@ -524,29 +524,31 @@ impl Camera {
         Ok(self)
     }
 
-    /// The equivalent [`Presentation`] for an unmirrored camera.
+    /// The equivalent [`Presentation`] for this camera, mirrored axes included.
     ///
     /// The presentation height is the physical framebuffer height, so the one
-    /// Y flip uses framebuffer pixels. Returns `None` when either axis is
-    /// mirrored, because `Presentation` has a single signed scale shared by
-    /// both axes.
+    /// Y flip uses framebuffer pixels. Per-axis mirroring is carried by the
+    /// presentation's own axis signs, so `presentation().to_pixels` matches
+    /// [`Camera::project`] for all four mirror combinations and a mirrored
+    /// frame stays a positive quad list instead of needing the
+    /// [`Camera::world_to_viewport`] matrix.
     #[must_use]
-    pub fn presentation(self) -> Option<Presentation> {
-        if self.mirror_x || self.mirror_y {
-            return None;
-        }
+    pub fn presentation(self) -> Presentation {
         let [_, frame_height] = self.viewport.framebuffer_size();
         let unit = self.zoom * self.viewport.pixel_ratio();
         let [pivot_x, pivot_y] = self.pivot_px();
-        Some(Presentation::new(
+        let sign_x = if self.mirror_x { -1.0 } else { 1.0 };
+        let sign_y = if self.mirror_y { -1.0 } else { 1.0 };
+        Presentation::new(
             1.0,
             unit,
             [
-                pivot_x - self.origin.x * unit,
-                frame_height - pivot_y - self.origin.y * unit,
+                pivot_x - sign_x * self.origin.x * unit,
+                frame_height - pivot_y - sign_y * self.origin.y * unit,
             ],
             frame_height,
-        ))
+        )
+        .with_mirroring(self.mirror_x, self.mirror_y)
     }
 }
 

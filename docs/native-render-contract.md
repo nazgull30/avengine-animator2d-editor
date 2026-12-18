@@ -1,7 +1,7 @@
 # Native rendering contract
 
-Status: **contract defined, draw-list crate foundation in place, no adapter
-implemented.** This document maps one
+Status: **contract defined, draw-list crate foundation in place, no host
+adapter committed.** This document maps one
 sampled animator frame to a generic GPU draw list and then to the conventions the
 two Rust hosts use, the Avengine project checkout and the VFX player checkout. It
 is documentation and read-only investigation: no document field, SDK or external
@@ -94,8 +94,11 @@ physical framebuffer pixels with `+X` right and `+Y` down, a normalized pivot,
 `zoom` in logical pixels per rig unit, a `pixel_ratio`, and independent
 per-axis mirroring. It applies the same single flip, exposes `project`,
 `unproject`, `framed`, `zoom_about` and `panned`, resolves attachment axes
-before projection, and hands the unmirrored case to `Presentation`. No device,
-adapter or backend is involved.
+before projection, and carries independent per-axis mirroring through
+`presentation()`, so a mirrored frame stays a positive quad list.
+`Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
+the pixel draw list directly from a camera. No device, adapter or backend is
+involved.
 
 ## Draw list contract
 
@@ -212,8 +215,13 @@ changes.
   image, and `GpuAtlas` (feature `wgpu`) uploads `Rgba8Unorm` once per asset id.
   Upload format stays non-sRGB even for encoded sRGB bytes, which is separate
   from the target format, still rejected as sRGB. Bilinear filtering at an
-  interior region edge blends a neighbouring atlas texel; a host that needs a
-  hard crop edge must upload gutters.
+  interior region edge would blend a neighbouring atlas texel, so the crate
+  publishes a reference sprite shader (`SPRITE_WGSL`, always available) and a
+  per-draw `SpriteUniforms` region uniform: the fragment stage maps the
+  interpolated region-relative UV into the atlas and clamps it to the region's
+  outer texel centres. The interior UVs are untouched and a one-texel region
+  collapses to that texel's centre. A host that writes its own shader must keep
+  the clamp or upload gutters.
 - Size limits: the Avengine resolver caps a resource dimension at
   `MAX_RESOURCE_DIMENSION` (2048) and the renderer refuses a document target
   larger than `device.limits().max_texture_dimension_2d`; the animator caps an
@@ -320,6 +328,14 @@ git diff --check main...HEAD                                   # run before comm
 ```
 
 ```sh
+# Sprite pass: CPU region clamp, camera mirroring and a real Metal readback.
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+cargo test --locked --manifest-path animator/Cargo.toml -p avengine-animator-render
+cargo test --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
+```
+
+```sh
 # Not run for this revision, listed so the claim is repeatable.
 npm --prefix animator/editor ci && npm --prefix animator/editor run build
 node animator/bench/browser-metrics.mjs --modes gpu --frames 300 --json
@@ -375,6 +391,18 @@ cargo test --locked -p avengine-render backends
   by the envelope and untested.
 - `multiply` and `screen` blend modes have no reference-host blend state.
   Implementations must declare support and reject the rest.
+- The sprite pass is a reference shader and uniform only: the crate publishes
+  `SPRITE_WGSL`, `SpriteUniforms` and the 48-byte instance layout, and the host
+  still owns the pipeline, bind group, sampler, blend state, target and pass.
+  Pixels were read back on `Apple M1 (Metal)` through a test host; no Avengine,
+  VFX, Vulkan, GLES or DX12 receipt exists.
+- Orbit contains no texture bytes and no image attachments, so its pixel receipt
+  covers its 11 rect slots through a synthetic atlas; texture UVs and region
+  edges were measured on the Owl example and a synthetic atlas instead.
+- No window-free capture path exists yet: verification records numbers from the
+  render tests and reads no image, and a PNG capture command is future work.
+- A frame with a clip mask is still rejected by `PreparedFrame::prepare`; the
+  sprite pipeline does not apply the clip intersection.
 - Blending in encoded versus linear space is decided here on the VFX precedent
   and the animator's stated formulas, and it conflicts with Avengine's sRGB
   swapchain preference. Not measured on Avengine.

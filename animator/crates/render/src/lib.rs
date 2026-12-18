@@ -10,7 +10,8 @@
 //!
 //! - [`Frame::from_document`], which samples a document, resolves its meshes
 //!   and builds the draw list without a JSON step, and [`Frame::from_sample`]
-//!   for an already sampled frame;
+//!   for an already sampled frame; the `_with_camera` variants take a
+//!   [`Camera`] instead of a hand-built [`Presentation`];
 //! - [`Presentation`], which performs the single document-to-pixel conversion
 //!   and Y flip;
 //! - [`DrawItem`] with a [`Geometry`] of either a 48-byte [`QuadInstance`]
@@ -23,6 +24,10 @@
 //! - [`TextureImage`], [`TextureAtlas`] and the region helpers, which validate
 //!   host-supplied RGBA8 bytes, sample them with clamp-to-edge filtering and map
 //!   cropped source regions without opening any file;
+//! - [`SPRITE_WGSL`] and [`SpriteUniforms`], the reference sprite shader text
+//!   and its per-draw uniform, which clamp the interpolated atlas UV to the
+//!   region's outer texel centres so a bilinear tap never reads a neighbouring
+//!   region; the crate creates no pipeline or bind group from them;
 //! - the optional `wgpu` module, which maps the blend modes, limits and
 //!   capability set onto `wgpu =30.0.1` types without creating anything;
 //! - the optional `wgpu` adapter, which accepts a host-owned device, queue,
@@ -67,6 +72,13 @@ pub use texture_atlas::{
     srgb_to_linear,
 };
 
+mod sprite;
+
+pub use sprite::{
+    SPRITE_INSTANCE_ATTRIBUTES, SPRITE_UNIFORM_BYTES, SPRITE_WGSL, SpriteUniformError,
+    SpriteUniforms,
+};
+
 #[cfg(feature = "wgpu")]
 pub use gpu_atlas::{
     GpuAtlas, GpuTexture, UPLOAD_FORMAT, UPLOAD_USAGE, sampler_descriptor, upload_format,
@@ -92,9 +104,11 @@ pub const CIRCLE_SEGMENTS: usize = 64;
 
 /// Document-space to presentation-pixel conversion for one frame.
 ///
-/// `pixel = (p * pixels_per_unit) * scale + offset`, followed by the single
-/// `pixel.y = frame_height - pixel.y` flip that the contract allows. Nothing
-/// earlier in the pipeline applies a Y flip.
+/// `pixel = (p * pixels_per_unit) * scale * axis + offset`, followed by the
+/// single `pixel.y = frame_height - pixel.y` flip that the contract allows.
+/// Nothing earlier in the pipeline applies a Y flip. `axis` is `+1` per axis by
+/// default and `-1` on a mirrored axis, so one `Presentation` carries the single
+/// Y flip and both mirror directions of a [`Camera`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Presentation {
     /// Rig units per pixel conversion from `units.pixels_per_unit`.
@@ -105,6 +119,8 @@ pub struct Presentation {
     pub offset_px: [f64; 2],
     /// Target height in pixels used for the single Y flip.
     pub frame_height: f64,
+    /// Whether the X and Y directions are mirrored before the Y flip.
+    mirror: [bool; 2],
 }
 
 impl Presentation {
@@ -121,7 +137,52 @@ impl Presentation {
             scale,
             offset_px,
             frame_height,
+            mirror: [false, false],
         }
+    }
+
+    /// Mirror one or both presentation axes.
+    ///
+    /// A mirrored axis negates that axis before the single Y flip, exactly like
+    /// [`Camera::with_mirroring`], so the same builder draws a mirrored camera
+    /// frame. [`Presentation::quad_uv_rect`] flips the UV rect of a textured
+    /// quad on a mirrored axis, so artwork mirrors with the geometry.
+    #[must_use]
+    pub const fn with_mirroring(mut self, mirror_x: bool, mirror_y: bool) -> Self {
+        self.mirror = [mirror_x, mirror_y];
+        self
+    }
+
+    /// Whether the X direction is mirrored.
+    #[must_use]
+    pub const fn mirror_x(self) -> bool {
+        self.mirror[0]
+    }
+
+    /// Whether the Y direction is mirrored.
+    #[must_use]
+    pub const fn mirror_y(self) -> bool {
+        self.mirror[1]
+    }
+
+    /// Region-relative UV rect `[u0, v0, u1, v1]` a quad of this frame uses.
+    ///
+    /// The default is `[0, 0, 1, 1]`. A mirrored axis swaps its two ends so the
+    /// texture mirrors with the quad geometry while the quad stays a positive
+    /// axis-aligned rectangle.
+    #[must_use]
+    pub const fn quad_uv_rect(self) -> [f32; 4] {
+        [
+            if self.mirror[0] { 1.0 } else { 0.0 },
+            if self.mirror[1] { 1.0 } else { 0.0 },
+            if self.mirror[0] { 0.0 } else { 1.0 },
+            if self.mirror[1] { 0.0 } else { 1.0 },
+        ]
+    }
+
+    /// Sign applied to one axis before the Y flip.
+    const fn axis(mirrored: bool) -> f64 {
+        if mirrored { -1.0 } else { 1.0 }
     }
 
     /// A one-to-one conversion with no scale, offset or flip height.
@@ -133,8 +194,9 @@ impl Presentation {
     /// Convert one document-space point to presentation pixels.
     #[must_use]
     pub fn to_pixels(self, point: Vec2) -> [f32; 2] {
-        let x = point.x * self.pixels_per_unit * self.scale + self.offset_px[0];
-        let y = point.y * self.pixels_per_unit * self.scale + self.offset_px[1];
+        let unit = self.pixels_per_unit * self.scale;
+        let x = point.x * unit * Self::axis(self.mirror[0]) + self.offset_px[0];
+        let y = point.y * unit * Self::axis(self.mirror[1]) + self.offset_px[1];
         [(x as f32), (self.frame_height - y) as f32]
     }
 
@@ -169,8 +231,9 @@ impl Presentation {
             return None;
         }
         Some(Vec2::new(
-            (f64::from(point[0]) - self.offset_px[0]) / factor,
-            (self.frame_height - f64::from(point[1]) - self.offset_px[1]) / factor,
+            (f64::from(point[0]) - self.offset_px[0]) / (factor * Self::axis(self.mirror[0])),
+            (self.frame_height - f64::from(point[1]) - self.offset_px[1])
+                / (factor * Self::axis(self.mirror[1])),
         ))
     }
 }
@@ -670,6 +733,23 @@ impl DrawList {
         Ok(Self { items, clips })
     }
 
+    /// Convert one sample and its mesh draws through a camera.
+    ///
+    /// This is the camera entry point: the camera's [`Presentation`], mirroring
+    /// included, replaces a hand-built conversion, so a mirrored camera keeps a
+    /// positive quad instead of falling back to a mesh.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`BuildError`] that [`DrawList::from_sample`] reports.
+    pub fn from_sample_with_camera(
+        sample: &Sample,
+        meshes: &[MeshDraw],
+        camera: Camera,
+    ) -> Result<Self, BuildError> {
+        Self::from_sample(sample, meshes, camera.presentation())
+    }
+
     /// Reject a frame the declared capability set cannot draw.
     ///
     /// # Errors
@@ -688,6 +768,7 @@ impl DrawList {
         for (index, item) in self.items.iter().enumerate() {
             let key = BatchKey {
                 texture: item.texture.as_ref().map(|texture| texture.asset.clone()),
+                region: item.texture.as_ref().and_then(|texture| texture.region),
                 blend: item.blend,
                 clip: item.clip.clone(),
             };
@@ -704,10 +785,17 @@ impl DrawList {
 }
 
 /// Identity that an adjacent batch must share.
+///
+/// The atlas region joins the identity because the sprite shader maps exactly
+/// one region per draw: two adjacent items of one asset that sample different
+/// crops cannot share the region uniform, so they never merge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchKey {
     /// Sampled texture asset, `None` for untextured shapes.
     pub texture: Option<AssetId>,
+    /// Source-pixel atlas region `[x, y, width, height]`, `None` for the whole
+    /// asset or an untextured shape.
+    pub region: Option<[u16; 4]>,
     /// Compositing mode.
     pub blend: BlendMode,
     /// CPU clip mask, `None` when unclipped.
@@ -793,6 +881,36 @@ impl Frame {
         let meshes = mesh_drawables(document, &sampled)?;
         Self::from_sample(&sampled, &meshes, presentation)
     }
+
+    /// Sample a document and build its frame through a camera.
+    ///
+    /// This is the single camera-to-frame call a host needs: the camera
+    /// provides the presentation, mirroring included, and the shared sampler
+    /// and mesh resolver provide the drawables.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`BuildError`] that [`Frame::from_document`] reports.
+    pub fn from_document_with_camera(
+        document: &AnimDocument,
+        request: &SampleRequest,
+        camera: Camera,
+    ) -> Result<Self, BuildError> {
+        Self::from_document(document, request, camera.presentation())
+    }
+
+    /// Build a frame from a sample and mesh draws through a camera.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`BuildError`] that [`Frame::from_sample`] reports.
+    pub fn from_sample_with_camera(
+        sampled: &Sample,
+        meshes: &[MeshDraw],
+        camera: Camera,
+    ) -> Result<Self, BuildError> {
+        Self::from_sample(sampled, meshes, camera.presentation())
+    }
 }
 
 /// Build rect geometry, rejecting a non-finite or zero-area size.
@@ -817,7 +935,7 @@ fn rect_geometry(world: Affine2, size: Vec2, presentation: Presentation) -> Opti
                 presentation.length(size.x * scale[0]) as f32,
                 presentation.length(size.y * scale[1]) as f32,
             ],
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            uv_rect: presentation.quad_uv_rect(),
         });
     }
     let corners = [
@@ -832,7 +950,11 @@ fn rect_geometry(world: Affine2, size: Vec2, presentation: Presentation) -> Opti
         .collect();
     Some(Geometry::Mesh {
         positions_px,
-        uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        // Region-relative UVs put the region's top-left at `(0, 0)` and run Y
+        // down, so the world top-left corner owns `(0, 0)`. The corner order
+        // stays counter-clockwise in document space, and a negative size
+        // mirrors the UVs together with the corners.
+        uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
         indices: vec![0, 1, 2, 0, 2, 3],
     })
 }
