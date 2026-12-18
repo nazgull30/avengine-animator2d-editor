@@ -333,6 +333,10 @@ export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=
 export CARGO_PROFILE_TEST_DEBUG=0
 cargo test --locked --manifest-path animator/Cargo.toml -p avengine-animator-render
 cargo test --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
+
+# Window-free capture: offscreen target, padded readback and PNG evidence.
+cargo test --offline --manifest-path animator/Cargo.toml \
+  -p avengine-animator-render --features wgpu --test capture -- --nocapture
 ```
 
 ```sh
@@ -399,8 +403,11 @@ cargo test --locked -p avengine-render backends
 - Orbit contains no texture bytes and no image attachments, so its pixel receipt
   covers its 11 rect slots through a synthetic atlas; texture UVs and region
   edges were measured on the Owl example and a synthetic atlas instead.
-- No window-free capture path exists yet: verification records numbers from the
-  render tests and reads no image, and a PNG capture command is future work.
+- Window-free capture is a test-host receipt: `tests/capture.rs` owns the
+  offscreen target, pass, copy and submission, writes ignored PNG evidence to
+  `runs/native-capture/` and checks 37-pixel row padding, top-down orientation,
+  transparent clears and repeat captures on `Apple M1 (Metal)`. No crate API
+  submits, and `png` stays a test-only dependency.
 - A frame with a clip mask is still rejected by `PreparedFrame::prepare`; the
   sprite pipeline does not apply the clip intersection.
 - Blending in encoded versus linear space is decided here on the VFX precedent

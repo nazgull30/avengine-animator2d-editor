@@ -25,3 +25,6 @@ wgpu = { workspace = true, features = ["metal", "wgsl"] }
 # Test-only: the reference pose parity test reads the committed cross-language
 # snapshot in `reference/metrics.json`. The crate itself never parses JSON.
 serde_json = { workspace = true }
+# Test-only: window-free capture checks encode and decode PNG evidence. The
+# crate itself never depends on an image codec.
+png = "=0.18.1"
