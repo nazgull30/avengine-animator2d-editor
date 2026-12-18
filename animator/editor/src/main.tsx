@@ -397,12 +397,18 @@ function AnimatorEditor({
   // An automatic camera keeps the whole live clip framed. Choosing another clip
   // refits once, while a manual zoom or pan leaves the view where the user put
   // it and keeps it there across clip switches.
-  const followedClip = useRef(clipId);
+  //
+  // The fit measures the sampled artwork, and the skin decides which artwork the
+  // live clip draws: another skin is another extent, so it refits on the same
+  // terms. Without that, a skin whose frame draws nothing leaves the camera on
+  // the extent of the clip before it instead of the one the user returns to.
+  const followedContent = useRef(`${clipId}\u0000${skin}`);
   useEffect(() => {
-    if (followedClip.current === clipId) return;
-    followedClip.current = clipId;
+    const content = `${clipId}\u0000${skin}`;
+    if (followedContent.current === content) return;
+    followedContent.current = content;
     if (camera.follow) setCamera((current) => ({ ...current, fit: "request" }));
-  }, [clipId, camera.follow]);
+  }, [clipId, skin, camera.follow]);
   const [layout, setLayout] = useState<LayoutState>(() =>
     loadLayout(browserLayoutStorage(), {
       width: innerWidth,
@@ -1167,7 +1173,7 @@ function AnimatorEditor({
   // guides, then leaves the camera alone until the next zoom, pan or clip.
   useEffect(() => {
     if (!camera.fit || !sample || !paneSize.width || !paneSize.height) return;
-    let next: Camera;
+    let next: Camera | null;
     try {
       next = fitStageCamera({
         sample: meshPreview ?? sample,
@@ -1186,10 +1192,11 @@ function AnimatorEditor({
         preserveOrbit: camera.fit === "open",
       });
     } catch {
-      // A pose the stage cannot frame keeps the current view.
-      next = { ...camera, fit: undefined };
+      next = null;
     }
-    setCamera(next);
+    // A frame with no extent to frame, or one the stage cannot read, keeps the
+    // current view; the camera stays automatic so the next frame fits again.
+    setCamera(next ?? { ...camera, fit: undefined });
   }, [
     camera,
     sample,

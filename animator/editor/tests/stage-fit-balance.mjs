@@ -314,6 +314,27 @@ test("bounds include node origins that carry no artwork", () => {
   assert.deepEqual(bounds, { minX: -50, minY: -50, maxX: 50, maxY: 400 });
 });
 
+test("a measurement that collapses to one point asks for no camera", () => {
+  // Nodes at the origin with no drawn attachment: the live frame of a skin
+  // that maps nothing, or a slot whose default attachment is absent. A fit
+  // used to answer with a unit camera centred on that point, which dropped the
+  // framing the user or the previous fit had when a skin and clip came back.
+  const point = pose([], [{ id: "root", world: { ...identity } }]);
+  assert.equal(
+    fitStageCamera({ sample: point, width: 920, height: 483, pixelsPerUnit: 1 }),
+    null,
+  );
+  // One flat axis still fits through the other, so a level rig keeps a camera.
+  const level = pose([], [
+    { id: "a", world: { ...identity, tx: -100 } },
+    { id: "b", world: { ...identity, tx: 100 } },
+  ]);
+  assert.equal(
+    fitStageCamera({ sample: level, width: 920, height: 483, pixelsPerUnit: 1 }).zoom,
+    (920 - 96) / 200,
+  );
+});
+
 test("the balance overlay reports its geometric silhouette honestly", () => {
   const sample = pose([rect(0, 0, 160, 240)]);
   const overlay = buildBalanceOverlay(sample, () => report);

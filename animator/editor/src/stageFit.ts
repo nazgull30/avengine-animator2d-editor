@@ -113,13 +113,20 @@ function guideBounds(input: StageFitRequest): OverlayBounds | undefined {
 }
 
 /**
- * Camera that frames one live pose, the whole live clip and its edited guides.
+ * Camera that frames one live pose, the whole live clip and its edited guides,
+ * or `null` when the measurement has no extent to frame.
  *
  * A pane with nothing measureable keeps a centred unit camera with `follow`, so
  * a later edit still gets framed. The Orbit framing survives an open fit at the
  * document's own scale while the rig stays inside the pane with its margin.
+ *
+ * A measurement that collapses to one point returns `null` instead: a pose
+ * whose only geometry is a node origin, or a frame whose slots draw nothing,
+ * cannot answer a fit, and choosing a camera for it would drop the framing the
+ * user or the previous fit had. The caller keeps the current view and stays
+ * automatic, so the next measurable frame fits again.
  */
-export function fitStageCamera(input: StageFitRequest): Camera {
+export function fitStageCamera(input: StageFitRequest): Camera | null {
   let bounds = sampleBounds(input.sample);
   bounds = union(bounds, liveBounds(input));
   bounds = union(bounds, guideBounds(input));
@@ -137,6 +144,8 @@ export function fitStageCamera(input: StageFitRequest): Camera {
     return { x: 0, y: 0, zoom: 1 };
   const spanX = bounds.maxX - bounds.minX;
   const spanY = bounds.maxY - bounds.minY;
+  // A single flat axis still frames through the other one; a point does not.
+  if (!(spanX > 0) && !(spanY > 0)) return null;
   const scale = Math.min(
     spanX ? Math.max(1, input.width - FIT_PADDING) / spanX : Infinity,
     spanY ? Math.max(1, input.height - FIT_PADDING) / spanY : Infinity,

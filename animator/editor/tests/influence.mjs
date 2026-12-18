@@ -51,12 +51,23 @@ try {
   // stage, so the driver reads that layer instead of the presented frame.
   const canvas = page.locator(".meshOverlays canvas");
   // The overlay repaints in an effect after the edit and after the stage hand
-  // over its next sample, so read it only once two frames agree.
-  const stableImage = () => canvas.evaluate(async element => {
+  // over its next sample. Two equal snapshots are not enough on their own: a
+  // gesture such as a middle-button pan reaches the camera, the stage and the
+  // overlay in one commit, so snapshots taken before that commit are equal and
+  // stale - the markers then sit at the pre-pan columns. Wait for the stage to
+  // present once more (a bounded wait, since an edit that only toggles a layer
+  // does not repaint it) and then for two equal frames of the repainted layer.
+  const stableImage = () => page.evaluate(async () => {
+    const element = document.querySelector(".meshOverlays canvas");
+    const stage = document.querySelector(".webgpuStage");
+    const frame = () => new Promise(done => requestAnimationFrame(done));
+    const paints = () => Number(stage?.dataset.paints ?? 0);
+    const start = paints();
+    for (let attempt = 0; attempt < 8 && paints() === start; attempt++) await frame();
     const snapshot = () => element.toDataURL();
     let previous = snapshot();
     for (let attempt = 0; attempt < 40; attempt++) {
-      await new Promise(done => requestAnimationFrame(done));
+      await frame();
       const next = snapshot();
       if (next === previous) return next;
       previous = next;
@@ -187,7 +198,9 @@ try {
   // converted back to the CSS pixels the pointer uses.
   const ratio = await canvas.evaluate(element => element.width / (element.clientWidth || 1));
   const locateDots = async () => page.evaluate(async ({ data, ratio }) => {
-    const image = await createImageBitmap(new Blob([data], { type: "image/png" }));
+    // `stableImage` hands over the canvas data URL, which a raw Blob cannot
+    // decode as PNG; fetch it the way the marker reader above does.
+    const image = await createImageBitmap(await (await fetch(data)).blob());
     const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
     ctx.drawImage(image, 0, 0);
     const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
