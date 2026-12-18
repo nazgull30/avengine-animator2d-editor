@@ -1393,7 +1393,12 @@ Contract:
     componentwise, unaffected by `mirror`. A
     zero source rest scale component on a keyed scale channel is rejected with
     `DegenerateSourceScale`; any non-finite intermediate/result is rejected
-    with `NonFiniteResult` before a clip is returned.
+    with `NonFiniteResult` before a clip is returned;
+  - shear: `target.rest.shear + (key - source.rest.shear) * amplitude`
+    componentwise, with both components negated when `mirror` is set because a
+    horizontal reflection flips each local slant sign. Keyed shear keeps its
+    timing and interpolation, and a source channel without shear keys stays
+    absent, so the target rest shear applies.
   `amplitude = 0.0` transfers timing only: every keyed channel sits exactly on
   the target rest pose while its keys and interpolation are kept. `mirror`
   flips the motion-space delta of every mapped node and never remaps
