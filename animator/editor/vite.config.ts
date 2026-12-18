@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { searchForWorkspaceRoot } from "vite";
 
@@ -15,7 +16,15 @@ import { searchForWorkspaceRoot } from "vite";
 const examples = fileURLToPath(new URL("../../examples", import.meta.url));
 const mcp = fileURLToPath(new URL("../mcp", import.meta.url));
 
+// The release version lives in the root package.json; the editor manifest
+// carries the same number. Read it once at config time so the running studio
+// never repeats the literal or asks the network for it.
+const releaseVersion = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+).version as string;
+
 export default {
+  define: { __APP_VERSION__: JSON.stringify(releaseVersion) },
   server: {
     fs: {
       allow: [searchForWorkspaceRoot(process.cwd()), examples, mcp],

@@ -23,7 +23,7 @@
   header:has(.videoLaunch) .project button {
     padding-inline: 6px;
   }
-  header:has(.videoLaunch) .brand > span {
+  header:has(.videoLaunch) .brand > .appName {
     display: none;
   }
 }

@@ -119,6 +119,7 @@ import type { SetMeshVertexWeights, TransformChannel } from "./session/commands"
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
+import { appVersion } from "./version";
 
 function Tool({
   icon: Icon,
@@ -834,7 +835,10 @@ function AnimatorEditor({
             />
             <path d="m7 22 7-10 5 10" fill="currentColor" />
           </svg>
-          Avengine <span>Animator</span>
+          Avengine <span className="appName">Animator</span>
+          <span className="appVersion" title={`Version ${appVersion}`}>
+            v{appVersion}
+          </span>
           {!pages && connection && <Connection {...connection} />}
         </div>
         <div className="headerModes">
