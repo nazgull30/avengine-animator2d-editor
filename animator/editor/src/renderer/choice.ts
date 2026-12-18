@@ -32,12 +32,15 @@ export type RendererFailure =
   | "surface-lost"
   | "exception";
 
+/** Which Rust backend is presenting; PixiJS has no backend of its own. */
+export type RendererBackend = "webgpu" | "webgl2";
+
 /** Where the renderer currently is. */
 export type RendererStatus =
   | { kind: "pixi" }
   | { kind: "loading" }
-  | { kind: "webgpu"; adapter: string; format: string }
-  | { kind: "recovered"; adapter: string; format: string }
+  | { kind: "webgpu"; adapter: string; format: string; backend: RendererBackend }
+  | { kind: "recovered"; adapter: string; format: string; backend: RendererBackend }
   | { kind: "fallback"; failure: RendererFailure; detail: string };
 
 /** Localized copy for one failure, in the editor's two languages. */
@@ -120,6 +123,21 @@ export function browserRendererStorage(): RendererStorage | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The renderer the studio is presenting with, without opening a stage.
+ *
+ * It resolves the same way startup does: an explicit query wins, then the
+ * remembered choice, and an unreadable value stays PixiJS. Export paths use it
+ * to pick a renderer-independent capture only when WebGPU was selected, so the
+ * PixiJS default never changes.
+ */
+export function selectedRendererChoice(
+  search: string | undefined = (globalThis as { location?: { search: string } }).location?.search,
+  storage: RendererStorage | undefined = browserRendererStorage(),
+): RendererChoice {
+  return (search === undefined ? undefined : queryRendererChoice(search)) ?? readRendererChoice(storage);
 }
 
 /** Storage key the Help language choice already owns; the editor shares it. */

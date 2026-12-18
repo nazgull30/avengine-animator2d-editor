@@ -68,6 +68,8 @@ A **Bone path** or **Weighted path** modifier also shows **Path keys** in its ex
 
 Build the [generated WASM package](../crates/wasm/README.md) first. Use Node 22.12+ in `animator/editor`: run `npm ci`, then `npm run dev`. `npm run build` type-checks and bundles the editor; `npm run preview` serves that build. Use a desktop browser with WebGL.
 
+The shell in [`index.html`](index.html) declares an icon at `/favicon.svg`, shipped from [`public/`](public/). Without that declaration a full Chromium asks for `/favicon.ico` on its own, and the [launcher](../launcher/server.mjs) refuses an unlisted file, so the refusal reaches the page as a console error that fails any test asserting a clean console. The href stays root-absolute so a document served from a nested path resolves the same file instead of a copy beside itself. `node --test tests/editor-shell.mjs` checks the declaration, the shipped SVG and both served paths through the real launcher, without a browser or a build.
+
 Select joints in the hierarchy, on the canvas or by track name. In the local transform inspector, **Key** shows the authored value at the exact playhead time. If the modifier stack changes it, **Solved local** shows the read-only result used on stage. **Sampled** means no key at this time: the field starts with the runtime sample after the stack. Position and length use rig units (`u`), not screen pixels. Rotation uses degrees. Edits retain interpolation and the other vector component.
 
 **Auto Key · On/Off** sits in the Inspector heading outside Setup and starts On for each opened project; it is not stored in the document, its undo history or a download. On, committing a changed value at the playhead writes a key there, stepped when new and keeping that key’s interpolation when one already exists; untouched fields do nothing and Escape cancels. Off, only channels that already have a key at the playhead are editable, and sampled channels are read-only with **Key Position**, **Key Rotation** and **Key Scale** buttons that insert the sampled value as a stepped key. Graph edits, batch key operations and explicit inserts always write, so they are unaffected by the switch.
@@ -231,6 +233,7 @@ Choose **Export Video**, a clip or **All clips · one reel** (project order), a 
 - The dialog previews the encoded MP4. A browser that can encode H.264 but not decode it reports that the video could not be decoded and points at the download or another format; the file itself stays valid. A browser with no H.264 encoder rejects MP4 with a message naming WebM instead of writing an unplayable file.
 - **PNG sequence** writes one ZIP with `<safe-stem>_0001.png` onward, one lossless RGBA frame per reel frame at the preset size and fps, using the same clip, skin, repeats, Preview pose and frame plan as a video export. Padding is at least four digits and expands with the real frame count. This format starts transparent; clear **Transparent** to composite the selected background. It has no size retry: the ZIP only has to stay under the 64 MiB ceiling, so the file-limit field is hidden.
 - **Sprite sheet** writes one lossless PNG of the same reel frames, left to right and then down, on a padded grid. Cell width and height (32–2160 px each), padding (0–128 px) and the column count are configurable; an empty column field picks a near-square auto grid. Padding surrounds every cell and the sheet itself, so the sheet is `columns × cellWidth + (columns + 1) × padding` wide and correspondingly tall. Frame order, fixed camera, Preview pose and transparency match the PNG sequence; a partial last row stays in the sheet with its unused cells empty, and an opaque sheet fills padding and unused cells with the background. A request above 8192 px per side is rejected with `workload_exceeded` before anything is drawn. It writes no atlas metadata, trimming or packing: this grid is not texture atlas packing.
+- **WebGPU sessions** capture both static formats through the shared Rust offscreen renderer instead of the PixiJS stage: one session per download, one fitted camera over the reel, the same entry names, cell grid, padding and compositing as above. The studio reads the remembered renderer choice, so a PixiJS studio keeps the current path; a capture that cannot run (no WebGPU package, no adapter, a lost device) falls back to the stage adapter, and an active editor Preview pose stays on it because the capture plan does not carry the mix layers or the angle preset. Checks: `node tests/capture-export.mjs`.
 - **Named profiles** save the format, preset, background, transparency, repeats, file limit and, for a sprite sheet, the cell size, padding and columns under a name, and the dialog re-applies them from **Export profile** on the next visit; **Defaults** restores the values above. A profile never stores a clip or skin, so one profile fits every project. Profiles live in one browser-wide `localStorage` entry (`avengine.animator.exportProfiles`), never in the document, a package or a download: clearing site data or using another browser loses them, and a stored entry that is unreadable, from another build or out of range falls back to the defaults field by field.
 
 From `animator/editor`, with Playwright and Chromium available (`NODE_PATH` and `CHROMIUM_PATH` for external installs), run `npm run build` then `node tests/video-ui.mjs <capture-dir> [dist-dir]`. This checks the production dialog, the example-clip downloads, the Compact GIF cap, transparency options, a reel, cancellation and rejection of an impossible limit. Every downloaded GIF is decoded in the page: its `Graphic Control` delays must equal the decoded frame durations, the delays must add up to the clip's 2 s and the `NETSCAPE` extension must loop forever, which also covers the alternating cadence of the 30 fps Standard and 60 fps High presets. Run `node tests/video-webm.mjs <capture-dir> [dist-dir]` with the same browser setup to read the downloaded WebM container itself: each preset must declare its own pixel size, `DefaultDuration` and timestamp cadence, the declared `Duration` and the block timeline must both cover 2 s, and Chromium must report the same geometry and length when it loads and seeks the download. It also checks that three repeats store a 6 s, 144-frame timeline and that transparent WebM keeps a VP8 alpha track with one alpha block per frame; the transparent download is then decoded over black and white so the clear canvas edge and the opaque rig pixels are measured rather than assumed. Run `node tests/video-png.mjs <capture-dir>` for the PNG sequence path: a synthetic reel checks ZIP entry names, padding, first and last frame boundaries and decoded RGBA, then the Orbit dialog checks the transparent ZIP, opaque background compositing and an unchanged GIF export. Run `node tests/video-webp.mjs <capture-dir>` for the animated WebP path: a synthetic reel checks chunk order, running-round durations and distinct frames, then the Orbit download is parsed into 48 `ANMF` frames over 2 s with eight held poses, decoded by Chromium at 360×360, checked for the alpha flag on a transparent export, decoded by Chromium so the first frame's clear corner and both clear and opaque pixel counts are measured, and refused cleanly above an impossible limit. Run `node tests/video-sheet.mjs <capture-dir>` for the sprite sheet path: the grid plan checks exact dimensions, cell origins, the partial last row and the oversized rejection, a synthetic grid checks padding pixels, frame order, alpha and background compositing, then the Orbit dialog checks a 120×90 grid with 6 px padding and 7 columns, its partial last row and a still-working PNG sequence. Run `node tests/video-alpha.mjs` with the same browser setup for the numeric transparent-WebM checks: alpha luma and composited playback alpha for clear, mid and opaque levels (sampled from frames the element presents during playback, because Chromium 160 reports a pipeline decode error when an ended alpha WebM is seeked again), no double premultiplication, and colour signalling verified against 11 reference colours (the file must declare the matrix and range its planes actually use, which the encoder reports as BT.601 on one path and BT.709 on another). Evidence goes to `ALPHA_OUT` or a fresh temporary directory. Run `node tests/video-alpha-formats.mjs <capture-dir>` for the other transparent formats: WebP and GIF are encoded from known RGBA patches, decoded by Chromium and compared with the drawn alpha, which is eight-bit in WebP and a binary cut-off at 128 in GIF, and a transparent MP4 request must raise `transparent_unsupported` naming WebM, GIF and WebP.
@@ -459,21 +462,41 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 
 ## Renderer choice
 
-The stage toolbar offers **PixiJS** (default) and **WebGPU (preview)**. The
-choice is remembered per browser, never enters the document, and never reloads
-the project, so switching or falling back keeps unsaved edits, history and the
-selection. A WebGPU start lazily loads the optional package that emits beside the
-bundle; a PixiJS start downloads no GPU code at all. See
+The stage toolbar offers **PixiJS** (default) and **Rust (WebGPU, then
+WebGL2)**. The choice is remembered per browser, never enters the document, and
+never reloads the project, so switching or falling back keeps unsaved edits,
+history and the selection. The production build emits both lazy GPU packages
+beside the bundle, each from the same reproducible collector: `webgpu/` for the
+WebGPU host and `webgl2/` for the fallback built from the same crate with its
+`webgl` feature. A PixiJS start downloads neither. Rust mode tries WebGPU first
+and opens the WebGL2 package on an independent second canvas when WebGPU is
+missing or refuses, so the status line names the backend that presents; only a
+browser with neither falls back to PixiJS. A restored canvas context rebuilds
+the generation and replays the current state without modifying the document.
+
+Both Rust backends use the editor camera, so zoom, pan, Fit, resize, the device
+pixel ratio and the preview mirror place the artwork identically, and the
+stage canvas selects joints and pans with the same pointer rules as PixiJS. See
 [`src/renderer/README.md`](src/renderer/README.md) for the module map,
-presentation, fallback, recovery, the evaluation plan and the single transport
-clock rules.
+selection, lifecycle, presentation, fallback, recovery, the evaluation plan and
+the single transport clock rules.
 
 ```sh
-node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
-npm run build:pages                     # emits dist/webgpu/ when the package exists
-node tests/webgpu-stage.mjs             # production pixels, both switches, failures
+node --test tests/renderer-choice.mjs     # choice, localized copy, package manifest
+node --test tests/renderer-backends.mjs    # order, fresh canvas, lifecycle, fallback package
+node --test tests/editor-camera.mjs        # camera, picking, DPR, mirror, pan
+npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
+node tests/webgpu-stage.mjs               # production pixels, both switches, failures
+node tests/webgl2-stage.mjs               # real editor on the fallback backend
+node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
+
+Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):
+`build.sh` writes `pkg` and `build-webgl.sh` writes `pkg-webgl`, and the editor
+plugins read those directories. An unbuilt package is absent from the bundle
+and reports the localized "package unavailable" sentence instead of a 404.
 
 ## Sampled stage
 
