@@ -97,6 +97,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/decodedImage.ts",
   "src/video/capture/export.ts",
   "src/video/capture/source.ts",
+  "src/video/capture/preview.ts",
   "src/video/capture/select.ts",
   "src/capture/editor.ts",
   "src/video/codec/errors.ts",
