@@ -655,6 +655,6 @@ UPDATE_FRAME_PARITY=1 cargo test --locked -p avengine-animator-wasm --test frame
 ```
 
 None of the three checks render: they cover sampling and mesh binding, not GPU
-rasterisation or the PixiJS stage. Angle-modifier samples
+rasterisation or a presented stage. Angle-modifier samples
 (`sample_angle_json`), mixed and crossfaded frames and linked-mesh geometry are
 not in the fixture set yet.

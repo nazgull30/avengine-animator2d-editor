@@ -210,7 +210,7 @@ After `npm run build`, `node tests/psd-import.mjs <capture-dir>` generates a syn
 
 ### Slot image overlap regression
 
-Run `node tests/images.mjs ../../runs/overlap --video` from `animator/editor` with Playwright and Chromium supporting WebM and H.264 WebCodecs. Omit `--video` to skip those two codecs. The test saves `images-overlap-reference-<mode>.png` and browser captures for each mode. Two synthetic PNG slots cross three back alpha values (columns) with three front values (rows): 0, 128 and 255. Each cell’s interior RGBA is checked against independent straight-alpha blend arithmetic, including the output background where applicable. Maximum absolute channel errors allowed are 2 for transparent Pixi Preview, the video stage and decoded PNG, and 12 for decoded GIF, WebM and MP4 to allow palette and codec losses.
+Run `node tests/images.mjs ../../runs/overlap --video` from `animator/editor` with Playwright and Chromium supporting WebM and H.264 WebCodecs. Omit `--video` to skip those two codecs. The test saves `images-overlap-reference-<mode>.png` and browser captures for each mode. Two synthetic PNG slots cross three back alpha values (columns) with three front values (rows): 0, 128 and 255. Each cell’s interior RGBA is checked against independent straight-alpha blend arithmetic, including the output background where applicable. Maximum absolute channel errors allowed are 2 for the transparent preview, the video stage and decoded PNG, and 12 for decoded GIF, WebM and MP4 to allow palette and codec losses.
 
 Measured maximum absolute errors (R/G/B/A, 8-bit) in Chromium 160.0.8195.19 across the nine cells per mode:
 
@@ -234,7 +234,7 @@ Choose **Export Video**, a clip or **All clips · one reel** (project order), a 
 - The dialog previews the encoded MP4. A browser that can encode H.264 but not decode it reports that the video could not be decoded and points at the download or another format; the file itself stays valid. A browser with no H.264 encoder rejects MP4 with a message naming WebM instead of writing an unplayable file.
 - **PNG sequence** writes one ZIP with `<safe-stem>_0001.png` onward, one lossless RGBA frame per reel frame at the preset size and fps, using the same clip, skin, repeats, Preview pose and frame plan as a video export. Padding is at least four digits and expands with the real frame count. This format starts transparent; clear **Transparent** to composite the selected background. It has no size retry: the ZIP only has to stay under the 64 MiB ceiling, so the file-limit field is hidden.
 - **Sprite sheet** writes one lossless PNG of the same reel frames, left to right and then down, on a padded grid. Cell width and height (32–2160 px each), padding (0–128 px) and the column count are configurable; an empty column field picks a near-square auto grid. Padding surrounds every cell and the sheet itself, so the sheet is `columns × cellWidth + (columns + 1) × padding` wide and correspondingly tall. Frame order, fixed camera, Preview pose and transparency match the PNG sequence; a partial last row stays in the sheet with its unused cells empty, and an opaque sheet fills padding and unused cells with the background. A request above 8192 px per side is rejected with `workload_exceeded` before anything is drawn. It writes no atlas metadata, trimming or packing: this grid is not texture atlas packing.
-- **WebGPU sessions** capture both static formats through the shared Rust offscreen renderer instead of the PixiJS stage: one session per download, one fitted camera over the reel, the same entry names, cell grid, padding and compositing as above. The studio reads the remembered renderer choice, so a PixiJS studio keeps the current path; a capture that cannot run (no WebGPU package, no adapter, a lost device) falls back to the stage adapter, and an active editor Preview pose stays on it because the capture plan does not carry the mix layers or the angle preset. Checks: `node tests/capture-export.mjs`.
+- **WebGPU sessions** capture both static formats through the shared Rust offscreen renderer: one session per download, one fitted camera over the reel, the same entry names, cell grid, padding and compositing as above. There is no second renderer to fall back to: a capture that cannot run (no WebGPU package, no adapter, a lost device) reports its failure in the dialog, and an active editor Preview pose exports its own capture plan, so the posed preview and the committed document go through the same session. Checks: `node tests/capture-export.mjs`.
 - **Named profiles** save the format, preset, background, transparency, repeats, file limit and, for a sprite sheet, the cell size, padding and columns under a name, and the dialog re-applies them from **Export profile** on the next visit; **Defaults** restores the values above. A profile never stores a clip or skin, so one profile fits every project. Profiles live in one browser-wide `localStorage` entry (`avengine.animator.exportProfiles`), never in the document, a package or a download: clearing site data or using another browser loses them, and a stored entry that is unreadable, from another build or out of range falls back to the defaults field by field.
 
 From `animator/editor`, with Playwright and Chromium available (`NODE_PATH` and `CHROMIUM_PATH` for external installs), run `npm run build` then `node tests/video-ui.mjs <capture-dir> [dist-dir]`. This checks the production dialog, the example-clip downloads, the Compact GIF cap, transparency options, a reel, cancellation and rejection of an impossible limit. Every downloaded GIF is decoded in the page: its `Graphic Control` delays must equal the decoded frame durations, the delays must add up to the clip's 2 s and the `NETSCAPE` extension must loop forever, which also covers the alternating cadence of the 30 fps Standard and 60 fps High presets. Run `node tests/video-webm.mjs <capture-dir> [dist-dir]` with the same browser setup to read the downloaded WebM container itself: each preset must declare its own pixel size, `DefaultDuration` and timestamp cadence, the declared `Duration` and the block timeline must both cover 2 s, and Chromium must report the same geometry and length when it loads and seeks the download. It also checks that three repeats store a 6 s, 144-frame timeline and that transparent WebM keeps a VP8 alpha track with one alpha block per frame; the transparent download is then decoded over black and white so the clear canvas edge and the opaque rig pixels are measured rather than assumed. Run `node tests/video-png.mjs <capture-dir>` for the PNG sequence path: a synthetic reel checks ZIP entry names, padding, first and last frame boundaries and decoded RGBA, then the Orbit dialog checks the transparent ZIP, opaque background compositing and an unchanged GIF export. Run `node tests/video-webp.mjs <capture-dir>` for the animated WebP path: a synthetic reel checks chunk order, running-round durations and distinct frames, then the Orbit download is parsed into 48 `ANMF` frames over 2 s with eight held poses, decoded by Chromium at 360×360, checked for the alpha flag on a transparent export, decoded by Chromium so the first frame's clear corner and both clear and opaque pixel counts are measured, and refused cleanly above an impossible limit. Run `node tests/video-sheet.mjs <capture-dir>` for the sprite sheet path: the grid plan checks exact dimensions, cell origins, the partial last row and the oversized rejection, a synthetic grid checks padding pixels, frame order, alpha and background compositing, then the Orbit dialog checks a 120×90 grid with 6 px padding and 7 columns, its partial last row and a still-working PNG sequence. Run `node tests/video-alpha.mjs` with the same browser setup for the numeric transparent-WebM checks: alpha luma and composited playback alpha for clear, mid and opaque levels (sampled from frames the element presents during playback, because Chromium 160 reports a pipeline decode error when an ended alpha WebM is seeked again), no double premultiplication, and colour signalling verified against 11 reference colours (the file must declare the matrix and range its planes actually use, which the encoder reports as BT.601 on one path and BT.709 on another). Evidence goes to `ALPHA_OUT` or a fresh temporary directory. Run `node tests/video-alpha-formats.mjs <capture-dir>` for the other transparent formats: WebP and GIF are encoded from known RGBA patches, decoded by Chromium and compared with the drawn alpha, which is eight-bit in WebP and a binary cut-off at 128 in GIF, and a transparent MP4 request must raise `transparent_unsupported` naming WebM, GIF and WebP.
@@ -250,9 +250,9 @@ With **Preview** on, a **Use Preview** checkbox appears once the dialog’s clip
 
 Run `node tests/video-preview.mjs <capture-dir>` from this directory with `CHROMIUM_PATH` (and `NODE_PATH` for an external Playwright install). It starts its own Vite dev server, so no build is needed, and compares the encoder input for raw and Preview frames, including GIF and WebM first frames, an Angle rotation, the mixer and the mirror, without claiming decoded pixel equality; MP4 is not exercised.
 
-Run `NODE_PATH="$PWD/../../runs/node_modules" node tests/native-frame-parity.mjs ../../runs/native-parity` to capture the production video stage for the native parity comparison: one PNG per fixed clip time for `sprites`, `tint`, `meshes`, `mask` and `motion`, plus `cases.json` with the fitted camera the Metal host in [`consumers/native-frame-parity`](../../consumers/native-frame-parity/README.md) must reproduce. Every capture repeats once and must be byte identical; nothing is compared in the browser. The same command style runs `tests/reference-pixels.mjs ../../runs/reference-pixels` from this directory to compare the stage canvas, the PNG sequence and the decoded WebM reel against [`reference/pixels.json`](../../reference/pixels.json). The run needs no build: it serves the editor with Vite, opens `gate`, `chain` and the `fabric` example ([reference projects](../../reference/README.md#pixel-regression)), turns the grid and skeleton overlays off, and reduces every capture inside the browser to coverage, a painted bounding box, a mean painted colour, a 16x16 painted-cell grid and a 16x16 mean-RGB grid, so no image enters a report. The RGB grid is what catches a textured cloth folding inside an unchanged silhouette. Per-product tolerances are documented beside the constants and in the reference guide; a neighbouring frame must fail the same bounds, a loose cross-product bound links each PNG and WebM pair, and `UPDATE_REFERENCE_PIXELS=1` regenerates the snapshot after an intended change. One dialog stays open for all three products: the PNG sequence, the transparent WebM that inherits it and a repeated WebM from the same fields, each reel required to decode different artwork at every probe. A transparent WebM used to seek to one frozen picture because its alpha frames were `BlockGroup` elements without `ReferenceBlock`; the writer now marks every non-key alpha frame.
+The native comparison no longer reads the editor's video stage: `tests/native-frame-parity.mjs` and the PixiJS capture it drove were removed with the renderer. The committed case manifest now runs through a browser package and is compared on Metal. From the repository root, `node animator/crates/wasm-render/tests/browser_frame_parity.mjs runs/browser-frame-parity --renderer webgpu --package "$PWD/runs/wasm-render"` captures one PNG per matched clip time, and `cargo run --offline --manifest-path consumers/native-frame-parity/Cargo.toml --bin browser-frame-parity -- compare webgpu runs/browser-frame-parity` compares it with the committed `reference/browser-parity/native-metrics.json`; [`reference/browser-parity`](../../reference/browser-parity/README.md) documents the cases, both renderers and the tolerances. Every capture repeats once and must be byte identical; nothing is compared in the browser. The same command style runs `tests/reference-pixels.mjs ../../runs/reference-pixels` from this directory to compare the stage canvas, the PNG sequence and the decoded WebM reel against [`reference/pixels.json`](../../reference/pixels.json). The run needs no build: it serves the editor with Vite, opens `gate`, `chain` and the `fabric` example ([reference projects](../../reference/README.md#pixel-regression)), turns the grid and skeleton overlays off, and reduces every capture inside the browser to coverage, a painted bounding box, a mean painted colour, a 16x16 painted-cell grid and a 16x16 mean-RGB grid, so no image enters a report. The RGB grid is what catches a textured cloth folding inside an unchanged silhouette. Per-product tolerances are documented beside the constants and in the reference guide; a neighbouring frame must fail the same bounds, a loose cross-product bound links each PNG and WebM pair, and `UPDATE_REFERENCE_PIXELS=1` regenerates the snapshot after an intended change. One dialog stays open for all three products: the PNG sequence, the transparent WebM that inherits it and a repeated WebM from the same fields, each reel required to decode different artwork at every probe. A transparent WebM used to seek to one frozen picture because its alpha frames were `BlockGroup` elements without `ReferenceBlock`; the writer now marks every non-key alpha frame.
 
-The independent capture frame source lives in [`src/video/capture`](src/video/capture/README.md). It renders each reel frame on the shared Rust offscreen renderer through `openCapture` and feeds the same encoders, without the PixiJS stage or a presented canvas. The dialog and the CLI/MCP bridge share `exportSelectedVideo`: it fits the camera from the capture, falls back to the PixiJS adapter when the browser has no WebGPU package or the request carries a matching preview pose, and keeps the same video options and result envelopes. `AVENGINE_WASM_RENDER_PKG=<pkg> NODE_PATH=<node_modules> CHROMIUM_PATH=<chromium> node tests/video-capture.mjs` checks decoded GIF/WebP motion and alpha, WebM/MP4 cadence where supported, cancellation and two exports of one reel, including two selector runs with a fitted camera.
+The independent capture frame source lives in [`src/video/capture`](src/video/capture/README.md). It renders each reel frame on the shared Rust offscreen renderer through `openCapture` and feeds the same encoders, without the editor stage or a presented canvas. The dialog and the CLI/MCP bridge share `exportSelectedVideo`: it fits the camera from the capture and renders the committed document with it, and a caller that owns an editor Preview pose (mix layers, angle preset, mirroring) passes that pose as a capture plan, so the posed preview exports through the same session. A capture that cannot run reports its failure to the caller; there is no second renderer to fall back to. `AVENGINE_WASM_RENDER_PKG=<pkg> NODE_PATH=<node_modules> CHROMIUM_PATH=<chromium> node tests/video-capture.mjs` checks decoded GIF/WebP motion and alpha, WebM/MP4 cadence where supported, cancellation and two exports of one reel, including two selector runs with a fitted camera.
 ## Generate a clip
 
 In **Animate**, choose **Generate clip** (wand) beside the clip selector or in the empty library. Choose **Breathing** and bind a torso, or **Walk cycle** and bind four distinct limb joints. Each menu shows joint names and IDs. On Orbit try `chest` for breathing, or `thigh.L`, `thigh.R`, `upper_arm.L`, `upper_arm.R` and optionally `pelvis` for walk bob. No joint is inferred.
@@ -343,7 +343,7 @@ Remove every layer to return to the primary alone. The stack - order, clips, wei
 
 ## Ghost reference
 
-In any stage view, choose **Choose image or video** in the **Ghost reference** panel to load a local raster image (PNG, JPEG, WebP, GIF, AVIF, BMP) or a browser-decodable video (MP4, WebM, OGG, QuickTime, M4V). SVG and audio types are refused. The file is read from a local object URL and drawn [behind the transparent stage canvas](src/reference/index.tsx), so the rig, overlays and grid stay legible on top. Opacity, X/Y pan and scale are view-only; **Fit** restores position and scale. The eye toggle labelled **Show reference** hides or shows the loaded file without unloading it, so its object URL stays held; the trash button removes it and releases the URL. The renderer-independent plan, the isolated Canvas2D drawing layer and their pixel checks are documented in [src/renderer/reference/README.md](src/renderer/reference/README.md). On the Rust stage the same plan draws the reference, the onion window and the pinned pose on one isolated canvas in the pane, driven by [StageGuides](src/renderer/reference/StageGuides.tsx); the PixiJS stage keeps the DOM layer, so both renderers share the plan and the camera.
+In any stage view, choose **Choose image or video** in the **Ghost reference** panel to load a local raster image (PNG, JPEG, WebP, GIF, AVIF, BMP) or a browser-decodable video (MP4, WebM, OGG, QuickTime, M4V). SVG and audio types are refused. The file is read from a local object URL and drawn [behind the transparent stage canvas](src/reference/index.tsx), so the rig, overlays and grid stay legible on top. Opacity, X/Y pan and scale are view-only; **Fit** restores position and scale. The eye toggle labelled **Show reference** hides or shows the loaded file without unloading it, so its object URL stays held; the trash button removes it and releases the URL. The renderer-independent plan, the isolated Canvas2D drawing layer and their pixel checks are documented in [src/renderer/reference/README.md](src/renderer/reference/README.md). The plan draws the reference, the onion window and the pinned pose on one isolated canvas in the pane, driven by [StageGuides](src/renderer/reference/StageGuides.tsx); it is the only guide layer this build mounts, and it shares the plan and the camera with the artwork.
 
 The reference belongs to the open workspace, not the document. Loading a replacement, removing it, opening or replacing a project and leaving the page discard it, and the editor revokes the held object URL at each of those points. Only one file and one URL are held at a time; nothing is uploaded or embedded.
 
@@ -464,50 +464,70 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 
 ## Renderer choice
 
-The stage toolbar offers **Rust (WebGPU, then WebGL2)** (default) and
-**PixiJS**. The choice is remembered per browser, never enters the document,
-and never reloads the project, so switching or falling back keeps unsaved
-edits, history and the selection. A first launch with nothing stored uses the
-Rust renderer; only an explicitly stored **PixiJS** keeps the PixiJS stage. The
-production build emits both lazy GPU packages beside the bundle, each from the
-same reproducible collector: `webgpu/` for the WebGPU host and `webgl2/` for the
-fallback built from the same crate with its `webgl` feature. Rust mode tries
-WebGPU first and opens the WebGL2 package on an independent second canvas when
-WebGPU is missing or refuses, so the status line names the backend that
-presents; only a browser with neither falls back to PixiJS, and a build without
-the packages reports the localized package sentence. A restored canvas context
-rebuilds the generation and replays the current state without modifying the
-document.
+The stage presents with the Rust renderer: **Rust (WebGPU, then WebGL2)** when
+the browser offers either, with WebGPU tried first and the WebGL2 generation of
+the same host opening on an independent second canvas when WebGPU is missing or
+refuses. The toolbar names that one renderer; there is no second renderer to
+choose, and the PixiJS stage the earlier builds kept behind the canvas is gone.
+The status line names the backend that presents.
 
-Both Rust backends use the editor camera, so zoom, pan, Fit, resize, the device
-pixel ratio and the preview mirror place the artwork identically, and the
-stage canvas selects joints and pans with the same pointer rules as PixiJS. See
+The production build emits both lazy GPU packages beside the bundle, each from
+the same reproducible collector: `webgpu/` for the WebGPU host and `webgl2/` for
+the fallback built from the same crate with its `webgl` feature; a build without
+them reports the localized package sentence instead of a 404.
+
+The preference is remembered per browser and never enters the document. A first
+launch with nothing stored uses the Rust renderer, and a value an older build
+stored, including `pixi`, is rewritten to `webgpu` once, so a later rollback
+cannot restore a renderer this build no longer carries. `?renderer=pixi` still
+opens the Rust stage instead of a link without a stage, and
+`?renderer=webgpu` overrides the stored value for one page load without writing
+it back.
+
+When no backend starts, the pane stays empty and the status line carries one
+localized sentence with a **Try Rust** retry; unsaved edits, revision, history
+and the selection stay, and the retry remounts the stage without reloading the
+project. The sentence names the cause: neither WebGPU nor WebGL2
+(`unsupported`), a build without the package (`package`), no usable adapter
+(`adapter`), a lost device (`device-lost`), a lost surface (`surface-lost`), the
+8 s start budget (`timeout`) or an unexpected stop (`exception`). A live or
+recovered line is one ellipsized line with the full text in its title, so
+recovery never resizes the pane. A restored canvas context rebuilds the
+generation and replays the current state without modifying the document.
+Troubleshoot in this order: check that the build shipped `webgpu/` and
+`webgl2/`, check the browser's own GPU page for a usable adapter, and reload
+with `?renderer=webgpu` to rule out a stored value.
+
+Both backends use the editor camera, so zoom, pan, Fit, resize, the device
+pixel ratio and the preview mirror place the artwork identically, and the stage
+canvas selects joints and pans under the editor's pointer rules. See
 [`src/renderer/README.md`](src/renderer/README.md) for the module map,
 selection, lifecycle, presentation, fallback, recovery, the evaluation plan and
 the single transport clock rules.
 
 Orbit's illustration is project data, not renderer code: the default demo and
-the `orbit` example declare `textures` and draw image attachments, generated from
-[`src/orbitArt.ts`](src/orbitArt.ts) by
-[`tools/orbit-artwork/generate.mjs`](tools/orbit-artwork/generate.mjs). PixiJS,
-both Rust backends, clean captures and exports therefore sample the same pixels;
-the older shape-only mapping in `Stage.tsx` remains only for documents without
-`textures`.
+the `orbit` example declare `textures` and draw image attachments, so the Rust
+stage, clean captures and exports sample the same pixels. The painter that
+produced those PNGs, `tools/orbit-artwork/generate.mjs`, went with the PixiJS
+renderer in `3df7f2d`; the committed part PNGs inside the `orbit` example pack
+are the artwork now, and a new part is authored as a texture rather than by
+reviving that painter. The older shape-only mapping in the sampled stage remains
+only for documents without `textures`.
 
 ```sh
 node --test tests/renderer-choice.mjs     # choice, localized copy, package manifest
 node --test tests/renderer-backends.mjs    # order, fresh canvas, lifecycle, fallback package
 node --test tests/editor-camera.mjs        # camera, picking, DPR, mirror, pan
 npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
-node tests/webgpu-stage.mjs               # production pixels, both switches, device recovery, failures
+node tests/webgpu-stage.mjs               # production pixels, legacy stored value, device recovery, failures
 node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
-NODE_PATH="$PWD/../../runs/node_modules" node tests/rust-stage-grid.mjs  # composited backdrop, grid, axes and guide order vs PixiJS on both Rust backends
+NODE_PATH="$PWD/../../runs/node_modules" node tests/rust-stage-grid.mjs  # composited backdrop, grid, axes and guide order on both Rust backends
 node tests/renderer-large-project.mjs      # generated large project on both Rust backends, placeholder batches, pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibility.mjs  # browser/adapter matrix, recovery, switching, device counts, timing
-NODE_PATH="$PWD/../../runs/node_modules" node tests/orbit-artwork-colors.mjs  # Orbit foreground colours vs PixiJS on both Rust backends, switching, clean export
+NODE_PATH="$PWD/../../runs/node_modules" node tests/orbit-artwork-colors.mjs  # Orbit foreground colours on both Rust backends, clean export
 ```
 
 Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):
@@ -529,4 +549,12 @@ Images take precedence over Orbit art. The full image or a top-left `[x, y, widt
 
 With Playwright and its Chromium available separately (`NODE_PATH` and `CHROMIUM_PATH` may point to external installs), run `node tests/stage.mjs <capture-dir> [sample-dir]` from this directory. The synthetic browser check exercises transforms, geometry, visibility, ordering and interaction. Supply a directory containing `orbit-{0,18,24}.json` runtime samples to also compare the fixture and sampled canvas at 960×540 and 960×432 and save before/after PNGs. The comparison allows fewer than 200 changed pixels per frame for rasterization and overlapping markers.
 
-The editor still runs more than one Pixi application at a time: the editing stage and the video export stage. Tear each one down with [pixiApp.ts](src/pixiApp.ts), which removes the view and destroys its children and keeps Pixi's process-wide batch, texture and canvas pools alive. Passing `true` as the renderer options instead means `releaseGlobalResources`: it clears those shared pools for every application, and the surviving stage then renders a destroyed batch and throws. `node tests/retarget.mjs <capture-dir>` opens a project, transfers a clip, closes the preview and reopens a second project, so it also covers that teardown order.
+One Rust generation presents at a time: [`src/renderer/lifecycle.ts`](src/renderer/lifecycle.ts)
+builds it, rebuilds it after a restored context, replays the current state and
+releases it, and [`stageHost.ts`](src/renderer/stageHost.ts) keeps the primary
+generation across a compatible project open, so a lost device is replaced on a
+fresh device instead of being reused. The removed `pixiApp.ts` teardown helper
+has no successor, because the Rust host owns its per-generation lifetime.
+`node tests/retarget.mjs <capture-dir>` still opens a project, transfers a clip,
+closes the preview and reopens a second project, which is the surface-isolation
+regression that outlived it.

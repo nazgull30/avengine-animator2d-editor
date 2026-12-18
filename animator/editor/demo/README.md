@@ -9,11 +9,11 @@ Orbit opens by default. Play **wave** or drag the timeline ruler. Choose **Dupli
 The illustrated parts are portable artwork, not a renderer painting: every
 attachment is an `image` kind whose asset id is its own attachment id, and the
 document's `textures` map names `parts/orbit.<id>.png` inside the `orbit` example
-pack. The demo binds that pack on open, so PixiJS, the Rust WebGPU stage, the
-Rust WebGL2 fallback, clean captures and exports all sample the same pixels. The
-textures are generated from [`src/orbitArt.ts`](../src/orbitArt.ts) by
-[`tools/orbit-artwork/generate.mjs`](../tools/orbit-artwork/generate.mjs); keep
-that painter and the PNGs in step rather than editing either by hand.
+pack. The demo binds that pack on open, so the Rust WebGPU stage, its WebGL2
+generation, clean captures and exports all sample the same pixels. The PNGs are
+the artwork now: the painter that produced them, `src/orbitArt.ts` and
+`tools/orbit-artwork/generate.mjs`, was removed with the PixiJS renderer in
+`3df7f2d`, so edit a part as a texture rather than reviving that generator.
 
 ## Legacy shell mapping
 

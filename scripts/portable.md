@@ -59,11 +59,11 @@ a directory copy:
 
 `animator/editor/dist/webgpu/` is the WebGPU renderer and
 `animator/editor/dist/webgl2/` the WebGL2 fallback built from the same crate.
-The studio presents with them by default and falls back to PixiJS when neither
-starts. They ship so a user does not need a Rust toolchain, and each resolves
-relatively from the bundle's own directory. Both directories are limited to
-their manifest, glue, wasm module and ESM marker, and a build without the
-prebuilt package simply omits that directory.
+The studio presents with them and reports the localized package sentence with a
+retry when neither starts. They ship so a user does not need a Rust toolchain,
+and each resolves relatively from the bundle's own directory. Both directories
+are limited to their manifest, glue, wasm module and ESM marker, and a build
+without the prebuilt package simply omits that directory.
 
 Everything else stays out: the source tree, the Cargo workspace and lockfiles,
 tests and fixtures, the documentation tree, the `examples/` directory itself,

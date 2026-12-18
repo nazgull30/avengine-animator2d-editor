@@ -264,7 +264,7 @@ node animator/launcher/call.mjs animator_export_video \
 node animator/launcher/call.mjs animator_export_video \
   '{"clips":["orbit","wave"],"skin":null,"format":"webm","preset":"compact","background":"#101418","repeats":1}' \
   --out reel.webm
-# one PNG capture of the connected Pixi stage
+# one PNG capture of the connected stage
 node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
 # one PNG contact sheet of several times
 node animator/launcher/call.mjs animator_preview \

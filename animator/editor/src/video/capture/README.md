@@ -4,7 +4,7 @@ The video frame source every export uses. Every frame is rendered
 by the shared Rust offscreen renderer through
 [`openCapture`](../../capture/frame.ts) and then handed to the existing browser
 encoders. Nothing here touches the editor stage, its camera, a presented canvas
-or the PixiJS scene, so a seek cannot lag the pose the export asked for.
+or a DOM scene, so a seek cannot lag the pose the export asked for.
 
 [`../exportVideo.ts`](../exportVideo.ts) and [`select.ts`](select.ts) both render
 through this path, so the dialog, the CLI and the bridge share one reel plan and
@@ -88,8 +88,9 @@ exits zero.
 
 The same harness also calls the production selector twice, compares the two
 files byte for byte with an auto-fitted camera, decodes the first frame, and
-aborts a third run. The selector cannot fall back there because the harness
-compiles no PixiJS adapter, so a passing run proves the capture route was used.
+aborts a third run. The selector has no second renderer to fall back to and the
+harness compiles no canvas adapter, so a passing run proves the capture route
+was used.
 `tests/video-cli.mjs` covers the other end: a production build with the WebGPU
 package, the real launcher, bridge and CLI transfer, and it asserts the package
 manifest was resolved during the export.

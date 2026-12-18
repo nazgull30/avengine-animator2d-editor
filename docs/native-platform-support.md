@@ -9,8 +9,15 @@ what one frame owns, this page records where that ownership has actually run.
 
 Evidence revision: `main` at `d0d19c4` (2026-12-18, Asia/Krasnoyarsk), equal to
 this branch's parent. Documentation only: no crate, document, editor or device
-setting changed. The editor still draws through PixiJS with
-`preference: "webgl"`; the native path is not wired into the editor.
+setting changed. At that revision the editor still drew through PixiJS with
+`preference: "webgl"` and the native path was not wired into the editor.
+
+Since `3df7f2d` the editor presents through the browser Rust renderer instead:
+the WebGPU package and its WebGL2 generation described in
+[`animator/editor/src/renderer/README.md`](../animator/editor/src/renderer/README.md).
+That is a wasm build of the same renderer the native consumers use, not a native
+device, so the receipts below still come from the consumer binaries and the
+gaps in this page stand.
 
 ## Host responsibilities, tested
 
@@ -85,7 +92,7 @@ cargo test --offline --manifest-path animator/Cargo.toml -p avengine-animator-re
 | Windows x64 | none | Vulkan | **untested**: no manifest enables `vulkan` for a Windows host | target compiles only; no device |
 | Windows x64 | none | DX12 | **untested**: no committed animator host enables `wgpu`'s `dx12` feature and none was run | none |
 | Linux x64 | none | Vulkan | **untested**: no manifest enables `vulkan` for a Linux host | target compiles only; no device |
-| Browser fallback | Chromium via Playwright | WebGL 2 (Pixi) | **shipped**, the editor's current path | captures feed the parity comparison |
+| Browser fallback | Chromium via Playwright | WebGL 2 (wasm host) | **shipped**: the browser half of the parity comparison, a wasm build rather than a native device | `reference/browser-parity` captures feed the comparison |
 
 The only attached physical Android device is the Galaxy A10 above. No Windows,
 Linux, iOS, arm64 Android or WebGPU host produced a pixel receipt, and no
@@ -241,9 +248,10 @@ features compile for Windows and Linux is likewise not a run.
 
 ## Remaining regressions and gaps
 
-- **Editor binding.** The browser renderer is still Pixi with WebGL, and nothing
-  in the editor constructs a native device. Every native result above comes from
-  a consumer binary, never from the shipped editor path.
+- **Editor binding.** The browser renderer is the wasm build of the renderer, on
+WebGPU or its WebGL2 generation, and nothing in the editor constructs a native
+instance, adapter or device. Every native result above comes from a consumer
+binary, never from the shipped editor path.
 - **Windows and Linux.** Vulkan and DX12 have no runtime receipt. The committed
   consumer manifests enable Metal (host, parity, preview) or GLES plus Vulkan
   (Android); a Windows or Linux receipt needs a host built with that backend and
