@@ -47,6 +47,7 @@ version = "0.1.0"
 dependencies = [
  "avengine-animator-runtime",
  "avengine-animator-schema",
+ "naga",
  "png",
  "serde_json",
  "wgpu",

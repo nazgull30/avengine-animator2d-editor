@@ -376,7 +376,7 @@ mod gpu {
         block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("animator texture test device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
             ..Default::default()
         }))
         .ok()

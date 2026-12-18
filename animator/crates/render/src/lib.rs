@@ -111,7 +111,12 @@ pub use resources::{RenderResources, ResourceStats};
 mod wgpu_bridge;
 
 #[cfg(feature = "wgpu")]
-pub use wgpu_bridge::{REQUIRED_FEATURES, blend_state, capabilities_from_limits, downlevel_limits};
+pub use wgpu_bridge::{
+    BASELINE_DEMANDS, BASELINE_LIMITS, BaselineDemands, BaselineShortfall, GLES_MIN_VERSION,
+    REQUIRED_FEATURES, UnsupportedAdapter, VULKAN_1_0_DEVICE_EXTENSIONS,
+    VULKAN_1_0_INSTANCE_EXTENSIONS, VULKAN_MIN_API_VERSION, VULKAN_PREFERRED_API_VERSION,
+    blend_state, capabilities_from_limits, check_adapter, downlevel_limits,
+};
 
 #[cfg(feature = "wgpu")]
 mod wgpu_adapter;

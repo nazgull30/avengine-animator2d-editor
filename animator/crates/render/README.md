@@ -199,7 +199,12 @@ on `wgpu =30.0.1` with `default-features = false` and only maps types:
   destination alpha, `multiply` uses `dst, 1-src_alpha` colour and `screen`
   uses `one, 1-src` colour. No mode returns `None`.
 - `downlevel_limits(&adapter_limits)` is
-  `Limits::downlevel_defaults().using_resolution(adapter)`.
+  `Limits::downlevel_webgl2_defaults().using_resolution(adapter)`, the GLES
+  3.0 and WebGL2 guaranteed set.
+- `BASELINE_LIMITS`, `BASELINE_DEMANDS` and `check_adapter` state the mobile
+  envelope and name every adapter shortfall before a host creates a device;
+  `VULKAN_MIN_API_VERSION`, `GLES_MIN_VERSION` and the Vulkan 1.0 extension
+  lists record the pinned `wgpu-hal` floors.
 - `capabilities_from_limits(&limits)` derives the draw-list capability set
   and declares all four blend modes; only the texture dimension follows the
   device.
@@ -563,6 +568,75 @@ space, a document-space counter-clockwise triangle is front-facing in clip
 space, so `FrontFace::Ccw` with back-face culling keeps it and naming `Cw`
 culls it.
 
+## Mobile rendering baseline
+
+The baseline is one conservative envelope that the two production shaders and
+the `wgpu` bridge stay inside. `BASELINE_LIMITS`, `BASELINE_DEMANDS` and
+`REQUIRED_FEATURES` in `src/wgpu_bridge.rs` state it, and
+`check_adapter(&adapter.limits(), adapter.features())` returns an
+`UnsupportedAdapter` naming every unmet limit, so a host reports the adapter
+before creating a device instead of drawing a frame that silently degrades.
+
+| Item | Baseline | Check |
+| --- | --- | --- |
+| Shader stages | one vertex and one fragment entry point | `tests/shader_baseline.rs` parses both production WGSL sources with naga and rejects extra entry points or compute |
+| Shader capabilities | none: both modules validate with `naga::valid::Capabilities::empty()` | no f16, f64, dual-source blending, subgroups, storage images or arrayed images |
+| Bindings | group 0 uniform, group 1 one sampled 2D texture and one sampler | 2 bind groups and 2 bindings per group at most |
+| Vertex inputs | location 0 unit quad plus locations 1-4 instances, or locations 0-1 mesh | 2 vertex buffers, 5 attributes, 48-byte or 16-byte stride |
+| Blend | all four schema modes through fixed-function state | no per-mode shader and no dual-source blend |
+| Target | one non-sRGB colour attachment, one sample | no depth-stencil and no MSAA |
+| Limits | `wgpu::Limits::downlevel_webgl2_defaults()`, texture dimension follows the adapter | the GLES 3.0 and WebGL2 guaranteed set; storage and compute limits stay zero |
+
+`tests/backend_baseline.rs` compares `BASELINE_DEMANDS` with the Vulkan 1.0
+required-limit table and the GLES 3.0 minimum table, and
+`tests/shader_baseline.rs` validates both production shaders without an
+adapter. `tests/adapter_baseline.rs` is the device half: it prints the
+adapter, backend and driver, fails with every shortfall when the adapter
+cannot draw the envelope, and then proves the adapter accepts
+`BASELINE_LIMITS` before a host draws anything.
+
+### Pinned backend requirements
+
+`wgpu =30.0.1` resolves `wgpu-hal 30.0.2`. The bridge publishes the floors
+read from that pin:
+
+| Backend | Floor | Requirements |
+| --- | --- | --- |
+| Vulkan | 1.0; prefer 1.1 on Android | instance `VK_KHR_surface`, `VK_KHR_android_surface`, `VK_KHR_get_physical_device_properties2`; device `VK_KHR_swapchain`, `VK_KHR_maintenance1`, `VK_KHR_storage_buffer_storage_class` |
+| GLES | 3.0 | `wgpu-hal` rejects an ES context below 3.0 and emits `#version 300 es`; the envelope uses no storage buffer or compute state |
+
+`wgpu-hal` drops an extension the loader or physical device does not report,
+so these lists are what the backend requests, not a guarantee it got them.
+`VULKAN_1_0_INSTANCE_EXTENSIONS` and
+`VULKAN_1_0_DEVICE_EXTENSIONS` state them for a host that pre-checks the
+loader before device creation. A Vulkan 1.0 driver that misses
+`VK_KHR_maintenance1` or `VK_KHR_storage_buffer_storage_class` can still create
+a device, but its path is outside this verification.
+
+### Verified and unverified cases
+
+Verified in this revision:
+
+- static: both production shaders parse and validate with empty naga
+  capabilities, and their bindings, resource counts and vertex inputs match
+  the published layouts;
+- static: every `BASELINE_DEMANDS` value fits the Vulkan 1.0 and GLES 3.0
+  minimum tables, and the requested limits are exactly the GLES 3.0 set
+  widened by the adapter resolution;
+- device: the host adapter (`Apple M1 (Metal)` here) passes `check_adapter`,
+  accepts `BASELINE_LIMITS` and is reported with its backend and driver;
+- build: `cargo check` for `armv7-linux-androideabi` (Rust 1.99.1 target
+  installed, Android NDK 29.0.14206865 present) finishes with default
+  features and with `--features wgpu`.
+
+Unverified in this revision:
+
+- no Vulkan 1.0 or Vulkan 1.1 device ran the sprite or mesh passes;
+- no GLES 3.0 device or WebGL2 fallback ran them;
+- no ARMv7 Android device or emulator ran a binary, so only compilation is
+  checked;
+- no 32-bit-only device receipt exists, and this task adds none.
+
 ## Checks
 
 ```sh
@@ -581,6 +655,11 @@ cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-r
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test blending
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test clipping
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test clipping_capture
+cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test shader_baseline
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test backend_baseline
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test adapter_baseline
+cargo check --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --target armv7-linux-androideabi
+cargo check --offline --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --target armv7-linux-androideabi
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
 cargo run   --offline --manifest-path consumers/native-render-host/Cargo.toml
 cargo test  --offline --manifest-path consumers/native-render-host/Cargo.toml
@@ -671,10 +750,9 @@ tests print a skip reason; the CPU planning tests always run.
   rect, so a mirrored camera keeps instancing; a rotated or negative-size rect
   is emitted as a mesh with mirrored UVs, so a host that only draws quads must
   convert it.
-- The sprite shader draws instanced quads only; triangle batches need the
-  host's triangle pipeline on `MeshVertex` in vertex slot 0. The published
-  reference shader covers quads, so the mesh captures use a test-host shader
-  instead.
+- The sprite shader draws instanced quads only; triangle batches use the
+  published `MESH_WGSL` on `MeshVertex` in vertex slot 0, as the mesh captures
+  do.
 - A triangle run is split when its tint changes, so two adjacent meshes with
   different tints stay separate draws; a host must pass the tint on to
   `MeshUniforms`. Empty-tint runs do not merge with white ones even though the
@@ -702,3 +780,7 @@ tests print a skip reason; the CPU planning tests always run.
   and the sampling context.
 - `PreparedFrame::prepare` takes a `DrawList`, so a host passes `&frame.list`;
   the adapter keeps no sampling context.
+- The mobile baseline is verified statically and on the host adapter only: no
+  Vulkan 1.0, Vulkan 1.1, GLES 3.0 or ARMv7 device ran a pass, and the ARMv7
+  check is `cargo check`, not a binary on a device. `BASELINE_LIMITS` is the
+  GLES 3.0 and WebGL2 set; a host that requests more leaves that envelope.
