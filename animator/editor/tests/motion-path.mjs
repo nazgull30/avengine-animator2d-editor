@@ -60,7 +60,17 @@ try {
     speedText.replace("0 u/s", ""),
   )?.[1]);
   assert(Number.isFinite(measured) && measured > 0, `invalid legend speed: ${speedText}`);
-  await button("Analyze").click();
+  const analyze = button("Analyze");
+  assert.equal(
+    await analyze.evaluate((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      return hit === node || node.contains(hit);
+    }),
+    true,
+    "transport playback controls covered the Analyze trigger",
+  );
+  await analyze.click();
   const dialog = page.getByRole("dialog", { name: "Motion analysis" });
   const row = dialog.locator("tbody tr").filter({
     has: page.locator("td", { hasText: /^forearm\.R$/ }),
