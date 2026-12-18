@@ -162,40 +162,50 @@ async function lstatOrNull(absPath) {
 
 /**
  * The built bundle may only contain root files, the emitted asset and Help trees,
- * and the optional lazy WebGPU renderer package.
+ * and the optional lazy GPU renderer packages.
  *
- * `webgpu/` holds the opt-in GPU renderer. The studio downloads none of it while
- * it presents with PixiJS, and the ZIP must carry it beside the bundle because a
- * nested Pages path resolves it relatively.
+ * `webgpu/` holds the opt-in WebGPU host and `webgl2/` the fallback built from
+ * the same crate. The studio downloads neither while it presents with PixiJS,
+ * and the ZIP must carry both beside the bundle: a nested Pages path resolves
+ * them relatively, and each is fetched only after the user chooses a Rust
+ * renderer.
  */
 function assertBundlePath(relativePath) {
   if (ROOT_FILES.has(relativePath)) return;
   if (relativePath.startsWith("assets/") || relativePath.startsWith("help/")) return;
-  if (WEBGPU_DIR_PREFIX && relativePath.startsWith(WEBGPU_DIR_PREFIX)) {
-    assertWebgpuFile(relativePath);
+  for (const [prefix, files] of GPU_PACKAGES) {
+    if (!relativePath.startsWith(prefix)) continue;
+    if (!files.has(relativePath)) {
+      throw webError(
+        `refusing to ship ${relativePath}: ${prefix} ships only its manifest, glue, wasm module and package marker`,
+      );
+    }
     return;
   }
   throw webError(`refusing to ship ${relativePath}: it is outside the static web allowlist`);
 }
 
-/** Top-level directory the lazy WebGPU package ships in. */
+/** Top-level directory the lazy WebGPU host ships in. */
 const WEBGPU_DIR_PREFIX = "webgpu/";
 
-/** The exact files the package may contain; no typings, maps or extra files. */
-const WEBGPU_FILES = new Set([
-  `${WEBGPU_DIR_PREFIX}manifest.json`,
-  `${WEBGPU_DIR_PREFIX}avengine_animator_wasm_render.js`,
-  `${WEBGPU_DIR_PREFIX}avengine_animator_wasm_render_bg.wasm`,
-  `${WEBGPU_DIR_PREFIX}package.json`,
-]);
+/** Top-level directory the lazy WebGL2 fallback ships in. */
+const WEBGL2_DIR_PREFIX = "webgl2/";
 
-function assertWebgpuFile(relativePath) {
-  if (!WEBGPU_FILES.has(relativePath)) {
-    throw webError(
-      `refusing to ship ${relativePath}: the lazy WebGPU package ships only its manifest, glue, wasm module and package marker`,
-    );
-  }
+/** The exact files `prefix` may contain; no typings, maps or extra files. */
+function gpuPackageFiles(prefix) {
+  return new Set([
+    `${prefix}manifest.json`,
+    `${prefix}avengine_animator_wasm_render.js`,
+    `${prefix}avengine_animator_wasm_render_bg.wasm`,
+    `${prefix}package.json`,
+  ]);
 }
+
+/** Both lazy packages, keyed by the directory they are served from. */
+const GPU_PACKAGES = [
+  [WEBGPU_DIR_PREFIX, gpuPackageFiles(WEBGPU_DIR_PREFIX)],
+  [WEBGL2_DIR_PREFIX, gpuPackageFiles(WEBGL2_DIR_PREFIX)],
+];
 
 /**
  * The entry point must work under a nested path. A root-absolute asset URL

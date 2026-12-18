@@ -115,10 +115,20 @@ every package. With neither variable set it builds the JSON adapter exactly as
 before: rebuilding `crates/wasm/pkg` into a scratch directory reproduces the four
 committed files byte for byte.
 
-The GPU packages are **not committed**. They are opt-in, unpublished and never
-shipped with the editor, so [`pkg/`](.gitignore) and `pkg-webgl/` are entirely
-ignored and a checkout carries no multi-megabyte GPU module. Regenerating
-either one is a local build step.
+The GPU packages are **not committed**. They are opt-in, unpublished and built
+on demand, so [`pkg/`](.gitignore) and `pkg-webgl/` are entirely ignored and a
+checkout carries no multi-megabyte GPU module. Regenerating either one is a
+local build step.
+
+The production browser bundle ships whichever packages were built: the editor's
+[`vite.webgpu.ts`](../../editor/vite.webgpu.ts) and
+[`vite.webgl2.ts`](../../editor/vite.webgl2.ts) emit them under `webgpu/` and
+`webgl2/` with one reproducible manifest each (same inputs, same bytes and
+SHA-256), the portable web layout allowlists exactly those four files per
+directory, and [`backends.ts`](../../editor/src/renderer/backends.ts) selects
+WebGPU first and WebGL2 second while
+[`lifecycle.ts`](../../editor/src/renderer/lifecycle.ts) rebuilds a generation on
+a restored context and replays the current document without modifying it.
 
 ## Verification
 

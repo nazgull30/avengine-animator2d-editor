@@ -462,18 +462,29 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 The stage toolbar offers **PixiJS** (default) and **WebGPU (preview)**. The
 choice is remembered per browser, never enters the document, and never reloads
 the project, so switching or falling back keeps unsaved edits, history and the
-selection. A WebGPU start lazily loads the optional package that emits beside the
-bundle; a PixiJS start downloads no GPU code at all. See
-[`src/renderer/README.md`](src/renderer/README.md) for the module map,
-presentation, fallback, recovery, the evaluation plan and the single transport
-clock rules.
+selection. The production build emits both lazy GPU packages beside the bundle,
+each from the same reproducible collector: `webgpu/` for the WebGPU host and
+`webgl2/` for the fallback built from the same crate with its `webgl` feature.
+A PixiJS start downloads neither. Rust mode tries WebGPU first and keeps WebGL2
+as an independent second generation on a canvas of its own, and a restored
+canvas context rebuilds the generation and replays the current state without
+modifying the document. See [`src/renderer/README.md`](src/renderer/README.md)
+for the module map, selection, lifecycle, presentation, fallback, recovery, the
+evaluation plan and the single transport clock rules.
 
 ```sh
-node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
-npm run build:pages                     # emits dist/webgpu/ when the package exists
-node tests/webgpu-stage.mjs             # production pixels, both switches, failures
+node --test tests/renderer-choice.mjs     # choice, localized copy, package manifest
+node --test tests/renderer-backends.mjs    # order, fresh canvas, lifecycle, fallback package
+npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
+node tests/webgpu-stage.mjs               # production pixels, both switches, failures
+node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 ```
+
+Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):
+`build.sh` writes `pkg` and `build-webgl.sh` writes `pkg-webgl`, and the editor
+plugins read those directories. An unbuilt package is absent from the bundle
+and reports the localized "package unavailable" sentence instead of a 404.
 
 ## Sampled stage
 
