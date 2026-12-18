@@ -29,8 +29,35 @@ export {
   type CaptureSession,
   type CaptureSource,
 } from "./frame";
-export { composeSheet, sheetLayout, type SheetFrame, type SheetLayout } from "./sheet";
-export { encodePngBase64, type RawImage } from "./png";
+export {
+  MAX_SEQUENCE_FRAMES,
+  capturePngSequence,
+  encodePngBase64,
+  planPngSequence,
+  sequenceFrameNames,
+  sequenceStem,
+  type CapturedPngSequence,
+  type PngSequenceEntry,
+  type PngSequencePlan,
+  type PngSequenceRequest,
+  type RawImage,
+} from "./png";
+export {
+  MAX_PADDING,
+  MAX_SHEET_CELLS,
+  MAX_SHEET_SIDE,
+  captureSpriteSheet,
+  composeSheet,
+  composeSheetImage,
+  planCaptureSheet,
+  sheetBackground,
+  sheetLayout,
+  type CaptureSheet,
+  type CaptureSheetPlan,
+  type CaptureSheetRequest,
+  type SheetFrame,
+  type SheetLayout,
+} from "./sheet";
 export {
   capturePreviewPng,
   previewLayout,
