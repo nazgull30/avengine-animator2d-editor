@@ -2,9 +2,10 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } fro
 import { newRig } from "./RigSetup";
 import { Shortcuts } from "./shortcuts/Shortcuts";
 import { Help } from "./help/Help";
-import { CharacterPicker } from "./CharacterPicker";
+import { CharacterPicker, exampleLabel } from "./CharacterPicker";
 import type { ImageAssets } from "./imageAssets";
 import { ProjectMenu } from "./projectUi/ProjectMenu";
+import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
 import {
   directoryPicker,
@@ -26,6 +27,7 @@ import {
 } from "./portable/io";
 import {
   createBundledPackAssets,
+  documentImageIds,
   hasBundledCharacter,
   loadBundledCharacterText,
   loadBundledLicenseText,
@@ -102,11 +104,57 @@ export function ProjectFiles({
   const recovery = useRecovery(project);
   const picker = useRef<HTMLInputElement>(null);
   const [reading, showReading] = useState(false);
+  const [loading, setLoading] = useState<LoadingState | null>(null);
+  const [loadingVisible, showLoading] = useState(false);
+  const loadingShown = useRef(false);
+  const loadingProgress = useRef<LoadingState | null>(null);
+  const loadingTimer = useRef<number | undefined>(undefined);
+  const loadingAbort = useRef<AbortController | null>(null);
   const working = useRef(false);
   function setReading(value: boolean) {
     working.current = value;
     if (value) onFileWork?.();
     showReading(value);
+  }
+  /** Start the delayed popup for one example load; the delay hides warm switches. */
+  function beginLoading(label: string): AbortController {
+    const controller = new AbortController();
+    loadingAbort.current = controller;
+    loadingProgress.current = { label, stage: "document" };
+    loadingShown.current = false;
+    window.clearTimeout(loadingTimer.current);
+    loadingTimer.current = window.setTimeout(() => {
+      if (loadingAbort.current !== controller || !loadingProgress.current) return;
+      loadingShown.current = true;
+      showLoading(true);
+      setLoading(loadingProgress.current);
+    }, 180);
+    return controller;
+  }
+  function updateLoading(patch: Partial<LoadingState>) {
+    const current = loadingProgress.current;
+    if (!current) return;
+    const next = { ...current, ...patch };
+    loadingProgress.current = next;
+    if (loadingShown.current) setLoading(next);
+  }
+  function finishLoading(controller: AbortController) {
+    if (loadingAbort.current && loadingAbort.current !== controller) return;
+    window.clearTimeout(loadingTimer.current);
+    loadingShown.current = false;
+    showLoading(false);
+    loadingAbort.current = null;
+    loadingProgress.current = null;
+    setLoading(null);
+  }
+  function cancelLoading() {
+    const controller = loadingAbort.current;
+    if (!controller) return;
+    controller.abort();
+    finishLoading(controller);
+  }
+  function abortIfRequested(signal: AbortSignal) {
+    if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
   }
   const [folder, setFolder] = useState(project.folder);
   const [atlasOpen, showAtlas] = useState(false);
@@ -177,7 +225,7 @@ export function ProjectFiles({
     source?: File | string | RecoveryDraft | OpenPortable,
     base = stamp(),
   ) {
-    if (reading) return;
+    if (reading || working.current) return;
     const example = typeof source === "string";
     const file = source instanceof File ? source : undefined;
     const draft =
@@ -190,10 +238,22 @@ export function ProjectFiles({
         : example
           ? `${source}.ron`
           : (draft?.project_label ?? file?.name ?? "Untitled.json");
+    // Ask before the work starts for an example; its popup must not sit behind
+    // a browser confirmation. Other sources keep their existing check.
+    if (example && !confirmDiscard(filename, true)) return;
     setReading(true);
+    const controller = example ? beginLoading(exampleLabel(source)) : null;
+    if (controller)
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
     let candidate: AnimatorSession | undefined;
     let images: ImageAssets | undefined;
     try {
+      if (controller) {
+        abortIfRequested(controller.signal);
+        updateLoading({ stage: "document" });
+      }
       const extension =
         draft?.format ?? filename.split(".").pop()?.toLowerCase();
       if (extension !== "ron" && extension !== "json" && extension !== "psd")
@@ -213,6 +273,10 @@ export function ProjectFiles({
               (file ? await file.text() : JSON.stringify(newRig())));
       if (text === undefined)
         throw new Error("This example pack is not available in this build.");
+      if (controller) {
+        abortIfRequested(controller.signal);
+        updateLoading({ stage: "rig" });
+      }
       candidate = await createAnimatorSession();
       candidate.load(text, extension === "ron" ? "ron" : "json");
       // Do not touch the live store (including undo/redo) until the new rig samples.
@@ -233,6 +297,14 @@ export function ProjectFiles({
       // so it opens with an empty registry and nothing to bind; only a document
       // that asks for art reads a pack.
       let characterId: string | undefined;
+      if (controller) {
+        abortIfRequested(controller.signal);
+        updateLoading({
+          stage: "images",
+          completed: 0,
+          total: documentImageIds(document).length,
+        });
+      }
       if (imported) {
         // The importer already decoded one registry for exactly these layers.
         images = imported.images;
@@ -245,6 +317,9 @@ export function ProjectFiles({
           if (Object.keys(document.textures ?? {}).length)
             images = await createBundledPackAssets(document, id, {
               strict: example,
+              signal: controller?.signal,
+              onProgress: (completed, total) =>
+                updateLoading({ stage: "images", completed, total }),
             });
         } else if (!example && hasBundledCharacter(draft?.character_id)) {
           // A recovered draft keeps its pack id even when the rig needs no art.
@@ -254,6 +329,10 @@ export function ProjectFiles({
       // A licensed project keeps its terms beside its document: a portable
       // source supplies its own bytes and an example pack supplies the text it
       // was offered with. A project without a licence stays undefined.
+      if (controller) {
+        abortIfRequested(controller.signal);
+        updateLoading({ stage: "finish" });
+      }
       const license = portable
         ? await projectLicense(portable.source)
         : await exampleLicense(characterId);
@@ -264,8 +343,10 @@ export function ProjectFiles({
         report("Project changed while opening. Choose the file again.");
         return;
       }
-      if (!confirmDiscard(filename, !source || example || !!draft)) return;
+      // Example confirmation already ran before reading; other sources check here.
+      if (!example && !confirmDiscard(filename, !source || !!draft)) return;
       if (draft) disconnectForRecovery();
+      if (controller) abortIfRequested(controller.signal);
       opened({
         session: candidate,
         filename,
@@ -288,6 +369,7 @@ export function ProjectFiles({
     } finally {
       images?.dispose();
       candidate?.dispose();
+      if (controller) finishLoading(controller);
       setReading(false);
     }
   }
@@ -507,6 +589,9 @@ export function ProjectFiles({
         }
       />
       <Shortcuts pause={pauseForHelp} />
+      {loadingVisible && loading && (
+        <ProjectLoading state={loading} onCancel={cancelLoading} />
+      )}
     </div>
   );
 }

@@ -176,6 +176,32 @@ test("a present pack lists its rigs and binds only declared ids", async () => {
   assert.deepEqual(store.loaded[0], ["head", "head.webp", "image/webp", PNG.byteLength]);
 });
 
+test("binding reports the real declared image count as it advances", async () => {
+  const seen = [];
+  const progress = [];
+  const result = await packs.bindPackCharacter(sink(), orbitPack(seen), {
+    character: "orbit",
+    document: documentOf(
+      ["orbit"],
+      ORBIT,
+      ["head", "custom_piece", "body", "head"],
+    ),
+    onProgress: (completed, total) => progress.push([completed, total]),
+  });
+  assert.deepEqual(result.bound, ["head", "body"]);
+  assert.deepEqual(result.unbound, ["custom_piece"]);
+  const total = progress[0][1];
+  assert.equal(total, 3, "the count is every declared image, not a guess");
+  assert.ok(progress.every(([, size]) => size === total));
+  assert.equal(progress[0][0], 0);
+  assert.deepEqual(progress.at(-1), [total, total]);
+  for (let index = 1; index < progress.length; index++)
+    assert.ok(
+      progress[index][0] >= progress[index - 1][0],
+      "progress never moves backwards",
+    );
+});
+
 test("the rig's own textures map decides which file an id reads", async () => {
   const pack = orbitPack();
   const moved = { head: "parts/body.webp", body: "parts/head.webp" };

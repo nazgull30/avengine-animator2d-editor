@@ -327,6 +327,8 @@ export type PackBindingRequest = {
   /** Require every id the document asks for to be declared and present. */
   readonly strict?: boolean;
   readonly signal?: AbortSignal;
+  /** Called with the processed and declared image counts, in first-use order. */
+  readonly onProgress?: (completed: number, total: number) => void;
 };
 
 export type PackBinding = {
@@ -376,8 +378,12 @@ export async function bindPackCharacter(
   const textures = validateTextureMap(document.textures ?? {}, limits);
   const bound: AssetId[] = [];
   const unbound: AssetId[] = [];
-  for (const id of documentImageIds(document)) {
+  const ids = documentImageIds(document);
+  const total = ids.length;
+  request.onProgress?.(0, total);
+  for (const id of ids) {
     if (request.signal?.aborted) throw request.signal.reason;
+    request.onProgress?.(bound.length + unbound.length, total);
     const path = textures[id];
     if (path === undefined) {
       if (strict)
@@ -430,6 +436,7 @@ export async function bindPackCharacter(
     }
     bound.push(id);
   }
+  request.onProgress?.(total, total);
   return { bound, unbound };
 }
 

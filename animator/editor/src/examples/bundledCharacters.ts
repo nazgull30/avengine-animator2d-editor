@@ -121,6 +121,8 @@ export type BundledPackBindingOptions = {
   /** Require every id the document asks for to be declared and present. */
   strict?: boolean;
   signal?: AbortSignal;
+  /** Called with the processed and declared image counts. */
+  onProgress?: (completed: number, total: number) => void;
 };
 
 /**
@@ -140,6 +142,7 @@ export function populateBundledPackAssets(
     document,
     strict: options.strict ?? false,
     signal: options.signal,
+    onProgress: options.onProgress,
   });
 }
 

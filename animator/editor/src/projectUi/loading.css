@@ -1,0 +1,105 @@
+/* Non-modal progress for an example switch. It stays clear of the stage centre
+   and keeps the header and project controls usable while art decodes. */
+.loadingPopover {
+  position: fixed;
+  z-index: 60;
+  right: 18px;
+  bottom: 44px;
+  width: min(340px, calc(100vw - 28px));
+  padding: 13px 15px 14px;
+  border: 1px solid #404957;
+  border-radius: 10px;
+  background: #1d222c;
+  color: #b6c2d2;
+  box-shadow: 0 16px 70px #0008;
+  font: 13px/1.5 system-ui, sans-serif;
+}
+.loadingPopover header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.loadingPopover h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: #eef4fa;
+  font-size: 14px;
+  font-weight: 600;
+}
+.loadingSpinner {
+  flex: none;
+  color: #85d9cf;
+  animation: loadingSpin 1.1s linear infinite;
+}
+@keyframes loadingSpin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.loadingPopover button {
+  flex: none;
+  display: inline-flex;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: #b6c2d2;
+  cursor: pointer;
+}
+.loadingPopover button:hover {
+  background: #303946;
+  color: #eef4fa;
+}
+.loadingPopover button:focus-visible {
+  outline: 2px solid #85d9cf;
+  outline-offset: 1px;
+}
+.loadingMeta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 8px 0 7px;
+  color: #8f99a8;
+  font-size: 12px;
+}
+.loadingPopover progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border: none;
+  border-radius: 999px;
+  background: #303946;
+  accent-color: #85d9cf;
+}
+.loadingPopover progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: #303946;
+}
+.loadingPopover progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: #85d9cf;
+}
+.loadingPopover progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: #85d9cf;
+}
+.loadingPopover progress:not([value]) {
+  animation: loadingPulse 1.4s ease-in-out infinite;
+}
+@keyframes loadingPulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loadingSpinner {
+    animation: none;
+  }
+  .loadingPopover progress:not([value]) {
+    animation: none;
+  }
+}
