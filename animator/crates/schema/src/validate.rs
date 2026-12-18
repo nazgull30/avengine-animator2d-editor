@@ -2233,18 +2233,6 @@ fn validate_path_spacing_keys(
     Ok(())
 }
 
-/// Rest points and wrap flag of a path constraint, in the order a path
-/// deformation track indexes them. Non-path constraints report `None`.
-fn constraint_path_points(kind: &ConstraintKind) -> Option<(Vec<Vec2>, bool)> {
-    match kind {
-        ConstraintKind::BonePath { path, .. } => Some((path.points().collect(), path.closed)),
-        ConstraintKind::WeightedPath { path, .. } => Some((
-            path.points().map(|point| point.rest()).collect(),
-            path.closed,
-        )),
-        _ => None,
-    }
-}
 
 /// Validate one deformation track's topology binding against its live path.
 ///
@@ -2797,7 +2785,7 @@ source 0..={}",
                     .constraints
                     .iter()
                     .find(|constraint| constraint.id == track.constraint)
-                    .and_then(|constraint| constraint_path_points(&constraint.kind));
+                    .and_then(|constraint| constraint.kind.path_topology());
                 let Some((points, closed)) = authored else {
                     return Err(ValidationError::InvalidValue {
                         path: deform_path,

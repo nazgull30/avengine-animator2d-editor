@@ -413,6 +413,32 @@ upgrade a legacy document to schema v8 in the same revision.
   channels are empty, the whole track is pruned, because the schema rejects
   empty tracks. A missing track or key is `unknown_id`.
 
+### Keyed path knot and handle deformation
+
+Two further commands author the same `clip.path_tracks` entry's sparse
+`deform` block: one keyed displacement per authored point of the curve,
+addressed by the point order `PathSpec::points` and `WeightedPathSpec::points`
+report (a start knot, then one point per line segment and three per cubic
+segment: `control1`, `control2` and the end point). They share the store
+contract and the v8 upgrade with the placement commands.
+
+- `set_path_deform_key { clip, constraint, time_s, offsets, interpolation? }` —
+  upsert one key whose `offsets: [{ point, offset }]` list is sparse, so an
+  absent point keeps a zero displacement there. Entries are sorted by `point`
+  because their order carries no meaning, and a repeated `point` is refused
+  rather than silently collapsed. An empty list is a keyed rest state. The
+  first key captures the path's authored points and wrap flag as its topology
+  binding; a later edit or a constraint update that changes the curve is
+  refused (`invalid_argument` for this command, whole-document validation for
+  the update) until the deformation keys are removed. A non-finite offset, an
+  out-of-range or repeated point, a non-path constraint and a non-finite time
+  are `invalid_argument`; a key outside the clip is `invalid_document`.
+- `remove_path_deform_key { clip, constraint, time_s }` — remove that key. When
+  it was the last one the `deform` block is dropped and, once `start` and
+  `spacing` are empty too, the whole track is pruned. Placement keys are never
+  touched, so keyed position, spacing and deformation stay independent. A
+  missing track, deformation block or key is `unknown_id`.
+
 The sampled values are intermediates the runtime interpolates before it
 solves the path, so an open path clamps and a closed path wraps the sampled
 distance exactly as it does for the authored constants.

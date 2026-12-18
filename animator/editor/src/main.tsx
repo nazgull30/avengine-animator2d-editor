@@ -101,6 +101,7 @@ import { createBundledPackAssets } from "./examples/bundledCharacters";
 import { requiredImageIds } from "./assets/ImageBindings";
 import { SlotSetup } from "./SlotSetup";
 import { keyedTranslationHandles, previewGesture } from "./gizmo/pose";
+import { deformBonePath } from "./pathDeform.ts";
 import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
 import { CurveEditor } from "./Graph";
@@ -1162,10 +1163,21 @@ function AnimatorEditor({
     seek(Math.round((end * (e.clientX - rect.left)) / rect.width));
   }
   // The Rust canvas and the overlay layer share one pose.
+  const pathKindIsPath =
+    pathKind?.kind === "bone_path" || pathKind?.kind === "weighted_path";
+  // Keyed deformation authoring needs a clip: in Animate the stage edits the
+  // sparse knots and handles of the playhead key, while Setup keeps editing the
+  // shared rest curve that every clip reads.
+  const deformKeys =
+    pathId && clip
+      ? clip.path_tracks?.find(track => track.constraint === pathId)?.deform?.keys
+      : undefined;
   const stagePosing =
-    pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
+    pathId && pathKindIsPath && pathKind && !playing && (setup || mode === "Animate")
       ? { session, snapshot, clip: setup ? null : clip ?? null, skin,
-          time_s: setup ? 0 : time_s, autoKey, mutate, pathId, constraint: pathKind }
+          time_s: setup ? 0 : time_s, autoKey, mutate, pathId, constraint: pathKind,
+          ...(setup || !clip ? {}
+            : { deform: { clip: clip.id, time_s, keys: deformKeys ?? [] } }) }
       : mode === "Animate" && clip && !playing
         ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
         : undefined;
@@ -1616,8 +1628,17 @@ function AnimatorEditor({
                 motion={preview ? undefined : overlays?.path}
                 balance={preview ? undefined : overlays?.balance}
                 path={
-                  stagePosing && "constraint" in stagePosing
-                    ? stagePosing.constraint?.path
+                  stagePosing &&
+                  "constraint" in stagePosing &&
+                  stagePosing.constraint?.kind === "bone_path"
+                    ? stagePosing.deform
+                      ? deformBonePath(
+                          stagePosing.constraint.path,
+                          stagePosing.deform.keys.find(
+                            (key) => key.time_s === stagePosing.deform!.time_s,
+                          ),
+                        )
+                      : stagePosing.constraint.path
                     : undefined
                 }
                 posing={

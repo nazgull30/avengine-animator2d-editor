@@ -4,7 +4,7 @@ import { sampleForStage } from "../sampleForStage";
 import type { Command } from "../session/commands";
 import { createBackendAnimator } from "../session/runtime";
 import { AnimatorSession } from "../session/session";
-import type { BonePath, Clip, Snapshot, Vec2 } from "../session/types";
+import type { BonePath, Clip, PathDeformKey, Snapshot, Vec2, WeightedPath } from "../session/types";
 
 export type Posing = {
   session: AnimatorSession;
@@ -19,7 +19,13 @@ export type Posing = {
 export type StagePosing = Posing | (Omit<Posing, "clip"> & {
   clip: Clip | null;
   pathId: string;
-  constraint: BonePath;
+  constraint: BonePath | WeightedPath;
+  /**
+   * Keyed deformation authoring at one clip time. Present in Animate with a
+   * clip: the stage then edits the sparse knots and handles of that key instead
+   * of the shared rest curve. Absent keeps rest-curve editing in Setup.
+   */
+  deform?: { clip: string; time_s: number; keys: PathDeformKey[] };
 });
 
 export type Handle = {

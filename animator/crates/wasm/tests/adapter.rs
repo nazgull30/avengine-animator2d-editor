@@ -3216,3 +3216,69 @@ fn contact_point_commands_and_world_query_round_trip_through_the_adapter() {
     assert_eq!(bad_point["error"]["code"], "unknown_id");
     assert_eq!(animator.revision(), 6.0);
 }
+
+#[test]
+fn path_deformation_commands_round_trip_through_the_adapter() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(RIG_JSON))["ok"], true);
+
+    let add = r#"{"base_revision":0,"command":{"type":"add_constraint","id":"chain_on_path","enabled":true,"kind":{"kind":"bone_path","chain":["body","arm"],"path":{"start":{"x":0.0,"y":0.0},"segments":[{"kind":"cubic","control1":{"x":1.0,"y":1.0},"control2":{"x":2.0,"y":-1.0},"to":{"x":4.0,"y":0.0}}],"closed":false},"spacing":1.0,"start":0.0}}}"#;
+    assert_eq!(parse(&animator.apply_command_json(add))["revision"], 1);
+
+    // A knot and a handle displacement arrive in one sparse key, out of order;
+    // the adapter sorts them and captures the curve's topology.
+    let set = r#"{"base_revision":1,"command":{"type":"set_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.25,"offsets":[{"point":2,"offset":{"x":0.5,"y":0.5}},{"point":0,"offset":{"x":1.0,"y":0.0}}]}}"#;
+    let applied = parse(&animator.apply_command_json(set));
+    assert_eq!(applied["ok"], true);
+    assert_eq!(applied["revision"], 2);
+    let snapshot = parse(&animator.snapshot_json());
+    let deform = &snapshot["document"]["clips"][0]["path_tracks"][0]["deform"];
+    assert_eq!(deform["topology"]["closed"], false);
+    assert_eq!(deform["topology"]["points"].as_array().unwrap().len(), 4);
+    assert_eq!(deform["keys"][0]["offsets"][0]["point"], 0);
+    assert_eq!(deform["keys"][0]["offsets"][1]["point"], 2);
+    assert_eq!(deform["keys"][0]["interpolation"]["mode"], "linear");
+
+    // Stepped interpolation is carried through, and an out-of-range point is a
+    // stable command error that leaves the revision untouched.
+    let stepped = r#"{"base_revision":2,"command":{"type":"set_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.5,"offsets":[{"point":3,"offset":{"x":0.0,"y":-1.0}}],"interpolation":{"mode":"stepped"}}}"#;
+    assert_eq!(
+        parse(&animator.apply_command_json(stepped))["revision"],
+        3
+    );
+    let bad = parse(&animator.apply_command_json(
+        r#"{"base_revision":3,"command":{"type":"set_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.75,"offsets":[{"point":9,"offset":{"x":0.0,"y":0.0}}]}}"#,
+    ));
+    assert_eq!(bad["ok"], false);
+    assert_eq!(bad["revision"], 3);
+    assert_eq!(bad["error"]["code"], "invalid_argument");
+
+    // Undo and redo cover the whole deformation channel, and the export keeps it.
+    assert_eq!(parse(&animator.undo(3.0))["revision"], 4);
+    let undone = parse(&animator.snapshot_json());
+    let keys = undone["document"]["clips"][0]["path_tracks"][0]["deform"]["keys"]
+        .as_array()
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(parse(&animator.redo(4.0))["revision"], 5);
+    let exported = parse(&animator.export_ron());
+    assert_eq!(exported["ok"], true);
+    assert!(exported["document"].as_str().unwrap().contains("deform:"));
+
+    // Removing every deformation key prunes the block and the empty track.
+    assert_eq!(
+        parse(&animator.apply_command_json(
+            r#"{"base_revision":5,"command":{"type":"remove_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.25}}"#,
+        ))["revision"],
+        6
+    );
+    assert_eq!(
+        parse(&animator.apply_command_json(
+            r#"{"base_revision":6,"command":{"type":"remove_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.5}}"#,
+        ))["revision"],
+        7
+    );
+    let pruned = parse(&animator.snapshot_json());
+    // An empty track list is omitted from the document, so the key is absent.
+    assert!(pruned["document"]["clips"][0].get("path_tracks").is_none());
+}

@@ -78,3 +78,14 @@
 .modifier-stack button:is(:hover:enabled, [aria-current=true], [aria-expanded=true]) { color: #90d7ff; border-color: #5387a8; }
 .modifier-stack button:disabled { opacity: .45; cursor: default; }
 .modifier-stack :focus-visible { outline: 2px solid #7acaff; outline-offset: 1px; }
+.modifier-stack .ms-curve {
+  width: 100%;
+  height: 40px;
+  border: 1px solid #2b3644;
+  border-radius: 4px;
+  background: #10161d;
+}
+.modifier-stack .ms-curve-axis { stroke: #33414f; stroke-width: .6; }
+.modifier-stack .ms-curve-line { stroke: #89b6ff; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.modifier-stack .ms-curve-line[data-axis=y] { stroke: #fac371; stroke-dasharray: 3 2; }
+.modifier-stack .ms-curve-playhead { stroke: #66e2bf; stroke-width: .8; vector-effect: non-scaling-stroke; }
