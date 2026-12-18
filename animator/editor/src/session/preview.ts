@@ -572,6 +572,8 @@ const NODE_FIELDS = [
   "rotation_rad",
   "scale.x",
   "scale.y",
+  "shear.x",
+  "shear.y",
   "translation.x",
   "translation.y",
 ] as const;
@@ -590,10 +592,13 @@ function nodeChannels(node: unknown): Record<(typeof NODE_FIELDS)[number], unkno
   const local = isRecord(node) && isRecord(node.local) ? node.local : {};
   const translation = isRecord(local.translation) ? local.translation : {};
   const scale = isRecord(local.scale) ? local.scale : {};
+  const shear = isRecord(local.shear) ? local.shear : {};
   return {
     rotation_rad: local.rotation_rad,
     "scale.x": scale.x,
     "scale.y": scale.y,
+    "shear.x": shear.x,
+    "shear.y": shear.y,
     "translation.x": translation.x,
     "translation.y": translation.y,
   };

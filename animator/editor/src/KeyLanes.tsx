@@ -5,16 +5,20 @@ import type { TransformChannel } from "./session/commands";
 import type { Clip } from "./session/types";
 import type { MultiKeys } from "./MultiKeys";
 
-const channels = ["translation", "rotation", "scale"] as const;
+import { channelKeys } from "./keyBatch";
+
+const channels = ["translation", "rotation", "scale", "shear"] as const;
 const labels = {
   translation: "Position",
   rotation: "Rotation",
   scale: "Scale",
+  shear: "Shear",
 };
 const colors = {
   translation: "#89b6ff",
   rotation: "#66e2bf",
   scale: "#fac371",
+  shear: "#c79bff",
 };
 
 type Selection = {
@@ -38,7 +42,7 @@ export function KeyLabels({
   sampled: boolean;
 }) {
   return channels.map((channel) => {
-    const keyed = track?.[channel].some((k) => k.time_s === time);
+    const keyed = channelKeys(track, channel).some((k) => k.time_s === time);
     const label = labels[channel];
     return (
       <div
@@ -109,7 +113,7 @@ export function KeyLanes({
       className={`lane keyLane ${channel === active ? "selected" : ""}`}
       onPointerDown={() => choose(channel, time)}
     >
-      {track?.[channel].map(({ time_s, interpolation }) => {
+      {channelKeys(track, channel).map(({ time_s, interpolation }) => {
         const label = `${labels[channel]} key at ${time_s}s`;
         const frame = frameOf(time_s);
         const picked = multi.has(channel, time_s);

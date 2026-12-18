@@ -104,6 +104,7 @@ import { keyedTranslationHandles, previewGesture } from "./gizmo/pose";
 import { deformBonePath } from "./pathDeform.ts";
 import { SlotKeys } from "./SlotKeys";
 import { TransformFields, timelineRows } from "./live";
+import { channelKeys } from "./keyBatch";
 import { CurveEditor } from "./Graph";
 import { ClipLibrary } from "./ClipLibrary";
 import { VariantsDialog } from "./VariantsDialog";
@@ -1117,11 +1118,11 @@ function AnimatorEditor({
     },
   };
   function insert(channel: TransformChannel) {
-    if (!local || j?.track?.[channel].some((k) => k.time_s === time_s)) return;
+    if (!local || channelKeys(j?.track, channel).some((k) => k.time_s === time_s)) return;
     const edit =
       channel === "rotation"
         ? ({ channel, value: local.rotation_rad } as const)
-        : ({ channel, value: local[channel] } as const);
+        : ({ channel, value: local[channel] ?? { x: 0, y: 0 } } as const);
     mutate(() => {
       const next = session.setKeyframe(revision, {
         ...edit,
@@ -1142,7 +1143,7 @@ function AnimatorEditor({
     const to_time_s = Math.min(target / fps, clip.duration_s);
     choose(channel, from_time_s);
     if (from_time_s === to_time_s) return;
-    if (j?.track?.[channel].some((k) => k.time_s === to_time_s)) {
+    if (channelKeys(j?.track, channel).some((k) => k.time_s === to_time_s)) {
       report(`Cannot move: ${channel} key already at frame ${target}.`);
       return;
     }
@@ -2140,7 +2141,7 @@ function AnimatorEditor({
                   const key =
                     channel === "rotation"
                       ? { channel, ...track.rotation[index] }
-                      : { channel, ...track[channel][index] };
+                      : { channel, ...channelKeys(track, channel)[index] };
                   mutate(() =>
                     session.setKeyframe(revision, {
                       ...key,

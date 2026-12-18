@@ -190,6 +190,15 @@ fn captured_times(document: &AnimDocument, range: &LockedTimeRange) -> BTreeSet<
                 ));
             }
         }
+        for key in &track.shear {
+            if range.contains(key.time_s) {
+                keys.insert((
+                    track.node.clone(),
+                    TransformChannel::Shear,
+                    key.time_s.to_bits(),
+                ));
+            }
+        }
     }
     keys
 }

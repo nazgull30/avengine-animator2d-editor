@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { transformFields } from "./live";
+import { channelKeys } from "./keyBatch";
 import type { Clip, Interpolation, Vec2 } from "./session/types";
 import type { TransformChannel } from "./session/commands";
 import "./graph.css";
@@ -37,7 +38,7 @@ export function CurveEditor(props: Props) {
     ([, channel, component]) =>
       channel === active && (!component || component === axis),
   )!;
-  const keys = track?.[active] ?? [];
+  const keys = channelKeys(track, active);
   // Between keys, edit the segment containing the playhead.
   const next = keys.findIndex((k) => k.time_s > props.time);
   const index = next === -1 ? keys.length - 1 : Math.max(0, next - 1);
@@ -59,7 +60,7 @@ export function CurveEditor(props: Props) {
               }}
             >
               {title}
-              <small>{track?.[channel].length ?? 0}</small>
+              <small>{channelKeys(track, channel).length}</small>
             </button>
           );
         })}
@@ -102,7 +103,7 @@ function CurveDetail({
   );
   const dragged = useRef(false);
   const [title, , axis, unit] = field;
-  const keys = track?.[active] ?? [];
+  const keys = channelKeys(track, active);
   const selected = keys[index];
   const next = keys[index + 1];
   const curve = draft ?? selected?.interpolation;

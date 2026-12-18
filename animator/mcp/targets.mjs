@@ -315,12 +315,18 @@ function requireVec2(value, path) {
 
 function requireTransform(value, path) {
   const object = requireObject(value, path);
-  rejectUnknownKeys(object, ["translation", "rotation_rad", "scale"], path);
-  return {
+  rejectUnknownKeys(object, ["translation", "rotation_rad", "scale", "shear"], path);
+  const transform = {
     translation: requireVec2(object.translation, `${path}.translation`),
     rotation_rad: requireFiniteNumber(object.rotation_rad, `${path}.rotation_rad`),
     scale: requireVec2(object.scale, `${path}.scale`),
   };
+  if (Object.hasOwn(object, "shear")) {
+    const shear = requireVec2(object.shear, `${path}.shear`);
+    // Zero shear is the identity slant and is stored by omission.
+    if (shear.x !== 0 || shear.y !== 0) transform.shear = shear;
+  }
+  return transform;
 }
 
 function requirePayload(value, path) {
@@ -1608,21 +1614,24 @@ function normalizeAnnotationTarget(value, path) {
 const IDENTITY_AFFINE = Object.freeze({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
 const numberOr = (value, fallback) =>
   typeof value === "number" && Number.isFinite(value) ? value : fallback;
-/** Convert one TRS transform to a 2D affine matrix [[a,c,e],[b,d,f]]. */
+/** Convert one T*R*Sh*S transform to a 2D affine matrix [[a,c,e],[b,d,f]]. */
 function transformAffine(transform) {
   if (!isPlainObject(transform)) return IDENTITY_AFFINE;
   const translation = isPlainObject(transform.translation) ? transform.translation : {};
   const scale = isPlainObject(transform.scale) ? transform.scale : {};
+  const shear = isPlainObject(transform.shear) ? transform.shear : {};
   const rotation = numberOr(transform.rotation_rad, 0);
   const sx = numberOr(scale.x, 1);
   const sy = numberOr(scale.y, 1);
+  const shx = numberOr(shear.x, 0);
+  const shy = numberOr(shear.y, 0);
   const cos = Math.cos(rotation);
   const sin = Math.sin(rotation);
   return {
-    a: cos * sx,
-    b: sin * sx,
-    c: -sin * sy,
-    d: cos * sy,
+    a: (cos - sin * shy) * sx,
+    b: (sin + cos * shy) * sx,
+    c: (cos * shx - sin) * sy,
+    d: (sin * shx + cos) * sy,
     e: numberOr(translation.x, 0),
     f: numberOr(translation.y, 0),
   };
@@ -1659,11 +1668,15 @@ function existingRestWorlds(document) {
   for (const id of byId.keys()) worldOf(id);
   return cache;
 }
-const copyTransform = (transform) => ({
-  translation: { x: transform.translation.x, y: transform.translation.y },
-  rotation_rad: transform.rotation_rad,
-  scale: { x: transform.scale.x, y: transform.scale.y },
-});
+const copyTransform = (transform) => {
+  const copy = {
+    translation: { x: transform.translation.x, y: transform.translation.y },
+    rotation_rad: transform.rotation_rad,
+    scale: { x: transform.scale.x, y: transform.scale.y },
+  };
+  if (transform.shear) copy.shear = { x: transform.shear.x, y: transform.shear.y };
+  return copy;
+};
 /**
  * Compile one explicit anchor/link annotation into ordinary node `create`
  * operations.
@@ -3090,7 +3103,7 @@ function collectViolations(document) {
         trackNodes.add(track.node);
       }
       if (duration !== null) {
-        for (const channel of ["translation", "rotation", "scale"]) {
+        for (const channel of ["translation", "rotation", "scale", "shear"]) {
           const keys = isArray(track[channel]) ? track[channel] : [];
           let previous = null;
           for (const key of keys) {
@@ -3380,6 +3393,7 @@ const TRANSFORM_SCHEMA = Object.freeze({
     translation: { $ref: "#/$defs/vec2" },
     rotation_rad: { type: "number" },
     scale: { $ref: "#/$defs/vec2" },
+    shear: { $ref: "#/$defs/vec2" },
   },
 });
 

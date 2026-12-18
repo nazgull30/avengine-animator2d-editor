@@ -18,11 +18,12 @@
         "steps": [
           "Select the joint you want as the parent.",
           "Press **Add child**. The new joint starts at the selected joint's tip.",
-          "Edit the label, parent, local position, rotation in degrees, scale and optional length.",
+          "Edit the label, parent, local position, rotation in degrees, scale, shear and optional length.",
           "Press **Apply joint** before you change the selection."
         ],
         "tips": [
-          "The tip is the parent origin plus its length along local X. A joint without a length has its tip at its own origin, so give a limb a length before adding the next segment."
+          "The tip is the parent origin plus its length along local X. A joint without a length has its tip at its own origin, so give a limb a length before adding the next segment.",
+          "**Shear X** and **Shear Y** slant the local axes after scale and before rotation. Zero is the identity, and a document that never sets it keeps its bytes."
         ]
       },
       {

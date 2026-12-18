@@ -418,7 +418,8 @@
           "enum": [
             "translation",
             "rotation",
-            "scale"
+            "scale",
+            "shear"
           ]
         },
         "coef": {
@@ -2841,6 +2842,9 @@
             "scale": {
               "$ref": "#/$defs/vec2"
             },
+            "shear": {
+              "$ref": "#/$defs/vec2"
+            },
             "translation": {
               "$ref": "#/$defs/vec2"
             }
@@ -4730,6 +4734,9 @@
               "type": "number"
             },
             "scale": {
+              "$ref": "#/$defs/vec2"
+            },
+            "shear": {
               "$ref": "#/$defs/vec2"
             }
           }

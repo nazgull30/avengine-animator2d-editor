@@ -41,7 +41,7 @@ export type PoseOpsErrorCode =
   | "masked_node"
   | "key_collision";
 
-export type StampChannel = "translation" | "rotation" | "scale";
+export type StampChannel = "translation" | "rotation" | "scale" | "shear";
 
 export type PoseOpsErrorDetails = {
   pose?: PoseId;
@@ -151,7 +151,9 @@ function assertTransform(transform: Transform2d, node: NodeId): void {
     !isFiniteNumber(transform.translation.y) ||
     !isFiniteNumber(transform.rotation_rad) ||
     !isFiniteNumber(transform.scale.x) ||
-    !isFiniteNumber(transform.scale.y)
+    !isFiniteNumber(transform.scale.y) ||
+    !isFiniteNumber(transform.shear?.x ?? 0) ||
+    !isFiniteNumber(transform.shear?.y ?? 0)
   ) {
     fail(
       "invalid_transform",
@@ -166,6 +168,7 @@ function cloneTransform(transform: Transform2d): Transform2d {
     translation: { ...transform.translation },
     rotation_rad: transform.rotation_rad,
     scale: { ...transform.scale },
+    ...(transform.shear ? { shear: { ...transform.shear } } : {}),
   };
 }
 
@@ -297,6 +300,15 @@ function cloneTrack(track: NodeTransformTrack): NodeTransformTrack {
       value: { ...key.value },
       interpolation: cloneInterpolation(key.interpolation),
     })),
+    ...(track.shear
+      ? {
+          shear: track.shear.map((key) => ({
+            ...key,
+            value: { ...key.value },
+            interpolation: cloneInterpolation(key.interpolation),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -481,6 +493,7 @@ const ALL_STAMP_CHANNELS: StampChannels = [
   "translation",
   "rotation",
   "scale",
+  "shear",
 ];
 
 function stampChannels(input: StampPoseInput): StampChannels {
@@ -634,6 +647,14 @@ function relativePoseTransform(
       x: current.scale.x * (saved.scale.x / base.scale.x),
       y: current.scale.y * (saved.scale.y / base.scale.y),
     },
+    ...(current.shear || saved.shear || base.shear
+      ? {
+          shear: {
+            x: (current.shear?.x ?? 0) + (saved.shear?.x ?? 0) - (base.shear?.x ?? 0),
+            y: (current.shear?.y ?? 0) + (saved.shear?.y ?? 0) - (base.shear?.y ?? 0),
+          },
+        }
+      : {}),
   };
   assertTransform(relative, node);
   return relative;
@@ -672,6 +693,7 @@ export function stampPose(
     translation: channels.includes("translation"),
     rotation: channels.includes("rotation"),
     scale: channels.includes("scale"),
+    shear: channels.includes("shear"),
   };
 
   const poseNodes = pose.nodes.map((entry) => entry.node);
@@ -750,7 +772,7 @@ export function stampPose(
     }
     let track = trackByNode.get(node);
     if (!track) {
-      track = { node, translation: [], rotation: [], scale: [] };
+      track = { node, translation: [], rotation: [], scale: [], shear: [] };
       tracks.push(track);
       trackByNode.set(node, track);
     }
@@ -781,6 +803,17 @@ export function stampPose(
         stamped.scale,
         interpolation,
       );
+    if (writes.shear) {
+      track.shear ??= [];
+      stampVec2(
+        track.shear,
+        input,
+        node,
+        "shear",
+        stamped.shear ?? { x: 0, y: 0 },
+        interpolation,
+      );
+    }
   }
 
   const nextClip: Clip = { ...clip, transform_tracks: tracks };
