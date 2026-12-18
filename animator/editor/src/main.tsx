@@ -296,10 +296,10 @@ function AnimatorEditor({
   );
   const [savedImages, markImagesSaved] = useState<number | null>(imageGeneration);
   const dirty = saved !== content || savedImages !== imageGeneration;
-  // Renderer choice. PixiJS is the default; WebGPU is an explicit, remembered
-  // opt-in that mounts its own isolated canvas. Switching or falling back only
-  // swaps the presentation, so the session, its revision and unsaved edits stay
-  // exactly as they were.
+  // Renderer choice. The Rust renderer is the default and mounts its own
+  // isolated canvas; PixiJS is the explicit, remembered alternative. Switching
+  // or falling back only swaps the presentation, so the session, its revision
+  // and unsaved edits stay exactly as they were.
   const [rendererChoice, setRendererChoice] = React.useState<RendererChoice>(
     () =>
       queryRendererChoice(window.location.search) ??

@@ -1,6 +1,6 @@
-// Production WebGPU renderer choice: real canvas pixels, both switches, an
-// unsupported adapter, an adapter failure, a lost device that is replaced, a
-// device that cannot be, and a nested path.
+// Production Rust renderer by default: real canvas pixels on first launch, the
+// remembered PixiJS choice, an unsupported adapter, an adapter failure, a lost
+// device that is replaced, a device that cannot be, and a nested path.
 //
 //   npm run build:pages
 //   node tests/webgpu-stage.mjs
@@ -176,11 +176,29 @@ try {
   const status = () => page.locator("[data-renderer-status]");
   const stage = () => page.locator(".stage canvas").first();
 
-  // 1. Default start: PixiJS, no GPU download at all.
+  // 1. First launch with nothing stored: the Rust stage is the default, and the
+  // package arrives lazily from beside the bundle.
   await page.goto(entry);
-  await stage().waitFor();
-  assert.equal(gpuRequests().length, 0, "a PixiJS start downloads no GPU package");
-  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+  const gpuCanvas = page.locator('[data-renderer="webgpu"] canvas');
+  await gpuCanvas.waitFor();
+  await status().filter({ hasText: "WebGPU" }).waitFor();
+  assert.equal(
+    await page.getByLabel("Renderer").inputValue(),
+    "webgpu",
+    "the default choice is the Rust renderer",
+  );
+  assert.equal(
+    await page.locator('[data-renderer="webgpu"]').getAttribute("data-draw-code"),
+    "0",
+    "the surface presented",
+  );
+  assert.ok(gpuRequests().length >= 2, "the manifest and the module were fetched lazily");
+  assert.equal(
+    gpuRequests().filter((url) => url.endsWith("_bg.wasm")).length,
+    1,
+    "the wasm module is fetched once",
+  );
+  const first = await waitForPixels(gpuCanvas, page);
   const documentName = await page.locator(".documentName").innerText();
 
   // 2. An unsaved edit that must survive every switch.
@@ -193,26 +211,8 @@ try {
     { timeout: 10_000 },
   );
 
-  // 3. Choose WebGPU: the package loads lazily and presents on its own canvas.
-  await page.getByLabel("Renderer").selectOption("webgpu");
-  const gpuCanvas = page.locator('[data-renderer="webgpu"] canvas');
-  await gpuCanvas.waitFor();
-  await status().filter({ hasText: "WebGPU" }).waitFor();
-  const first = await waitForPixels(gpuCanvas, page);
-  assert.equal(
-    await page.locator('[data-renderer="webgpu"]').getAttribute("data-draw-code"),
-    "0",
-    "the surface presented",
-  );
-  assert.ok(gpuRequests().length >= 2, "the manifest and the module were fetched lazily");
-  assert.equal(
-    gpuRequests().filter((url) => url.endsWith("_bg.wasm")).length,
-    1,
-    "the wasm module is fetched once",
-  );
-
-  // 4. Switch back explicitly: PixiJS returns and the edit is still unsaved.
-  await page.getByRole("button", { name: "Use PixiJS" }).click();
+  // 3. Choose PixiJS explicitly: it returns and the edit is still unsaved.
+  await page.getByLabel("Renderer").selectOption("pixi");
   await page.locator('[data-renderer="webgpu"]').waitFor({ state: "detached" });
   await stage().waitFor();
   assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
@@ -225,14 +225,35 @@ try {
   const saved = JSON.parse(await readFile(await (await download).path(), "utf8"));
   assert.match(JSON.stringify(saved), /webgpu migration check/);
 
-  // 5. Switch back to WebGPU in the same session.
+  // 4. The explicit choice is remembered: a reload keeps PixiJS and asks for no
+  // GPU package at all.
+  const beforeReload = gpuRequests().length;
+  await page.reload();
+  await stage().waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Renderer"]')?.value === "pixi",
+    undefined,
+    { timeout: 20_000 },
+  );
+  await page.waitForTimeout(500);
+  assert.equal(
+    gpuRequests().length,
+    beforeReload,
+    "a stored PixiJS choice fetches no GPU package",
+  );
+  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+
+  // 5. Switch back to Rust in the same session, then leave it with the banner.
   await page.getByLabel("Renderer").selectOption("webgpu");
   await page.locator('[data-renderer="webgpu"] canvas').waitFor();
   const second = await waitForPixels(
     page.locator('[data-renderer="webgpu"] canvas'),
     page,
   );
-  assert.deepEqual(errors, [], "no page errors during both switches");
+  await page.getByRole("button", { name: "Use PixiJS" }).click();
+  await page.locator('[data-renderer="webgpu"]').waitFor({ state: "detached" });
+  await stage().waitFor();
+  assert.deepEqual(errors, [], "no page errors during the switches");
   console.log(
     `webgpu canvas pixels: ${first.width}x${first.height} ${first.colours} colours, ${(first.nonUniform * 100).toFixed(1)}% non-uniform, ${(first.opaque * 100).toFixed(1)}% opaque; repeat ${second.colours} colours ${(second.nonUniform * 100).toFixed(1)}%`,
   );
@@ -254,7 +275,7 @@ try {
         return getContext.call(this, type, ...rest);
       };
     },
-    /exposes no WebGPU/,
+    /offers neither WebGPU nor WebGL2/,
   );
 
   // 7. No WebGPU, but WebGL2: the fallback package presents instead of PixiJS.
@@ -438,7 +459,7 @@ try {
       "webgpu",
       "a fallback does not overwrite the stored preference",
     );
-    await page.getByRole("button", { name: "Try WebGPU" }).waitFor();
+    await page.getByRole("button", { name: "Try Rust" }).waitFor();
     assert.deepEqual(errors, [], "an unrecoverable loss raises no page error");
     const line = (await status.innerText()).replace(/\s+/g, " ");
     await context.close();
