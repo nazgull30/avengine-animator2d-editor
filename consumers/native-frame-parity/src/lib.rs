@@ -1,30 +1,30 @@
-//! Native half of the aligned frame-parity comparison.
+//! Frame-parity metrics shared by the browser comparison and the benchmark.
 //!
-//! The Chromium test (`animator/editor/tests/native-frame-parity.mjs`) captures
-//! the production browser video stage for a few committed projects at fixed clip
-//! times and writes `cases.json`, which carries the exact camera it fitted.
-//! This host replays the same documents and times through the published
-//! renderer on one host-owned Metal device and camera, then reduces both PNG
-//! products with one metric implementation and compares them under committed
-//! per-case tolerances.
+//! The browser half of the comparison lives in `browser.rs`: the committed case
+//! manifest in `reference/browser-parity/` names projects, clips, frame times, a
+//! frame size and one fitted camera per case; the native host renders those
+//! cases on one host-owned Metal device, and the Chromium harness
+//! (`animator/crates/wasm-render/tests/browser_frame_parity.mjs`) renders the
+//! same cases through the WebGPU and WebGL2 packages.
 //!
-//! The comparison is differential evidence, not a reference frame: it claims a
-//! documented agreement in coverage, painted extent, mean colour and a 16x16
-//! colour grid, and it proves that the same tolerances reject a neighbouring
-//! frame. Evidence PNGs and the report land in the ignored capture directory.
+//! Both products are reduced here with one metric implementation and compared
+//! under committed per-case tolerances. The comparison is differential
+//! evidence, not a reference image: it claims a documented agreement in
+//! coverage, painted extent, mean colour and a 16x16 colour grid, and it proves
+//! that the same tolerances reject a neighbouring frame and a panned camera.
+//! Evidence PNGs and the reports land in the ignored capture directory.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use avengine_animator_render::{
-    BatchKey, BatchTexture, Camera, DrawKind, Frame, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
+    BatchKey, BatchTexture, DrawKind, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
     MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, RenderResources, SPRITE_WGSL,
-    SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, Viewport, blend_state,
+    SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
 };
-use avengine_animator_runtime::SampleRequest;
-use avengine_animator_schema::{AnimDocument, AssetId, BlendMode, Vec2};
-use serde_json::{Map, Value, json};
+use avengine_animator_schema::{AnimDocument, AssetId, BlendMode};
+use serde_json::{Value, json};
 
 pub mod bench;
 pub mod browser;
@@ -35,15 +35,6 @@ pub const GRID: [usize; 2] = [16, 16];
 /// L1 RGBA distance from the backdrop below which a pixel is not artwork.
 const PAINT: i32 = 24;
 
-/// One captured frame of one case.
-#[derive(Clone, Debug)]
-pub struct CapturedFrame {
-    /// Clip time in seconds.
-    pub time_s: f64,
-    /// Browser PNG produced by the browser test, relative to the repository root.
-    pub browser: PathBuf,
-}
-
 /// Camera the browser fitted, in document rig units (Y up).
 #[derive(Clone, Copy, Debug)]
 pub struct ParityCamera {
@@ -53,32 +44,6 @@ pub struct ParityCamera {
     pub center_x: f64,
     /// Document Y that maps to the middle row.
     pub center_y: f64,
-}
-
-/// One comparison case: a project, a real clip and the times to replay.
-#[derive(Clone, Debug)]
-pub struct FrameCase {
-    /// Case id, also the tolerance-table key.
-    pub id: String,
-    /// Project directory relative to the repository root.
-    pub project: String,
-    /// Clip id sampled in every frame.
-    pub clip: String,
-    /// Frame width in pixels.
-    pub width: u32,
-    /// Frame height in pixels.
-    pub height: u32,
-    /// The camera both products use.
-    /// Whether the two products are compared on colour as well as geometry.
-    /// Shape-only reference rigs have no document colour, so their case
-    /// compares coverage, extent and occupancy only.
-    pub colour: bool,
-    pub camera: ParityCamera,
-    /// Index (relative to the first frame) of the frame the case declares a
-    /// wrong match for its first frame, because the document moves the pose.
-    pub wrong_index: usize,
-    /// Captured frames, in ascending document time.
-    pub frames: Vec<CapturedFrame>,
 }
 
 /// Per-case acceptable difference between the two products.
@@ -213,172 +178,6 @@ impl Metrics {
             "colours": self.colours,
         })
     }
-}
-
-/// One frame's comparison result.
-#[derive(Clone, Debug)]
-pub struct FrameComparison {
-    /// Case id.
-    pub case: String,
-    /// Clip time in seconds.
-    pub time_s: f64,
-    /// Native metrics.
-    pub native: Metrics,
-    /// Browser metrics.
-    pub browser: Metrics,
-    /// Empty when the pair is inside the tolerance.
-    pub reasons: Vec<String>,
-    /// Browser PNG path, relative to the repository root.
-    pub browser_path: PathBuf,
-    /// Native PNG path, relative to the repository root.
-    pub native_path: PathBuf,
-}
-
-/// The whole comparison.
-#[derive(Clone, Debug)]
-pub struct Report {
-    /// Adapter name, for example `Apple M1`.
-    pub adapter: String,
-    /// Backend the host selected.
-    pub backend: String,
-    /// One entry per compared frame.
-    pub frames: Vec<FrameComparison>,
-    /// Wrong-frame pairs the tolerances rejected, as `case: t_native vs t_browser`.
-    pub rejected: Vec<String>,
-    /// Wrong-frame pairs that were wrongly accepted.
-    pub accepted_wrong: Vec<String>,
-    /// Misalignment controls the tolerances rejected, as `case: shifted camera`.
-    pub rejected_controls: Vec<String>,
-    /// Misalignment controls the tolerances wrongly accepted.
-    pub accepted_controls: Vec<String>,
-    /// Whether a repeat native render of the same frame is byte identical.
-    pub repeat_identical: bool,
-    /// Tolerances actually applied, per case.
-    pub tolerances: BTreeMap<String, Tolerance>,
-}
-
-impl Report {
-    /// Human-readable evidence, one fact per line.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        let mut lines = vec![
-            "aligned native and browser frame parity".to_owned(),
-            format!("adapter: {} ({})", self.adapter, self.backend),
-            format!(
-                "frames: {} in {} cases",
-                self.frames.len(),
-                self.tolerances.len()
-            ),
-        ];
-        for frame in &self.frames {
-            let tolerance = self.tolerances.get(&frame.case).copied();
-            lines.push(format!(
-                "{}@{:.3}s: coverage {} vs {} ({}), mean {:?} vs {:?}{}",
-                frame.case,
-                frame.time_s,
-                frame.native.coverage,
-                frame.browser.coverage,
-                tolerance.map_or_else(
-                    || "n/a".to_owned(),
-                    |value| format!("{:.0}%", 100.0 * value.coverage)
-                ),
-                frame.native.mean,
-                frame.browser.mean,
-                if frame.reasons.is_empty() {
-                    ""
-                } else {
-                    " OUTSIDE"
-                }
-            ));
-        }
-        lines.push(format!(
-            "wrong-frame pairs rejected: {} of {}",
-            self.rejected.len(),
-            self.rejected.len() + self.accepted_wrong.len()
-        ));
-        lines.push(format!(
-            "misalignment controls rejected: {} of {}",
-            self.rejected_controls.len(),
-            self.rejected_controls.len() + self.accepted_controls.len()
-        ));
-        lines.push(format!(
-            "repeat native render identical: {}",
-            self.repeat_identical
-        ));
-        lines.join("\n")
-    }
-}
-
-/// Read the browser capture manifest.
-///
-/// # Errors
-///
-/// Returns a description when the file is unreadable or does not have the
-/// documented shape, because a malformed manifest is a harness bug.
-pub fn load_cases(path: &Path) -> Result<Vec<FrameCase>, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let root: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    let cases = root
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{}: no cases array", path.display()))?;
-    let mut parsed = Vec::with_capacity(cases.len());
-    for case in cases {
-        let id = string(case, "id")?;
-        let camera = case
-            .get("camera")
-            .ok_or_else(|| format!("{id}: no camera"))?;
-        let frames = case
-            .get("frames")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("{id}: no frames"))?
-            .iter()
-            .map(|frame| {
-                Ok(CapturedFrame {
-                    time_s: number(frame, "time_s")?,
-                    browser: PathBuf::from(string(frame, "browser")?),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        parsed.push(FrameCase {
-            id,
-            project: string(case, "project")?,
-            clip: string(case, "clip")?,
-            width: u32::try_from(number(case, "width")? as u64)
-                .map_err(|_| "case width".to_owned())?,
-            height: u32::try_from(number(case, "height")? as u64)
-                .map_err(|_| "case height".to_owned())?,
-            camera: ParityCamera {
-                zoom: number(camera, "zoom")?,
-                center_x: number(camera, "centerX")?,
-                center_y: number(camera, "centerY")?,
-            },
-            colour: case.get("colour").and_then(Value::as_bool).unwrap_or(true),
-            wrong_index: case
-                .get("wrong_index")
-                .and_then(Value::as_u64)
-                .map_or(0, |index| usize::try_from(index).unwrap_or(0)),
-            frames,
-        });
-    }
-    Ok(parsed)
-}
-
-fn string(value: &Value, key: &str) -> Result<String, String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| format!("missing string field {key}"))
-}
-
-fn number(value: &Value, key: &str) -> Result<f64, String> {
-    value
-        .get(key)
-        .and_then(Value::as_f64)
-        .ok_or_else(|| format!("missing number field {key}"))
 }
 
 /// Metrics of one straight-alpha RGBA8 image, top row first.
@@ -540,268 +339,6 @@ pub fn reasons(
     reasons
 }
 
-/// Run the comparison for every case in `cases`.
-///
-/// `repo_root` resolves project and evidence paths; `capture_dir` receives the
-/// native PNGs and the reports.
-///
-/// # Errors
-///
-/// Returns an error that starts with `no Metal adapter` when this machine has no
-/// Metal device, so a caller can skip, and otherwise the first failed step.
-pub fn verify(repo_root: &Path, capture_dir: &Path, cases_path: &Path) -> Result<Report, String> {
-    let cases = load_cases(cases_path)?;
-    let instance = metal_instance();
-    let host = DeviceHost::new(&instance)?;
-    let adapter = host.adapter.clone();
-    std::fs::create_dir_all(capture_dir.join("native"))
-        .map_err(|error| format!("create {}: {error}", capture_dir.display()))?;
-
-    let mut frames = Vec::new();
-    let mut tolerances = BTreeMap::new();
-    let mut colours: BTreeMap<String, bool> = BTreeMap::new();
-    let mut repeat_identical = true;
-    let mut rejected_controls = Vec::new();
-    let mut accepted_controls = Vec::new();
-    for case in &cases {
-        let tolerance = Tolerance::for_case(&case.id);
-        tolerances.insert(case.id.clone(), tolerance);
-        colours.insert(case.id.clone(), case.colour);
-        let document = load_document(&repo_root.join(&case.project))?;
-        let mut resources = RenderResources::new(16);
-        let images = load_images(&repo_root.join(&case.project), &document)?;
-        resources.load(&host.device, &host.queue, images.values());
-        let camera = Camera::new(
-            Viewport::new(f64::from(case.width), f64::from(case.height), 1.0)
-                .map_err(|error| format!("viewport: {error}"))?,
-            Vec2::new(case.camera.center_x, case.camera.center_y),
-            [0.5, 0.5],
-            case.camera.zoom,
-        )
-        .map_err(|error| format!("camera: {error}"))?;
-        for (frame_index, frame) in case.frames.iter().enumerate() {
-            let request = SampleRequest::clip(
-                case.clip.clone(),
-                document.default_skin.clone(),
-                frame.time_s,
-            );
-            let built = Frame::from_document_with_camera(&document, &request, camera)
-                .map_err(|error| format!("{}@{}: frame: {error}", case.id, frame.time_s))?;
-            let first = host.capture(&built.list, &resources, case.width, case.height)?;
-            let second = host.capture(&built.list, &resources, case.width, case.height)?;
-            repeat_identical &= first == second;
-
-            let native_png = capture_dir
-                .join("native")
-                .join(format!("{}@{:.3}.png", case.id, frame.time_s));
-            write_png(&native_png, case.width, case.height, &first)?;
-            let native_metrics = metrics_of(case.width, case.height, &first);
-            let browser_path = repo_root.join(&frame.browser);
-            let (browser_width, browser_height, browser_rgba) = read_png(&browser_path)?;
-            let browser_metrics = metrics_of(browser_width, browser_height, &browser_rgba);
-            frames.push(FrameComparison {
-                case: case.id.clone(),
-                time_s: frame.time_s,
-                native: native_metrics,
-                browser: browser_metrics.clone(),
-                reasons: Vec::new(),
-                browser_path: frame.browser.clone(),
-                native_path: native_png
-                    .strip_prefix(repo_root)
-                    .map_or_else(|_| native_png.clone(), Path::to_path_buf),
-            });
-
-            // Misalignment control: the same frame rendered with the camera
-            // panned by 1/50 of the frame must be rejected against the aligned
-            // browser frame. A comparison that accepted it would not be measuring
-            // alignment at all.
-            if frame_index == 0 {
-                let shift = f64::from(case.width) / 50.0 / case.camera.zoom;
-                let shifted = Camera::new(
-                    camera.viewport(),
-                    Vec2::new(case.camera.center_x + shift, case.camera.center_y),
-                    [0.5, 0.5],
-                    case.camera.zoom,
-                )
-                .map_err(|error| format!("control camera: {error}"))?;
-                let control = Frame::from_document_with_camera(&document, &request, shifted)
-                    .map_err(|error| format!("{}: control frame: {error}", case.id))?;
-                let panned = host.capture(&control.list, &resources, case.width, case.height)?;
-                let panned_metrics = metrics_of(case.width, case.height, &panned);
-                let label = format!("{}: camera panned {shift:.2} rig units", case.id);
-                if reasons(&panned_metrics, &browser_metrics, &tolerance, case.colour).is_empty() {
-                    accepted_controls.push(label);
-                } else {
-                    rejected_controls.push(label);
-                }
-            }
-        }
-    }
-    for frame in &mut frames {
-        let tolerance = tolerances[&frame.case];
-        frame.reasons = reasons(
-            &frame.native,
-            &frame.browser,
-            &tolerance,
-            colours[&frame.case],
-        );
-    }
-
-    // Wrong-frame rejection: each case declares one other frame whose pose the
-    // document moves clearly away from its first frame. Frame 0 of the native
-    // product must be rejected against that browser frame by the same tolerance,
-    // otherwise a frozen renderer or a broken time mapping could pass silently.
-    let mut rejected = Vec::new();
-    let mut accepted_wrong = Vec::new();
-    let declared: BTreeMap<&str, (usize, usize)> = cases
-        .iter()
-        .map(|case| {
-            let first = frames
-                .iter()
-                .position(|frame| frame.case == case.id)
-                .unwrap_or(0);
-            let wrong = case.wrong_index.min(case.frames.len().saturating_sub(1));
-            (case.id.as_str(), (first, first + wrong))
-        })
-        .collect();
-    for (case, (first, wrong_index)) in declared {
-        if first == wrong_index || wrong_index >= frames.len() {
-            continue;
-        }
-        let tolerance = tolerances[case];
-        let wrong = reasons(
-            &frames[first].native,
-            &frames[wrong_index].browser,
-            &tolerance,
-            colours[case],
-        );
-        let label = format!(
-            "{case}: native {:.3}s vs browser {:.3}s",
-            frames[first].time_s, frames[wrong_index].time_s
-        );
-        if wrong.is_empty() {
-            accepted_wrong.push(label);
-        } else {
-            rejected.push(label);
-        }
-    }
-
-    Ok(Report {
-        adapter: adapter.name.clone(),
-        backend: format!("{:?}", adapter.backend),
-        frames,
-        rejected,
-        accepted_wrong,
-        rejected_controls,
-        accepted_controls,
-        repeat_identical,
-        tolerances,
-    })
-}
-
-/// Write the retained text report and the evidence index.
-///
-/// # Errors
-///
-/// Returns a description when the report file cannot be written.
-pub fn write_report(capture_dir: &Path, report: &Report) -> Result<PathBuf, String> {
-    let mut frames = Vec::with_capacity(report.frames.len());
-    for frame in &report.frames {
-        let tolerance = report.tolerances[&frame.case];
-        frames.push(json!({
-            "case": frame.case,
-            "time_s": frame.time_s,
-            "native": frame.native.to_json(),
-            "browser": frame.browser.to_json(),
-            "tolerance": {
-                "coverage": tolerance.coverage,
-                "bbox": tolerance.bbox,
-                "grid_l1": tolerance.grid_l1,
-                "mean": tolerance.mean,
-                "colour": tolerance.colour,
-                "colour_max": tolerance.colour_max,
-            },
-            "reasons": frame.reasons,
-            "native_png": frame.native_path,
-            "browser_png": frame.browser_path,
-        }));
-    }
-    let mut cases = Map::new();
-    for (case, tolerance) in &report.tolerances {
-        cases.insert(
-            case.clone(),
-            json!({
-                "coverage": tolerance.coverage,
-                "bbox": tolerance.bbox,
-                "grid_l1": tolerance.grid_l1,
-                "mean": tolerance.mean,
-                "colour": tolerance.colour,
-                "colour_max": tolerance.colour_max,
-            }),
-        );
-    }
-    let body = json!({
-        "format": 1,
-        "adapter": report.adapter,
-        "backend": report.backend,
-        "repeat_native_identical": report.repeat_identical,
-        "rejected_wrong_frames": report.rejected,
-        "accepted_wrong_frames": report.accepted_wrong,
-        "rejected_misalignment_controls": report.rejected_controls,
-        "accepted_misalignment_controls": report.accepted_controls,
-        "tolerances": cases,
-        "frames": frames,
-    });
-    let path = capture_dir.join("native-parity-report.json");
-    std::fs::write(
-        &path,
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&body).map_err(|error| error.to_string())?
-        ),
-    )
-    .map_err(|error| format!("write {}: {error}", path.display()))?;
-
-    let mut markdown = String::from(
-        "# Aligned native and browser frame parity\n\n\
-         Text metrics only: coverage, painted extent, mean painted colour and a 16x16\n\
-         colour grid. Tolerances are the committed per-case bounds; a neighbouring\n\
-         frame of the same clip must fall outside them.\n\n\
-         | Case | Time | Coverage native/browser | Mean native/browser | Reasons |\n\
-         | --- | --- | --- | --- | --- |\n",
-    );
-    for frame in &report.frames {
-        markdown.push_str(&format!(
-            "| {} | {:.3}s | {:.0}/{:.0} | {:?}/{:?} | {} |\n",
-            frame.case,
-            frame.time_s,
-            frame.native.coverage,
-            frame.browser.coverage,
-            frame.native.mean,
-            frame.browser.mean,
-            if frame.reasons.is_empty() {
-                "inside".to_owned()
-            } else {
-                frame.reasons.join("; ")
-            }
-        ));
-    }
-    markdown.push_str(&format!(
-        "\nWrong-frame pairs rejected: {} of {}.\n\
-         Misalignment controls rejected: {} of {}.\n\
-         Repeat native render identical: {}.\n",
-        report.rejected.len(),
-        report.rejected.len() + report.accepted_wrong.len(),
-        report.rejected_controls.len(),
-        report.rejected_controls.len() + report.accepted_controls.len(),
-        report.repeat_identical
-    ));
-    let markdown_path = capture_dir.join("native-parity-report.md");
-    std::fs::write(&markdown_path, markdown)
-        .map_err(|error| format!("write {}: {error}", markdown_path.display()))?;
-    Ok(path)
-}
-
 fn metal_instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::METAL;
@@ -931,18 +468,6 @@ impl DeviceHost {
             white,
             timestamps,
         })
-    }
-
-    /// Render one draw list into a fresh host target and read it back as
-    /// straight-alpha RGBA8 rows, top row first.
-    fn capture(
-        &self,
-        list: &avengine_animator_render::DrawList,
-        resources: &RenderResources,
-        width: u32,
-        height: u32,
-    ) -> Result<Vec<u8>, String> {
-        self.capture_with_clear(list, resources, width, height, wgpu::Color::TRANSPARENT)
     }
 
     /// Render one draw list into a fresh host target cleared to `clear`.
@@ -1463,37 +988,6 @@ mod tests {
             }
         }
         rgba
-    }
-
-    #[test]
-    fn the_manifest_names_the_browser_capture_of_each_frame() {
-        let path = std::env::temp_dir().join(format!(
-            "native-frame-parity-cases-{}.json",
-            std::process::id()
-        ));
-        let manifest = json!({
-            "format": 1,
-            "cases": [{
-                "id": "sprites",
-                "project": "examples/raptor",
-                "clip": "walk",
-                "width": 320,
-                "height": 320,
-                "camera": { "zoom": 0.25, "centerX": 0.0, "centerY": 0.0 },
-                "frames": [{
-                    "time_s": 0.0,
-                    "browser": "runs/native-parity/browser/sprites@0.000.png",
-                }],
-            }],
-        });
-        std::fs::write(&path, manifest.to_string()).expect("write manifest");
-        let cases = load_cases(&path).expect("the browser manifest parses");
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(cases.len(), 1);
-        assert_eq!(
-            cases[0].frames[0].browser,
-            PathBuf::from("runs/native-parity/browser/sprites@0.000.png")
-        );
     }
 
     #[test]
