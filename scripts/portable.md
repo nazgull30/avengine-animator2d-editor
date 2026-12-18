@@ -49,6 +49,7 @@ a directory copy:
 | `package.json` | generated: `animator`, `animator:call` and `mcp` scripts only |
 | `README.md` | generated short English instructions for the folder |
 | `THIRD_PARTY_NOTICES.md` | copied verbatim from the checkout |
+| `examples/<pack>/license.txt` | the exact upstream terms of every licensed example pack, byte for byte |
 | `PORTABLE-MANIFEST.json` | generated path, size and SHA-256 of every other file; also the marker that makes the folder a launcher install root |
 | `animator/launcher/*.mjs` | `start`, `server`, `build`, `ipc`, `call`, `export` |
 | `animator/mcp/*` | stdio server, protocol, tools list, standalone store, browser bridge |
@@ -57,13 +58,12 @@ a directory copy:
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
 
 Everything else stays out: source tree, Cargo workspace and lockfiles, tests and
-fixtures, the documentation tree, `examples/`, `runs/`, build caches, `.git`,
-symbolic links, credentials, source maps, the editor build-freshness stamp and a
-GitHub Pages bundle. The example packs stay out because two of them carry art
-under a noncommercial third-party licence: that art belongs to the pack folder
-with its own `license.txt`, and
-[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md#4-example-art) records the
-attribution for the repository without shipping the art in a product archive.
+fixtures, the documentation tree, the example pack art, projects and archives,
+`runs/`, build caches, `.git`, symbolic links, credentials, source maps, the
+editor build-freshness stamp and a GitHub Pages bundle. Only each licensed
+pack's `license.txt` travels, so the links in
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md#4-example-art) resolve inside
+an extracted archive without shipping art the pack terms restrict.
 
 ## Running it
 
@@ -109,7 +109,9 @@ also matched as the filesystem resolves them, so a symlinked spelling of either
 is refused too — and a module at the top of
 `animator/launcher` or `animator/mcp` that the allowlist does not name — that
 last check is how the allowlist stays in step with the code — and a shipped
-module Node cannot parse (`process.execPath --check`, no shell).
+module Node cannot parse (`process.execPath --check`, no shell). Every licensed
+`examples/<pack>/license.txt` is discovered from the checkout and refused when
+empty; no other example file enters the archive.
 
 The two halves of the folder must be one build. Collection refuses:
 
