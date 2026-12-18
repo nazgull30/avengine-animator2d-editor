@@ -176,6 +176,32 @@ test("a present pack lists its rigs and binds only declared ids", async () => {
   assert.deepEqual(store.loaded[0], ["head", "head.webp", "image/webp", PNG.byteLength]);
 });
 
+test("binding reports the real declared image count as it advances", async () => {
+  const seen = [];
+  const progress = [];
+  const result = await packs.bindPackCharacter(sink(), orbitPack(seen), {
+    character: "orbit",
+    document: documentOf(
+      ["orbit"],
+      ORBIT,
+      ["head", "custom_piece", "body", "head"],
+    ),
+    onProgress: (completed, total) => progress.push([completed, total]),
+  });
+  assert.deepEqual(result.bound, ["head", "body"]);
+  assert.deepEqual(result.unbound, ["custom_piece"]);
+  const total = progress[0][1];
+  assert.equal(total, 3, "the count is every declared image, not a guess");
+  assert.ok(progress.every(([, size]) => size === total));
+  assert.equal(progress[0][0], 0);
+  assert.deepEqual(progress.at(-1), [total, total]);
+  for (let index = 1; index < progress.length; index++)
+    assert.ok(
+      progress[index][0] >= progress[index - 1][0],
+      "progress never moves backwards",
+    );
+});
+
 test("the rig's own textures map decides which file an id reads", async () => {
   const pack = orbitPack();
   const moved = { head: "parts/body.webp", body: "parts/head.webp" };
@@ -324,17 +350,15 @@ test("progress counts every completed part as it lands, out of order", async () 
   const progress = [];
   await packs.bindPackCharacter(sink(), pack, {
     document,
-    onProgress: (event) => progress.push(event),
+    onProgress: (completed, total) => progress.push([completed, total]),
   });
-  assert.equal(progress.length, assets.length);
-  assert.deepEqual(
-    progress.map((event) => event.completed),
-    assets.map((_, index) => index + 1),
-  );
-  assert.ok(
-    progress.every((event) => event.total === assets.length),
-    "every event reports the whole job",
-  );
+  assert.deepEqual(progress[0], [0, assets.length]);
+  // One event per arrival after the initial zero: the count tracks what landed,
+  // so it follows arrival order rather than the document's own order.
+  assert.equal(progress.length, assets.length + 1);
+  for (let index = 1; index < progress.length; index++) {
+    assert.deepEqual(progress[index], [index, assets.length]);
+  }
 });
 
 test("a failed read leaves the pack retryable instead of cached as broken", async () => {

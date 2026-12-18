@@ -8,6 +8,8 @@
 
 pub mod capture;
 #[cfg(feature = "wgpu")]
+pub mod mesh_host;
+#[cfg(feature = "wgpu")]
 pub mod sprite_host;
 
 use std::future::Future;

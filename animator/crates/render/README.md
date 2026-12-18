@@ -96,9 +96,9 @@ The camera, sprite and pixel checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
 
 | Command | Result |
 | --- | --- |
-| `cargo test --locked -p avengine-animator-render` | 53 passed in 11 suites |
-| `cargo test --offline -p avengine-animator-render --features wgpu` | 75 passed in 11 suites |
-| `cargo test --locked` (workspace) | 1259 passed |
+| `cargo test --locked -p avengine-animator-render` | 54 passed in 11 suites |
+| `cargo test --offline -p avengine-animator-render --features wgpu` | 85 passed in 11 suites |
+| `cargo test --locked` (workspace) | 1260 passed |
 | `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
 
 `Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
@@ -148,8 +148,9 @@ on `wgpu =30.0.1` with `default-features = false` and only maps types:
 - `downlevel_limits(&adapter_limits)` is
   `Limits::downlevel_defaults().using_resolution(adapter)`.
 - `capabilities_from_limits(&limits)` derives the draw-list capability set.
-- `SPRITE_WGSL` and `SpriteUniforms` are always available, with or without the
-  feature: the shader is text and the uniform is a plain 32-byte struct.
+- `SPRITE_WGSL`, `SpriteUniforms`, `MESH_WGSL`, `MESH_VERTEX_ATTRIBUTES` and
+  `MeshVertex` are always available, with or without the feature: the shaders
+  are text and the layouts are plain data.
 - `REQUIRED_FEATURES` is `Features::empty()`.
 
 ### Host-owned device, target and pass
@@ -276,6 +277,36 @@ proved no neighbour bleed at 2x scale, exact interior texel centres at 1:1,
 exact one-pixel crops, exact mirrored columns, half-alpha tint over red and
 instance order inside one batch.
 
+### Mesh pass
+
+`shaders/mesh.wgsl` is published as `MESH_WGSL`, and the 16-byte indexed-mesh
+vertex as `MESH_VERTEX_ATTRIBUTES`, `MESH_VERTEX_BYTES` and `MeshVertex`. The
+host still owns the pipeline, bind groups, primitive and blend state, target and
+pass; `PreparedFrame` uploads the vertices and `Uint32` indices and records the
+draws.
+
+- Vertex slot 0 reads `Float32x2` position at offset 0 and `Float32x2`
+  region-relative UV at offset 8, with `Uint32` indices into the same buffer.
+- Group 0 is the same 32-byte `SpriteUniforms` region uniform, so the mesh and
+  sprite passes share one bind group layout. The fragment stage applies the same
+  clamp to the region's outer texel centres, so a cropped mesh never samples a
+  neighbouring atlas region.
+- The vertex stage undoes the presentation Y flip into clip space, so a
+  document-space counter-clockwise triangle is front-facing under
+  `FrontFace::Ccw`; culling stays a host choice.
+- Sprite and mesh items keep draw-list order. `FramePlan` merges only adjacent
+  items sharing the batch key and geometry shape, so a sprite batch and a mesh
+  batch never reorder each other.
+- A mesh item's straight RGBA colour is not uploaded yet, so the shader samples
+  the atlas without a per-draw tint; that wire and advanced blending stay open.
+
+`tests/common/mesh_host.rs` builds its pipelines from the published `MESH_WGSL`
+and `MESH_VERTEX_ATTRIBUTES`, keeping only the culling controls and the draw log
+test-only, so the mesh and capture pixel tests draw through the production
+shader. `tests/mesh_pipeline.rs` is an external-consumer check: it imports only
+the published constants and types, builds its own pipeline, records one
+region-clamped triangle through `PreparedFrame` and reads the target back.
+
 ### Window-free capture and PNG readback
 
 `tests/capture.rs` renders into an offscreen `Rgba8Unorm` target without a
@@ -326,6 +357,76 @@ the checks were:
 The CPU half of the suite (row padding for widths 1 to 129, PNG round trip and
 the Owl decoder) runs without a GPU and without Chromium.
 
+### Indexed triangle meshes
+
+`FramePlan` uploads one shared `MeshVertex` buffer and one `Uint32` index buffer
+per frame, with each mesh item's indices already offset into the shared vertex
+buffer and one `PlannedDraw` per adjacent run sharing
+`(texture, region, blend, clip)`. `PreparedFrame::draw` records
+`draw_indexed` for that run with `MeshVertex` in vertex slot 0. `tests/mesh.rs`
+measures that upload end to end against sampled CPU geometry:
+
+- a weighted Fabric cloth (`breeze` at 0.5 s, 20 vertices, 24 triangles, four
+  bone influences) whose draw list is fitted into a 141x169 target;
+- a weighted Vine strip (`grow` at 4.0 s, 319 vertices, 550 triangles, many
+  bone influences) fitted into a 182x1108 target;
+- the same Fabric mesh through a linked attachment (`LinkedMesh` pointing at
+  its concrete source), a composed deform override
+  (`mesh_drawables_with_deform`, every vertex moved five rig units) and a
+  pose-driven corrective shape on the lower vertex rows.
+
+For each frame the tests decode the captured PNG and compare it to a CPU
+reference rasterizer that interpolates the same triangle UVs, applies the same
+`SpriteUniforms` region clamp and the same encoded-space straight-alpha blend.
+The parity rule is `abs(captured - expected) <= 2` on every channel for every
+pixel centre at least one pixel inside a triangle, and alpha zero one pixel
+outside. The measured run had 14 800 Fabric interior pixels and 16 648 Vine
+interior pixels with zero parity failures, the linked capture was byte
+identical to its concrete source, the deform override moved the pixels, and the
+corrective shape moved only the lower rows.
+
+Reproducible commands (from the repository root):
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+cargo test --locked --manifest-path animator/Cargo.toml \
+  -p avengine-animator-render --test mesh
+cargo test --offline --manifest-path animator/Cargo.toml \
+  -p avengine-animator-render --features wgpu --test mesh -- --nocapture
+```
+
+The default build runs the CPU checks: every sampled triangle is
+counter-clockwise in document space and clockwise in presentation pixels, the
+single Y flip is therefore the only winding change, and a seam vertex pair with
+distinct UVs survives the upload as two vertices. The GPU half prints the
+adapter (`Apple M1 (Metal)` here) and writes ignored evidence to
+`runs/native-capture/`:
+
+| Evidence | What it pins |
+| --- | --- |
+| `mesh-seam-and-winding-8x8.png` | two meshes meeting at a UV seam sample opposite atlas halves with no welded UV, and a `FrontFace::Cw` culling pipeline drops every triangle |
+| `fabric-mesh-breeze-0.5.png` | the weighted Fabric cloth pixel-matches its source sprite through the region clamp |
+| `fabric-mesh-linked.png` | a linked attachment draws the shared geometry byte for byte |
+| `fabric-mesh-deformed.png` | a composed deform override reaches the same index buffer |
+| `fabric-mesh-corrected.png` | a corrective shape moves the same vertices the sample reports |
+| `vine-mesh-grow-4.0.png` | the weighted Vine strip pixel-matches its source sprite |
+
+The five `reference/mesh` samples are also captured through
+`Camera::framed` with a white 16x16 atlas: the decoded alpha bounding box matches
+the projected `reference/metrics.json` mesh positions within 1.5 pixels, so the
+uploaded triangles cover the same silhouette the committed stage reference
+records.
+
+These captures draw through the published `MESH_WGSL` and vertex layout; the
+test host keeps only its pipelines, culling controls and draw log. The draw list
+carries no per-draw mesh colour yet, so the published shader samples the atlas
+without a tint. Winding is measured as a
+host contract: because the vertex stage flips the presentation Y back into clip
+space, a document-space counter-clockwise triangle is front-facing in clip
+space, so `FrontFace::Ccw` with back-face culling keeps it and naming `Cw`
+culls it.
+
 ## Checks
 
 ```sh
@@ -338,6 +439,8 @@ cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-r
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test sprite
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
+cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test mesh
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test mesh
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
 ```
 
@@ -385,8 +488,12 @@ tests print a skip reason; the CPU planning tests always run.
   application: the host decodes its image into RGBA8 bytes, and its
   `HostBatches` selects the pipeline and bind group per batch. Upload itself
   is `TextureImage`/`TextureAtlas` on the CPU and `GpuAtlas` behind `wgpu`.
-  `SPRITE_WGSL` and `SpriteUniforms` are published text and data, not a
-  pipeline, and the only pixel checks are the test host's own readbacks.
+  `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms` and the vertex layouts are
+  published text and data, not a pipeline, and the only pixel checks are the
+  test host's own readbacks.
+- No per-draw mesh colour and no advanced mesh blend state: the published mesh
+  shader samples the atlas without a tint, so a mesh item's straight RGBA colour
+  is still unused on the GPU.
 - A cropped region samples one shared base texture. The reference sprite shader
   clamps to the region's outer texel centres so no neighbour bleeds, but a host
   that writes its own shader must keep that clamp or upload gutters, and
@@ -404,15 +511,23 @@ tests print a skip reason; the CPU planning tests always run.
   is emitted as a mesh with mirrored UVs, so a host that only draws quads must
   convert it.
 - The sprite shader draws instanced quads only; triangle batches need the
-  host's mesh pipeline. The `wgpu` sprite test filters meshes out of its Orbit
-  pass and covers the mesh UV orientation on the CPU instead.
+  host's triangle pipeline on `MeshVertex` in vertex slot 0. The published
+  reference shader covers quads, so the mesh captures use a test-host shader
+  instead.
+- A triangle run carries no per-draw colour: the batch key has no tint, so
+  adjacent mesh items with different tints would merge and the host cannot
+  select a colour for them. Per-draw mesh colour and blending are the next
+  task's wire; every mesh pixel check here uses a white tint.
 - Window-free capture lives in the test host, not in this crate: no crate API
   creates a target, copies it or writes a PNG, and `png` is a test-only
-  dependency. A host that wants the same path reuses `SpriteHost` and the
-  row-padding helper, or implements the copy itself.
-- Capture covers the sprite pipeline only, so a mesh-only frame writes an
-  empty target; Owl is captured through its `body` texture quad rather than
-  its full mesh rig.
+  dependency. A host that wants the same path reuses `SpriteHost`, `MeshHost`
+  and the row-padding helper, or implements the copy itself.
+- Capture covers the sprite and triangle passes, but not a frame that mixes
+  an untextured shape with a mesh: the capture host binds one atlas per frame,
+  so an untextured draw would sample it. Mesh captures therefore filter to
+  textured mesh items, and the mixed check uses a textured quad and a textured
+  mesh against one atlas. Owl is still captured through its `body` texture quad
+  rather than its full mesh rig.
 - The Owl capture needs the Git LFS assets: without `git lfs pull` the test
   fails on a missing file instead of skipping.
 - Orbit ships no texture bytes or image attachments, so its GPU receipt uses a

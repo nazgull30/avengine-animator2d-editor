@@ -325,16 +325,6 @@ export type ImageSink = {
   load(id: AssetId, file: File): Promise<boolean>;
 };
 
-/**
- * How much of one binding is done. `completed` counts declared parts whose
- * bytes have arrived, in the order they arrive rather than document order, so
- * it never regresses and reaches `total` before decoding starts.
- */
-export type PackBindingProgress = {
-  readonly completed: number;
-  readonly total: number;
-};
-
 export type PackBindingRequest = {
   /** Character the caller believes this document belongs to. */
   readonly character?: string;
@@ -345,12 +335,11 @@ export type PackBindingRequest = {
   readonly strict?: boolean;
   readonly signal?: AbortSignal;
   /**
-   * Called once per declared part as its bytes arrive, in arrival order. A
-   * rig with several parts finishes them out of document order, so callers
-   * count completions instead of assuming the next index is the one that
-   * landed.
+   * Called with the settled and declared image counts. A rig settles each part
+   * as its bytes arrive rather than in document order, so the caller counts
+   * completions instead of assuming the next index landed.
    */
-  readonly onProgress?: (progress: PackBindingProgress) => void;
+  readonly onProgress?: (completed: number, total: number) => void;
 };
 
 export type PackBinding = {
@@ -401,6 +390,8 @@ export async function bindPackCharacter(
   const bound: AssetId[] = [];
   const unbound: AssetId[] = [];
   const ids = documentImageIds(document);
+  const total = ids.length;
+  request.onProgress?.(0, total);
   // Bytes first, with bounded concurrency: a rig with tens of parts would
   // otherwise spend one round trip per part in document order, and on a real
   // host that waterfall, not decoding, dominates the open. Publishing stays in
@@ -410,7 +401,18 @@ export async function bindPackCharacter(
     .map((id) => ({ id, path: textures[id] }))
     .filter((part): part is { id: AssetId; path: string } => part.path !== undefined);
   const fetched = new Map<AssetId, { file?: File; error?: unknown }>();
-  let completed = 0;
+  const settled = new Set<AssetId>();
+  // A part whose document declares no path needs no bytes, so it is settled
+  // before the first read rather than counted later in document order.
+  for (const id of ids) if (textures[id] === undefined) settled.add(id);
+  let reported = 0;
+  const report = () => {
+    // A cancelled bind reports nothing more, even if a read is still landing.
+    if (request.signal?.aborted) return;
+    if (settled.size === reported) return;
+    reported = settled.size;
+    request.onProgress?.(reported, total);
+  };
   let next = 0;
   const readParts = async () => {
     while (next < declared.length) {
@@ -423,8 +425,8 @@ export async function bindPackCharacter(
         result = { error };
       }
       fetched.set(id, result);
-      completed += 1;
-      request.onProgress?.({ completed, total: declared.length });
+      settled.add(id);
+      report();
     }
   };
   await Promise.all(
@@ -485,6 +487,7 @@ export async function bindPackCharacter(
     }
     bound.push(id);
   }
+  report();
   return { bound, unbound };
 }
 

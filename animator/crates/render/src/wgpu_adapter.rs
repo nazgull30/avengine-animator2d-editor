@@ -29,7 +29,7 @@ use avengine_animator_schema::ClipMaskId;
 use wgpu::{Buffer, BufferUsages, Device, Queue, RenderPass, TextureFormat};
 
 use crate::{
-    BatchKey, Capabilities, CapabilityError, DrawList, Geometry, QuadInstance,
+    BatchKey, Capabilities, CapabilityError, DrawList, Geometry, MeshVertex, QuadInstance,
     capabilities_from_limits,
 };
 
@@ -43,35 +43,6 @@ pub const UNIT_QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0
 
 /// Triangle list over [`UNIT_QUAD_VERTICES`], uploaded as `Uint32` indices.
 pub const UNIT_QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
-
-/// One mesh vertex: presentation pixels and region-relative UV.
-///
-/// Vertex buffer slot 0 of the host's triangle pipeline must read
-/// `Float32x2` position at offset 0 and `Float32x2` UV at offset 8.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeshVertex {
-    /// Position in presentation pixels.
-    pub position_px: [f32; 2],
-    /// Region-relative UV, `0..=1`, Y down.
-    pub uv: [f32; 2],
-}
-
-impl MeshVertex {
-    /// Uploaded vertex size in bytes: two `f32` pairs, no padding.
-    pub const BYTE_SIZE: usize = 16;
-
-    /// Little-endian bytes of the vertex, in field order.
-    #[must_use]
-    pub fn to_le_bytes(self) -> [u8; Self::BYTE_SIZE] {
-        let mut bytes = [0_u8; Self::BYTE_SIZE];
-        bytes[0..4].copy_from_slice(&self.position_px[0].to_le_bytes());
-        bytes[4..8].copy_from_slice(&self.position_px[1].to_le_bytes());
-        bytes[8..12].copy_from_slice(&self.uv[0].to_le_bytes());
-        bytes[12..16].copy_from_slice(&self.uv[1].to_le_bytes());
-        bytes
-    }
-}
 
 /// Colour target the host renders into.
 ///
