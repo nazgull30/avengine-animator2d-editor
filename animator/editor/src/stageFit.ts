@@ -7,6 +7,7 @@
 // with 96 px of padding, the measured centre, and `follow` so choosing another
 // clip refits until a manual zoom or pan takes over.
 
+import { restPoints } from "./pathDeform.ts";
 import type { Camera } from "./editorCamera";
 import { fitSampleTimes } from "./fitSample.ts";
 import type { StagePosing } from "./gizmo/pose";
@@ -93,14 +94,8 @@ function guideBounds(input: StageFitRequest): OverlayBounds | undefined {
   if (!posing) return undefined;
   let bounds: OverlayBounds | undefined;
   if ("pathId" in posing) {
-    const { start, segments } = posing.constraint.path;
-    bounds = withPoint(bounds, start.x, start.y);
-    for (const segment of segments) {
-      bounds = withPoint(bounds, segment.to.x, segment.to.y);
-      if (segment.kind === "cubic") {
-        bounds = withPoint(bounds, segment.control1.x, segment.control1.y);
-        bounds = withPoint(bounds, segment.control2.x, segment.control2.y);
-      }
+    for (const point of restPoints(posing.constraint)) {
+      bounds = withPoint(bounds, point.x, point.y);
     }
   }
   for (const { enabled, kind } of posing.snapshot.document.constraints ?? []) {

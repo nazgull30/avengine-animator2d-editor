@@ -715,6 +715,7 @@ pub fn dense_mesh(asset: AssetId, side: u32) -> DrawList {
             draw_order: 0,
             blend: BlendMode::Normal,
             tint: SlotColor::WHITE,
+            dark_tint: None,
             texture: Some(TextureBinding {
                 asset,
                 region: None,

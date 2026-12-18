@@ -867,6 +867,26 @@ pub enum ConstraintKind {
     },
 }
 
+impl ConstraintKind {
+    /// Rest points and wrap flag of a path constraint, in the order a path
+    /// deformation track indexes them. Non-path constraints report `None`.
+    ///
+    /// A document command captures this as the topology binding of a sparse
+    /// deformation track, and validation compares the live path against that
+    /// binding, so both sides read the same authored point order.
+    #[must_use]
+    pub fn path_topology(&self) -> Option<(Vec<Vec2>, bool)> {
+        match self {
+            Self::BonePath { path, .. } => Some((path.points().collect(), path.closed)),
+            Self::WeightedPath { path, .. } => Some((
+                path.points().map(|point| point.rest()).collect(),
+                path.closed,
+            )),
+            _ => None,
+        }
+    }
+}
+
 /// One scalar component of a node's local transform, as read and written by
 /// [`ConstraintKind::ParameterDriver`].
 ///

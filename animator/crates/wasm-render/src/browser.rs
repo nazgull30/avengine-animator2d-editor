@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use avengine_animator_render::{
     BatchKey, BatchTexture, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches,
     MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame,
-    Presentation, RenderResources,
-    SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
+    Presentation, QuadInstance, RenderResources, SPRITE_WGSL, SpriteUniforms, TargetFormat,
+    TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
 #[cfg(feature = "webgl")]
@@ -231,10 +231,8 @@ impl Drop for BrowserRenderer {
         };
         let target: &web_sys::EventTarget = canvas.as_ref();
         for (name, listener) in self.context_listeners.drain(..) {
-            let _ = target.remove_event_listener_with_callback(
-                name,
-                listener.as_ref().unchecked_ref(),
-            );
+            let _ =
+                target.remove_event_listener_with_callback(name, listener.as_ref().unchecked_ref());
         }
     }
 }
@@ -750,7 +748,9 @@ impl BrowserRenderer {
             return Err(JsError::new("presentation offset must be finite"));
         }
         if !frame_height.is_finite() || frame_height < 0.0 {
-            return Err(JsError::new("presentation frame height must be non-negative"));
+            return Err(JsError::new(
+                "presentation frame height must be non-negative",
+            ));
         }
         self.view = Some(PaneView {
             scale,
@@ -873,8 +873,9 @@ impl BrowserRenderer {
                     return 1;
                 }
                 wgpu::CurrentSurfaceTexture::Timeout => return 2,
-                wgpu::CurrentSurfaceTexture::Occluded
-                | wgpu::CurrentSurfaceTexture::Validation => return 3,
+                wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation => {
+                    return 3;
+                }
             }
         } else if let Some(view) = self.target_view.as_ref() {
             view.clone()
@@ -997,10 +998,7 @@ impl BrowserRenderer {
     }
 
     fn lost_message(&self) -> Option<String> {
-        self.device_lost
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
+        self.device_lost.lock().ok().and_then(|slot| slot.clone())
     }
 
     /// Recreate the canvas surface after a lost or outdated one.
@@ -1556,8 +1554,8 @@ impl HostPipelines {
             source: wgpu::ShaderSource::Wgsl(MESH_WGSL.into()),
         });
         const CORNERS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
-        const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4
+        const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
         ];
         let mesh_attributes: [wgpu::VertexAttribute; 2] =
             MESH_VERTEX_ATTRIBUTES.map(|(shader_location, offset, components)| {
@@ -1614,7 +1612,7 @@ impl HostPipelines {
                         attributes: &CORNERS,
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 48,
+                        array_stride: QuadInstance::BYTE_SIZE as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &INSTANCE,
                     }),
@@ -1742,15 +1740,15 @@ impl HostBatches for BatchHost<'_> {
         key: &BatchKey,
         kind: DrawKind,
         tint: [f32; 4],
+        dark: [f32; 4],
     ) {
         self.batches.set(self.batches.get() + 1);
         let (view, texture_px) = match &key.texture {
             Some(asset) => match self.resources.batch_texture(asset) {
                 BatchTexture::Resident(texture) => (texture.view(), texture.size()),
-                // A document may name artwork this host never received. The
-                // PixiJS stage draws that attachment as an untextured
-                // silhouette, so the host binds its own white texel and counts
-                // the batch instead of trapping the whole frame.
+                // A document may name artwork this host never received: bind
+                // the host's own white texel and count the batch instead of
+                // trapping the whole frame.
                 BatchTexture::Missing(_) => {
                     self.missing.set(self.missing.get() + 1);
                     (&self.pipelines.white, [1, 1])
@@ -1763,10 +1761,12 @@ impl HostBatches for BatchHost<'_> {
                 .expect("valid sprite uniform")
                 .to_le_bytes()
                 .to_vec(),
-            DrawKind::Triangles => MeshUniforms::new(self.target_px, key.region, texture_px, tint)
-                .expect("valid mesh uniform")
-                .to_le_bytes()
-                .to_vec(),
+            DrawKind::Triangles => {
+                MeshUniforms::new(self.target_px, key.region, texture_px, tint, dark)
+                    .expect("valid mesh uniform")
+                    .to_le_bytes()
+                    .to_vec()
+            }
         };
         let pipeline = match kind {
             DrawKind::InstancedQuads => &self.pipelines.sprite[blend_index(key.blend)],

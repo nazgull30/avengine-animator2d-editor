@@ -14,7 +14,7 @@
 //!   [`Camera`] instead of a hand-built [`Presentation`];
 //! - [`Presentation`], which performs the single document-to-pixel conversion
 //!   and Y flip;
-//! - [`DrawItem`] with a [`Geometry`] of either a 48-byte [`QuadInstance`]
+//! - [`DrawItem`] with a [`Geometry`] of either a 64-byte [`QuadInstance`]
 //!   layout or a triangle [`Geometry::Mesh`];
 //! - [`ClipRegion`] polygons in pixels and the [`clip`] module, which clips a
 //!   quad or mesh against them on the CPU with interpolated UVs, `invert`
@@ -268,10 +268,12 @@ impl Presentation {
     }
 }
 
-/// One axis-aligned quad instance, the 12-`f32` layout the contract fixes.
+/// One axis-aligned quad instance, the 16-`f32` layout the contract fixes.
 ///
-/// The colour is straight (non-premultiplied) RGBA in `0..=1`; a renderer
-/// premultiplies before blending, exactly as the contract states.
+/// Both colours are straight (non-premultiplied) RGBA in `0..=1`; a renderer
+/// premultiplies before blending, exactly as the contract states. `dark` equals
+/// `color` for a slot without a dark tint end, which reproduces the single-tint
+/// result exactly.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QuadInstance {
@@ -281,13 +283,15 @@ pub struct QuadInstance {
     pub size_px: [f32; 2],
     /// Region-relative UV rectangle, `0..=1`, Y down.
     pub uv_rect: [f32; 4],
-    /// Straight RGBA colour multiplier.
+    /// Straight RGBA light tint end.
     pub color: [f32; 4],
+    /// Straight RGBA dark tint end; equal to `color` when absent.
+    pub dark: [f32; 4],
 }
 
 impl QuadInstance {
-    /// Serialized instance size in bytes: 12 `f32`, no padding.
-    pub const BYTE_SIZE: usize = 48;
+    /// Serialized instance size in bytes: 16 `f32`, no padding.
+    pub const BYTE_SIZE: usize = 64;
 
     /// Little-endian bytes of the instance, in field order.
     #[must_use]
@@ -300,6 +304,7 @@ impl QuadInstance {
             .chain(self.size_px)
             .chain(self.uv_rect)
             .chain(self.color)
+            .chain(self.dark)
         {
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             offset += 4;
@@ -309,7 +314,7 @@ impl QuadInstance {
 }
 
 impl QuadInstance {
-    /// Build the instance for a quad item, reporting its straight tint.
+    /// Build the instance for a quad item, reporting both straight tint ends.
     #[must_use]
     pub fn from_item(item: &DrawItem) -> Option<Self> {
         match item.geometry {
@@ -322,6 +327,7 @@ impl QuadInstance {
                 size_px,
                 uv_rect,
                 color: item.straight_rgba(),
+                dark: item.dark_rgba(),
             }),
             Geometry::Mesh { .. } => None,
         }
@@ -329,7 +335,7 @@ impl QuadInstance {
 }
 
 impl DrawItem {
-    /// Straight RGBA colour multiplier as `f32`, clamped to `0..=1`.
+    /// Straight RGBA light tint end as `f32`, clamped to `0..=1`.
     #[must_use]
     pub fn straight_rgba(&self) -> [f32; 4] {
         [
@@ -338,6 +344,20 @@ impl DrawItem {
             self.tint.b.clamp(0.0, 1.0) as f32,
             self.tint.a.clamp(0.0, 1.0) as f32,
         ]
+    }
+    /// Straight RGBA dark tint end as `f32`, clamped to `0..=1`; equal to
+    /// [`Self::straight_rgba`] when the item has no dark end.
+    #[must_use]
+    pub fn dark_rgba(&self) -> [f32; 4] {
+        match self.dark_tint {
+            Some(dark) => [
+                dark.r.clamp(0.0, 1.0) as f32,
+                dark.g.clamp(0.0, 1.0) as f32,
+                dark.b.clamp(0.0, 1.0) as f32,
+                dark.a.clamp(0.0, 1.0) as f32,
+            ],
+            None => self.straight_rgba(),
+        }
     }
     /// Geometry this item draws once its clip mask is applied.
     ///
@@ -506,10 +526,13 @@ pub struct DrawItem {
     pub draw_order: i32,
     /// Compositing mode resolved for this frame.
     pub blend: BlendMode,
-    /// Straight RGBA multiplier resolved for this frame. The sprite pass
+    /// Straight RGBA light tint end resolved for this frame. The sprite pass
     /// applies it per instance and the mesh pass applies it once per draw,
     /// after the sampled texel.
     pub tint: SlotColor,
+    /// Straight RGBA dark tint end resolved for this frame, `None` when the
+    /// slot has no two-color dark end and the light end applies alone.
+    pub dark_tint: Option<SlotColor>,
     /// Texture to sample, `None` for untextured shapes.
     pub texture: Option<TextureBinding>,
     /// Mask that clips this item on the CPU, when present.
@@ -665,7 +688,10 @@ impl DrawList {
         for drawable in &sample.drawables {
             let slot = drawable.slot.clone();
             let attachment = drawable.attachment_id.clone();
-            if !drawable.attachment_world.is_finite() || !drawable.tint.is_finite() {
+            if !drawable.attachment_world.is_finite()
+                || !drawable.tint.is_finite()
+                || drawable.dark_tint.is_some_and(|dark| !dark.is_finite())
+            {
                 return Err(BuildError::NonFiniteGeometry { slot, attachment });
             }
             let shape_is_finite = match &drawable.kind {
@@ -755,6 +781,7 @@ impl DrawList {
                 draw_order: drawable.draw_order,
                 blend: drawable.blend_mode,
                 tint: drawable.tint,
+                dark_tint: drawable.dark_tint,
                 texture,
                 clip: drawable.clip_mask.clone(),
                 geometry,

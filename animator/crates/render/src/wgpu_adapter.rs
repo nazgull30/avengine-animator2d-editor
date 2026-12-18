@@ -43,7 +43,7 @@ use crate::{
 /// instances, in normalised quad space.
 ///
 /// Vertex buffer slot 0 of the host's instancing pipeline must read these as
-/// `Float32x2`; the instance buffer in slot 1 is the 48-byte
+/// `Float32x2`; the instance buffer in slot 1 is the 64-byte
 /// [`QuadInstance`] layout.
 pub const UNIT_QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
@@ -145,9 +145,13 @@ pub struct PlannedDraw {
     pub key: BatchKey,
     /// Geometry shape, and therefore the host pipeline shape.
     pub kind: DrawKind,
-    /// Straight RGBA tint. Triangles split a run when it changes; quads keep
-    /// their per-instance colour.
+    /// Straight RGBA light tint end. Triangles split a run when it changes;
+    /// quads keep their per-instance colour.
     pub tint: [f32; 4],
+    /// Straight RGBA dark tint end. Triangles split a run when it changes;
+    /// quads keep their per-instance dark end. Equal to `tint` when the slot
+    /// has no dark end, so a legacy run splits exactly as before.
+    pub dark: [f32; 4],
     /// Instance range for [`DrawKind::InstancedQuads`], empty for triangles.
     pub instances: Range<u32>,
     /// Index range for [`DrawKind::Triangles`], empty for quads.
@@ -228,6 +232,7 @@ impl FramePlan {
                         size_px: *size_px,
                         uv_rect: *uv_rect,
                         color: item.straight_rgba(),
+                        dark: item.dark_rgba(),
                     });
                     (DrawKind::InstancedQuads, start..start + 1, 0..0)
                 }
@@ -262,11 +267,13 @@ impl FramePlan {
                 }
             };
             let tint = item.straight_rgba();
+            let dark = item.dark_rgba();
             match draws.last_mut() {
                 Some(draw)
                     if draw.key == key
                         && draw.kind == kind
-                        && (kind == DrawKind::InstancedQuads || draw.tint == tint) =>
+                        && (kind == DrawKind::InstancedQuads
+                            || (draw.tint == tint && draw.dark == dark)) =>
                 {
                     match kind {
                         DrawKind::InstancedQuads => draw.instances.end += 1,
@@ -279,6 +286,7 @@ impl FramePlan {
                     key,
                     kind,
                     tint,
+                    dark,
                     instances: instance_range,
                     indices: index_range,
                 }),
@@ -414,9 +422,10 @@ impl std::error::Error for DeviceError {}
 /// [`BatchKey`] blend mode and the sampled texture. `wgpu` validates the
 /// combination at the draw call, exactly as it would for host-recorded draws.
 ///
-/// `tint` is the batch's straight RGBA multiplier. Triangle hosts upload it
-/// with the region uniform ([`crate::MeshUniforms`]); quad hosts can ignore it
-/// because every [`QuadInstance`] already carries its own colour.
+/// `tint` and `dark` are the batch's straight RGBA light and dark tint ends.
+/// Triangle hosts upload them with the region uniform ([`crate::MeshUniforms`]);
+/// quad hosts can ignore them because every [`QuadInstance`] already carries
+/// both ends. `dark` equals `tint` when the batch has no dark end.
 pub trait HostBatches {
     /// Set the pipeline and bind groups for one batch.
     fn begin_batch(
@@ -425,6 +434,7 @@ pub trait HostBatches {
         key: &BatchKey,
         kind: DrawKind,
         tint: [f32; 4],
+        dark: [f32; 4],
     );
 }
 
@@ -574,7 +584,7 @@ impl PreparedFrame {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_vertex_buffer(1, instances.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    host.begin_batch(pass, &draw.key, draw.kind, draw.tint);
+                    host.begin_batch(pass, &draw.key, draw.kind, draw.tint, draw.dark);
                     pass.draw_indexed(0..UNIT_QUAD_INDICES.len() as u32, 0, draw.instances.clone());
                 }
                 DrawKind::Triangles => {
@@ -584,7 +594,7 @@ impl PreparedFrame {
                     };
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    host.begin_batch(pass, &draw.key, draw.kind, draw.tint);
+                    host.begin_batch(pass, &draw.key, draw.kind, draw.tint, draw.dark);
                     pass.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
             }

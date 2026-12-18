@@ -3,7 +3,7 @@
 //! It is deliberately outside the animator Cargo workspace and proves that a
 //! standalone host can depend on the renderer with its `wgpu` feature enabled,
 //! build a draw list, validate it against a capability set, and read the
-//! 48-byte quad layout. It creates no device, queue or pipeline.
+//! 64-byte quad layout. It creates no device, queue or pipeline.
 
 use avengine_animator_render::{
     BlendSupport, Capabilities, DrawItem, DrawList, Geometry, Presentation, QuadInstance,
@@ -22,6 +22,7 @@ fn main() {
         draw_order: 0,
         blend: BlendMode::Normal,
         tint: SlotColor::new(1.0, 0.8, 0.6, 1.0),
+        dark_tint: None,
         texture: Some(avengine_animator_render::TextureBinding {
             asset: AssetId::from("torso"),
             region: Some([0, 0, 128, 128]),

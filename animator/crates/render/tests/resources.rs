@@ -40,6 +40,7 @@ mod gpu {
             draw_order: 0,
             blend: BlendMode::Normal,
             tint,
+            dark_tint: None,
             texture: Some(TextureBinding {
                 asset: asset.into(),
                 region: None,

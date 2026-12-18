@@ -57,7 +57,13 @@ selectTargets(document, { kinds: ["node", "clip"], ids: ["pelvis", "wave"] });
 //       rest: {...}, local: {...} },
 //     { kind: "clip", id: "wave", name: "Wave", duration_s: 2, looping: true,
 //       mask: null, transform_track_count: 12, attachment_track_count: 0,
-//       draw_order_track_count: 0, influence_track_count: 0, event_count: 0 } ] }
+//       draw_order_track_count: 0, influence_track_count: 0,
+//       path_track_count: 1,
+//       path_tracks: [{ constraint: "chain_on_path",
+//         start_key_times: [0], spacing_key_times: [],
+//         deform: { point_count: 4, closed: false,
+//           keys: [{ time_s: 0.5, offsets: [{ point: 0, offset: { x: 0, y: 2 } }] }] } }],
+//       event_count: 0 } ] }
 ```
 
 Query fields (all optional, unknown fields are refused):
@@ -98,6 +104,18 @@ concrete `source`, which it names in `source`; the link's own id in
 `invalid_value`.
 
 Events are returned as `{kind:"event", id, clip, index, time_s, payload}`.
+
+Clip rows report `path_track_count` and the `path_tracks` rows themselves,
+because a keyed path deformation names authored points a caller cannot derive
+from a count: `{constraint, start_key_times, spacing_key_times, deform}`,
+where `deform` is `{point_count, closed, keys:[{time_s, offsets}]}` with each
+offset `{point, offset}` and `null` for a track without deformation. The
+reference scan behind a patch also checks a deformation key's time range and
+strictly increasing key times, its point indices against the live curve, a
+repeated or descending point index and a finite offset, and it compares the
+track's topology binding with the curve's current points and wrap flag so a
+binding that no longer matches the path is a violation rather than a silent
+deformation of a different point.
 
 Annotations are returned in canonical `ObjectRef` order as
 `{kind:"annotation", id, target:{kind, id, clip}, roles, tags}`, where `target`

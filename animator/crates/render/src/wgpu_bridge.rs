@@ -137,7 +137,7 @@ pub struct BaselineDemands {
     pub max_bindings_per_bind_group: u32,
     /// One per-draw uniform buffer.
     pub max_uniform_buffers_per_shader_stage: u32,
-    /// The larger of the 32-byte sprite and 48-byte mesh uniforms.
+    /// The larger of the 32-byte sprite and 64-byte mesh uniforms.
     pub max_uniform_buffer_binding_size: u64,
     /// One atlas texture.
     pub max_sampled_textures_per_shader_stage: u32,
@@ -145,11 +145,12 @@ pub struct BaselineDemands {
     pub max_samplers_per_shader_stage: u32,
     /// Unit quad plus instances, or one indexed mesh vertex buffer.
     pub max_vertex_buffers: u32,
-    /// Sprite locations 0 to 4 are the largest input set.
+    /// Sprite locations 0 to 5 are the largest input set.
     pub max_vertex_attributes: u32,
-    /// 48-byte instance stride, or 16-byte mesh stride.
+    /// 64-byte instance stride, or 16-byte mesh stride.
     pub max_vertex_buffer_array_stride: u32,
-    /// UV and tint at most; `@builtin(position)` is not counted.
+    /// UV, light tint and dark tint at most; `@builtin(position)` is not
+    /// counted.
     pub max_inter_stage_shader_variables: u32,
     /// One colour target, no depth or stencil.
     pub max_color_attachments: u32,
@@ -166,7 +167,7 @@ pub const BASELINE_DEMANDS: BaselineDemands = BaselineDemands {
     max_sampled_textures_per_shader_stage: 1,
     max_samplers_per_shader_stage: 1,
     max_vertex_buffers: 2,
-    max_vertex_attributes: 5,
+    max_vertex_attributes: 6,
     max_vertex_buffer_array_stride: crate::QuadInstance::BYTE_SIZE as u32,
     max_inter_stage_shader_variables: 3,
     max_color_attachments: 1,
