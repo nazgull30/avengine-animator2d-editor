@@ -6,7 +6,7 @@ import type { GifTimeline } from "./codec/gif";
 import type { WebpTimeline } from "./codec/webp";
 import type { PreviewPose, VideoOptions } from "./exportVideo";
 import type { SheetInfo } from "./sheet/exportSheet";
-import { MAX_PADDING, MAX_CELL, MIN_CELL } from "./sheet/plan";
+import { MAX_PADDING, MAX_CELL, MIN_CELL, type SheetOptions } from "./sheet/plan";
 import {
   DEFAULT_EXPORT_SETTINGS,
   MAX_PROFILE_NAME,
@@ -236,6 +236,53 @@ function VideoDialog({
     setProfileNotice(`Deleted “${selected}”.`);
   }
 
+  /**
+   * The PNG archive: the capture path when WebGPU is selected, else PixiJS.
+   *
+   * A capture that cannot run (no package, no adapter, a lost device) is not a
+   * user error, so it falls back to the stage adapter exactly like the stage
+   * does. The settings and the entry names are shared by both paths.
+   */
+  async function pngWithCapture(
+    settings: VideoOptions,
+    signal: AbortSignal,
+    progress: (fraction: number) => void,
+  ) {
+    const { captureSelected, captureUnavailable, exportCapturePngZip } = await import(
+      "../capture/export"
+    );
+    if (captureSelected()) {
+      try {
+        return await exportCapturePngZip(session, images, settings, signal, progress);
+      } catch (reason) {
+        if (signal.aborted || !captureUnavailable(reason)) throw reason;
+      }
+    }
+    const { exportVideo } = await import("./exportVideo");
+    return exportVideo(session, images, settings, signal, progress, undefined);
+  }
+
+  /** The sprite sheet: the capture path when WebGPU is selected, else PixiJS. */
+  async function sheetWithCapture(
+    options: SheetOptions,
+    signal: AbortSignal,
+    progress: (fraction: number) => void,
+    preview?: PreviewPose,
+  ) {
+    const { captureSelected, captureUnavailable, exportCaptureSheet } = await import(
+      "../capture/export"
+    );
+    if (captureSelected() && !preview) {
+      try {
+        return await exportCaptureSheet(session, images, options, signal, progress);
+      } catch (reason) {
+        if (signal.aborted || !captureUnavailable(reason)) throw reason;
+      }
+    }
+    const { exportSpriteSheet } = await import("./sheet/exportSheet");
+    return exportSpriteSheet(session, images, options, signal, progress, preview);
+  }
+
   async function render() {
     if (job.current || result || !clips.length) return;
     reset();
@@ -247,13 +294,13 @@ function VideoDialog({
       if (job.current === controller)
         setProgress(Math.max(0, Math.min(1, fraction)));
     };
+    // The editor-only Preview pose (mix layers, angle preset, mirroring) has no
+    // capture-plan equivalent yet, so a selected capture stays off while it is
+    // in play and the stage adapter keeps its existing pixels.
+    const preview = usePreview ? matchingPreview : undefined;
     try {
       if (format === "sheet") {
-        const { exportSpriteSheet } = await import("./sheet/exportSheet");
-        if (signal.aborted) return;
-        const blob = await exportSpriteSheet(
-          session,
-          images,
+        const blob = await sheetWithCapture(
           {
             clip: clip || null,
             skin: skin || null,
@@ -267,7 +314,7 @@ function VideoDialog({
           },
           signal,
           report,
-          usePreview ? matchingPreview : undefined,
+          preview,
         );
         if (signal.aborted) return;
         if (!blob.size || blob.size > maxBytes) {
@@ -281,23 +328,20 @@ function VideoDialog({
       }
       const { exportVideo } = await import("./exportVideo");
       if (signal.aborted) return;
-      const blob = await exportVideo(
-        session,
-        images,
-        {
-          clip: clip || null,
-          skin: skin || null,
-          format,
-          preset,
-          stem: name,
-          repeats: Number(repeats),
-          background: transparent ? "transparent" : color,
-          maxBytes: isStatic(format) ? undefined : bytes,
-        },
-        signal,
-        report,
-        usePreview ? matchingPreview : undefined,
-      );
+      const settings: VideoOptions = {
+        clip: clip || null,
+        skin: skin || null,
+        format,
+        preset,
+        stem: name,
+        repeats: Number(repeats),
+        background: transparent ? "transparent" : color,
+        maxBytes: isStatic(format) ? undefined : bytes,
+      };
+      const blob =
+        format === "png" && !preview
+          ? await pngWithCapture(settings, signal, report)
+          : await exportVideo(session, images, settings, signal, report, preview);
       if (signal.aborted) return;
       const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
       if (!blob.size || blob.size > cap) {

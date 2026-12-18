@@ -22,8 +22,12 @@ const written = await compileModules(editor, scratch, [
   "src/capture/request.ts",
   "src/capture/alpha.ts",
   "src/capture/png.ts",
+  "src/video/codec/names.ts",
+  "src/video/codec/errors.ts",
   "src/capture/sheet.ts",
   "src/capture/frame.ts",
+  "src/capture/fit.ts",
+  "src/video/render/fit.ts",
   "src/renderer/gpuPackage.ts",
   "src/renderer/textures.ts",
   "src/video/sheet/plan.ts",
@@ -32,6 +36,7 @@ const written = await compileModules(editor, scratch, [
 
 const load = (file) => import(pathToFileURL(written.get(file)).href);
 const png = await load("src/capture/png.ts");
+const shared = await load("src/video/codec/names.ts");
 const sheet = await load("src/capture/sheet.ts");
 
 const camera = { scale: 0.5, origin_px: [160, 80] };
@@ -137,6 +142,65 @@ test("a sheet reuses the existing export grid, padding and side ceiling", () => 
   assert.equal(auto.layout.columns, 2);
   assert.equal(auto.layout.padding, 0);
   assert.equal(auto.settings.transparent, true);
+});
+
+test("a reel may name one clip per frame instead of timestamps", () => {
+  const plan = png.planPngSequence({
+    width: 64,
+    height: 48,
+    skin: "fabric",
+    camera,
+    frames: [
+      { clip: "wave", time_s: 0 },
+      { clip: "settle", time_s: 0.5 },
+      { clip: null, time_s: 1 },
+    ],
+  });
+  assert.deepEqual(plan.times_s, [0, 0.5, 1]);
+  assert.deepEqual(plan.names, [
+    "sequence_0001.png",
+    "sequence_0002.png",
+    "sequence_0003.png",
+  ]);
+  const sheetPlan = sheet.planCaptureSheet({
+    width: 64,
+    height: 48,
+    skin: "fabric",
+    camera,
+    background: "transparent",
+    columns: 2,
+    frames: [
+      { clip: "wave", time_s: 0 },
+      { clip: "settle", time_s: 0.5 },
+      { clip: "wave", time_s: 1 },
+    ],
+  });
+  assert.equal(sheetPlan.layout.frameCount, 3);
+  assert.deepEqual(sheetPlan.times_s, [0, 0.5, 1]);
+
+  const bad = [
+    [{ width: 64, height: 48, skin: "x", camera, times_s: [0], frames: [{ clip: "a", time_s: 0 }] }, /either times_s or frames/],
+    [{ width: 64, height: 48, skin: "x", camera, frames: [] }, /at least one frame/],
+    [{ width: 64, height: 48, skin: "x", camera, frames: [{ clip: "a", time_s: -1 }] }, /frames\[0\]\.time_s must not be negative/],
+    [{ width: 64, height: 48, skin: "x", camera, frames: [{ clip: "", time_s: 0 }] }, /frames\[0\]\.clip must be a non-empty id/],
+  ];
+  for (const [input, message] of bad) {
+    assert.throws(
+      () => png.planPngSequence(input),
+      (error) => error.name === "CaptureRequestError" && message.test(error.message),
+      String(message),
+    );
+  }
+});
+
+test("capture naming is the shared PNG export naming", () => {
+  const names = shared;
+  for (const stem of [undefined, "reel", "Fabric Breeze/left", "...", "take_2"]) {
+    for (const count of [1, 3, 12, 1000]) {
+      assert.deepEqual(png.sequenceFrameNames(stem, count), names.pngFrameNames(stem, count));
+      assert.equal(png.sequenceStem(stem), names.safeStem(stem));
+    }
+  }
 });
 
 test("a sheet rejects padding, cell, column and workload limits", () => {

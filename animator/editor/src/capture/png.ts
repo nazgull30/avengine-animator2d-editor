@@ -8,17 +8,22 @@
 //
 // A sequence shares one offscreen session with one device and one texture set,
 // exactly like the video worker, and applies the explicit camera and background
-// alpha of every requested timestamp. Entry order follows `times_s`, names
-// follow the PNG export already used by the video dialog so a later wiring pass
-// can package the same files.
+// alpha of every requested frame. Entry order follows the requested frames, and
+// the names come from the PNG export the video dialog already writes, so a
+// capture packages exactly the same archive entries.
 
 import { openCapture, type CaptureFrame, type CaptureSource } from "./frame";
+import { fitCaptureCamera } from "./fit";
 import {
   CaptureRequestError,
   MAX_CAPTURE_SIDE,
   MIN_CAPTURE_SIDE,
+  reelFrames,
   type CaptureCamera,
+  type CaptureReelFrame,
+  type CaptureReelFramesInput,
 } from "./request";
+import { pngFrameNames, safeStem } from "../video/codec/names";
 
 /** One RGBA8 image to encode. */
 export type RawImage = {
@@ -30,8 +35,6 @@ export type RawImage = {
 
 /** Hard ceiling on one PNG sequence; one frame per offscreen readback. */
 export const MAX_SEQUENCE_FRAMES = 4096;
-
-const DEFAULT_STEM = "sequence";
 
 function context(width: number, height: number) {
   if (typeof OffscreenCanvas === "function") {
@@ -81,17 +84,16 @@ export async function encodePngBase64(image: RawImage): Promise<string> {
   return url.slice(prefix.length);
 }
 
-/** A file-system-safe stem shared by every sequence entry. */
-export function sequenceStem(stem: string | undefined): string {
-  const cleaned = (stem ?? DEFAULT_STEM)
-    .replace(/[^\p{L}\p{N}_.-]+/gu, "_")
-    .replace(/^[._-]+|[._-]+$/g, "")
-    .slice(0, 100);
-  return cleaned || DEFAULT_STEM;
-}
+/**
+ * A file-system-safe stem shared by every sequence entry.
+ *
+ * This is the stem the video dialog's PNG export already uses, so a captured
+ * archive and a stage archive name their entries identically.
+ */
+export const sequenceStem = safeStem;
 
 /**
- * Frame entry names, one-based, matching `video/codec/png.ts`.
+ * Frame entry names, one-based, from the shared PNG export naming.
  *
  * Padding is at least four digits and expands with the real frame count, so a
  * sequence keeps a sortable order whatever stem the caller chose.
@@ -100,26 +102,28 @@ export function sequenceFrameNames(stem: string | undefined, frameCount: number)
   if (!Number.isInteger(frameCount) || frameCount < 1) {
     throw new CaptureRequestError("invalid_request", "frameCount must be a positive integer");
   }
-  const base = sequenceStem(stem);
-  const width = Math.max(4, String(frameCount).length);
-  return Array.from(
-    { length: frameCount },
-    (_, index) => `${base}_${String(index + 1).padStart(width, "0")}.png`,
-  );
+  return pngFrameNames(stem, frameCount);
 }
 
-/** Caller request for one PNG sequence over explicit timestamps. */
-export type PngSequenceRequest = {
+/** One encoded frame as bytes, for a caller that packages the entries. */
+export function decodePngBase64(png: string): Uint8Array {
+  const binary = atob(png);
+  const bytes = new Uint8Array(binary.length);
+  for (let at = 0; at < binary.length; at += 1) bytes[at] = binary.charCodeAt(at);
+  return bytes;
+}
+
+/** Caller request for one PNG sequence over explicit frames. */
+export type PngSequenceRequest = CaptureReelFramesInput & {
   readonly width: number;
   readonly height: number;
   readonly skin: string;
   readonly clip?: string | null;
   readonly pose?: string | null;
-  readonly camera: CaptureCamera;
+  /** Explicit camera; omitted measures the frames and fits artwork instead. */
+  readonly camera?: CaptureCamera;
   /** Alpha written to the shared clear background, 0..1; defaults to opaque. */
   readonly alpha?: number;
-  /** Timestamps to capture, in the order the entries appear. */
-  readonly times_s: readonly number[];
   /** Download stem the entry names derive from. */
   readonly stem?: string;
   readonly signal?: AbortSignal;
@@ -172,30 +176,20 @@ function side(value: unknown, name: string): number {
   return value;
 }
 
-function timestamp(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return invalid(`${name} must be a non-negative finite number`);
-  }
-  return value;
-}
+
 
 /**
  * Resolve one sequence request before any device is created.
  *
- * The camera and alpha are the caller's, never the editor's; a sequence at one
- * size cannot mix target sizes, so every entry shares them.
+ * Every entry of one sequence shares a target size, an alpha and a stem; the
+ * clip is either named once or per frame. A missing camera means the capture
+ * fits the artwork before it encodes anything.
  */
 export function planPngSequence(request: PngSequenceRequest): PngSequencePlan {
   if (!request || typeof request !== "object") invalid("a sequence request must be an object");
   const width = side(request.width, "width");
   const height = side(request.height, "height");
-  const times = request.times_s;
-  if (!Array.isArray(times) || times.length === 0) {
-    invalid("a sequence needs at least one timestamp");
-  }
-  if (times.length > MAX_SEQUENCE_FRAMES) {
-    invalid(`a sequence holds at most ${MAX_SEQUENCE_FRAMES} frames`);
-  }
+  const frames = reelFrames(request, MAX_SEQUENCE_FRAMES);
   const alpha = request.alpha === undefined ? 1 : request.alpha;
   if (typeof alpha !== "number" || !Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
     invalid("alpha must be in 0..1");
@@ -204,8 +198,8 @@ export function planPngSequence(request: PngSequenceRequest): PngSequencePlan {
     width,
     height,
     alpha,
-    times_s: times.map((value, index) => timestamp(value, `times_s[${index}]`)),
-    names: sequenceFrameNames(request.stem, times.length),
+    times_s: frames.map((frame) => frame.time_s),
+    names: sequenceFrameNames(request.stem, frames.length),
   };
 }
 
@@ -237,6 +231,7 @@ export async function capturePngSequence(
   options: { module?: unknown } = {},
 ): Promise<CapturedPngSequence> {
   const plan = planPngSequence(request);
+  const frames: readonly CaptureReelFrame[] = reelFrames(request, MAX_SEQUENCE_FRAMES);
   throwIfAborted(request.signal);
   const session = await openCapture(source, {
     width: plan.width,
@@ -244,28 +239,37 @@ export async function capturePngSequence(
     module: options.module,
   });
   try {
+    const camera =
+      request.camera ??
+      (await fitCaptureCamera(session, {
+        width: plan.width,
+        height: plan.height,
+        skin: request.skin,
+        pose: request.pose ?? null,
+        frames,
+      }));
     const entries: PngSequenceEntry[] = [];
     let reported = 0;
-    for (let index = 0; index < plan.times_s.length; index += 1) {
+    for (let index = 0; index < frames.length; index += 1) {
       throwIfAborted(request.signal);
-      const time_s = plan.times_s[index];
+      const reelFrame = frames[index];
       const name = plan.names[index];
-      if (time_s === undefined || name === undefined) {
+      if (reelFrame === undefined || name === undefined) {
         throw new CaptureRequestError("invalid_request", `no sequence entry for index ${index}`);
       }
       const frame: CaptureFrame = await session.frame({
         width: plan.width,
         height: plan.height,
-        clip: request.clip ?? null,
+        clip: reelFrame.clip,
         skin: request.skin,
         pose: request.pose ?? null,
-        time_s,
-        camera: request.camera,
+        time_s: reelFrame.time_s,
+        camera,
         alpha: plan.alpha,
       });
       const png = await encodePngBase64(frame);
       entries.push({ name, png, time_s: frame.time_s, background: frame.background });
-      reported = reportProgress(request.onProgress, reported, (index + 1) / plan.times_s.length);
+      reported = reportProgress(request.onProgress, reported, (index + 1) / frames.length);
     }
     throwIfAborted(request.signal);
     return {

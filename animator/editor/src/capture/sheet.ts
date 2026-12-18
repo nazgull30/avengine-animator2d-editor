@@ -20,8 +20,15 @@ import {
   type SheetSettings,
 } from "../video/sheet/plan";
 import { openCapture, type CaptureFrame, type CaptureSource } from "./frame";
+import { fitCaptureCamera } from "./fit";
 import { encodePngBase64, type RawImage } from "./png";
-import { CaptureRequestError, type CaptureCamera } from "./request";
+import {
+  CaptureRequestError,
+  reelFrames,
+  type CaptureCamera,
+  type CaptureReelFrame,
+  type CaptureReelFramesInput,
+} from "./request";
 
 export { MAX_PADDING, MAX_SHEET_CELLS, MAX_SHEET_SIDE } from "../video/sheet/plan";
 
@@ -94,7 +101,7 @@ export function composeSheet(
 }
 
 /** Caller request for one captured sprite sheet. */
-export type CaptureSheetRequest = {
+export type CaptureSheetRequest = CaptureReelFramesInput & {
   /** Cell width in pixels; the shared sprite sheet export allows 32..2160. */
   readonly width: number;
   /** Cell height in pixels; the shared sprite sheet export allows 32..2160. */
@@ -102,7 +109,8 @@ export type CaptureSheetRequest = {
   readonly skin: string;
   readonly clip?: string | null;
   readonly pose?: string | null;
-  readonly camera: CaptureCamera;
+  /** Explicit camera; omitted measures the cells and fits artwork instead. */
+  readonly camera?: CaptureCamera;
   /**
    * Alpha written to the shared clear background, 0..1.
    *
@@ -116,8 +124,6 @@ export type CaptureSheetRequest = {
   readonly padding?: number;
   /** Fixed columns, or `null`/omitted for a near-square grid. */
   readonly columns?: number | null;
-  /** Timestamps to capture, in the order the cells appear. */
-  readonly times_s: readonly number[];
   readonly signal?: AbortSignal;
   readonly onProgress?: (fraction: number) => void;
 };
@@ -158,13 +164,6 @@ function wrapped<T>(work: () => T): T {
   }
 }
 
-function planar(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return invalid(`${name} must be a non-negative finite number`);
-  }
-  return value;
-}
-
 /** Resolve a `#RRGGBB` fill, or `null` for a transparent sheet. */
 export function sheetBackground(background: string): Rgb | null {
   if (background === "transparent") return null;
@@ -191,13 +190,7 @@ export function planCaptureSheet(request: CaptureSheetRequest): CaptureSheetPlan
   if (typeof request.skin !== "string" || request.skin.length === 0) {
     invalid("skin must be a non-empty id");
   }
-  const times = request.times_s;
-  if (!Array.isArray(times) || times.length === 0) {
-    invalid("a sheet needs at least one timestamp");
-  }
-  if (times.length > MAX_SHEET_CELLS) {
-    invalid(`a sheet holds at most ${MAX_SHEET_CELLS} cells`);
-  }
+  const frames = reelFrames(request, MAX_SHEET_CELLS);
   const alpha = request.alpha === undefined ? 0 : request.alpha;
   if (typeof alpha !== "number" || !Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
     invalid("alpha must be in 0..1");
@@ -207,7 +200,7 @@ export function planCaptureSheet(request: CaptureSheetRequest): CaptureSheetPlan
       clip: request.clip ?? null,
       skin: request.skin,
       // Preset and repeats only shape the shared reel; a captured sheet names
-      // its timestamps directly, so the preset does not affect its grid.
+      // its frames directly, so the preset does not affect its grid.
       preset: "standard",
       repeats: 1,
       background: request.background,
@@ -217,11 +210,11 @@ export function planCaptureSheet(request: CaptureSheetRequest): CaptureSheetPlan
       columns: request.columns ?? null,
     }),
   );
-  const layout = wrapped(() => planSheetLayout(times.length, settings));
+  const layout = wrapped(() => planSheetLayout(frames.length, settings));
   return {
     settings,
     layout,
-    times_s: times.map((value, index) => planar(value, `times_s[${index}]`)),
+    times_s: frames.map((frame) => frame.time_s),
     alpha,
   };
 }
@@ -319,6 +312,7 @@ export async function captureSpriteSheet(
 ): Promise<CaptureSheet> {
   const plan = planCaptureSheet(request);
   const { layout } = plan;
+  const reelFramesList: readonly CaptureReelFrame[] = reelFrames(request, MAX_SHEET_CELLS);
   throwIfAborted(request.signal);
   const session = await openCapture(source, {
     width: layout.cellWidth,
@@ -326,23 +320,36 @@ export async function captureSpriteSheet(
     module: options.module,
   });
   try {
+    const camera =
+      request.camera ??
+      (await fitCaptureCamera(session, {
+        width: layout.cellWidth,
+        height: layout.cellHeight,
+        skin: request.skin,
+        pose: request.pose ?? null,
+        frames: reelFramesList,
+      }));
     const frames: CaptureFrame[] = [];
     let reported = 0;
-    for (const time_s of plan.times_s) {
+    for (const reelFrame of reelFramesList) {
       throwIfAborted(request.signal);
       frames.push(
         await session.frame({
           width: layout.cellWidth,
           height: layout.cellHeight,
-          clip: request.clip ?? null,
+          clip: reelFrame.clip,
           skin: request.skin,
           pose: request.pose ?? null,
-          time_s,
-          camera: request.camera,
+          time_s: reelFrame.time_s,
+          camera,
           alpha: plan.alpha,
         }),
       );
-      reported = reportProgress(request.onProgress, reported, frames.length / plan.times_s.length);
+      reported = reportProgress(
+        request.onProgress,
+        reported,
+        frames.length / reelFramesList.length,
+      );
     }
     throwIfAborted(request.signal);
     const image = composeSheetImage(frames, layout, plan.settings.background);
