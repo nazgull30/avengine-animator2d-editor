@@ -14,9 +14,9 @@ import "./characterPicker.css";
 // `mix-and-match` reads like the document's own name, "Mix and Match": `and`
 // stays lower case unless it opens the label.
 const LOWERCASE_WORDS = new Set(["and", "of", "the"]);
-const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
-  id,
-  label: id
+/** Menu and loading label of one example pack directory. */
+export function exampleLabel(id: string): string {
+  return id
     .replace(/[_-]+/g, " ")
     .split(" ")
     .map((word, index) =>
@@ -24,7 +24,11 @@ const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
         ? word
         : word.replace(/\b\w/g, (letter) => letter.toUpperCase()),
     )
-    .join(" "),
+    .join(" ");
+}
+const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
+  id,
+  label: exampleLabel(id),
   licensed: hasBundledLicense(id),
 }));
 
