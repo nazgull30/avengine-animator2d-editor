@@ -1,0 +1,23 @@
+[package]
+name = "avengine-animator-native-frame-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Isolated native host that re-renders the Pixi parity captures on Metal and compares both products with one text-metric implementation"
+
+# Its own workspace root, so the comparison tool is not a member of
+# `animator/Cargo.toml` and shares no build with the editor or with the
+# unrelated render-host and Android consumers.
+[workspace]
+
+[dependencies]
+avengine-animator-render = { path = "../../animator/crates/render", features = ["wgpu"] }
+avengine-animator-runtime = { path = "../../animator/crates/runtime" }
+avengine-animator-schema = { path = "../../animator/crates/schema" }
+# Host-side PNG decode and evidence encoding. The render crate never opens a file.
+png = "=0.18.1"
+# The capture manifest and the comparison report are text.
+serde_json = "1"
+# The host chooses the backend. Metal is the machine this comparison was
+# measured on; no animator crate names it.
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }

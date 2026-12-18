@@ -21,3 +21,4 @@ animator/editor/dist/
 # build, so they keep no pinned lockfile.
 /consumers/native-drawlist/Cargo.lock
 /consumers/native-render-host/Cargo.lock
+/consumers/native-frame-parity/Cargo.lock

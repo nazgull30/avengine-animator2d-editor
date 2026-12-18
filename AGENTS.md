@@ -67,6 +67,8 @@ npm --prefix animator/editor run build
 
 Parity against the removed Rust implementation is differential and read-only: point `ANIMATOR_MCP_ORACLE` at an externally built `avengine-animator-mcp` binary to run `node --test animator/mcp/tests/standalone.parity.mjs`, which is skipped without it.
 
+The aligned native and Pixi comparison is two steps: capture the production video stage with `node tests/native-frame-parity.mjs ../../runs/native-parity` from `animator/editor`, then replay and compare it on Metal with `cargo test --offline --manifest-path consumers/native-frame-parity/Cargo.toml`. Both skip or report their own gaps rather than weakening the tolerances documented in [the parity guide](consumers/native-frame-parity/README.md).
+
 Run browser tests from `animator/editor` with Playwright and Chromium. Pick the matching `tests/*.mjs` command from the [editor guide](animator/editor/README.md) and write captures under `runs/`. For documentation changes, check relative links, asset paths and `git diff --check`.
 
 To serialize a build with a timeout, use the [build guard](scripts/with-build-slot.sh) with absolute paths.
