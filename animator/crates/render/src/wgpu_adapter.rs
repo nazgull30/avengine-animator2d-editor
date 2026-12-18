@@ -156,6 +156,10 @@ pub enum DrawKind {
 }
 
 /// One contiguous draw the adapter records into the host pass.
+///
+/// `key` carries the texture, atlas region, blend mode and clip every item in
+/// the run shares, so a host can select one pipeline and one region uniform per
+/// draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlannedDraw {
     /// Texture, blend mode and clip every item in the run shares.
@@ -171,8 +175,8 @@ pub struct PlannedDraw {
 /// CPU-only geometry and draw ranges for one frame.
 ///
 /// Item order is the draw list's order and is never re-sorted; only adjacent
-/// items sharing `(texture, blend, clip)` and geometry shape merge into one
-/// [`PlannedDraw`].
+/// items sharing `(texture, region, blend, clip)` and geometry shape merge into
+/// one [`PlannedDraw`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FramePlan {
     /// Quad instances in draw order.
@@ -208,6 +212,7 @@ impl FramePlan {
             }
             let key = BatchKey {
                 texture: item.texture.as_ref().map(|texture| texture.asset.clone()),
+                region: item.texture.as_ref().and_then(|texture| texture.region),
                 blend: item.blend,
                 clip: item.clip.clone(),
             };

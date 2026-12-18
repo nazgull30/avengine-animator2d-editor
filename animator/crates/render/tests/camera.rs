@@ -258,7 +258,7 @@ fn unmirrored_camera_presents_the_same_projection() {
         3.0,
     )
     .expect("camera");
-    let presentation = camera.presentation().expect("presentation");
+    let presentation = camera.presentation();
     for world in [
         Vec2::ZERO,
         Vec2::new(10.0, -5.0),
@@ -274,12 +274,40 @@ fn unmirrored_camera_presents_the_same_projection() {
 }
 
 #[test]
-fn presentation_refuses_a_mirrored_camera() {
-    let camera = camera(Vec2::ZERO, [0.5, 0.5], 1.0);
-    assert!(camera.presentation().is_some());
-    assert!(camera.with_mirroring(true, false).presentation().is_none());
-    assert!(camera.with_mirroring(false, true).presentation().is_none());
-    assert!(camera.with_mirroring(true, true).presentation().is_none());
+fn presentation_carries_per_axis_mirroring() {
+    let base = Camera::new(
+        viewport(800.0, 600.0, 1.5),
+        Vec2::new(10.0, -5.0),
+        [0.25, 0.75],
+        3.0,
+    )
+    .expect("camera");
+    let samples = [
+        Vec2::ZERO,
+        Vec2::new(10.0, -5.0),
+        Vec2::new(-40.0, 30.0),
+        Vec2::new(2.5, 7.5),
+    ];
+    for (mirror_x, mirror_y) in [(false, false), (true, false), (false, true), (true, true)] {
+        let camera = base.with_mirroring(mirror_x, mirror_y);
+        let presentation = camera.presentation();
+        assert_eq!(presentation.mirror_x(), mirror_x);
+        assert_eq!(presentation.mirror_y(), mirror_y);
+        for world in samples {
+            let projected = camera.project(world).expect("project");
+            let presented = presentation.to_pixels(world);
+            assert!(
+                (projected[0] as f32 - presented[0]).abs() < 1e-3
+                    && (projected[1] as f32 - presented[1]).abs() < 1e-3,
+                "mirror ({mirror_x}, {mirror_y}) drifted at {world:?}"
+            );
+            let round_trip = presentation.to_document(presented).expect("invertible");
+            assert!((round_trip.x - world.x).abs() < 1e-3);
+            assert!((round_trip.y - world.y).abs() < 1e-3);
+        }
+        let pivot = camera.project(camera.origin()).expect("origin");
+        assert_point(pivot, camera.pivot_px());
+    }
 }
 
 #[test]
@@ -484,6 +512,6 @@ fn degenerate_attachment_axes_are_rejected() {
 #[test]
 fn presentation_rejects_a_non_finite_frame_source() {
     let camera = camera(Vec2::ZERO, [0.5, 0.5], 1.0);
-    let presentation: Presentation = camera.presentation().expect("presentation");
+    let presentation: Presentation = camera.presentation();
     assert!(presentation.is_finite());
 }

@@ -4,7 +4,8 @@ Engine-neutral native draw list for one sampled animator frame, plus an
 optional `wgpu` mapping and adapter. It implements the crate half of
 [`docs/native-render-contract.md`](../../../docs/native-render-contract.md) and
 stops there: no instance, device, queue, surface, window, pipeline or shader
-exists in this crate, and none is created by it. The adapter borrows a
+exists in this crate, and none is created by it. It does publish reference
+WGSL sprite text and a per-draw uniform. The adapter borrows a
 host-owned device, queue, colour target format and pass to upload one frame's
 geometry and record its draws, and the optional `GpuAtlas` uploads host-supplied
 RGBA8 bytes to a texture the host already owns the device for.
@@ -13,17 +14,22 @@ The host owns the device and the backend. The animator publishes what to draw.
 
 ## What it produces
 
-- `Presentation` applies `pixel = (p * pixels_per_unit) * scale + offset` and
-  the single `pixel.y = frame_height - pixel.y` flip. It is the only Y flip in
-  the pipeline. `to_document` is its exact inverse and the builder rejects a
-  non-finite or zero-scale presentation instead of emitting `NaN`.
+- `Presentation` applies `pixel = (p * pixels_per_unit) * scale * axis + offset`
+  and the single `pixel.y = frame_height - pixel.y` flip. It is the only Y flip
+  in the pipeline. `with_mirroring` negates either axis before that flip, and
+  `quad_uv_rect` flips a quad's UV rect on the mirrored axis so artwork mirrors
+  with its geometry. `to_document` is its exact inverse and the builder rejects
+  a non-finite or zero-scale presentation instead of emitting `NaN`.
 - `Camera` and `Viewport` are the CPU camera: world `+X` right and `+Y` up in
   rig units, viewport `+X` right and `+Y` down in physical pixels, a normalized
   pivot, `zoom` in logical pixels per rig unit, a `pixel_ratio` and independent
   per-axis mirroring. `world_to_viewport` applies the same single Y flip as
   `Presentation`; `project`, `unproject`, `framed`, `zoomed`, `zoom_about`,
   `panned` and `project_attachment` are pure `f64` math. `presentation()`
-  returns the matching `Presentation` for an unmirrored camera.
+  returns the matching `Presentation` for every mirror combination, so a
+  mirrored camera never needs the `world_to_viewport` matrix or a mesh fallback.
+- `Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
+  the same frame from a camera directly, which is the camera-to-GPU entry point.
 - `Frame::from_document(document, request, presentation)` runs the shared
   sampler, the shared mesh resolver and the conversion in one call, so a host
   builds pixels directly from the Rust sample with no JSON round trip. The
@@ -42,8 +48,14 @@ The host owns the device and the backend. The animator publishes what to draw.
   requires. Clipping never removes a drawable. The `wgpu` adapter does not
   apply the intersection yet; it rejects a clipped frame instead of drawing
   it unclipped.
-- `DrawList::batches()` merges only *adjacent* items sharing `(texture, blend,
-  clip)`.
+- `DrawList::batches()` merges only *adjacent* items sharing `(texture, region,
+  blend, clip)`.
+- `SPRITE_WGSL` and `SpriteUniforms` are a reference sprite pass: the shader
+  maps pixel positions to clip space, applies the straight RGBA tint, and
+  clamps the interpolated atlas UV to the region's outer texel centres, so a
+  bilinear tap never reads a neighbouring atlas region. `SpriteUniforms` derives
+  the region and texel size from a source-pixel region and carries the 32-byte
+  layout a host uploads. `SPRITE_INSTANCE_ATTRIBUTES` states the vertex layout.
 - `Capabilities` plus `DrawList::validate` reject a frame that needs an
   undeclared blend mode or a texture region above the host limit, rather than
   silently drawing it as `normal`.
@@ -76,24 +88,38 @@ ratio in one place:
 
 The module uses `f64` and pulls no `wgpu` type, with or without the feature.
 
-### Camera verification
+### Camera and sprite verification
 
-The camera checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
+The camera, sprite and pixel checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
 `CARGO_TARGET_DIR=$PWD/runs/target`, `CARGO_BUILD_JOBS=2`,
 `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_TEST_DEBUG=0`:
 
 | Command | Result |
 | --- | --- |
-| `cargo test --locked -p avengine-animator-render` | 39 passed in 8 suites |
-| `cargo test --offline -p avengine-animator-render --features wgpu` | 50 passed in 8 suites |
-| `cargo test --locked` (workspace) | 1245 passed in 142 suites |
+| `cargo test --locked -p avengine-animator-render` | 50 passed in 8 suites |
+| `cargo test --offline -p avengine-animator-render --features wgpu` | 68 passed in 8 suites |
+| `cargo test --locked` (workspace) | 1256 passed |
 | `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
 
-The camera is not yet wired into `Frame::from_document`: a host still passes
-its `Presentation` to the builder and uses the camera for input, overlays and
-custom draw lists until that integration has its own test. Mirroring cannot be
-expressed through `Presentation`, so a mirrored frame needs the
-`world_to_viewport` matrix. No pixel or GPU result is claimed for the camera.
+`Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
+the draw list from a camera directly. `tests/sprite.rs` walks Orbit and Owl
+through all four mirror combinations and checks, per item, that a quad's centre
+is the camera projection of its pivot, that its size stays positive, and that a
+mesh corner's region-relative UV names the world corner it sits on.
+`tests/camera.rs` checks that `presentation().to_pixels` equals `project` and
+that `to_document` inverts it for every mirror combination.
+
+The pixel half ran on `Apple M1 (Metal)`: a test host uploads an 8x8 atlas
+through `GpuAtlas`, builds a pipeline from `SPRITE_WGSL`, records prepared
+frames into its own pass and reads the target back. A 4x4 checker region inside
+a blue 8x8 atlas drawn at 2x has no blue tap (`pixel[2] == 0` in every pixel), so
+the neighbouring region cannot bleed; at 1:1 the four interior texel centres
+read back exactly. Two one-pixel crops drawn side by side stay
+`[255, 0, 0, 255]` and `[0, 255, 0, 255]` in every row, and a mirrored two-texel
+crop swaps its columns exactly. A half-alpha green over opaque red reads back
+`[127, 128, 0, 255]`, the blue square drawn last stays `[0, 0, 255, 255]`, and
+Orbit's axis-aligned slots render through the host pass while a discarded
+encoder leaves the target byte for byte unchanged.
 
 ### Rejected frames
 
@@ -122,6 +148,8 @@ on `wgpu =30.0.1` with `default-features = false` and only maps types:
 - `downlevel_limits(&adapter_limits)` is
   `Limits::downlevel_defaults().using_resolution(adapter)`.
 - `capabilities_from_limits(&limits)` derives the draw-list capability set.
+- `SPRITE_WGSL` and `SpriteUniforms` are always available, with or without the
+  feature: the shader is text and the uniform is a plain 32-byte struct.
 - `REQUIRED_FEATURES` is `Features::empty()`.
 
 ### Host-owned device, target and pass
@@ -140,7 +168,9 @@ frame.draw(&mut pass, &host_batches);
   channel space, and rejects a depth or stencil format.
 - `FramePlan::from_draw_list` is pure CPU work: quad instances, mesh vertices
   and indices, and one `PlannedDraw` per adjacent run sharing
-  `(texture, blend, clip)` and geometry shape. Order is the draw list's.
+  `(texture, region, blend, clip)` and geometry shape. Order is the draw list's.
+  The region is part of the identity because the sprite shader maps exactly one
+  atlas region per draw, so two crops of one asset never merge.
 - `PreparedFrame::prepare` validates the frame against the device's
   capability set and limits, then creates the frame buffers and fills them
   with `Queue::write_buffer`. It submits nothing; the writes are flushed by
@@ -217,13 +247,44 @@ straight-alpha blend: the opaque left edge stays `[0, 255, 0, 255]` /
 and the zero-alpha corner stays `[0, 0, 0, 255]`, which proves `ClampToEdge`
 and straight-alpha compositing in encoded space rather than wrapping.
 
+### Sprite pass
+
+`shaders/sprite.wgsl` is published as `SPRITE_WGSL`; the host still owns the
+pipeline, bind group, sampler, blend state, target and pass. The shader expects
+the unit quad in vertex slot 0 and the 48-byte `QuadInstance` in slot 1 at
+locations 1 to 4 (`SPRITE_INSTANCE_ATTRIBUTES`), one uniform per draw from
+`SpriteUniforms`, and group 1 with the atlas texture plus its clamp-to-edge
+sampler.
+
+- Positions arrive in physical pixels, so the camera projection, mirroring and
+the single Y flip already happened in the draw list; the vertex stage only maps
+pixels to clip space.
+- The fragment stage maps the interpolated region-relative UV into the atlas and
+clamps it to the region's outer texel centres. Interior UVs are untouched, and a
+one-texel region collapses to that texel's centre.
+- `SpriteUniforms::new(target_px, region, texture_px)` derives the normalized
+region and texel size, rejects a non-finite target, an empty atlas, an empty
+region and a region outside the atlas, and serializes to the 32-byte layout.
+`SpriteUniforms::atlas_uv` is the CPU mirror of the shader clamp for tests.
+- The batch key carries the source-pixel region, so a host selects one uniform
+per draw and two crops of one asset never merge.
+
+Reproducible verification: `tests/sprite.rs` runs four CPU tests in the default
+build and eight tests with `--features wgpu`. The GPU half prints the adapter and
+skips when none exists; on this machine it was `Apple M1 (Metal)`. Readback
+proved no neighbour bleed at 2x scale, exact interior texel centres at 1:1,
+exact one-pixel crops, exact mirrored columns, half-alpha tint over red and
+instance order inside one batch.
+
 ## Checks
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test camera
+cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test sprite
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test sprite
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
 ```
@@ -247,7 +308,10 @@ invalid clip outlines, surface sampling errors and the inverse presentation.
 `tests/camera.rs` covers the declared axes, fixed contain framing on square and
 non-square viewports, project/unproject round trips across pixel ratios and
 mirror combinations, zoom about an anchor, panning, attachment axes, the
-`Presentation` bridge and every rejected input.
+`Presentation` bridge (including per-axis mirroring) and every rejected input.
+`tests/sprite.rs` covers the sprite uniform, its rejects, camera quad and mesh
+UV orientation on Orbit and Owl through all mirror combinations, adjacent
+batches split by region, and the Metal readback checks listed above.
 
 The `wgpu` tests stand in for a real host: a test-only `wgpu` dev-dependency
 with one backend and WGSL builds a trivial pipeline, requests a device, fills a
@@ -265,13 +329,14 @@ tests print a skip reason; the CPU planning tests always run.
 - No texture decoding or bind group, and no pipeline, shader or blend
   application: the host decodes its image into RGBA8 bytes, and its
   `HostBatches` selects the pipeline and bind group per batch. Upload itself
-  is `TextureImage`/`TextureAtlas` on the CPU and `GpuAtlas` behind `wgpu`;
-  the adapter's only pixel check is the test host's own readback.
-- A cropped region samples one shared base texture, so bilinear filtering at an
-  interior region edge blends a neighbouring atlas texel. `tests/texture_atlas.rs`
-  pins that behaviour; a host that needs hard region edges must upload gutters
-  or clamp its UVs to texel centres. Regions flush with the image border clamp
-  exactly like the whole image.
+  is `TextureImage`/`TextureAtlas` on the CPU and `GpuAtlas` behind `wgpu`.
+  `SPRITE_WGSL` and `SpriteUniforms` are published text and data, not a
+  pipeline, and the only pixel checks are the test host's own readbacks.
+- A cropped region samples one shared base texture. The reference sprite shader
+  clamps to the region's outer texel centres so no neighbour bleeds, but a host
+  that writes its own shader must keep that clamp or upload gutters, and
+  `tests/texture_atlas.rs` still pins the raw clamped sampler behaviour of a
+  region edge.
 - Uploads are one mip level, no array layers and no compression, and an asset
   image is replaced by `remove` plus `ensure`, not by re-uploading under the
   same id.
@@ -279,8 +344,18 @@ tests print a skip reason; the CPU planning tests always run.
   both reference hosts, so a frame needing one is rejected before upload.
 - A target must not be an sRGB format until blending in linear space is
   measured against the editor preview; the rejection is deliberate.
-- Quad instances stay axis-aligned; a rotated or mirrored rect is emitted as a
-  mesh, so a host that only draws quads must convert it.
+- A quad stays a positive axis-aligned rectangle and mirrors through its UV
+  rect, so a mirrored camera keeps instancing; a rotated or negative-size rect
+  is emitted as a mesh with mirrored UVs, so a host that only draws quads must
+  convert it.
+- The sprite shader draws instanced quads only; triangle batches need the
+  host's mesh pipeline. The `wgpu` sprite test filters meshes out of its Orbit
+  pass and covers the mesh UV orientation on the CPU instead.
+- No window-free capture path exists yet: the sprite receipt is numeric
+  readback inside the test host, and no PNG or image is produced.
+- Orbit ships no texture bytes or image attachments, so its GPU receipt uses a
+  synthetic white atlas for the rect slots; texture pixels were measured on the
+  synthetic atlas and the Owl frame geometry against the camera.
 - The vertex layouts are fixed: unit quad in slot 0 plus instances in slot 1,
   or `MeshVertex` in slot 0. A host shader must match them; mismatches surface
   as `wgpu` validation errors at the draw call.
