@@ -588,6 +588,15 @@ h2 small {
   position: absolute;
   inset: 0;
 }
+.stageOverlays {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.stageOverlays canvas {
+  display: block;
+}
 .hand {
   cursor: grab;
 }
@@ -1839,6 +1848,15 @@ p {
 /* Renderer choice. The PixiJS stage stays mounted behind a WebGPU canvas, so a
    switch back is instant and never resets the document or the selection. */
 .viewport.webgpu > .stage:not(.webgpuStage) {
+  /* Keep the PixiJS document layer mounted for an instant switch, but let the
+     Rust canvas below win pointer input and pixels. DOM overlays stay on top. */
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: visible;
+}
+.viewport.webgpu > .stage:not(.webgpuStage) > canvas {
+  /* Only the PixiJS painting surface; overlay and reference canvases remain. */
   visibility: hidden;
 }
 .webgpuStage {

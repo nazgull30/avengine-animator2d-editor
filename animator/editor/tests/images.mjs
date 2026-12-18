@@ -48,7 +48,7 @@ try {
     );
   }
   console.log(
-    "PASS PNG/WebP, rigid and weighted meshes, preview, video stage, orientation, pivot, shear, bounds, order, fallback, replacement and disposal",
+    "PASS PNG/WebP, rigid and weighted meshes, preview, video stage, orientation, pivot, shear, bounds, order, fallback, replacement, disposal and one cached straight-alpha decode shared by the GPU upload and the Pixi adapter",
   );
 } finally {
   await browser?.close();

@@ -52,6 +52,7 @@ import {
   RendererStatusLine,
 } from "./renderer/Status";
 import { WebGpuStage } from "./renderer/WebGpuStage";
+import { StageOverlays } from "./renderer/overlays/StageOverlays";
 import {
   browserRendererStorage,
   queryRendererChoice,
@@ -1073,6 +1074,14 @@ function AnimatorEditor({
             />
           </>
         )}
+  // The PixiJS stage, the Rust canvas and the overlay layer share one pose.
+  const stagePosing =
+    pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
+      ? { session, snapshot, clip: setup ? null : clip ?? null, skin,
+          time_s: setup ? 0 : time_s, autoKey, mutate, pathId, constraint: pathKind }
+      : mode === "Animate" && clip && !playing
+        ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
+        : undefined;
         <section className={"viewport" + (gpuStage ? " webgpu" : "")}>
           <div className="toolbar">
             {!preview && (
@@ -1214,6 +1223,7 @@ function AnimatorEditor({
             onRetry={() => chooseRenderer("webgpu")}
           />
           {gpuStage && (
+            <div className="rustStagePane">
             <WebGpuStage
               ron={gpuRon}
               plan={gpuPlan}
@@ -1236,6 +1246,29 @@ function AnimatorEditor({
                 writeRendererChoice(browserRendererStorage(), "pixi");
               }}
             />
+            {sample && (
+              <StageOverlays
+                sample={meshPreview ?? sample}
+                skeleton={doc.skeleton.nodes}
+                selected={selected}
+                bones={
+                  preview
+                    ? !!(angle.active && angle.view.bones)
+                    : bones
+                }
+                camera={camera}
+                pixelsPerUnit={doc.units.pixels_per_unit}
+                mirrored={angle.active && angle.view.mirrored}
+                preview={preview}
+                motion={preview ? undefined : overlays?.path}
+                path={
+                  stagePosing && "pathId" in stagePosing
+                    ? stagePosing.constraint.path
+                    : undefined
+                }
+              />
+            )}
+            </div>
           )}
           {influenceMesh && (
             <div className="influenceLegend">
@@ -1291,12 +1324,7 @@ function AnimatorEditor({
               backdrop={<ReferenceLayer controller={ghost} time_s={time_s} />}
               setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
                 <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}
-              posing={pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
-                ? { session, snapshot, clip: setup ? null : clip ?? null, skin, time_s: setup ? 0 : time_s,
-                    autoKey, mutate, pathId, constraint: pathKind }
-                : mode === "Animate" && clip && !playing
-                ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
-                : undefined}
+              posing={stagePosing}
               {...{
                 sample: meshPreview ?? sample,
                 pathPoints,

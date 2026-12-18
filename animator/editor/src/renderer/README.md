@@ -9,7 +9,7 @@ package is never downloaded unless the user picks WebGPU.
 | [`choice.ts`](choice.ts) | The remembered choice, the `?renderer=` override, the failure codes and their English/Russian copy |
 | [`gpuPackage.ts`](gpuPackage.ts) | Manifest read, one lazy `import()`, one cached rejection |
 | [`WebGpuStage.tsx`](WebGpuStage.tsx) | The isolated canvas, presentation, surface recovery, device-loss watchdog |
-| [`textures.ts`](textures.ts) | One RGBA8 decode per asset, uploaded once |
+| [`textures.ts`](textures.ts) | Straight-alpha RGBA8 upload bytes from the decoded image ImageAssets already owns; no second decode per asset |
 | [`Status.tsx`](Status.tsx) | The localized renderer select and the status/fallback line |
 | [`../../vite.webgpu.ts`](../../vite.webgpu.ts) | Emits the package into a build and serves the same URLs in dev |
 
@@ -102,8 +102,9 @@ webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
 ### Deliberate gaps
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
-  colours, but bones, gizmos, overlays, weight painting and hit testing remain
-  PixiJS features for dedicated editing-overlay tasks.
+  colours. A Canvas2D overlay above it now draws live bones, joints and the
+  motion guide from the same sample and camera; interactive gizmo drags,
+  weight painting and pointer picking remain PixiJS-owned surfaces.
 - The angle preset and ghost layers stay editor-side; the WebGPU plan evaluates
   the clip and mix exactly as the PixiJS sampler does without them.
 - The PixiJS stage stays mounted behind the WebGPU canvas, hidden by CSS, so a

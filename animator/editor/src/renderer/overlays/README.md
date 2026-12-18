@@ -10,7 +10,10 @@ same data without a second projection path.
 | [`transform.ts`](transform.ts) | `ViewTransform`, world to screen, screen to world, screen lengths and the device-pixel equivalent |
 | [`primitives.ts`](primitives.ts) | Line, polyline, polygon, circle and rect primitives with resolved stroke/fill defaults and bounds |
 | [`skeletal.ts`](skeletal.ts) | Bones, joints, world axes and every editor handle kind |
-| [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles and the sampled motion guide |
+| [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles, the sampled motion guide and a guide-only overlay |
+| [`live.ts`](live.ts) | Live bones, joints and guides from one sampled pose plus the authored bone lengths |
+| [`canvas.ts`](canvas.ts) | The single Canvas2D painter, device-pixel scaling and real font metrics for labels |
+| [`StageOverlays.tsx`](StageOverlays.tsx) | The overlay canvas over the stage: pane sizing, `stageView`, DPR changes and repaint |
 
 ## Camera contract
 
@@ -45,6 +48,8 @@ cd animator/editor
 node --experimental-strip-types --test tests/renderer-overlay-transform.mjs
 node --experimental-strip-types --test tests/renderer-overlay-skeletal.mjs
 node --experimental-strip-types --test tests/renderer-overlay-path.mjs
+node --experimental-strip-types --test tests/renderer-overlay-live.mjs
+node --experimental-strip-types --test tests/renderer-overlay-canvas.mjs
 ./node_modules/.bin/tsc --noEmit
 ```
 
@@ -52,15 +57,33 @@ The tests need no browser and no GPU. They compare projected primitives against
 the camera at several pans, zooms and mirrored views, check that handle radii
 stay constant in screen pixels, compare a flattened cubic against its analytic
 midpoint, verify every handle kind has a shape and that the draw description is
-plain serializable data. Fixtures live in
+plain serializable data. `renderer-overlay-live.mjs` derives bones and joints
+from a live sample and checks a missing length or a degenerate axis. Fixtures
+live in
 [`tests/fixtures/webgpu-overlays.mjs`](../../../tests/fixtures/webgpu-overlays.mjs).
+
+The browser check bundles the painter into Chromium and reads numeric pixels at
+one and two device pixels per CSS pixel:
+
+```sh
+NODE_PATH=<playwright-modules> node tests/renderer-overlay-canvas-browser.mjs
+```
+
+## Stage integration
+
+`Stage.tsx` mounts `StageOverlays` when `rustOverlays` is set, which `main.tsx`
+does while the Rust renderer presents. The PixiJS stage stays mounted for an
+instant switch, but under a Rust stage only its painting canvas is hidden: its
+DOM axes, reference backdrop, gizmo handles and the new overlay canvas remain on
+top, so pan, zoom and mirror show the same editing surfaces on both renderers.
+The overlay takes no pointer input. Selection stays with the active renderer's
+hit test, which inverts the same `stageView` numbers.
 
 ## Deliberate gaps
 
-- The builders are not wired into `Stage.tsx`, `main.tsx` or the viewport yet;
-  stage integration and navigation belong to the dedicated navigation task.
-- No hit testing or pointer routing here: the viewport task owns selection and
-  dragging. `primitiveBounds` is available for culling.
+- The overlay canvas paints bones, joints and guides; interactive handle drags
+  still route through the PixiJS gizmo, whose live draft sample only the PixiJS
+  stage consumes.
 - Labels carry position and text only; the renderer supplies the font metrics.
-- Bone input is explicit `from`/`to` world points, so the caller derives the
-  bone segment from the sampled node frame and its authored length.
+- Bone input is explicit `from`/`to` world points, and `live.ts` derives that
+  segment from the sampled node frame and its authored length.

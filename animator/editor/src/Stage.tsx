@@ -13,6 +13,8 @@ import { WeightBrush } from "./WeightBrush";
 import type { Brush } from "./weightStroke";
 import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
+import { StageOverlays } from "./renderer/overlays/StageOverlays";
+import type { SkeletonBoneLength } from "./renderer/overlays/live";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
 import { sampleForStage } from "./sampleForStage";
 import { fitSampleTimes } from "./fitSample";
@@ -213,6 +215,10 @@ type Props = (
   preview: boolean;
   previewBones?: boolean;
   mirrored?: boolean;
+  /** Authored node lengths, so the overlay draws a bone at its real size. */
+  skeleton?: readonly SkeletonBoneLength[];
+  /** Draw the shared Canvas2D overlay above a Rust stage's artwork. */
+  rustOverlays?: boolean;
 };
 function renderedSilhouette(app: Application, body: Container) {
   const bounds = body.getLocalBounds();
@@ -556,6 +562,26 @@ export function Stage(props: Props) {
       onLostPointerCapture={() => (drag.current = null)}
     >
       {props.backdrop}
+      {props.rustOverlays && props.sample && (
+        <StageOverlays
+          sample={props.sample}
+          skeleton={props.skeleton}
+          selected={props.selected}
+          bones={props.preview ? !!props.previewBones : props.bones}
+          // The stage draws its DOM world axes; the canvas keeps bones and
+          // guides only, so nothing is painted twice.
+          camera={props.camera}
+          pixelsPerUnit={props.pixelsPerUnit}
+          mirrored={props.mirrored}
+          preview={props.preview}
+          motion={props.preview ? undefined : props.overlays?.path}
+          path={
+            posing && "pathId" in posing
+              ? posing.constraint.path
+              : undefined
+          }
+        />
+      )}
       {props.sample && props.setupBones?.((posing && draft ? draft : props.sample).nodes)}
       {props.meshEditing && !props.preview && (
         <MeshSetup {...props.meshEditing} view={{ x, y, scale }} pan={props.pan || !!c.fit} />
