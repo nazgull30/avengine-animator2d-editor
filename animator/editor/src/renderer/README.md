@@ -218,8 +218,9 @@ PNG and video workers use for reproducible pixels.
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
   colours; pointer selection, wheel zoom, pan and drag panning now run on its
-  canvas. Bones, gizmos, editing overlays and weight painting remain PixiJS
-  features for dedicated editing-overlay tasks.
+  canvas. A Canvas2D overlay above it draws live bones, joints, gizmo handles
+  and the motion guide from the same sample and camera; weight painting stays a
+  PixiJS surface.
 - The picker is geometric: clip masks, blend modes and transparency do not make
   a shape unhittable, and a mesh with folded or self-overlapping triangles uses
   the same triangulation the frame draws.

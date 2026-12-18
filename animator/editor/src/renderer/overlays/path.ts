@@ -238,6 +238,19 @@ export function pathOverlay(input: PathOverlayInput): OverlayDraw {
   return draw;
 }
 
+/** Sampled motion guide alone, without an authored path's anchors. */
+export function motionOverlay(input: {
+  view: ViewTransform;
+  motion: MotionPath;
+  style?: Partial<PathStyle>;
+}): OverlayDraw {
+  const style: PathStyle = { ...DEFAULT_PATH_STYLE, ...input.style };
+  return {
+    primitives: motionDots(input.view, input.motion, style),
+    labels: [],
+  };
+}
+
 /** Diamond marker used by direct motion-path points outside the playhead. */
 export function directPointPrimitive(
   view: ViewTransform,

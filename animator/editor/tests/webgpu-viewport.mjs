@@ -368,6 +368,98 @@ try {
     );
     await page.screenshot({ clip: await canvas.boundingBox() });
 
+    // 1b. The shared overlay canvas draws the live skeleton over the Rust
+    //     frame, at the same camera and device pixel ratio. Its handle targets
+    //     are positioned by the same projection, so a pointer lands on the
+    //     painted gizmo rather than beside it.
+    const overlay = page.locator(".stageOverlays");
+    const overlayMetrics = await overlay.evaluate((el) => {
+      const surface = el.querySelector("canvas");
+      const context = surface.getContext("2d");
+      const pixels = context.getImageData(0, 0, surface.width, surface.height).data;
+      let painted = 0,
+        minX = surface.width,
+        minY = surface.height,
+        maxX = -1,
+        maxY = -1;
+      for (let y = 0; y < surface.height; y += 1)
+        for (let x = 0; x < surface.width; x += 1)
+          if (pixels[(y * surface.width + x) * 4 + 3]) {
+            painted += 1;
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x);
+            maxY = Math.max(maxY, y);
+          }
+      const grip = el.querySelector(".overlayHandle");
+      let gripPainted = 0;
+      if (grip) {
+        const box = grip.getBoundingClientRect(),
+          base = surface.getBoundingClientRect();
+        const cx = ((box.left + box.width / 2 - base.left) / base.width) * surface.width;
+        const cy = ((box.top + box.height / 2 - base.top) / base.height) * surface.height;
+        for (let dy = -12; dy <= 12; dy += 1)
+          for (let dx = -12; dx <= 12; dx += 1) {
+            const x = Math.round(cx + dx),
+              y = Math.round(cy + dy);
+            if (x < 0 || y < 0 || x >= surface.width || y >= surface.height) continue;
+            if (pixels[(y * surface.width + x) * 4 + 3]) gripPainted += 1;
+          }
+      }
+      return {
+        primitives: Number(el.dataset.primitives),
+        ratio: Number(el.dataset.ratio),
+        scale: Number(el.dataset.scale),
+        css: [el.clientWidth, el.clientHeight],
+        backing: [surface.width, surface.height],
+        painted,
+        bbox: [minX, minY, maxX, maxY],
+        grips: el.querySelectorAll(".overlayHandle").length,
+        gripPainted,
+      };
+    });
+    assert.ok(overlayMetrics.primitives > 0, `${dpr} overlays carry primitives`);
+    assert.ok(overlayMetrics.painted > 0, `${dpr} overlay pixels are painted`);
+    assert.equal(overlayMetrics.ratio, deviceScaleFactor, `${dpr} overlay ratio`);
+    assert.deepEqual(
+      overlayMetrics.backing,
+      [
+        Math.round(overlayMetrics.css[0] * deviceScaleFactor),
+        Math.round(overlayMetrics.css[1] * deviceScaleFactor),
+      ],
+      `${dpr} overlay backing follows the pane`,
+    );
+    assert.ok(
+      Math.abs(overlayMetrics.scale - baseView.scale) < 1e-6,
+      `${dpr} overlay scale equals the stage scale`,
+    );
+    if (overlayMetrics.grips > 0) {
+      assert.ok(
+        overlayMetrics.gripPainted > 0,
+        `${dpr} a gizmo handle target sits on painted overlay pixels`,
+      );
+      const grip = page.locator(".overlayHandle").first();
+      const gripBox = await grip.boundingBox();
+      await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(gripBox.x + gripBox.width / 2 + 8, gripBox.y + gripBox.height / 2 - 8, {
+        steps: 3,
+      });
+      await page.waitForFunction(
+        () => document.querySelector(".stageOverlays")?.dataset.hint,
+        undefined,
+        { timeout: 5_000 },
+      );
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await page.mouse.move(5, 5);
+      await page.waitForFunction(
+        () => !document.querySelector(".stageOverlays")?.dataset.hint,
+        undefined,
+        { timeout: 5_000 },
+      );
+    }
+
     // 2. Paused seek: the receipt time and the picking grid agree with the new
     //    frame without a sleep.
     const target = Math.min(end - 1, 4);
@@ -509,6 +601,13 @@ try {
         Number((pannedView.originY - zoomedView.originY).toFixed(2)),
       ],
       resize: [resizedView.width, resizedView.height],
+      overlay: {
+        primitives: overlayMetrics.primitives,
+        painted: overlayMetrics.painted,
+        ratio: overlayMetrics.ratio,
+        grips: overlayMetrics.grips,
+        gripPainted: overlayMetrics.gripPainted,
+      },
     });
     await context.close();
   }
@@ -535,7 +634,8 @@ try {
           `${entry.dpr} ratio=${entry.baseline.ratio} backing=${entry.baseline.width}x${entry.baseline.height} ` +
           `coverage=${entry.coverage} blocks=${entry.blocks}/${entry.classified} ` +
           `zoom=${entry.zoomScale}x pan=${entry.panPixels.join(",")} resize=${entry.resize.join("x")} ` +
-          `seek=${entry.seek}s captureFrames=${entry.lagFrames} lagged=${entry.lagged}`,
+          `seek=${entry.seek}s captureFrames=${entry.lagFrames} lagged=${entry.lagged} ` +
+          `overlay=${entry.overlay.primitives}p/${entry.overlay.painted}px grips=${entry.overlay.grips}/${entry.overlay.gripPainted}`,
       )
       .join("; ")}`,
   );

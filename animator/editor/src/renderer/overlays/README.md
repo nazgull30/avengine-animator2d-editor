@@ -10,7 +10,10 @@ same data without a second projection path.
 | [`transform.ts`](transform.ts) | `ViewTransform`, world to screen, screen to world, screen lengths and the device-pixel equivalent |
 | [`primitives.ts`](primitives.ts) | Line, polyline, polygon, circle and rect primitives with resolved stroke/fill defaults and bounds |
 | [`skeletal.ts`](skeletal.ts) | Bones, joints, world axes and every editor handle kind |
-| [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles and the sampled motion guide |
+| [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles, the sampled motion guide and a guide-only overlay |
+| [`live.ts`](live.ts) | Live bones, joints and guides from one sampled pose plus the authored bone lengths |
+| [`canvas.ts`](canvas.ts) | The single Canvas2D painter, device-pixel scaling and real font metrics for labels |
+| [`StageOverlays.tsx`](StageOverlays.tsx) | The overlay canvas over the stage: pane sizing, `stageView`, DPR changes and repaint |
 
 ## Camera contract
 
@@ -45,6 +48,8 @@ cd animator/editor
 node --experimental-strip-types --test tests/renderer-overlay-transform.mjs
 node --experimental-strip-types --test tests/renderer-overlay-skeletal.mjs
 node --experimental-strip-types --test tests/renderer-overlay-path.mjs
+node --experimental-strip-types --test tests/renderer-overlay-live.mjs
+node --experimental-strip-types --test tests/renderer-overlay-canvas.mjs
 ./node_modules/.bin/tsc --noEmit
 ```
 
@@ -52,15 +57,50 @@ The tests need no browser and no GPU. They compare projected primitives against
 the camera at several pans, zooms and mirrored views, check that handle radii
 stay constant in screen pixels, compare a flattened cubic against its analytic
 midpoint, verify every handle kind has a shape and that the draw description is
-plain serializable data. Fixtures live in
+plain serializable data. `renderer-overlay-live.mjs` derives bones and joints
+from a live sample and checks a missing length or a degenerate axis. Fixtures
+live in
 [`tests/fixtures/webgpu-overlays.mjs`](../../../tests/fixtures/webgpu-overlays.mjs).
+
+The browser check bundles the painter into Chromium and reads numeric pixels at
+one and two device pixels per CSS pixel:
+
+```sh
+NODE_PATH=<playwright-modules> node tests/renderer-overlay-canvas-browser.mjs
+```
+
+## Stage integration
+
+`main.tsx` renders `StageOverlays` inside the Rust stage pane, above the shared
+renderer canvas, only while that renderer presents. The layer reads the same
+`StageView` through `stageView` and `overlayTransform`, so bones, joints, gizmo
+handles and the motion guide keep the artwork's origin, scale, mirror and device
+pixel ratio.
+
+Handles are DOM targets placed by `worldToScreen` on that same transform. A drag
+keeps its grab offset, paints a live draft in the canvas and commits one
+revisioned command on release; Escape or a lost pointer capture applies nothing.
+The canvas behind them takes no pointer input, so a click on artwork stays with
+the renderer's own pick. The PixiJS stage remains mounted for an instant switch
+but out of flow, so the Rust pane owns the size and pointer input.
+
+## Verification
+
+```sh
+cd animator/editor
+node --experimental-strip-types --test tests/renderer-overlay-live.mjs
+./node_modules/.bin/tsc --noEmit
+```
+
+With a built Rust package, `tests/webgpu-viewport.mjs` also reads the overlay
+canvas in headed Chromium: primitive count, painted alpha coverage, the
+device-pixel backing size, the scale against the stage receipt and a gizmo
+target whose centre lands on painted overlay pixels at ratio 1 and 2.
 
 ## Deliberate gaps
 
-- The builders are not wired into `Stage.tsx`, `main.tsx` or the viewport yet;
-  stage integration and navigation belong to the dedicated navigation task.
-- No hit testing or pointer routing here: the viewport task owns selection and
-  dragging. `primitiveBounds` is available for culling.
+- A drag previews in the overlay only; the Rust artwork updates when the command
+  commits, because the platform stage has no draft-sample input yet.
 - Labels carry position and text only; the renderer supplies the font metrics.
-- Bone input is explicit `from`/`to` world points, so the caller derives the
-  bone segment from the sampled node frame and its authored length.
+- Bone input is explicit `from`/`to` world points, and `live.ts` derives that
+  segment from the sampled node frame and its authored length.

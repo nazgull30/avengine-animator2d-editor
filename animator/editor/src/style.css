@@ -588,6 +588,47 @@ h2 small {
   position: absolute;
   inset: 0;
 }
+.stageOverlays {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.stageOverlays canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+}
+.overlayHandle {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.overlayHandle:hover { background: #65ffcf26; }
+.overlayHandle[aria-disabled="true"] { cursor: not-allowed; }
+.overlayHint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid #53677c;
+  background: #101927ee;
+  color: #e0ebff;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font: 12px system-ui;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .hand {
   cursor: grab;
 }
@@ -1839,7 +1880,17 @@ p {
 /* Renderer choice. The PixiJS stage stays mounted behind a WebGPU canvas, so a
    switch back is instant and never resets the document or the selection. */
 .viewport.webgpu > .stage:not(.webgpuStage) {
+  /* Mounted for an instant switch, but out of flow so the Rust pane owns the
+     size and pointer input. Overlays live in the pane, not here. */
+  position: absolute;
+  inset: 0;
   visibility: hidden;
+}
+.rustStagePane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 .webgpuStage {
   position: relative;
