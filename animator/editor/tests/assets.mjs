@@ -80,6 +80,44 @@ try {
   await pick(join(out, "tail.png"));
   await panel.getByText("tail.png").waitFor();
   await capture("picked");
+  const full = await page.evaluate(() => {
+    const view = fixture.images.view("kite.tail");
+    return typeof view === "string"
+      ? view
+      : { width: view.width, height: view.height, region: view.region };
+  });
+  assert.deepEqual(full, {
+    width: 8,
+    height: 8,
+    region: { x: 0, y: 0, width: 8, height: 8 },
+  });
+  const regionView = await page.evaluate(() => {
+    const view = fixture.images.view("kite.tail", [2, 3, 4, 2]);
+    return typeof view === "string"
+      ? view
+      : {
+          width: view.width,
+          height: view.height,
+          region: view.region,
+          bitmap: view.bitmap === fixture.images.decoded("kite.tail").bitmap,
+          cached: view === fixture.images.view("kite.tail", [2, 3, 4, 2]),
+        };
+  });
+  assert.deepEqual(regionView, {
+    width: 4,
+    height: 2,
+    region: { x: 2, y: 3, width: 4, height: 2 },
+    bitmap: true,
+    cached: true,
+  });
+  assert.equal(
+    await page.evaluate(() => fixture.images.view("kite.tail", [6, 7, 4, 2])),
+    "kite.tail: invalid image region",
+  );
+  assert.equal(
+    await page.evaluate(() => fixture.images.view("kite.missing")),
+    "kite.missing: missing image",
+  );
   const source = await page.evaluateHandle(() => {
     const input = document.createElement("input");
     input.type = "file";
@@ -97,7 +135,7 @@ try {
   await panel.getByText("tail.webp").waitFor();
   await capture("replaced");
   const previous = await page.evaluateHandle(() =>
-    fixture.images.resolve("kite.tail"),
+    fixture.images.view("kite.tail"),
   );
   const invalid = join(out, "broken.png");
   await writeFile(invalid, "not an image");
@@ -108,8 +146,8 @@ try {
     .waitFor();
   assert(
     await page.evaluate(
-      (texture) =>
-        fixture.images.resolve("kite.tail") === texture &&
+      (view) =>
+        fixture.images.view("kite.tail") === view &&
         fixture.images.file("kite.tail").name === "tail.webp",
       previous,
     ),
@@ -125,7 +163,7 @@ try {
   await page.evaluate(() => fixture.close());
   assert.deepEqual(errors, []);
   console.log(
-    "PASS empty, unique IDs, missing, PNG picker, WebP drop, preserved texture, initial failure and recovery",
+    "PASS empty, unique IDs, missing, PNG picker, WebP drop, neutral region views, preserved decode, initial failure and recovery",
   );
 } finally {
   await browser?.close();

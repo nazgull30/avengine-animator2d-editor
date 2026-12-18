@@ -41,12 +41,13 @@ export function atlasSources(
   const missing: string[] = [];
   for (const id of ids) {
     const file = images.file(id);
-    const texture = images.resolve(id);
-    if (!file || typeof texture === "string") {
+    const view = images.view(id);
+    if (!file || typeof view === "string") {
       missing.push(id);
       continue;
     }
-    items.push({ id, width: texture.width, height: texture.height });
+    // The atlas plans in whole-image pixels, so a bound region never shrinks it.
+    items.push({ id, width: view.width, height: view.height });
   }
   return { ids, items, missing };
 }

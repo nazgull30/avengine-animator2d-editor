@@ -4,15 +4,38 @@ import { decodeImage, type DecodedImage } from "./decodedImage";
 
 export type AssetId = string;
 export type ImageRegion = readonly [number, number, number, number];
+
+/** Rectangle inside a decoded bitmap, in the coordinates a project region stores. */
+export type ImageViewRegion = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+};
+
+/**
+ * Renderer-neutral view of one image or one region of it: the decoded bitmap a
+ * renderer uploads or draws, plus the source rectangle to read from it.
+ */
+export type ImageView = {
+  readonly width: number;
+  readonly height: number;
+  /** Borrowed from the decoded image until the asset is replaced. */
+  readonly bitmap: ImageBitmap;
+  readonly region: ImageViewRegion;
+};
 type Entry = {
   file: File;
   image: DecodedImage;
   /** Built on first `resolve`, so a GPU-only consumer never uploads to Pixi. */
   texture: Texture | null;
   frames: Map<string, Texture>;
+  /** Neutral views, cached so repeated region requests share one object. */
+  views: Map<string, ImageView>;
 };
 
 function release(entry: Entry) {
+  entry.views.clear();
   for (const frame of entry.frames.values()) frame.destroy();
   entry.texture?.destroy(true);
   entry.image.dispose();
@@ -38,6 +61,34 @@ function pixiTexture(image: DecodedImage): Texture {
       scaleMode: "nearest", // Do not sample neighboring atlas regions.
     }),
   });
+}
+
+/**
+ * A stored region must name whole pixels inside the decoded image, so an atlas
+ * frame or preview can never read past the bitmap or sample leftover texels.
+ */
+function regionRect(
+  id: AssetId,
+  image: DecodedImage,
+  region: ImageRegion,
+): ImageViewRegion | string {
+  if (
+    !Array.isArray(region) ||
+    region.length !== 4 ||
+    !Array.from(region).every(
+      (n) => Number.isInteger(n) && n >= 0 && n <= 65535,
+    )
+  )
+    return `${id}: invalid image region`;
+  const [x, y, width, height] = region;
+  if (
+    !width ||
+    !height ||
+    x + width > image.width ||
+    y + height > image.height
+  )
+    return `${id}: invalid image region`;
+  return { x, y, width, height };
 }
 
 export class ImageAssets {
@@ -114,6 +165,7 @@ export class ImageAssets {
         image,
         texture: null,
         frames: new Map(),
+        views: new Map(),
       };
     } catch (error) {
       image?.dispose();
@@ -158,30 +210,45 @@ export class ImageAssets {
     return entry && !entry.image.disposed ? entry.image : undefined;
   }
 
+  /**
+   * A renderer-neutral view of one image or one of its regions. Identical
+   * requests share one cached object, so a consumer can compare identities
+   * and React dependencies stay stable until the asset is replaced.
+   */
+  view(id: AssetId, region?: ImageRegion | null): ImageView | string {
+    const entry = this.entries.get(id);
+    if (!entry || entry.image.disposed)
+      return this.failures.get(id) ?? `${id}: missing image`;
+    const rect =
+      region == null
+        ? { x: 0, y: 0, width: entry.image.width, height: entry.image.height }
+        : regionRect(id, entry.image, region);
+    if (typeof rect === "string") return rect;
+    const key = `${rect.x},${rect.y},${rect.width},${rect.height}`;
+    let view = entry.views.get(key);
+    if (!view) {
+      view = {
+        width: rect.width,
+        height: rect.height,
+        bitmap: entry.image.bitmap,
+        region: rect,
+      };
+      entry.views.set(key, view);
+    }
+    return view;
+  }
+
   resolve(id: AssetId, region?: ImageRegion | null): Texture | string {
     const entry = this.entries.get(id);
     if (!entry || entry.image.disposed)
       return this.failures.get(id) ?? `${id}: missing image`;
     const texture = entry.texture ?? (entry.texture = pixiTexture(entry.image));
     if (region == null) return texture;
+    const rect = regionRect(id, entry.image, region);
+    if (typeof rect === "string") return rect;
+    const { x, y, width, height } = rect;
+    const key = `${x},${y},${width},${height}`;
     const { frames } = entry;
-    if (
-      !Array.isArray(region) ||
-      region.length !== 4 ||
-      !Array.from(region).every(
-        (n) => Number.isInteger(n) && n >= 0 && n <= 65535,
-      )
-    )
-      return `${id}: invalid image region`;
-    const [x, y, width, height] = region;
-    if (
-      !width ||
-      !height ||
-      x + width > texture.width ||
-      y + height > texture.height
-    )
-      return `${id}: invalid image region`;
-    const key = region.join(",");
     let frame = frames.get(key);
     if (!frame) {
       frame = new Texture({

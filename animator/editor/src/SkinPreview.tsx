@@ -13,10 +13,10 @@ export function SkinPreview({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const { kind: shape, pivot } = attachment;
-  const texture = useSyncExternalStore(
+  const artwork = useSyncExternalStore(
     (notify) => images.subscribe(notify),
     () =>
-      shape.kind === "image" ? images.resolve(shape.asset, shape.region) : null,
+      shape.kind === "image" ? images.view(shape.asset, shape.region) : null,
   );
   useLayoutEffect(() => {
     const view = canvas.current!;
@@ -85,16 +85,16 @@ export function SkinPreview({
     ctx.translate(ox + x * scale, oy - y * scale);
     ctx.rotate(-angle);
     ctx.scale(scale, scale);
-    if (shape.kind === "image" && texture && typeof texture !== "string") {
-      const f = texture.frame,
+    if (shape.kind === "image" && artwork && typeof artwork !== "string") {
+      const { region } = artwork,
         size = shape.size;
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(
-        texture.source.resource,
-        f.x,
-        f.y,
-        f.width,
-        f.height,
+        artwork.bitmap,
+        region.x,
+        region.y,
+        region.width,
+        region.height,
         -size.x / 2,
         -size.y / 2,
         size.x,
@@ -116,7 +116,7 @@ export function SkinPreview({
     ctx.strokeStyle = "#73e5c4";
     ctx.lineWidth = 3;
     ctx.stroke();
-  }, [shape, pivot, texture]);
+  }, [shape, pivot, artwork]);
   return (
     <figure className="skinPreview">
       <figcaption>
@@ -128,7 +128,7 @@ export function SkinPreview({
         width={440}
         height={192}
       />
-      {typeof texture === "string" && <small>{texture}</small>}
+      {typeof artwork === "string" && <small>{artwork}</small>}
     </figure>
   );
 }
