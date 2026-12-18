@@ -193,6 +193,8 @@ pub struct BrowserRenderer {
     resources: RenderResources,
     images: Vec<TextureImage>,
     document: Option<AnimDocument>,
+    /// Draft document a live gizmo drag presents, or `None` for the committed one.
+    preview: Option<AnimDocument>,
     /// Active evaluation plan: skin, pose, primary clip and optional mix.
     plan: Option<Evaluation>,
     /// Host presentation for the next plan frame, or `None` for the recipe default.
@@ -426,6 +428,7 @@ impl BrowserRenderer {
             resources: RenderResources::new(0),
             images: Vec::new(),
             document: None,
+            preview: None,
             plan: None,
             view: None,
             frames: Vec::new(),
@@ -495,8 +498,41 @@ impl BrowserRenderer {
         self.images.clear();
         self.resources.clear();
         self.plan = None;
+        self.preview = None;
         self.document = Some(document);
         Ok(())
+    }
+
+    /// Load a draft document a live gizmo drag presents.
+    ///
+    /// The committed document, its revision, the resident textures and the
+    /// evaluation plan stay as they are: every preview frame is built from the
+    /// draft, and [`Self::clear_preview`] returns the next frame to the
+    /// committed document without a reload or a re-upload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the schema parse or validation message at the unchanged draft.
+    pub fn preview_ron(&mut self, source: &str) -> Result<(), JsError> {
+        let document =
+            AnimDocument::from_ron(source).map_err(|error| JsError::new(&error.to_string()))?;
+        document
+            .validate()
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        self.preview = Some(document);
+        Ok(())
+    }
+
+    /// Drop the draft document; the next frame presents the committed one.
+    pub fn clear_preview(&mut self) {
+        self.preview = None;
+    }
+
+    /// Whether a draft document is presenting instead of the committed one.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some()
     }
 
     /// Upload one decoded asset as straight-alpha RGBA8 bytes.
@@ -690,8 +726,9 @@ impl BrowserRenderer {
         origin_y: f64,
     ) -> Result<FrameReceipt, JsError> {
         let document = self
-            .document
+            .preview
             .as_ref()
+            .or(self.document.as_ref())
             .ok_or_else(|| JsError::new("no document is loaded"))?;
         let evaluation = self
             .plan
