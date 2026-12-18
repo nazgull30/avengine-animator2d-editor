@@ -111,7 +111,7 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../r
 
 The run opens each project through **Project file**, turns the grid and
 skeleton overlays off, seeks the Frame slider to documented frames and saves
-the stage canvas. For `gate`, `chain` and `fabric` it keeps one **Export Video**
+the stage canvas. For `gate`, `chain`, `fabric` and `shear` it keeps one **Export Video**
 dialog open and renders the clip three times in it: a PNG sequence, which keeps
 alpha, then a transparent WebM that inherits that setting, then a second WebM
 from the same fields. Both WebM reels are decoded at the same reel frames and
@@ -121,6 +121,27 @@ Every capture is reduced inside the browser to coverage, painted bounding box,
 mean painted colour, a 16x16 painted-cell grid and a 16x16 mean-RGB grid; no
 image is stored in the report and no image is read by a person.
 `reference/pixels.json` holds those numbers.
+
+`shear` is the sheared-affine fixture from `reference/shear`: its stage frames are
+`0`, `12` and `24` at 24 fps, the `0 s`, `0.5 s` and `1 s` turn poses that the
+browser/native parity case of the same name renders at the same timestamps. Its
+weighted mesh names an asset with no texture bytes, so the stage and both
+exporters draw the shared white fallback over the skewed rect and the child arm,
+and the three frames differ only through the keyed X/Y torso shear and the arm
+rotation. The document authors no mesh or attachment keys, so the exported
+pixels prove the skinned result of the bone tracks rather than keyed vertices;
+the parity capture and the committed native baseline agree with these frames at
+the same three times.
+
+A focused run names one or more projects, so a changed fixture does not pay for
+the whole snapshot:
+
+```sh
+REFERENCE_PIXELS_SAMPLES=shear NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels
+```
+
+A filtered verify only has to find its own samples in the committed snapshot,
+and a filtered update keeps every other project's numbers.
 
 The RGB grid is what makes a textured mesh testable: a weighted cloth can fold
 inside an unchanged silhouette, so occupancy alone would not notice. `fabric`
@@ -145,15 +166,22 @@ because a decoded WebM probe may present a neighbouring reel frame, the video
 path fits its own camera and passes through limited-range YUV. The stage
 capture is repeated after seeking away and back and must reproduce identically.
 
-Measured on the committed snapshot: a second run reproduces all 33 frames with
-zero drift on every metric, and the widest cross-product pair is `fabric#25` at
-9.5% coverage and 17 colour levels, inside the documented bounds.
+Measured on the committed snapshot: the full run behind the other projects
+reproduced its 33 frames with zero drift on every metric, and its widest
+cross-product pair is `fabric#25` at 9.5% coverage and 17 colour levels, inside
+the documented bounds. A filtered run of `shear` reproduces its nine frames with
+zero drift on every metric, its worst cross-product pair is `png:shear#1` at
+0.35% coverage and two colour levels, and its WebM probe 13 presents the media
+time `0.500 s` the parity capture uses.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
 ```sh
 UPDATE_REFERENCE_PIXELS=1 NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels
 ```
+
+Adding `REFERENCE_PIXELS_SAMPLES=shear` to either command limits the run to the
+named projects.
 
 Limitations of this pass:
 
@@ -173,6 +201,10 @@ Limitations of this pass:
   default alpha and background settings, and 24 fps. Changing any of them is a
   deliberate regeneration.
 - Timing, audio and codec metadata are out of scope; this pass judges pixels.
+- `reference/mesh` no longer presents a stage canvas in the current editor build,
+  so a run over every project stops before its first sample. `shear` and the
+  other projects re-verify through `REFERENCE_PIXELS_SAMPLES` until that fixture
+  draws again.
 
 ## Browser renderer baselines
 

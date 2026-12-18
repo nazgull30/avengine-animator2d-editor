@@ -255,6 +255,14 @@ for (const project of PROJECTS) {
       const reloaded = JSON.parse(new wasm.Animator().load_ron(exported.document));
       assert.equal(reloaded.ok, true);
       assert.equal(exported.document, text, `${project.id}: committed RON is not canonical`);
+      // No reference fixture keys mesh geometry: a weighted mesh bends through
+      // its bones and skin, so the exported document must carry no deformation
+      // track and the shear fixture's fold cannot come from per-key vertices.
+      assert.equal(
+        /mesh_deform_tracks/.test(exported.document),
+        false,
+        `${project.id}: the fixture authored mesh deformation keys`,
+      );
     });
 
     test("keeps its rig structure", async () => {
