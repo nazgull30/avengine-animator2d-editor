@@ -10,6 +10,8 @@
 // site root, under a nested Pages path and from an unpacked ZIP alike.
 
 import type { RendererFailure } from "./choice";
+import { backendPackageUrl, loadFallbackPackage } from "./backends";
+import type { FallbackModule, RustBackend } from "./backends";
 
 /** Directory the Vite plugin emits into, beside the built bundle. */
 export const WEBGPU_PACKAGE_URL = "webgpu/";
@@ -100,6 +102,22 @@ export type GpuRenderer = {
   /** Load the plan once per skin, pose, clip or mix edit; validated in Rust. */
   set_plan(plan: string): void;
   clear_plan(): void;
+  /**
+   * Set the pane presentation a plan frame is built with.
+   *
+   * `scale` is the camera zoom times the device ratio; the renderer multiplies
+   * the document's own `pixels_per_unit` in. The offset and the frame height are
+   * device pixels, so the single Y flip lands on the drawn pixels, and the two
+   * mirror signs carry the shared camera transform instead of a second copy.
+   */
+  set_presentation(
+    scale: number,
+    origin_x: number,
+    origin_y: number,
+    frame_height: number,
+    mirror_x: boolean,
+    mirror_y: boolean,
+  ): void;
   /** Sample the loaded plan at one playhead time; primitives only. */
   encode_plan_frame(
     time_s: number,
@@ -215,4 +233,55 @@ export function loadGpuPackage(): Promise<GpuModule> {
     throw error;
   });
   return pending;
+}
+
+/** One Rust renderer opened on the canvas that belongs to its attempt. */
+export type RustRenderer = {
+  backend: RustBackend;
+  module: GpuModule | FallbackModule;
+  renderer: GpuRenderer;
+};
+
+/** Open the WebGPU generation on `canvas`; the loader's failures stay typed. */
+export async function openWebgpuRenderer(
+  canvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+): Promise<{ module: GpuModule; renderer: GpuRenderer }> {
+  const module = await loadGpuPackage();
+  const renderer = await module.BrowserRenderer.create_for_canvas(
+    canvas,
+    width,
+    height,
+  );
+  return { module, renderer };
+}
+
+/**
+ * Open one Rust backend's generation on the canvas `selectBackend` gave it.
+ *
+ * WebGPU and the WebGL2 fallback share this one entry point, so the stage
+ * never branches on a package shape. The WebGL2 canvas is always a fresh one:
+ * a canvas that handed out a WebGPU context never returns a WebGL2 context,
+ * and reusing it would report "no WebGL2" on a browser that has it.
+ */
+export async function openRustRenderer(
+  backend: RustBackend,
+  canvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+): Promise<RustRenderer> {
+  if (backend === "webgl2") {
+    // The fallback package is fetched behind its own manifest, so a build
+    // without it reports one localized sentence instead of a broken import.
+    const module = await loadFallbackPackage(backendPackageUrl("webgl2"));
+    const renderer = await module.BrowserRenderer.create_webgl2_for_canvas(
+      canvas,
+      width,
+      height,
+    );
+    return { backend, module, renderer };
+  }
+  const { module, renderer } = await openWebgpuRenderer(canvas, width, height);
+  return { backend, module, renderer };
 }

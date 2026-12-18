@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { searchForWorkspaceRoot } from "vite";
 import { webgpuPackage } from "./vite.webgpu";
+import { webgl2Package } from "./vite.webgl2";
 
 // The studio reads from outside its own package root only the bundled example
 // projects under `examples/` and the shared walk-cycle feedback rule under
@@ -25,11 +26,12 @@ const releaseVersion = JSON.parse(
 ).version as string;
 
 export default {
-  // The opt-in WebGPU package is emitted beside the bundle and served in dev
-  // from the same directory. Without a prebuilt package nothing is added and
-  // the studio keeps its PixiJS renderer, so a plain checkout ships no GPU
-  // code.
-  plugins: [webgpuPackage()],
+  // The opt-in GPU packages are emitted beside the bundle and served in dev
+  // from the same directories: `webgpu/` for the WebGPU host and `webgl2/` for
+  // the fallback built from the same crate. Without a prebuilt package nothing
+  // is added for it and the studio keeps its PixiJS renderer, so a plain
+  // checkout ships no GPU code.
+  plugins: [webgpuPackage(), webgl2Package()],
   define: { __APP_VERSION__: JSON.stringify(releaseVersion) },
   server: {
     fs: {

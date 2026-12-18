@@ -62,10 +62,12 @@ try {
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
-    // The dev server has no favicon; Chromium asks for one anyway.
-    if (message.type() === "error" && !message.text().includes("404 (Not Found)")) {
-      pageErrors.push(message.text());
-    }
+    if (message.type() !== "error") return;
+    // A full Chromium build fetches /favicon.ico for a document that declares
+    // no icon; it is browser chrome, not the encoder. The editor shell declares
+    // one, so only a replaced document still asks, and any other 404 is real.
+    if ((message.location()?.url ?? "").endsWith("/favicon.ico")) return;
+    pageErrors.push(message.text());
   });
   await page.goto(server.resolvedUrls.local[0]);
 
