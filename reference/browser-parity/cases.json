@@ -135,6 +135,32 @@
       "skin": "spineboy",
       "width": 320,
       "wrong_index": 1
+    },
+    {
+      "camera": {
+        "center_x": 13.260623931884766,
+        "center_y": 151.68279385566711,
+        "zoom": 0.9600757164205982
+      },
+      "clip": "wave",
+      "colour": true,
+      "frames": [
+        0,
+        0.5,
+        1.5
+      ],
+      "height": 320,
+      "id": "orbit",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 147.26879697841161,
+        "origin_y": 14.37303302034249,
+        "scale": 0.9600757164205982
+      },
+      "project": "examples/orbit",
+      "skin": "orbit",
+      "width": 320,
+      "wrong_index": 1
     }
   ],
   "format": 1

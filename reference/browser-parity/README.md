@@ -38,6 +38,7 @@ padding rule. Both products therefore use one camera and one viewport.
 | `meshes` | `examples/fabric` | `breeze` | 0.3, 0.6, 1.2 | Textured, skinned cloth mesh |
 | `mask` | `reference/marionette` | `wave` | 0, 0.75, 1.4 | `upper` `SlotRangeMask` (CPU clip against a clip outline) |
 | `motion` | `examples/spineboy` | `run` | 0, 0.3, 0.6 | Second textured rig, distinct poses at distinct times |
+| `orbit` | `examples/orbit` | `wave` | 0, 0.5, 1.5 | Portable illustrated parts at three stepped poses |
 
 ## Commands
 
@@ -81,9 +82,9 @@ a device: it reads the committed fixture and a capture directory.
 
 Checkpoint on the machine this fixture was recorded on: Apple Metal for the
 native side, Chromium's WebGPU for the WebGPU capture, and ANGLE/SwiftShader
-(software) for the WebGL2 capture. Both backends matched all 15 committed
-frames; the same tolerances rejected all 5 declared neighbouring frames and all
-5 panned-camera controls.
+(software) for the WebGL2 capture. Both backends matched all 18 committed
+frames; the same tolerances rejected all 6 declared neighbouring frames and all
+6 panned-camera controls.
 
 Worst difference per case across its three frames, identical for both backends:
 
@@ -94,11 +95,14 @@ Worst difference per case across its three frames, identical for both backends:
 | `meshes` | 3 of ~66 000 | 7 | 0 | coverage 2%, grid 2%, mean 8, cell 4/64 |
 | `mask` | 6 of ~18 600 | 16 | 0 | coverage 6%, bbox 4, grid 6%, geometry only |
 | `motion` | 9 of ~24 000 | 27 | 0 | coverage 3%, grid 3%, mean 8, cell 3/24 |
+| `orbit` | 6 of ~31 000 | 16 | 0 | coverage 2%, grid 2%, mean 6, cell 2/16 |
 
 The small coverage drift is anti-aliased and texture-sampling edges; the tint
 case stays inside one colour level because the multiplier reaches the GPU in
 both products. The mask case paints white placeholder shapes, so it compares
-geometry only.
+geometry only. The orbit case samples the shipped portable parts at three
+distinct stepped poses and compares colour as well as geometry, so the white
+envelope fallback that predated the artwork would fail its colour bound.
 
 ## Limitations
 
