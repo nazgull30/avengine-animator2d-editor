@@ -27,6 +27,7 @@ the frame the request named.
 | [`fit.ts`](fit.ts) | Artwork bounds from a readback, and the camera that fits them |
 | [`stageView.ts`](stageView.ts) | The shared editor stage camera mapped onto a capture target |
 | [`handler.ts`](handler.ts) | One hosted session across requests, reloaded when the document revision changes |
+| [`editor.ts`](editor.ts) | Editor-to-capture seam: source and hosted host over the mounted editor |
 | [`png.ts`](png.ts) | Bare base64 PNG from one frame or sheet, in an `OffscreenCanvas` |
 | [`preview.ts`](preview.ts) | PNG worker entry point and the fitted, stateful preview handler |
 | [`bridge.ts`](bridge.ts) | MCP adapters: `onPreview` capture, screenshot handler and envelope |
@@ -72,6 +73,19 @@ One session owns one device and one texture set, so a seek costs one encode,
 one record and one readback — not a new adapter, document parse or upload. A
 document edit replaces the text through `session.reload(source)`; the device and
 its uploaded textures for unchanged ids are the only state a session keeps.
+
+## Shared editor entry
+
+`editorCaptureSource(editor)` and `editorCaptureHost(current)` are the one place a
+mounted editor becomes a capture source: RON text from `session.exportRon()`,
+asset ids and blobs from `ImageAssets`, and the live revision and clip/skin
+selection. The video dialog and the `animator_export_video` bridge reach it
+through [`../video/capture/select.ts`](../video/capture/select.ts), which is also
+the single renderer decision.
+
+The PNG sequence and sprite sheet exports in [`export.ts`](export.ts) build their
+sessions from `editorCaptureSource`, so one seam serves the dialog, the bridge and
+the PNG products instead of a second host.
 
 Both generations expose the same `openCapture`, `captureFrame`,
 `capturePreviewPng` and handler API, so a PNG, sheet or video worker does not

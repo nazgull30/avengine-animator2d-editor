@@ -326,7 +326,7 @@ function VideoDialog({
         setResult({ url: url.current, bytes: blob.size, sheet: blob.sheet });
         return;
       }
-      const { exportVideo } = await import("./exportVideo");
+      const { exportSelectedVideo } = await import("./capture/select");
       if (signal.aborted) return;
       const settings: VideoOptions = {
         clip: clip || null,
@@ -338,10 +338,20 @@ function VideoDialog({
         background: transparent ? "transparent" : color,
         maxBytes: isStatic(format) ? undefined : bytes,
       };
+      // PNG sequences keep their offscreen worker unless a Preview pose is in
+      // play; every video format goes through the shared export selector, which
+      // prefers the clean capture path and falls back to the PixiJS stage.
       const blob =
         format === "png" && !preview
           ? await pngWithCapture(settings, signal, report)
-          : await exportVideo(session, images, settings, signal, report, preview);
+          : await exportSelectedVideo({
+              session,
+              images,
+              options: settings,
+              signal,
+              progress: report,
+              previewPose: preview,
+            });
       if (signal.aborted) return;
       const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
       if (!blob.size || blob.size > cap) {
@@ -710,6 +720,13 @@ function VideoDialog({
                 <b>
                   {(result.bytes / 1000).toFixed(3)} KB ·{" "}
                   {result.bytes.toLocaleString()} bytes
+                  {result.png && (
+                    <>
+                      <br />
+                      PNG sequence: {result.png.frames}{" "}
+                      {result.png.frames === 1 ? "frame" : "frames"} in a ZIP
+                    </>
+                  )}
                   {result.gif && (
                     <>
                       <br />

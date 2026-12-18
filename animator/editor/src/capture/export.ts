@@ -19,6 +19,7 @@ import {
 } from "../renderer/choice";
 import { GpuPackageError } from "../renderer/gpuPackage";
 import type { AnimatorSession } from "../session";
+import { editorCaptureSource } from "./editor";
 import { decodePngBase64, capturePngSequence } from "./png";
 import { captureSpriteSheet, type CaptureSheet } from "./sheet";
 import type { CaptureSource } from "./frame";
@@ -78,9 +79,21 @@ export function captureUnavailable(error: unknown): boolean {
   );
 }
 
-/** The current document text and assets, as a capture session reads them. */
-function captureSource(session: AnimatorSession, images: ImageAssets): CaptureSource {
-  return { ron: session.exportRon().document, assets: images };
+/** The current document text and assets, from the shared editor seam. */
+function captureSource(
+  session: AnimatorSession,
+  images: ImageAssets,
+  clip: string | null,
+  skin: string,
+): CaptureSource {
+  const source = editorCaptureSource({ session, images, clip, skin });
+  if (!source) {
+    throw new VideoExportError(
+      "stale_session",
+      "The session cannot export its document",
+    );
+  }
+  return source;
 }
 
 function assertExportable(session: AnimatorSession, signal: AbortSignal): void {
@@ -151,7 +164,7 @@ export async function exportCapturePngZip(
   const skin = resolveSkin(document, options.skin);
   const frames = reelFrames(session, options.clip, settings.fps, settings.repeats);
   const capture = await capturePngSequence(
-    captureSource(session, images),
+    captureSource(session, images, options.clip, skin),
     {
       width: settings.size,
       height: settings.size,
@@ -223,7 +236,7 @@ export async function exportCaptureSheet(
   const frames = reelFrames(session, options.clip, settings.fps, settings.repeats);
   const layout = planSheetLayout(frames.length, settings);
   const sheet = await captureSpriteSheet(
-    captureSource(session, images),
+    captureSource(session, images, options.clip, skin),
     {
       width: settings.cellWidth,
       height: settings.cellHeight,
