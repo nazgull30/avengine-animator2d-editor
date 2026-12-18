@@ -8,6 +8,9 @@
 //!
 //! The pieces a host consumes are:
 //!
+//! - [`Frame::from_document`], which samples a document, resolves its meshes
+//!   and builds the draw list without a JSON step, and [`Frame::from_sample`]
+//!   for an already sampled frame;
 //! - [`Presentation`], which performs the single document-to-pixel conversion
 //!   and Y flip;
 //! - [`DrawItem`] with a [`Geometry`] of either a 48-byte [`QuadInstance`]
@@ -30,9 +33,12 @@
 use std::fmt;
 use std::ops::Range;
 
-use avengine_animator_runtime::{Affine2, MeshBindingError, MeshDraw, Sample};
+use avengine_animator_runtime::{
+    Affine2, MeshBindingError, MeshDraw, Sample, SampleError, SampleRequest, mesh_drawables, sample,
+};
 use avengine_animator_schema::{
-    AssetId, AttachmentId, AttachmentKind, BlendMode, ClipMaskId, LayerId, SlotColor, SlotId, Vec2,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, BlendMode, ClipId, ClipMaskId, LayerId,
+    PoseId, SkinId, SlotColor, SlotId, Vec2,
 };
 
 mod capability;
@@ -109,6 +115,36 @@ impl Presentation {
     #[must_use]
     pub fn length(self, value: f64) -> f64 {
         value * self.pixels_per_unit * self.scale
+    }
+
+    /// Whether every conversion input is finite.
+    ///
+    /// A non-finite `pixels_per_unit`, `scale`, offset or frame height would
+    /// turn every position into `NaN`, so the builder rejects it before
+    /// producing geometry.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.pixels_per_unit.is_finite()
+            && self.scale.is_finite()
+            && self.offset_px.iter().all(|value| value.is_finite())
+            && self.frame_height.is_finite()
+    }
+
+    /// Convert one presentation-pixel point back to document space.
+    ///
+    /// This is the exact inverse of [`Presentation::to_pixels`] for a finite,
+    /// non-zero `pixels_per_unit * scale`; it exists so a host can line up
+    /// pickers or debug overlays with the same frame that was drawn.
+    #[must_use]
+    pub fn to_document(self, point: [f32; 2]) -> Option<Vec2> {
+        let factor = self.pixels_per_unit * self.scale;
+        if !self.is_finite() || factor == 0.0 {
+            return None;
+        }
+        Some(Vec2::new(
+            (f64::from(point[0]) - self.offset_px[0]) / factor,
+            (self.frame_height - f64::from(point[1]) - self.offset_px[1]) / factor,
+        ))
     }
 }
 
@@ -212,6 +248,117 @@ pub enum Geometry {
     },
 }
 
+impl Geometry {
+    /// Whether every emitted coordinate is finite.
+    ///
+    /// A host rejects a frame where this is false instead of uploading `NaN`
+    /// into a vertex buffer.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        let finite_point = |point: &[f32; 2]| point[0].is_finite() && point[1].is_finite();
+        match self {
+            Self::Quad {
+                center_px,
+                size_px,
+                uv_rect,
+            } => {
+                finite_point(center_px)
+                    && finite_point(size_px)
+                    && uv_rect.iter().all(|value| value.is_finite())
+            }
+            Self::Mesh {
+                positions_px,
+                uvs,
+                indices,
+            } => {
+                positions_px.iter().all(finite_point)
+                    && uvs.iter().all(finite_point)
+                    && uvs.len() == positions_px.len()
+                    && indices.len().is_multiple_of(3)
+                    && indices
+                        .iter()
+                        .all(|index| (*index as usize) < positions_px.len())
+            }
+        }
+    }
+
+    /// Whether the geometry covers no area at all.
+    ///
+    /// A quad with a non-positive size, a mesh with fewer than three
+    /// vertices or no triangle, or a mesh whose triangles are all collinear
+    /// cannot add a pixel and is rejected rather than drawn as a degenerate
+    /// triangle.
+    #[must_use]
+    pub fn is_degenerate(&self) -> bool {
+        match self {
+            Self::Quad { size_px, .. } => size_px[0] <= 0.0 || size_px[1] <= 0.0,
+            Self::Mesh {
+                positions_px,
+                indices,
+                ..
+            } => {
+                if positions_px.len() < 3 || indices.len() < 3 {
+                    return true;
+                }
+                if indices
+                    .iter()
+                    .any(|index| (*index as usize) >= positions_px.len())
+                {
+                    return true;
+                }
+                let triangle_count = indices.len() / 3;
+                !(0..triangle_count).any(|triangle| {
+                    let base = triangle * 3;
+                    let a = positions_px[indices[base] as usize];
+                    let b = positions_px[indices[base + 1] as usize];
+                    let c = positions_px[indices[base + 2] as usize];
+                    let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                    area != 0.0 && area.is_finite()
+                })
+            }
+        }
+    }
+
+    /// Per-axis minimum and maximum in presentation pixels.
+    ///
+    /// Returns `None` for a mesh without vertices; a quad always has bounds.
+    #[must_use]
+    pub fn bounds_px(&self) -> Option<([f32; 2], [f32; 2])> {
+        match self {
+            Self::Quad {
+                center_px, size_px, ..
+            } => Some((
+                [
+                    center_px[0] - size_px[0] * 0.5,
+                    center_px[1] - size_px[1] * 0.5,
+                ],
+                [
+                    center_px[0] + size_px[0] * 0.5,
+                    center_px[1] + size_px[1] * 0.5,
+                ],
+            )),
+            Self::Mesh { positions_px, .. } => {
+                let first = *positions_px.first()?;
+                let mut min = first;
+                let mut max = first;
+                for point in positions_px {
+                    min[0] = min[0].min(point[0]);
+                    min[1] = min[1].min(point[1]);
+                    max[0] = max[0].max(point[0]);
+                    max[1] = max[1].max(point[1]);
+                }
+                Some((min, max))
+            }
+        }
+    }
+
+    /// Whether the geometry is a [`Geometry::Quad`].
+    #[must_use]
+    pub const fn is_quad(&self) -> bool {
+        matches!(self, Self::Quad { .. })
+    }
+}
+
 /// One drawable in final draw order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawItem {
@@ -258,8 +405,15 @@ pub struct DrawList {
 /// Why a sample could not become a draw list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuildError {
+    /// The presentation conversion has a non-finite entry.
+    NonFinitePresentation,
     /// A transformed point or matrix entry is not finite.
     NonFiniteGeometry {
+        slot: SlotId,
+        attachment: AttachmentId,
+    },
+    /// A shape has no area, so it cannot become a triangle or a quad.
+    DegenerateGeometry {
         slot: SlotId,
         attachment: AttachmentId,
     },
@@ -278,16 +432,27 @@ pub enum BuildError {
         slot: SlotId,
         attachment: AttachmentId,
     },
+    /// A resolved clip outline is non-finite or has fewer than three points.
+    InvalidClip { id: ClipMaskId },
     /// Mesh binding failed inside the runtime.
     MeshBinding(MeshBindingError),
+    /// Sampling a document failed inside the runtime.
+    Sample(SampleError),
 }
 
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NonFinitePresentation => {
+                write!(f, "presentation conversion must be finite")
+            }
             Self::NonFiniteGeometry { slot, attachment } => write!(
                 f,
                 "non-finite geometry for slot {slot:?} attachment {attachment:?}"
+            ),
+            Self::DegenerateGeometry { slot, attachment } => write!(
+                f,
+                "degenerate geometry for slot {slot:?} attachment {attachment:?}"
             ),
             Self::MissingMesh { slot, attachment } => write!(
                 f,
@@ -301,7 +466,9 @@ impl fmt::Display for BuildError {
                 f,
                 "invalid polygon for slot {slot:?} attachment {attachment:?}"
             ),
+            Self::InvalidClip { id } => write!(f, "invalid clip outline {id:?}"),
             Self::MeshBinding(error) => write!(f, "mesh binding failed: {error}"),
+            Self::Sample(error) => write!(f, "sampling failed: {error}"),
         }
     }
 }
@@ -310,6 +477,7 @@ impl std::error::Error for BuildError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::MeshBinding(error) => Some(error),
+            Self::Sample(error) => Some(error),
             _ => None,
         }
     }
@@ -318,6 +486,12 @@ impl std::error::Error for BuildError {
 impl From<MeshBindingError> for BuildError {
     fn from(error: MeshBindingError) -> Self {
         Self::MeshBinding(error)
+    }
+}
+
+impl From<SampleError> for BuildError {
+    fn from(error: SampleError) -> Self {
+        Self::Sample(error)
     }
 }
 
@@ -338,11 +512,25 @@ impl DrawList {
         meshes: &[MeshDraw],
         presentation: Presentation,
     ) -> Result<Self, BuildError> {
+        if !presentation.is_finite() {
+            return Err(BuildError::NonFinitePresentation);
+        }
         let mut items = Vec::with_capacity(sample.drawables.len());
         for drawable in &sample.drawables {
             let slot = drawable.slot.clone();
             let attachment = drawable.attachment_id.clone();
-            if !drawable.attachment_world.is_finite() {
+            if !drawable.attachment_world.is_finite() || !drawable.tint.is_finite() {
+                return Err(BuildError::NonFiniteGeometry { slot, attachment });
+            }
+            let shape_is_finite = match &drawable.kind {
+                AttachmentKind::Rect { size } | AttachmentKind::Image { size, .. } => {
+                    size.is_finite()
+                }
+                AttachmentKind::Circle { radius } => radius.is_finite(),
+                AttachmentKind::Polygon { points } => points.iter().all(|point| point.is_finite()),
+                AttachmentKind::Mesh { .. } | AttachmentKind::LinkedMesh { .. } => true,
+            };
+            if !shape_is_finite {
                 return Err(BuildError::NonFiniteGeometry { slot, attachment });
             }
             let (texture, geometry) = match &drawable.kind {
@@ -368,11 +556,21 @@ impl DrawList {
                 }
                 AttachmentKind::Rect { size } => (
                     None,
-                    rect_geometry(drawable.attachment_world, *size, presentation),
+                    rect_geometry(drawable.attachment_world, *size, presentation).ok_or_else(
+                        || BuildError::DegenerateGeometry {
+                            slot: slot.clone(),
+                            attachment: attachment.clone(),
+                        },
+                    )?,
                 ),
                 AttachmentKind::Circle { radius } => (
                     None,
-                    circle_geometry(drawable.attachment_world, *radius, presentation),
+                    circle_geometry(drawable.attachment_world, *radius, presentation).ok_or_else(
+                        || BuildError::DegenerateGeometry {
+                            slot: slot.clone(),
+                            attachment: attachment.clone(),
+                        },
+                    )?,
                 ),
                 AttachmentKind::Polygon { points } => (
                     None,
@@ -393,9 +591,17 @@ impl DrawList {
                         asset: asset.clone(),
                         region: *region,
                     }),
-                    rect_geometry(drawable.attachment_world, *size, presentation),
+                    rect_geometry(drawable.attachment_world, *size, presentation).ok_or_else(
+                        || BuildError::DegenerateGeometry {
+                            slot: slot.clone(),
+                            attachment: attachment.clone(),
+                        },
+                    )?,
                 ),
             };
+            if !geometry.is_finite() || geometry.is_degenerate() {
+                return Err(BuildError::NonFiniteGeometry { slot, attachment });
+            }
             items.push(DrawItem {
                 slot,
                 attachment,
@@ -408,19 +614,32 @@ impl DrawList {
                 geometry,
             });
         }
-        let clips = sample
-            .slot_clips
-            .iter()
-            .map(|clip| ClipRegion {
+        let mut clips = Vec::with_capacity(sample.slot_clips.len());
+        for clip in &sample.slot_clips {
+            if clip.polygon.len() < 3 || clip.polygon.iter().any(|point| !point.is_finite()) {
+                return Err(BuildError::InvalidClip {
+                    id: clip.id.clone(),
+                });
+            }
+            let polygon_px = clip
+                .polygon
+                .iter()
+                .map(|point| presentation.to_pixels(*point))
+                .collect::<Vec<_>>();
+            if polygon_px
+                .iter()
+                .any(|point| !point[0].is_finite() || !point[1].is_finite())
+            {
+                return Err(BuildError::InvalidClip {
+                    id: clip.id.clone(),
+                });
+            }
+            clips.push(ClipRegion {
                 id: clip.id.clone(),
                 invert: clip.invert,
-                polygon_px: clip
-                    .polygon
-                    .iter()
-                    .map(|point| presentation.to_pixels(*point))
-                    .collect(),
-            })
-            .collect();
+                polygon_px,
+            });
+        }
         Ok(Self { items, clips })
     }
 
@@ -477,19 +696,102 @@ pub struct Batch {
     pub range: Range<usize>,
 }
 
-fn rect_geometry(world: Affine2, size: Vec2, presentation: Presentation) -> Geometry {
+/// One immutable sampled frame: a draw list plus its sampling context.
+///
+/// [`Frame::from_document`] runs the sampler, the mesh resolver and
+/// [`DrawList::from_sample`] in a single call, so a host builds pixels straight
+/// from the Rust sample with no JSON round trip in between. The context keeps
+/// the active skin and the sampled clip, pose and time beside the list, so an
+/// adapter can key skins, textures and caches by identity instead of inferring
+/// them from the geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// Normalized sample time.
+    pub time_s: f64,
+    /// Clip that was sampled, `None` for a base pose or a named pose only.
+    pub clip: Option<ClipId>,
+    /// Named pose that replaced the listed node locals.
+    pub pose: Option<PoseId>,
+    /// Active skin that resolved every attachment.
+    pub skin: SkinId,
+    /// Ordered draw list in presentation pixels.
+    pub list: DrawList,
+}
+
+impl Frame {
+    /// Pair a draw list with the context of the sample it was built from.
+    #[must_use]
+    pub fn new(sampled: &Sample, list: DrawList) -> Self {
+        Self {
+            time_s: sampled.time_s,
+            clip: sampled.clip.clone(),
+            pose: sampled.pose.clone(),
+            skin: sampled.skin.clone(),
+            list,
+        }
+    }
+
+    /// Build a frame from one already sampled frame and its mesh draws.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`BuildError`] that [`DrawList::from_sample`] reports.
+    pub fn from_sample(
+        sampled: &Sample,
+        meshes: &[MeshDraw],
+        presentation: Presentation,
+    ) -> Result<Self, BuildError> {
+        let list = DrawList::from_sample(sampled, meshes, presentation)?;
+        Ok(Self::new(sampled, list))
+    }
+
+    /// Sample a validated document and build its frame without a JSON step.
+    ///
+    /// This is the native equivalent of the editor's `sample` plus
+    /// `mesh_drawables` plus draw-list path: the same runtime helpers produce
+    /// the same sample and mesh draws, and only the presentation conversion
+    /// happens here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Sample`] when sampling fails, and
+    /// [`BuildError::MeshBinding`] or any other [`BuildError`] when mesh
+    /// resolution or conversion fails.
+    pub fn from_document(
+        document: &AnimDocument,
+        request: &SampleRequest,
+        presentation: Presentation,
+    ) -> Result<Self, BuildError> {
+        let sampled = sample(document, request)?;
+        let meshes = mesh_drawables(document, &sampled)?;
+        Self::from_sample(&sampled, &meshes, presentation)
+    }
+}
+
+/// Build rect geometry, rejecting a non-finite or zero-area size.
+///
+/// A positive axis-aligned scale folds into a [`Geometry::Quad`]; a negative
+/// size mirrors the corners and therefore becomes a triangle mesh, so a quad
+/// never carries a negative width or height.
+fn rect_geometry(world: Affine2, size: Vec2, presentation: Presentation) -> Option<Geometry> {
+    if !size.is_finite() || size.x == 0.0 || size.y == 0.0 || !world.is_finite() {
+        return None;
+    }
     let half_width = size.x * 0.5;
     let half_height = size.y * 0.5;
-    if let Some(scale) = axis_aligned_scale(world) {
+    if size.x > 0.0
+        && size.y > 0.0
+        && let Some(scale) = axis_aligned_scale(world)
+    {
         let center = presentation.to_pixels(world.transform_point(Vec2::ZERO));
-        return Geometry::Quad {
+        return Some(Geometry::Quad {
             center_px: center,
             size_px: [
                 presentation.length(size.x * scale[0]) as f32,
                 presentation.length(size.y * scale[1]) as f32,
             ],
             uv_rect: [0.0, 0.0, 1.0, 1.0],
-        };
+        });
     }
     let corners = [
         Vec2::new(-half_width, -half_height),
@@ -501,11 +803,11 @@ fn rect_geometry(world: Affine2, size: Vec2, presentation: Presentation) -> Geom
         .iter()
         .map(|point| presentation.to_pixels(world.transform_point(*point)))
         .collect();
-    Geometry::Mesh {
+    Some(Geometry::Mesh {
         positions_px,
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         indices: vec![0, 1, 2, 0, 2, 3],
-    }
+    })
 }
 
 fn axis_aligned_scale(world: Affine2) -> Option<[f64; 2]> {
@@ -516,7 +818,12 @@ fn axis_aligned_scale(world: Affine2) -> Option<[f64; 2]> {
     }
 }
 
-fn circle_geometry(world: Affine2, radius: f64, presentation: Presentation) -> Geometry {
+/// Build a circle fan, rejecting a non-finite or zero radius.
+fn circle_geometry(world: Affine2, radius: f64, presentation: Presentation) -> Option<Geometry> {
+    if !radius.is_finite() || radius == 0.0 || !world.is_finite() {
+        return None;
+    }
+    let radius = radius.abs();
     let mut positions_px = Vec::with_capacity(CIRCLE_SEGMENTS + 1);
     positions_px.push(presentation.to_pixels(world.transform_point(Vec2::ZERO)));
     for segment in 0..CIRCLE_SEGMENTS {
@@ -531,11 +838,11 @@ fn circle_geometry(world: Affine2, radius: f64, presentation: Presentation) -> G
         indices.extend_from_slice(&[0, current, next]);
     }
     let uvs = vec![[0.0, 0.0]; positions_px.len()];
-    Geometry::Mesh {
+    Some(Geometry::Mesh {
         positions_px,
         uvs,
         indices,
-    }
+    })
 }
 
 fn polygon_geometry(
@@ -561,6 +868,8 @@ fn polygon_geometry(
 
 fn mesh_geometry(mesh: &MeshDraw, presentation: Presentation) -> Option<Geometry> {
     if mesh.positions.len() != mesh.uvs.len()
+        || mesh.positions.len() < 3
+        || mesh.indices.is_empty()
         || !mesh.indices.len().is_multiple_of(3)
         || mesh
             .indices
@@ -575,12 +884,21 @@ fn mesh_geometry(mesh: &MeshDraw, presentation: Presentation) -> Option<Geometry
         .positions
         .iter()
         .map(|point| presentation.to_pixels(*point))
-        .collect();
+        .collect::<Vec<_>>();
     let uvs = mesh
         .uvs
         .iter()
         .map(|uv| [uv.x as f32, uv.y as f32])
-        .collect();
+        .collect::<Vec<_>>();
+    if positions_px
+        .iter()
+        .any(|point| !point[0].is_finite() || !point[1].is_finite())
+        || uvs
+            .iter()
+            .any(|uv| !uv[0].is_finite() || !uv[1].is_finite())
+    {
+        return None;
+    }
     Some(Geometry::Mesh {
         positions_px,
         uvs,
