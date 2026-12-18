@@ -18,12 +18,3 @@ export function screenshotFailure(
   const text = JSON.stringify({ ok: false, revision, error: { code, message } });
   return { isError: true, content: [{ type: "text", text }] };
 }
-
-/**
- * Transitional registration kept only until the live Pixi stage is deleted.
- *
- * A screenshot no longer reads a presented canvas, so there is nothing to
- * register: the call is accepted and ignored. The live stage and its caller
- * are removed by the stage change, which drops this export with it.
- */
-export function registerScreenshotStage(_app: unknown): void {}
