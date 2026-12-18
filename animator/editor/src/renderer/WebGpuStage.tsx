@@ -53,6 +53,7 @@ import { uploadBytes } from "./textures";
 import type { DecodedImage } from "../decodedImage";
 import { pickDrawable } from "./pick";
 import {
+  boundedBackingRatio,
   presentationOf,
   screenToWorld,
   stageView,
@@ -141,10 +142,29 @@ export function WebGpuStage(props: WebGpuStageProps) {
   props_.current = props;
   const paints = React.useRef(0);
   const drag = React.useRef<{ camera: Camera; x: number; y: number } | null>(null);
+  /**
+   * Largest texture side the surface may use.
+   *
+   * The WebGL2 host negotiates the documented 2048 envelope, which a wide
+   * pane at ratio 2 can exceed; the renderer's own limit replaces this one as
+   * soon as it opens, so a WebGPU pane is only capped until it reports back.
+   */
+  const surfaceLimit = React.useRef(2048);
+
+  /** Device-pixel ratio the pane can actually present at, surface included. */
+  const backingRatio = () => {
+    const element = host.current;
+    return boundedBackingRatio(
+      ratio(),
+      surfaceLimit.current,
+      element?.clientWidth ?? 1,
+      element?.clientHeight ?? 1,
+    );
+  };
 
   const size = () => {
     const element = host.current;
-    const scale = ratio();
+    const scale = backingRatio();
     return {
       width: Math.max(1, Math.round((element?.clientWidth ?? 1) * scale)),
       height: Math.max(1, Math.round((element?.clientHeight ?? 1) * scale)),
@@ -160,7 +180,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       props_.current.pixels_per_unit,
       element?.clientWidth ?? 1,
       element?.clientHeight ?? 1,
-      ratio(),
+      backingRatio(),
       !!props_.current.mirrored,
     );
   };
@@ -390,6 +410,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
           throw new BackendPackageError(selection.failure, selection.detail);
         }
         const generation = selection.renderer;
+        // The surface, its backing store and the frame camera all follow this
+        // limit, so the next resize never asks for a texture the device rejects.
+        if (generation.renderer.max_texture_dimension > 0) {
+          surfaceLimit.current = generation.renderer.max_texture_dimension;
+        }
         // The pane presents one canvas at a time, and a rebuilt generation
         // replaces the surface of the one it replayed.
         container.replaceChildren(generation.canvas);

@@ -5731,11 +5731,38 @@
   },
   {
     "name": "animator_screenshot",
-    "description": "Bridge-only stage screenshot: after a fresh approval prompt, returns compact revision and size text plus one standard MCP PNG image item of the current rendered stage, at most 1024 px per side. No document or history changes.",
+    "description": "Bridge-only stage screenshot: after a fresh approval prompt, returns compact revision and size text plus one standard MCP PNG image item of the current rendered stage, at most 1024 px per side. An empty argument object captures the clean stage; bones and supported overlays add the diagnostic layers the Rust stage can draw. No document or history changes.",
     "inputSchema": {
       "type": "object",
-      "description": "Request per-capture approval to share the current editor stage as a transparent PNG (longest side at most 1024 px). Includes the current Pixi artwork, camera and rendered overlays. Excludes reference backdrop, DOM grid, gizmos, panels, dialogs, browser and desktop. Connected editor only; no document or history changes.",
-      "properties": {},
+      "description": "Request per-capture approval to share the current editor stage as a transparent PNG, at most 1024 px per side. An empty object captures the clean stage: artwork, camera and no diagnostic overlay. bones draws the skeletal overlay and overlays names one to four supported diagnostic layers, each at most once; the Rust stage renders them and refuses any request it cannot draw instead of returning a different picture. Beyond the requested overlays the image includes the stage camera and the current artwork, and excludes the reference backdrop, DOM grid, gizmos, panels, dialogs, browser and desktop. Connected editor only; no document or history changes.",
+      "properties": {
+        "bones": {
+          "default": false,
+          "description": "Draw bones and joints over the captured artwork.",
+          "type": "boolean"
+        },
+        "node": {
+          "description": "Document node a motion path overlay follows; defaults to the selected joint.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "overlays": {
+          "description": "Diagnostic overlays to draw over the captured artwork; each name at most once.",
+          "items": {
+            "enum": [
+              "bones",
+              "motion_path",
+              "speed_path",
+              "speed"
+            ],
+            "type": "string"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
       "additionalProperties": false
     }
   }

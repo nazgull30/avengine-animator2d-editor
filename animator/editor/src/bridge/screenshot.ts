@@ -33,6 +33,19 @@ export function toolScreenshot(
     return screenshotFailure(revision, code, message);
   }
   if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length) {
+    // The canvas route copies whatever the presented stage already drew, so it
+    // cannot honour a requested overlay set. Only the Rust stage renders one.
+    const requestedOverlay =
+      typeof args === "object" &&
+      args !== null &&
+      !Array.isArray(args) &&
+      (args.bones === true || Array.isArray(args.overlays));
+    if (requestedOverlay) {
+      return fail(
+        "unsupported",
+        "Requested overlays need the Rust renderer.",
+      );
+    }
     return fail("invalid_arguments", "Screenshot accepts only an empty object.");
   }
   if (!session.loaded) return fail("not_loaded", "No document is loaded.");

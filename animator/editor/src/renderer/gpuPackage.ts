@@ -87,6 +87,8 @@ export type GpuRenderer = {
   device_lost_message: string;
   /** WebGL2 canvas context lost; the generation has to be rebuilt. */
   context_lost: boolean;
+  /** Largest texture side the device accepts; bounds the canvas surface. */
+  max_texture_dimension: number;
   /**
    * Textured batches the last `draw()` presented on the white texel because
    * the document named artwork this stage never uploaded.
