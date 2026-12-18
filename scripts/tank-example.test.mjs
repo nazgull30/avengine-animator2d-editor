@@ -14,7 +14,7 @@
 //   2. the keyed travel starts at the loop start, stays monotonic and ends one
 //      whole loop later at the clip end, so the cycle loops without a seam;
 //   3. every link stays on the authored band all cycle and the eleven wheels
-//      keep a constant rim gap, so the keyed travel cannot drift off the wheels;
+//      roll with the band while their axles move within the rim tolerance;
 //   4. the **Shoot** clip keeps its recoil and its smoke scale expansion while
 //      the five layered smoke slots fade to transparent through slot opacity.
 
@@ -154,11 +154,43 @@ describe("tank example tread path travel", () => {
     assert.ok(seam < 0.5, `the loop seam closes (worst link moved ${seam.toFixed(3)} units)`);
   });
 
+  test("every wheel rolls the keyed distance and settles with the band", async () => {
+    const drive = document.clips.find((clip) => clip.id === "drive");
+    const keys = drive.path_tracks[0].start;
+    const loop = keys.at(-1).value;
+    // Normalized reference beats: the suspension settles after travel stops.
+    for (const [time, fraction] of [[2, 0.275], [3.5, 0.7], [4.833333, 1]]) {
+      const key = keys.find((entry) => Math.abs(entry.time_s - time) < 0.001);
+      assert.ok(key && Math.abs(key.value / loop - fraction) < 0.001, `drive beat at ${time}s`);
+    }
+    const wheels = Object.keys(WHEELS);
+    const start = await sample("drive", 0, wheels);
+    for (let i = 1; i < keys.length; i += 1) {
+      const a = keys[i - 1];
+      const b = keys[i];
+      // Check interpolation too, including the final hold and loop wrap.
+      for (const t of [0.5, 1]) {
+        const time = a.time_s + t * (b.time_s - a.time_s);
+        const travel = a.value + t * (b.value - a.value);
+        const pose = await sample("drive", time, wheels);
+        for (const { id, world } of pose.nodes) {
+          const initial = start.nodes.find((node) => node.id === id).world;
+          const scale = Math.hypot(initial.m11, initial.m21);
+          assert.ok(Math.abs(scale - 1) < 0.02, `${id} retains its authored size`);
+          const angle = Math.atan2(initial.m21, initial.m11) + travel / (WHEELS[id] * scale);
+          const error = Math.hypot(world.m11 - scale * Math.cos(angle), world.m21 - scale * Math.sin(angle));
+          assert.ok(error < 0.0001, `${id} slips at ${time}s`);
+        }
+      }
+    }
+  });
+
   test("the band stays on the authored loop and on the eleven wheels", async () => {
     const drive = document.clips.find((clip) => clip.id === "drive");
     const rest = worldPoints(await sample("drive", 0, [...TREADS, ...Object.keys(WHEELS)]), [...TREADS, ...Object.keys(WHEELS)]);
     const band = TREADS.map((id) => rest[id]);
-    const steps = 12;
+    const steps = 137;
+    const moving = new Set();
     const wheelGaps = [];
     for (let step = 0; step <= steps; step += 1) {
       const time_s = (drive.duration_s * step) / steps;
@@ -167,9 +199,12 @@ describe("tank example tread path travel", () => {
       const offBand = Math.max(...TREADS.map((id) => toPolyline(points[id], band)));
       assert.ok(offBand <= BAND_TOLERANCE, `at ${time_s.toFixed(2)}s the band stays on the loop (${offBand.toFixed(2)} units)`);
       for (const [id, radius] of Object.entries(WHEELS)) {
-        wheelGaps.push(toPolyline(points[id], band) - radius);
+        const { world } = pose.nodes.find((node) => node.id === id);
+        wheelGaps.push(toPolyline(points[id], band) - radius * Math.hypot(world.m11, world.m21));
+        if (distance(points[id], rest[id]) > 0.5) moving.add(id);
       }
     }
+    assert.equal(moving.size, 11, "all eleven axles respond to the bumps");
     const lowest = Math.min(...wheelGaps);
     const highest = Math.max(...wheelGaps);
     assert.ok(lowest >= -RIM_TOLERANCE, `no wheel sinks into the band (${lowest.toFixed(2)} units inside the rim)`);
