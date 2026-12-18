@@ -490,12 +490,15 @@ node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
+NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibility.mjs  # browser/adapter matrix, recovery, switching, timing
 ```
 
 Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):
 `build.sh` writes `pkg` and `build-webgl.sh` writes `pkg-webgl`, and the editor
 plugins read those directories. An unbuilt package is absent from the bundle
 and reports the localized "package unavailable" sentence instead of a 404.
+
+[`tests/browser-renderer-compatibility.md`](tests/browser-renderer-compatibility.md) records the measured browser and adapter coverage, the verified fallback and recovery paths, and the known limitations of one host.
 
 ## Sampled stage
 
