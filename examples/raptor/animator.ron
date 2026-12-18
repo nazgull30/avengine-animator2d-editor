@@ -1,5 +1,5 @@
 (
-    schema_version: 2,
+    schema_version: 7,
     name: "Raptor",
     units: (
         pixels_per_unit: 1.0,
@@ -2352,6 +2352,12 @@
             layer: "base",
             default_attachment: Some("raptor-jaw2"),
             draw_order: 4,
+            tint: (
+                r: 0.392156862745098,
+                g: 0.392156862745098,
+                b: 0.392156862745098,
+                a: 1.0,
+            ),
         ),
         (
             id: "raptor-mouth-inside",
@@ -2600,6 +2606,12 @@
             layer: "base",
             default_attachment: None,
             draw_order: 35,
+            tint: (
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            ),
         ),
     ],
     skins: [
@@ -59279,6 +59291,106 @@
                 ),
             ],
             draw_order_tracks: [],
+            color_tracks: [
+                (
+                    slot: "raptor-jaw-inside",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            color: (
+                                r: 0.392156862745098,
+                                g: 0.392156862745098,
+                                b: 0.392156862745098,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.6333333,
+                            color: (
+                                r: 0.5019607843137255,
+                                g: 0.5019607843137255,
+                                b: 0.5019607843137255,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.2666667,
+                            color: (
+                                r: 0.392156862745098,
+                                g: 0.392156862745098,
+                                b: 0.392156862745098,
+                                a: 1.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "tail-shadow",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            color: (
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.2638888833333333,
+                                    y: 0.0,
+                                ),
+                                control2: (
+                                    x: 0.7352831666666667,
+                                    y: 1.005371,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 0.6,
+                            color: (
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.2,
+                            ),
+                            interpolation: (
+                                mode: "cubic_bezier",
+                                control1: (
+                                    x: 0.3243284381225494,
+                                    y: 0.0021062500000000595,
+                                ),
+                                control2: (
+                                    x: 0.7500000394736863,
+                                    y: 1.0,
+                                ),
+                            ),
+                        ),
+                        (
+                            time_s: 1.2333333,
+                            color: (
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+            ],
             events: [
                 (
                     time_s: 0.6333333,
