@@ -38,6 +38,41 @@ export type GpuFrameReceipt = {
   mesh_vertices: number;
   mesh_indices: number;
   planned_draws: number;
+  /** Playhead time the shared sampler actually used, after loop wrapping. */
+  time_s: number;
+};
+
+/** One mixed layer, with its time as an offset from the playhead. */
+export type GpuPlanLayer = {
+  clip: string;
+  offset_s: number;
+  weight: number;
+  mode: "override" | "additive";
+  mask: string | null;
+  enabled: boolean;
+};
+
+/** A crossfade partner, with its time as an offset from the playhead. */
+export type GpuPlanCrossfade = {
+  clip: string;
+  offset_s: number;
+  weight: number;
+  mask: string | null;
+};
+
+/**
+ * One evaluation plan: active skin, named pose, primary clip and optional mix.
+ *
+ * The plan carries no time. The studio sends it once per skin, pose, clip or
+ * mix edit, so a moving playhead only passes primitives to
+ * `encode_plan_frame`. No mesh data is part of it.
+ */
+export type GpuPlan = {
+  skin: string;
+  pose: string | null;
+  clip: string | null;
+  layers: GpuPlanLayer[];
+  crossfade: GpuPlanCrossfade | null;
 };
 
 /** Narrow renderer surface the studio uses. Nothing per-frame is JSON. */
@@ -57,6 +92,16 @@ export type GpuRenderer = {
   ): void;
   encode_frame(
     clip: string,
+    time_s: number,
+    scale: number,
+    origin_x: number,
+    origin_y: number,
+  ): GpuFrameReceipt;
+  /** Load the plan once per skin, pose, clip or mix edit; validated in Rust. */
+  set_plan(plan: string): void;
+  clear_plan(): void;
+  /** Sample the loaded plan at one playhead time; primitives only. */
+  encode_plan_frame(
     time_s: number,
     scale: number,
     origin_x: number,

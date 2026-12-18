@@ -9,9 +9,9 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use avengine_animator_render::{
-    BatchKey, DrawKind, FramePlan, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
-    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, RenderResources, SPRITE_WGSL,
-    SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
+    BatchKey, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
+    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, Presentation, RenderResources,
+    SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
 use wasm_bindgen::prelude::*;
@@ -21,7 +21,7 @@ use wgpu::{
     SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
 };
 
-use crate::recipe::{self, Instance};
+use crate::recipe::{self, Evaluation, Instance};
 
 /// Whether the browser exposes WebGPU to this module.
 ///
@@ -57,6 +57,7 @@ pub struct FrameReceipt {
     mesh_vertices: u32,
     mesh_indices: u32,
     planned_draws: u32,
+    time_s: f64,
 }
 
 #[wasm_bindgen]
@@ -102,6 +103,16 @@ impl FrameReceipt {
     pub fn planned_draws(&self) -> u32 {
         self.planned_draws
     }
+
+    /// Playhead time the frame was actually sampled at.
+    ///
+    /// A looping clip wraps inside the shared sampler, so this is the
+    /// normalized time for the same single advance the editor made.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn time_s(&self) -> f64 {
+        self.time_s
+    }
 }
 
 /// One browser host generation: device, target, pipelines and prepared frames.
@@ -128,6 +139,8 @@ pub struct BrowserRenderer {
     resources: RenderResources,
     images: Vec<TextureImage>,
     document: Option<AnimDocument>,
+    /// Active evaluation plan: skin, pose, primary clip and optional mix.
+    plan: Option<Evaluation>,
     frames: Vec<PreparedFrame>,
     batches: Cell<u32>,
 }
@@ -247,6 +260,7 @@ impl BrowserRenderer {
             resources: RenderResources::new(0),
             images: Vec::new(),
             document: None,
+            plan: None,
             frames: Vec::new(),
             batches: Cell::new(0),
         }
@@ -308,6 +322,7 @@ impl BrowserRenderer {
         self.frames.clear();
         self.images.clear();
         self.resources.clear();
+        self.plan = None;
         self.document = Some(document);
         Ok(())
     }
@@ -408,6 +423,83 @@ impl BrowserRenderer {
         };
         let frame = recipe::frame_with_presentation(document, instance, scale)
             .map_err(|error| JsError::new(&error))?;
+        self.prepare_frame(frame)
+    }
+
+    /// Load the evaluation plan a playhead-only frame uses.
+    ///
+    /// The JSON is validated against the loaded document once per skin, pose,
+    /// clip or mix edit, never per frame. A plan carries no time: every layer
+    /// offset is relative to the playhead passed to [`Self::encode_plan_frame`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for a malformed plan or an id absent from the
+    /// document, leaving the previous plan and the document unchanged.
+    pub fn set_plan(&mut self, plan: &str) -> Result<(), JsError> {
+        let evaluation = {
+            let document = self
+                .document
+                .as_ref()
+                .ok_or_else(|| JsError::new("no document is loaded"))?;
+            let parsed: Evaluation = serde_json::from_str(plan)
+                .map_err(|error| JsError::new(&format!("evaluation plan: {error}")))?;
+            parsed
+                .validate(document)
+                .map_err(|error| JsError::new(&error))?;
+            parsed
+        };
+        self.plan = Some(evaluation);
+        Ok(())
+    }
+
+    /// Drop the evaluation plan; the next plan frame reports an error.
+    pub fn clear_plan(&mut self) {
+        self.plan = None;
+    }
+
+    /// Sample the loaded plan at one playhead time and prepare its buffers.
+    ///
+    /// This is the per-frame call the studio makes: only the time and the
+    /// presentation numbers cross the boundary, while skin switching, setup
+    /// pose, mixing, path animation and slot colours all come from the plan
+    /// and the shared runtime sampler.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when no plan or document is loaded, and the shared
+    /// renderer's own build or prepare message otherwise.
+    pub fn encode_plan_frame(
+        &mut self,
+        time_s: f64,
+        scale: f64,
+        origin_x: f64,
+        origin_y: f64,
+    ) -> Result<FrameReceipt, JsError> {
+        let document = self
+            .document
+            .as_ref()
+            .ok_or_else(|| JsError::new("no document is loaded"))?;
+        let evaluation = self
+            .plan
+            .as_ref()
+            .ok_or_else(|| JsError::new("no evaluation plan is loaded"))?;
+        let presentation = Presentation::new(
+            document.units.pixels_per_unit,
+            scale,
+            [origin_x, origin_y],
+            f64::from(recipe::TARGET_HEIGHT),
+        );
+        let frame = recipe::frame_at(document, evaluation, time_s, presentation)
+            .map_err(|error| JsError::new(&error))?;
+        self.prepare_frame(frame)
+    }
+
+    /// Prepare one already built shared frame into host buffers.
+    ///
+    /// Frame time and counts are the only values that leave Rust; no draw
+    /// list, mesh vertex, UV, index or tint is serialized.
+    fn prepare_frame(&mut self, frame: Frame) -> Result<FrameReceipt, JsError> {
         // The adapter recomputes this plan while preparing; the extra CPU pass is
         // what lets the receipt report the planned draws before the pass opens.
         let plan = FramePlan::from_draw_list(&frame.list)
@@ -419,6 +511,7 @@ impl BrowserRenderer {
         let counts = recipe::geometry_counts(&frame.list);
         self.frames.push(prepared);
         Ok(FrameReceipt {
+            time_s: frame.time_s,
             items: counts.items,
             quads: counts.quads,
             meshes: counts.meshes,

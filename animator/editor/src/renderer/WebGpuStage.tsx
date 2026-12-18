@@ -28,12 +28,16 @@ import { decodeRgba8 } from "./textures";
 export type WebGpuStageProps = {
   /** Current document as RON, including unsaved edits. */
   ron: string;
-  /** Clip to sample; `undefined` samples the rest pose. */
-  clip?: string;
-  /** Playhead in seconds. */
+  /**
+   * One evaluation plan: active skin, named pose, primary clip and mix.
+   *
+   * JSON with no time, so a moving playhead never re-sends it. The stage
+   * applies it on change and per document reload; the shared Rust sampler
+   * then evaluates skin, pose, clip, mix and every track at `time_s`.
+   */
+  plan: string;
+  /** Playhead in seconds; the studio's single clock owns this value. */
   time_s: number;
-  /** Document units to CSS pixels. */
-  pixelsPerUnit: number;
   /** Image assets the document may reference. */
   assets: {
     ids(): readonly string[];
@@ -133,22 +137,31 @@ export function WebGpuStage(props: WebGpuStageProps) {
       const current = generation.current;
       if (!alive() || !current) return;
       const { width, height, scale } = size();
-      const { clip, time_s: time, pixelsPerUnit } = props_.current;
+      const time = props_.current.time_s;
+      // One playhead step paints one frame: the stage owns no clock, so the
+      // editor's transport cannot be advanced twice per animation frame.
+      const record = (receipt: ReturnType<GpuRenderer["encode_plan_frame"]>, code: number) => {
+        if (!host.current) return;
+        host.current.dataset.drawCode = String(code);
+        host.current.dataset.frameTime = String(receipt.time_s);
+        host.current.dataset.items = String(receipt.items);
+        host.current.dataset.meshes = String(receipt.meshes);
+      };
       try {
-        current.renderer.clear_frames();
-        if (clip) {
-          current.renderer.encode_frame(
-            clip,
+        const encode = () => {
+          current.renderer.clear_frames();
+          return current.renderer.encode_plan_frame(
             time,
-            pixelsPerUnit * scale,
+            scale,
             width / 2,
             height / 2,
           );
-        }
+        };
+        const receipt = encode();
         const code = current.renderer.draw();
         // Surface status for the receipt: 0 presented, 1 lost, 2 timeout,
         // 3 no canvas texture, 4 device lost.
-        if (host.current) host.current.dataset.drawCode = String(code);
+        record(receipt, code);
         if (code === 4) {
           fail("device-lost", current.renderer.device_lost_message);
           return;
@@ -156,17 +169,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
         if (code !== 0) {
           // A lost or outdated surface costs one reconfigure, not a device.
           current.renderer.recover_surface();
-          current.renderer.clear_frames();
-          if (clip) {
-            current.renderer.encode_frame(
-              clip,
-              time,
-              pixelsPerUnit * scale,
-              width / 2,
-              height / 2,
-            );
-          }
-          current.renderer.draw();
+          const recovered = encode();
+          record(recovered, current.renderer.draw());
           props_.current.onStatus({
             kind: "recovered",
             adapter: current.renderer.adapter_name,
@@ -212,6 +216,13 @@ export function WebGpuStage(props: WebGpuStageProps) {
         };
         generation.current = current;
         renderer.load_ron(props_.current.ron);
+        try {
+          renderer.set_plan(props_.current.plan);
+        } catch (error) {
+          fail("exception", String(error));
+          return;
+        }
+        if (host.current) host.current.dataset.plan = props_.current.plan;
         current.pending = uploadAll(current);
         await current.pending;
         if (!alive()) return;
@@ -291,7 +302,15 @@ export function WebGpuStage(props: WebGpuStageProps) {
           }, Promise.resolve());
         })
         .then(() => {
-          if (generation.current === current) present.current();
+          if (generation.current !== current) return;
+          try {
+            current.renderer.set_plan(props_.current.plan);
+          } catch (error) {
+            props_.current.onFallback("exception", String(error));
+            return;
+          }
+          if (host.current) host.current.dataset.plan = props_.current.plan;
+          present.current();
         });
     } catch (error) {
       props.onFallback("exception", String(error));
@@ -299,9 +318,26 @@ export function WebGpuStage(props: WebGpuStageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.ron]);
 
+  // A skin, clip, setup-pose or mix edit reloads one plan, never a device or
+  // the document, so every unsaved edit is preserved across the switch.
+  React.useEffect(() => {
+    const current = generation.current;
+    if (!current) return;
+    try {
+      current.renderer.set_plan(props.plan);
+    } catch (error) {
+      props.onFallback("exception", String(error));
+      return;
+    }
+    // Expose which plan is loaded so a browser check can wait for the edit
+    // instead of racing the next presented frame.
+    if (host.current) host.current.dataset.plan = props.plan;
+    present.current();
+  }, [props.plan]);
+
   React.useEffect(() => {
     present.current();
-  }, [props.clip, props.time_s, props.pixelsPerUnit]);
+  }, [props.time_s]);
 
   return (
     <div
