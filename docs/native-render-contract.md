@@ -125,8 +125,10 @@ regions:
 | `mesh` | Skinned positions in pixels, UVs, triangle indices, layer key, blend, texture id, optional clip id |
 | `shape` | Rect, circle or polygon triangulated by the animator, same fields as `mesh` |
 
-`quad` is the VFX `QuadInstance` shape exactly: 12 `f32`, 48 bytes, no padding,
-`center_px`, `size_px`, `uv_rect`, straight-alpha `color`. A shape or mesh that a
+`quad` is the `QuadInstance` shape exactly: 16 `f32`, 64 bytes, no padding,
+`center_px`, `size_px`, `uv_rect`, straight-alpha light `color` and straight-alpha
+dark `dark`. A slot without a two-color dark end carries the light end twice, so
+a host that ignores the dark field keeps the single-tint result. A shape or mesh that a
 host only supports as quads is either rejected by the adapter or converted by it
 before upload; the animator never assumes instancing.
 
@@ -226,7 +228,7 @@ host does not re-derive it:
 - `invert` subtracts the outline from each source triangle into disjoint convex
   pieces, which is the complement inside the item's own bounds.
 - A clipped quad is emitted as a triangle list, because a mask can make a
-  rectangle non-rectangular. An unclipped quad stays the 48-byte instance.
+  rectangle non-rectangular. An unclipped quad stays the 64-byte instance.
 - An item the mask covers completely draws no geometry and keeps its place in
   the list. A mask the frame does not carry, an outline that is not a simple
   polygon, inconsistent topology or more than 4 096 convex pieces is reported as
@@ -544,10 +546,12 @@ cargo test --locked -p avengine-render backends
   editor, VFX and Avengine hosts have not adopted that state.
 - The sprite and mesh passes are reference shaders and layouts only: the crate
   publishes `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, `MeshUniforms`, the
-  48-byte instance layout and the 16-byte mesh vertex layout, and the host
+  64-byte instance layout and the 16-byte mesh vertex layout, and the host
   still owns the pipeline, bind groups, sampler, blend state, target and pass.
-  The mesh uniform carries the draw's straight RGBA tint and the shader applies
-  it once; the mesh pass still samples one atlas region per draw.
+  Both passes weight the draw's straight RGBA dark and light tint ends by the
+  sampled texel's Rec. 709 luminance and apply the resulting gain once; equal
+  ends reproduce the single tint. The mesh pass still samples one atlas region
+  per draw, so a triangle run splits when either tint end changes.
   Pixels were read back on `Apple M1 (Metal)` through a test host; no Avengine,
   VFX, Vulkan, GLES or DX12 receipt exists.
 - Blend-mode pixels were measured only on `Apple M1 (Metal)` through the

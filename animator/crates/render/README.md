@@ -40,9 +40,9 @@ The host owns the device and the backend. The animator publishes what to draw.
   sample's `(layer index, draw_order, slot index)` order and never re-sorts it.
   Hidden slots are absent because the sample only carries visible drawables.
   `Rect`, `Circle` and `Polygon` attachments and every mesh become triangle
-  geometry; an axis-aligned, positive `Rect` or `Image` becomes the 48-byte
-  `QuadInstance` layout instead. Tints, blend modes, clips, texture assets and
-  regions are copied unchanged from the sample.
+  geometry; an axis-aligned, positive `Rect` or `Image` becomes the 64-byte
+  `QuadInstance` layout instead. Tints (both ends), blend modes, clips, texture
+  assets and regions are copied unchanged from the sample.
 - `ClipRegion` carries each resolved `SlotRangeMask` outline in presentation
   pixels, and the `clip` module applies it on the CPU as the contract requires:
   `ClipRegion::convex_pieces` triangulates the outline, `ClipRegion::clip`
@@ -165,7 +165,7 @@ clip.
   triangle is split by the outline's edges into disjoint convex pieces. No
   target-sized mask texture, no stencil, no second sampler binding.
 - A clipped quad becomes a triangle list because a mask can turn a rectangle
-  into a non-rectangular outline. An unclipped quad stays a 48-byte instance.
+  into a non-rectangular outline. An unclipped quad stays a 64-byte instance.
 - A fully covered item yields `None` and contributes no draw. `ClipError`
   reports a mask the list does not carry (`Missing`), an outline that is not a
   simple polygon (`InvalidOutline`), inconsistent item topology
@@ -352,8 +352,8 @@ device. The suite prints a skip reason and passes when no adapter exists.
 
 `shaders/sprite.wgsl` is published as `SPRITE_WGSL`; the host still owns the
 pipeline, bind group, sampler, blend state, target and pass. The shader expects
-the unit quad in vertex slot 0 and the 48-byte `QuadInstance` in slot 1 at
-locations 1 to 4 (`SPRITE_INSTANCE_ATTRIBUTES`), one uniform per draw from
+the unit quad in vertex slot 0 and the 64-byte `QuadInstance` in slot 1 at
+locations 1 to 5 (`SPRITE_INSTANCE_ATTRIBUTES`), one uniform per draw from
 `SpriteUniforms`, and group 1 with the atlas texture plus its clamp-to-edge
 sampler.
 
@@ -363,6 +363,12 @@ pixels to clip space.
 - The fragment stage maps the interpolated region-relative UV into the atlas and
 clamps it to the region's outer texel centres. Interior UVs are untouched, and a
 one-texel region collapses to that texel's centre.
+- Both passes weight the draw's dark end at a black source texel and its light
+end at a white one, so a slot without a dark end (or with equal ends) is the
+single straight RGBA multiplier. `DrawItem::dark_rgba` returns the light end
+when the sample carries no dark end, and `FramePlan` splits triangle runs when
+either end changes because both are draw uniforms; the per-instance quad path
+keeps both ends in its instance and never splits on colour.
 - `SpriteUniforms::new(target_px, region, texture_px)` derives the normalized
 region and texel size, rejects a non-finite target, an empty atlas, an empty
 region and a region outside the atlas, and serializes to the 32-byte layout.
@@ -379,7 +385,7 @@ instance order inside one batch.
 
 ### Mesh pass
 
-`shaders/mesh.wgsl` is published as `MESH_WGSL`, its 48-byte per-draw uniform as
+`shaders/mesh.wgsl` is published as `MESH_WGSL`, its 64-byte per-draw uniform as
 `MeshUniforms` and `MESH_UNIFORM_BYTES`, and the 16-byte indexed-mesh vertex as
 `MESH_VERTEX_ATTRIBUTES`, `MESH_VERTEX_BYTES` and `MeshVertex`. The host still
 owns the pipeline, bind groups, primitive and blend state, target and pass;
@@ -392,11 +398,14 @@ draws.
 
 - Vertex slot 0 reads `Float32x2` position at offset 0 and `Float32x2`
   region-relative UV at offset 8, with `Uint32` indices into the same buffer.
-- Group 0 is `MeshUniforms`: the same 32-byte `SpriteUniforms` region plus one
-  straight RGBA `tint`, 48 bytes in total and still bindable through the
-  sprite uniform layout. The fragment stage applies the tint once to the
-  sampled texel and premultiplies, then applies the same region clamp, so a
-  cropped mesh never samples a neighbouring atlas region.
+- Group 0 is `MeshUniforms`: the same 32-byte `SpriteUniforms` region plus the
+  draw's straight RGBA light and dark tint ends, 64 bytes in total and still
+  bindable through the sprite uniform layout. The fragment stage weights the
+  two ends by the sampled texel's Rec. 709 luminance, applies the resulting
+  gain once and premultiplies, then applies the same region clamp, so a
+  cropped mesh never samples a neighbouring atlas region. Equal ends reproduce
+  the single-tint result exactly, which keeps a slot without a dark end
+  byte-identical.
 - The vertex stage undoes the presentation Y flip into clip space, so a
   document-space counter-clockwise triangle is front-facing under
   `FrontFace::Ccw`; culling stays a host choice.
@@ -565,10 +574,16 @@ the projected `reference/metrics.json` mesh positions within 1.5 pixels, so the
 uploaded triangles cover the same silhouette the committed stage reference
 records.
 
-These captures draw through the published `MESH_WGSL` and vertex layout; the
-test host keeps only its pipelines, culling controls and draw log. The mesh
-uniform carries the item's straight RGBA tint, the shader applies it once, and
-`tests/blending.rs` exercises every mode with that tint. Winding is measured as a
+test host keeps only its pipelines, culling controls and draw log. Both tint
+ends are draw uniforms on the mesh pass and per-instance fields on the sprite
+pass, the shader applies their luminance-weighted gain once, and
+`tests/blending.rs` exercises every mode with that tint. `tests/dark_tint.rs`
+probes the palette map on Metal for both paths over one-texel crops and a
+translucent texel, checks every blend mode against the CPU composite, and
+proves an absent dark end renders byte-identically to the single tint. It also
+compiles both production WGSL sources with naga after the path-deformation
+merge and samples a document that keys both a sparse path knot deformation and
+a dark tint track. Winding is measured as a
 host contract: because the vertex stage flips the presentation Y back into clip
 space, a document-space counter-clockwise triangle is front-facing in clip
 space, so `FrontFace::Ccw` with back-face culling keeps it and naming `Cw`
@@ -588,7 +603,7 @@ before creating a device instead of drawing a frame that silently degrades.
 | Shader stages | one vertex and one fragment entry point | `tests/shader_baseline.rs` parses both production WGSL sources with naga and rejects extra entry points or compute |
 | Shader capabilities | none: both modules validate with `naga::valid::Capabilities::empty()` | no f16, f64, dual-source blending, subgroups, storage images or arrayed images |
 | Bindings | group 0 uniform, group 1 one sampled 2D texture and one sampler | 2 bind groups and 2 bindings per group at most |
-| Vertex inputs | location 0 unit quad plus locations 1-4 instances, or locations 0-1 mesh | 2 vertex buffers, 5 attributes, 48-byte or 16-byte stride |
+| Vertex inputs | location 0 unit quad plus locations 1-5 instances, or locations 0-1 mesh | 2 vertex buffers, 6 attributes, 64-byte or 16-byte stride |
 | Blend | all four schema modes through fixed-function state | no per-mode shader and no dual-source blend |
 | Target | one non-sRGB colour attachment, one sample | no depth-stencil and no MSAA |
 | Limits | `wgpu::Limits::downlevel_webgl2_defaults()`, texture dimension follows the adapter | the GLES 3.0 and WebGL2 guaranteed set; storage and compute limits stay zero |

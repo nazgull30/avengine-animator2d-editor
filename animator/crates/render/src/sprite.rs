@@ -34,13 +34,10 @@ pub const SPRITE_WGSL: &str = include_str!("../shaders/sprite.wgsl");
 /// Bytes of the per-draw sprite uniform: eight `f32`, no padding.
 pub const SPRITE_UNIFORM_BYTES: usize = 32;
 
-/// Vertex attributes a sprite pipeline binds, as `(location, offset, float count)`.
-///
-/// Location 0 is the unit quad in vertex buffer slot 0
-/// ([`crate::UNIT_QUAD_VERTICES`]); locations 1 to 4 are the 48-byte
-/// [`crate::QuadInstance`] layout in slot 1.
-pub const SPRITE_INSTANCE_ATTRIBUTES: [(u32, u64, u64); 4] =
-    [(1, 0, 2), (2, 8, 2), (3, 16, 4), (4, 32, 4)];
+/// Locations 1 to 5 are the 64-byte [`crate::QuadInstance`] layout in slot 1:
+/// the straight light tint and the dark tint end.
+pub const SPRITE_INSTANCE_ATTRIBUTES: [(u32, u64, u64); 5] =
+    [(1, 0, 2), (2, 8, 2), (3, 16, 4), (4, 32, 4), (5, 48, 4)];
 
 /// Per-draw values the reference sprite shader reads.
 ///

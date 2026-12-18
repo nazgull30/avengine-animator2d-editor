@@ -106,6 +106,7 @@ fn item(geometry: Geometry, blend: BlendMode, tint: [f32; 4]) -> DrawItem {
             f64::from(tint[2]),
             f64::from(tint[3]),
         ),
+        dark_tint: None,
         texture: Some(TextureBinding {
             asset: "blend".into(),
             region: None,
@@ -410,17 +411,18 @@ fn blend_receipt_runs_on_real_metal() {
 
 /// The uniform layout is the published one, not a test-local copy.
 #[test]
-fn mesh_uniform_is_the_published_48_byte_layout() {
+fn mesh_uniform_is_the_published_64_byte_layout() {
     let frame = avengine_animator_render::SpriteUniforms::new(
         [SIZE[0] as f32, SIZE[1] as f32],
         None,
         [1, 1],
     )
     .expect("sprite frame");
-    let uniform = MeshUniforms::from_sprite(frame, [0.25, 0.5, 0.75, 1.0]);
-    assert_eq!(MESH_UNIFORM_BYTES, 48);
+    let uniform = MeshUniforms::from_sprite(frame, [0.25, 0.5, 0.75, 1.0], [0.1, 0.2, 0.3, 1.0]);
+    assert_eq!(MESH_UNIFORM_BYTES, 64);
     assert_eq!(uniform.to_le_bytes().len(), MESH_UNIFORM_BYTES);
     assert_eq!(uniform.frame(), frame);
-    assert!(uniform.is_finite());
+    assert_eq!(uniform.dark, [0.1, 0.2, 0.3, 1.0]);
+    assert_eq!(uniform.tint, [0.25, 0.5, 0.75, 1.0]);
     assert_eq!(uniform.atlas_uv([0.5, 0.5]), frame.atlas_uv([0.5, 0.5]));
 }

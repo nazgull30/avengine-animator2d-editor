@@ -1255,6 +1255,15 @@ Previews and video export consume this one sampled result, so both must apply
 separate sampling or export-only clipping path is needed. Slot range masks are
 independent of the node/slot selection `Mask` used by clips and layers.
 
+Schema v9 documents may additionally key a mask per clip in `clip_tracks`:
+the last key at or before the sample time supplies a stepped `active` flag and
+per-vertex `offsets` that interpolate linearly on top of the static polygon.
+An inactive key contributes no clip for this sample, a track without a key at
+or before the time holds its first key, and an outline that becomes empty,
+non-finite or area-less falls back to the static polygon. Mask activation is
+sampled fresh on every evaluation, so seeking or switching clips never reuses a
+previous activation.
+
 ## Layered mixing
 
 `mix` composes ordered clip layers over a base pose (node defaults plus an
@@ -1344,6 +1353,14 @@ let result = mix(&document, &request)?;
   participate, and either the topmost (`TopmostActiveLayer`) or bottommost
   (`BottommostActiveLayer`) participating layer wins. A selected attachment
   `None` hides the slot. Slots with no participating track keep their default.
+- Slot range mask tracks follow the same policy: only an enabled layer with
+  `weight > 0` whose clip keys that mask participates, and the topmost or
+  bottommost participant supplies both activation and outline at its own
+  normalized time. A mix or crossfade therefore never blends two clips' mask
+  outlines or activation. A layer whose clip keys no track for the mask
+  contributes nothing, so a static mask stays static and no earlier evaluation
+  leaves state behind. A full-weight single layer reproduces the ordinary
+  sample exactly, and the crossfade endpoints select one clip's mask.
 - `crossfade(&document, &CrossfadeRequest)` is the deterministic two-clip
   helper: it expands to two additive layers with weights `1 - blend` and
   `blend`, so keyed mask-allowed channels are linearly interpolated between
@@ -2086,24 +2103,27 @@ let result: Sample = sample(&document, &request)?;
 - `Sample { time_s, clip, pose, skin, nodes, slots, drawables }`:
   - `nodes` follows document `skeleton.nodes` array order and carries each
     node's `id`, `parent`, sampled `local` `Transform2d` and `world` `Affine2`;
-  - `slots` follows document `slots` array order and carries effective
-    `attachment_id`, `layer`, `draw_order`, `blend_mode`, `tint`, `pivot`,
-    attachment `kind`, `attachment_world` and `visible`;
+    `attachment_id`, `layer`, `draw_order`, `blend_mode`, `tint`, `dark_tint`,
+    `pivot`, attachment `kind`, `attachment_world` and `visible`;
   - `drawables` contains only visible slots sorted for drawing and repeats the
-    slot's `blend_mode` and evaluated `tint`. A sample omits `blend_mode` when it
-    is `normal` and `tint` when it is the identity white, so the legacy wire
-    shape is unchanged; consumers treat an absent mode as source-over and an
-    absent tint as white with alpha 1. Sampling never composites pixels or
-    inspects the framebuffer; the renderer applies the alpha contract and the
-    straight tint multiplier in the
+    slot's `blend_mode`, evaluated `tint` and evaluated `dark_tint`. A sample
+    omits `blend_mode` when it is `normal`, `tint` when it is the identity
+    white and `dark_tint` when the slot has no dark end, so the legacy wire
+    shape is unchanged; consumers treat an absent mode as source-over, an
+    absent tint as white with alpha 1 and an absent dark end as the light end.
+    Sampling never composites pixels or inspects the framebuffer; the renderer
+    applies the alpha contract and the straight tint multiplier in the
     [workspace schema guide](../../README.md#slot-tint-and-color-tracks-v7).
-  - `tint` is the effective straight RGBA multiplier: the slot's static
-    `Slot::tint` unless a mask-allowed `Clip::color_tracks` track keys that
-    slot, in which case the sampled color replaces it. `stepped` holds the left
-    key, `linear` and `cubic_bezier` interpolate all four channels by the same
-    segment parameter, times before the first key use the first color and times
-    after the last key use the last. Layered `mix` and `crossfade` compose the
-    multiplier like a scalar channel, relative to the static tint.
+  - `tint` is the effective straight light end: the slot's static `Slot::tint`
+    unless a mask-allowed `Clip::color_tracks` track with `layer = light` keys
+    that slot, in which case the sampled color replaces it. `dark_tint` is the
+    effective dark end from `Slot::dark_tint` and a `layer = dark` track, and
+    is absent when neither carries one. `stepped` holds the left key, `linear`
+    and `cubic_bezier` interpolate all four channels by the same segment
+    parameter, times before the first key use the first color and times after
+    the last key use the last. Layered `mix` and `crossfade` compose each end
+    like a scalar channel, relative to its own static color, so a dark end
+    fades toward the light end only when the two are equal.
 - `SampleError` is serde-tagged by `kind`: `non_finite_time`, `unknown_clip`,
   `unknown_skin`, `unknown_pose`, `invalid_constraint` (with `constraint` and
   `reason`) and `unsupported_constraint`. Every schema v2 kind has a solver, so

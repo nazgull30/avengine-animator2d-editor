@@ -22,7 +22,7 @@ use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SCHEMA_VERSION_V8,
-    SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V9, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -568,6 +568,72 @@ fn validate_slot_range_masks(
                         doc.slots[position].id.as_str()
                     ),
                 });
+            }
+        }
+        validate_mask_clip_tracks(doc, version, mask, &path)?;
+    }
+    Ok(())
+}
+
+/// Validate the per-clip activation and polygon keys of one slot range mask.
+fn validate_mask_clip_tracks(
+    doc: &AnimDocument,
+    version: u32,
+    mask: &crate::document::SlotRangeMask,
+    path: &str,
+) -> Result<(), ValidationError> {
+    let mut clips = HashSet::new();
+    for (t, track) in mask.clip_tracks.iter().enumerate() {
+        let track_path = format!("{path}.clip_tracks[{t}]");
+        require_version_at(
+            version,
+            SCHEMA_VERSION_V9,
+            &track_path,
+            "animated slot mask",
+        )?;
+        let Some(clip) = doc.clips.iter().find(|clip| clip.id == track.clip) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "clip",
+                from: format!("{track_path}.clip"),
+                target: track.clip.0.clone(),
+            });
+        };
+        if !clips.insert(track.clip.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "clip",
+                path: track_path,
+                target: track.clip.0.clone(),
+            });
+        }
+        if track.keys.is_empty() {
+            return Err(ValidationError::EmptyCollection {
+                path: format!("{track_path}.keys"),
+            });
+        }
+        let mut previous: Option<f64> = None;
+        for (k, key) in track.keys.iter().enumerate() {
+            let key_path = format!("{track_path}.keys[{k}]");
+            validate_time(key.time_s, &key_path, clip.duration_s)?;
+            if let Some(previous) = previous {
+                if key.time_s <= previous {
+                    return Err(ValidationError::InvalidValue {
+                        path: key_path,
+                        message: "mask keys must be strictly increasing".to_owned(),
+                    });
+                }
+            }
+            previous = Some(key.time_s);
+            if !key.offsets.is_empty() && key.offsets.len() != mask.polygon.len() {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{key_path}.offsets"),
+                    message: format!(
+                        "needs {} offsets to match the mask polygon",
+                        mask.polygon.len()
+                    ),
+                });
+            }
+            for (j, offset) in key.offsets.iter().enumerate() {
+                check_vec2(&format!("{key_path}.offsets[{j}]"), *offset)?;
             }
         }
     }
@@ -3350,7 +3416,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V8,
+            supported: SCHEMA_VERSION_V9,
         });
     }
     let version = doc.schema_version;

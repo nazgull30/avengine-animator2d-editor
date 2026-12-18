@@ -12,9 +12,10 @@
 //! constraint kind; a document declaring [`SCHEMA_VERSION_V4`] may additionally
 //! carry slot range clipping masks, v5 a clip time map, v6 a `weighted_path`
 //! constraint, v7 a per-slot RGBA tint with an optional two-color dark end and
-//! its color tracks, and v8 keyed path
-//! `start` and `spacing` tracks. A document declaring an older version that
-//! carries a newer construct fails validation.
+//! its color tracks, v8 keyed path
+//! `start` and `spacing` tracks, and v9 per-clip animated slot range masks. A
+//! document declaring an older version that carries a newer construct fails
+//! validation.
 
 pub mod annotation;
 pub mod color;
@@ -44,10 +45,12 @@ pub use document::{
     LockedTimeRange, LockedTrack, MAX_BONE_PATH_CHAIN, MAX_CLIP_NOTE_LEN, MAX_CLIP_TIME_MAP_POINTS,
     MAX_MESH_VERTICES,
     MAX_SPRING_HISTORY_CAPACITY, MESH_BONE_INFLUENCE_SUM_TOLERANCE, MIN_SPRING_HISTORY_CAPACITY,
-    Mask, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey,
+    Mask, MaskClipKey, MaskClipTrack, MeshBoneInfluence, MeshBoneWeightLock, MeshCorrectiveShape,
+    MeshDeformKey,
     MeshDeformTrack, MeshGeometryBinding, MeshVertexOffset, Node, NodeTransformTrack,
     ParameterChannel, Pose, PoseEntry, SCHEMA_VERSION, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
     SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SCHEMA_VERSION_V8,
+    SCHEMA_VERSION_V9,
     SUPPORTED_SCHEMA_VERSIONS, ScalarKey, Skeleton, Skin,
     Slot, SlotRange,
     SlotRangeMask, SlotSkin, SpringHistory, SpringSample, TransformChannel, Vec2Key,

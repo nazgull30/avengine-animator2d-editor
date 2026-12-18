@@ -30,6 +30,7 @@ fn item(blend: BlendMode, geometry: Geometry, texture: Option<&str>) -> DrawItem
         draw_order: 0,
         blend,
         tint: SlotColor::new(1.0, 0.0, 0.0, 1.0),
+        dark_tint: None,
         texture: texture.map(|asset| avengine_animator_render::TextureBinding {
             asset: asset.into(),
             region: None,
@@ -233,7 +234,7 @@ fn target_format_rejects_srgb_and_depth_formats() {
 
 #[test]
 fn uploaded_layouts_match_the_documented_byte_sizes() {
-    assert_eq!(QuadInstance::BYTE_SIZE, 48);
+    assert_eq!(QuadInstance::BYTE_SIZE, 64);
     assert_eq!(MeshVertex::BYTE_SIZE, 16);
     assert_eq!(UNIT_QUAD_VERTICES.len(), 4);
     assert_eq!(UNIT_QUAD_INDICES.len(), 6);
@@ -248,6 +249,7 @@ fn uploaded_layouts_match_the_documented_byte_sizes() {
         size_px: [3.0, 4.0],
         uv_rect: [0.0, 0.0, 1.0, 1.0],
         color: [0.5, 0.5, 0.5, 1.0],
+        dark: [0.25, 0.25, 0.25, 1.0],
     };
     assert_eq!(instance.to_le_bytes().len(), QuadInstance::BYTE_SIZE);
 }
@@ -262,10 +264,11 @@ fn unit_quad_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// The 48-byte `QuadInstance` layout a host binds in vertex slot 1.
+/// The 64-byte `QuadInstance` layout a host binds in vertex slot 1.
 fn quad_instance_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4];
+    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+    ];
     wgpu::VertexBufferLayout {
         array_stride: QuadInstance::BYTE_SIZE as u64,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -337,6 +340,7 @@ impl HostBatches for HostPipelines {
         _key: &BatchKey,
         kind: DrawKind,
         _tint: [f32; 4],
+        _dark: [f32; 4],
     ) {
         pass.set_pipeline(match kind {
             DrawKind::InstancedQuads => &self.quad,

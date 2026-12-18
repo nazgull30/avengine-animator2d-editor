@@ -298,6 +298,11 @@ suites live in `animator/mcp/tests` and are listed in the
   the optional sparse `deform` block from
   [Keyed path knot and handle deformation](#keyed-path-knot-and-handle-deformation),
   which is skipped when absent.
+- v9 is strictly additive over v1 to v8 and adds `SlotRangeMask::clip_tracks`,
+  described under
+  [Layers and masks](#layers-and-masks). It is skipped when
+  empty, and an older document that keys a mask is rejected with
+  `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are ten deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -442,8 +447,27 @@ color *before* premultiplying, so a premultiplied pipeline stays consistent:
 formulas above then compose with the tinted straight source unchanged.
 Tinting never changes visibility, draw order, layer masks or clipping.
 
-`Clip.color_tracks: Vec<SlotColorTrack { slot, keys }>` is continuous, at
-most one track per slot per clip, and skipped when empty. A
+A slot may also carry the optional dark end of a two-color palette map,
+`Slot::dark_tint: Option<SlotColor>`, skipped when absent. Both ends then
+weight one gain per source pixel by the pixel's straight Rec. 709 luminance:
+
+```text
+luma       = 0.2126 * src_r + 0.7152 * src_g + 0.0722 * src_b   // clamped
+gain       = dark + (light - dark) * luma                       // per channel
+src_rgb'   = src_rgb   * gain.rgb
+src_alpha' = src_alpha * gain.a
+```
+
+Both ends use the stored non-premultiplied sRGB-encoded channels and
+interpolate channel-wise, which is a stylized palette map rather than a
+linear-light composite. Equal ends reproduce the single tint exactly, so a
+slot without a dark end draws unchanged. Native sampling carries both ends as
+`SlotSample::tint`/`dark_tint` and `Drawable::tint`/`dark_tint`.
+
+`Clip.color_tracks: Vec<SlotColorTrack { slot, layer, keys }>` is continuous,
+at most one track per slot and tint layer per clip, and skipped when empty.
+`layer` defaults to `light`, the legacy RGBA multiplier, so a track written
+without it keeps its exact bytes; `dark` keys the dark end. A
 `SlotColorKey { time_s, color, interpolation }` uses the same strictly
 increasing `0..=duration_s` times and segment interpolation modes as scalar
 and vector channels. Before the first key the first color holds, after the
@@ -1240,7 +1264,8 @@ Per-clip influence (v2):
 - `Clip.mask` selects nodes/slots the clip may animate. A layer's `mask`
   restricts which slots render on that layer.
 - A v4 `SlotRangeMask { id: ClipMaskId, name, bone: NodeId, polygon: Vec<Vec2>,
-  range: SlotRange { first: SlotId, last: SlotId }, invert }` clips drawing of
+  range: SlotRange { first: SlotId, last: SlotId }, invert, clip_tracks }`
+  clips drawing of
   one contiguous slot run. `polygon` holds at least three finite points in rig
   units relative to `bone`; `first` and `last` name existing slots and must not
   be reversed in `slots` array order. Ranges of different masks may not overlap,
@@ -1252,6 +1277,20 @@ Per-clip influence (v2):
   commands, which upgrade the document to schema v4 in one revision; the mask
   bone's own `inherit_rotation` and `inherit_scale` flags shape the resolved
   outline, as for any other node.
+- A v9 `clip_tracks: Vec<MaskClipTrack>` on a mask animates it inside one or
+  more clips. Each `MaskClipTrack { clip, keys: Vec<MaskClipKey> }` names an
+  existing clip once, and every key has `time_s` in that clip's
+  `0..=duration_s` range with strictly increasing times. `MaskClipKey::active`
+  defaults to `true` and is stepped: the last key at or before the sample time
+  holds. `offsets` are added to the static polygon vertices and interpolated
+  linearly between keys; an empty list means the static outline, and the list
+  must be empty or exactly as long as `polygon`. An inactive mask contributes
+  no clip association for that sample, and an animated outline that becomes
+  empty or area-less falls back to the static polygon, so seeking never emits
+  an unusable clip.
+  A layered `mix` or `crossfade` selects the whole sample from one layer's
+  clip under its `discrete_policy` instead of blending between clips, and a
+  clip without a track for the mask keeps the static outline.
 
 ### Clips, keys, events and discrete tracks
 

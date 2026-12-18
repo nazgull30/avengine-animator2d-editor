@@ -264,6 +264,7 @@ fn textured_item(asset_name: &str) -> DrawItem {
         draw_order: 0,
         blend: BlendMode::Normal,
         tint: SlotColor::new(1.0, 1.0, 1.0, 1.0),
+        dark_tint: None,
         texture: Some(TextureBinding {
             asset: asset(asset_name),
             region: None,
