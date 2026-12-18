@@ -284,7 +284,8 @@ and uploads each image once per asset id:
 - `ensure` creates one `Rgba8Unorm` texture (never `Rgba8UnormSrgb`), writes
   the bytes with `Queue::write_texture` and returns the entry plus whether it
   was new. A second image for the same asset id is not re-uploaded; call
-  `remove` and `ensure` to replace one. `remove` drops the texture and view.
+  `replace` to swap edited bytes under the same id. `remove` drops one texture
+  and view, `retain` and `clear` drop every id a project no longer names.
 - `sampler_descriptor` and `GpuAtlas::sampler` are linear, one mip level,
   `ClampToEdge` on every axis. The host still creates its own bind group,
   pipeline and shader from `GpuTexture::view`.
@@ -301,6 +302,39 @@ straight-alpha blend: the opaque left edge stays `[0, 255, 0, 255]` /
 `[255, 0, 0, 255]`, the half-alpha right edge blends to `[128, 128, 128, 255]`,
 and the zero-alpha corner stays `[0, 0, 0, 255]`, which proves `ClampToEdge`
 and straight-alpha compositing in encoded space rather than wrapping.
+
+### Resource lifecycle across edits and resets
+
+`RenderResources` is the cache a long-lived host keeps instead of a bare
+`GpuAtlas`. It still creates no instance, device, queue, pipeline, pass or
+submission; the host passes its own `Device` and `Queue` and keeps the pass.
+
+- `load` takes one project's images, evicts every asset id the project does not
+  name and uploads the ones it does. Two images for one id share one upload, so
+  two animator instances that reference the same asset sample the same texture.
+- `replace` swaps an edited image under the same stable id. The old texture and
+  view are dropped before the new bytes are written, so an instance never
+  samples the previous pixels and the id is never resident twice.
+- `release` and `clear` drop one asset or the whole project. `stats()` reports
+  `live`, `uploads`, `replacements` and `evictions`, so a host test can prove a
+  repeated project load leaves one project's textures resident instead of
+  accumulating them.
+- `rebind` takes the host's new device generation after the host recreates its
+  device: it releases every texture uploaded for the old device, because a
+  `wgpu::Texture` cannot outlive its device, and keeps the cache when the
+  generation is unchanged.
+- Nothing here caches per target or per frame. A resized colour target reuses
+  the same uploads, and `PreparedFrame` owns one frame's buffers, so edited
+  geometry is uploaded into new buffers instead of reusing stale ones.
+
+`tests/resources.rs` verifies that contract through the production APIs on the
+Metal host: a same-id replacement changes the readback pixels while the cache
+keeps one texture, one asset shared by two instances uploads once while their
+geometry and tints stay separate, a changed quad leaves no pixels from the
+previous frame, 8x8 and 16x16 targets sample the same four corner texels
+without a new upload, five project reloads evict the id the next project omits,
+and rebinding to a second device drops every handle and re-uploads on the new
+device. The suite prints a skip reason and passes when no adapter exists.
 
 ### Sprite pass
 
@@ -540,6 +574,7 @@ cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-r
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test sprite
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test resources
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test mesh
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test mesh
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test blending
@@ -610,8 +645,14 @@ tests print a skip reason; the CPU planning tests always run.
   `tests/texture_atlas.rs` still pins the raw clamped sampler behaviour of a
   region edge.
 - Uploads are one mip level, no array layers and no compression, and an asset
-  image is replaced by `remove` plus `ensure`, not by re-uploading under the
-  same id.
+  image is replaced by `replace`, which re-uploads under the same id instead of
+  adding a generation.
+- Resource lifecycle is host-driven: `RenderResources` cannot observe a device
+  identity, so a host that recreates its device must call `rebind`. Without it a
+  texture from a dropped device would stay cached. Geometry buffers are
+  allocated per `PreparedFrame` instead of being reused across frames, and a
+  target resize is the host's own viewport change: this crate never reconfigures
+  a surface.
 - Blend state is fixed-function and selected per batch: the crate maps all four
   modes but records no pipeline. A triple-source or dual-source formula outside
   the four schema modes would need a new mapping and is not covered.

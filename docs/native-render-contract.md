@@ -258,12 +258,18 @@ changes.
   not read outside the project root and must not fetch over a network.
 - Upload contract: `Rgba8Unorm`, one mip level, linear min/mag filtering,
   clamp-to-edge addressing, uploaded once per stable asset id, released when the
-  project closes. `image` and `mesh` attachments carry `region` as
+  project closes. An edited image replaces that id instead of adding a second
+  generation, an id the current project no longer names is evicted, and a host
+  that recreates its device re-uploads everything because a texture handle does
+  not survive its device. `image` and `mesh` attachments carry `region` as
   `[x, y, width, height]` source pixels; UVs already exclude the region offset.
   The render crate's `texture_atlas` module implements this contract on
   host-supplied RGBA8 bytes: `TextureAtlas` validates and samples with
   clamp-to-edge filtering, `region_uv_rect` maps a region onto the shared base
   image, and `GpuAtlas` (feature `wgpu`) uploads `Rgba8Unorm` once per asset id.
+  `RenderResources` (feature `wgpu`) owns that lifecycle: `load` evicts ids the
+  project omits, `replace` swaps an edited id, `rebind` releases every texture
+  after device recreation, and nothing is cached per target or per frame.
   Upload format stays non-sRGB even for encoded sRGB bytes, which is separate
   from the target format, still rejected as sRGB. Bilinear filtering at an
   interior region edge would blend a neighbouring atlas texel, so the crate
