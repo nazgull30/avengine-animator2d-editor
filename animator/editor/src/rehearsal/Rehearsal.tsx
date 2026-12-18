@@ -2,13 +2,33 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Columns2, ListVideo, Pause, Play, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import type { ImageAssets } from "../imageAssets";
-import type { Clip } from "../session/types";
-import { comparePlayhead, compileSequence, frameAt, sampleComparison, type RehearsalEasing, type RehearsalSampler } from "./clock";
+import type { Clip, Sample } from "../session/types";
+import {
+  comparePlayhead,
+  compileSequence,
+  frameAt,
+  sampleComparison,
+  type ComparisonPlan,
+  type RehearsalFrame,
+  type RehearsalEasing,
+  type RehearsalSampler,
+} from "./clock";
 import { Monitor } from "./Monitor";
+import type { RehearsalSide } from "./capture";
 import "./rehearsal.css";
 
 export type RehearsalContext = {
-  session: RehearsalSampler;
+  session: RehearsalSampler & {
+    /** Current document as RON, for the offscreen preview renderer. */
+    exportRon(): { document: string };
+    /** Snapshot of the loaded document, for its pixels-per-unit and bones. */
+    snapshot(): {
+      document: {
+        units?: { pixels_per_unit?: number };
+        skeleton: { nodes: { id: string; length: number | null }[] };
+      };
+    };
+  };
   images: ImageAssets;
   skin: string;
   revision: number;
@@ -40,7 +60,50 @@ function slot(clip: Clip, key: number) {
   return { clip, key, fade: "0.2", easing: "smooth" as RehearsalEasing };
 }
 
-function Studio({ initial, close, clips, primary, session, images, skin }: Props & { initial: Mode; close: () => void }) {
+/** Evaluation plan one clean clip is sampled with at the playhead. */
+function clipPlan(skin: string, clip: string) {
+  return JSON.stringify({ skin, pose: null, clip, layers: [], crossfade: null });
+}
+
+/**
+ * Evaluation plan for a crossfade pair: the outgoing clip sits at the playhead
+ * and the incoming clip is offset onto it, exactly like the rehearsal clock's
+ * own `crossfade` call, so the rendered pose and the reported blend agree.
+ */
+function blendPlan(
+  skin: string,
+  from: string,
+  to: string,
+  offset_s: number,
+  weight: number,
+) {
+  return JSON.stringify({
+    skin,
+    pose: null,
+    clip: from,
+    layers: [],
+    crossfade: { clip: to, offset_s, weight, mask: null },
+  });
+}
+
+/** One side of the monitor from one resolved rehearsal frame. */
+function frameSide(skin: string, frame: RehearsalFrame): RehearsalSide {
+  const [from, to] = frame.layers;
+  if (!to || !(to.weight > 0 && to.weight < 1))
+    return { plan: clipPlan(skin, from.clip), time_s: from.local_time_s };
+  return {
+    plan: blendPlan(
+      skin,
+      from.clip,
+      to.clip,
+      to.local_time_s - from.local_time_s,
+      to.weight,
+    ),
+    time_s: from.local_time_s,
+  };
+}
+
+function Studio({ initial, close, clips, primary, session, images, skin, revision }: Props & { initial: Mode; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const first = primary && clips.includes(primary) ? primary : clips[0];
@@ -106,18 +169,47 @@ function Studio({ initial, close, clips, primary, session, images, skin }: Props
   }, [duration, running]);
   useEffect(() => { if (time >= duration) run(false); }, [time, duration]);
 
-  const preview = useMemo(() => {
+  /** Document text, pixels-per-unit and bone lengths the monitor renders with. */
+  const source = useMemo(() => {
+    try {
+      return {
+        ron: session.exportRon().document,
+        pixelsPerUnit: session.snapshot().document.units?.pixels_per_unit ?? 1,
+        skeleton: session.snapshot().document.skeleton.nodes.map((node) => ({
+          id: node.id,
+          length: node.length ?? null,
+        })),
+      };
+    } catch {
+      return { ron: "", pixelsPerUnit: 1, skeleton: [] };
+    }
+  }, [session, revision]);
+
+  const preview = useMemo((): {
+    samples?: readonly Sample[];
+    sides: readonly RehearsalSide[];
+    frame?: RehearsalFrame;
+    plan?: ComparisonPlan;
+    error?: string;
+  } => {
     try {
       const stage = { skin, pose: null };
       if (!comparing) {
         const frame = frameAt(sequence, time, stage, session);
-        return { samples: [frame.sample], frame };
+        return { samples: [frame.sample], sides: [frameSide(skin, frame)], frame };
       }
       const plan = comparePlayhead(timed(a), timed(b), time, absolute
         ? { mode: "seconds", offset_s: Number(offset) } : { mode: "normalized" });
       const pair = sampleComparison(plan, stage, session);
-      return { samples: [pair.primary, pair.secondary], plan };
-    } catch (e) { return { error: String(e) }; }
+      return {
+        samples: [pair.primary, pair.secondary],
+        sides: [
+          { plan: clipPlan(skin, a.id), time_s: plan.primary.time_s },
+          { plan: clipPlan(skin, b.id), time_s: plan.secondary.time_s },
+        ],
+        plan,
+      };
+    } catch (e) { return { sides: [], error: String(e) }; }
   }, [skin, comparing, sequence, time, session, a, b, absolute, offset]);
   const { frame, plan } = preview;
   return <dialog ref={dialog} className="rhStudio" aria-label="Clip rehearsal" onCancel={close}
@@ -139,7 +231,9 @@ function Studio({ initial, close, clips, primary, session, images, skin }: Props
             {side && <output>{seconds(side.time_s)} · {Math.round(side.progress * 100)}%</output>}
           </div>;
         })}</div>}
-        {preview.samples ? <Monitor images={images} samples={preview.samples} group={group} bones={bones} />
+        {preview.samples ? <Monitor images={images} ron={source.ron} skin={skin}
+            pixelsPerUnit={source.pixelsPerUnit} skeleton={source.skeleton}
+            sides={preview.sides} samples={preview.samples} group={group} bones={bones} />
           : <p role="alert">{preview.error}</p>}
         <div className="rhCaption">
           <span>{frame ? frame.layers.map(l => `${labels.get(l.clip)} ${Math.round(l.weight * 100)}%`).join(' → ') : 'Shared camera'}</span>

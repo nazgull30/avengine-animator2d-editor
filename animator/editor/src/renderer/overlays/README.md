@@ -1,7 +1,7 @@
 # Editing overlays
 
-Renderer-independent descriptions for the skeletal, path, mesh and weight
-editing overlays. The builders read world coordinates and the shared camera,
+Renderer-independent descriptions for the skeletal, path, mesh, balance and
+weight overlays. The builders read world coordinates and the shared camera,
 then return screen-space primitives, so the PixiJS stage and a future WebGPU
 overlay encoder can draw the same data without a second projection path.
 
@@ -12,6 +12,7 @@ overlay encoder can draw the same data without a second projection path.
 | [`skeletal.ts`](skeletal.ts) | Bones, joints, world axes and every editor handle kind |
 | [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles, the sampled motion guide and a guide-only overlay |
 | [`live.ts`](live.ts) | Live bones, joints and guides from one sampled pose plus the authored bone lengths |
+| [`balance.ts`](balance.ts) | Rendered silhouette rings, support points and centre of mass from one balance report |
 | [`mesh.ts`](mesh.ts) | Triangle wireframe, influence-coloured vertices, weight locks, the selected vertex, brush feedback, corrective and deform accents and vertex hit testing |
 | [`weightColors.ts`](weightColors.ts) | The five-stop influence palette shared with the PixiJS weight overlay |
 | [`canvas.ts`](canvas.ts) | The single Canvas2D painter, device-pixel scaling and real font metrics for labels |
