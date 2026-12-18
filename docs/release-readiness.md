@@ -23,7 +23,7 @@ The phases below are this audit's grouping of the delivered surface, not a track
 | Export and reference verification | GIF, animated WebP, MP4/WebM video with transparency, PNG sequence ZIP, sprite sheet, project folders and package ZIP; committed text pose metrics plus stage/PNG/WebM pixel metrics | Available video encoders vary by browser; `mesh` reference documents carry no texture bytes, so textured meshes are covered by `fabric` |
 | Automation surfaces | Standalone MCP server with 14 tools, bridge mode with 20 tools, targeted `animator_select`/`animator_patch`, reach, checkpoint, variants, live view, asset and motion-library transfer, stage capture, launcher `call.mjs` | The GitHub Pages build has no MCP bridge; bridge-only tools need a connected local editor |
 | Packaging and onboarding | One-command launcher, portable ZIP packer, static Pages build, ten example packs (the original Orbit, Fabric and Ribbon, plus the licensed Vine, Tank, Stretchyman, Spineboy, Raptor, Owl and Mix and Match with their `license.txt` beside `animator.ron`), Help content | The portable folder needs Node 22.12 and no Rust, but still runs only locally; both archives carry the bundled example rigs, their art and the notices, and ship one `examples/<pack>/license.txt` for every licensed pack |
-| Verification and benchmarks | 1138 Rust tests, 135 launcher tests, 201 MCP tests, 33 reference fixture tests, 13 benchmark unit checks, reference pixel regression, large-project benchmark | Browser suites are not part of an npm script and need Playwright with an external `NODE_PATH`/`CHROMIUM_PATH`; the benchmark is measurement, not a threshold |
+| Verification and benchmarks | 1206 Rust tests, 135 launcher tests, 201 MCP tests, 33 reference fixture tests, 13 benchmark unit checks, reference pixel regression, large-project benchmark | Browser suites are not part of an npm script and need Playwright with an external `NODE_PATH`/`CHROMIUM_PATH`; the benchmark is measurement, not a threshold |
 
 ## Resolved blockers
 
@@ -77,7 +77,7 @@ Run from the repository root unless a step changes directory.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Rust workspace (isolated) | `CARGO_TARGET_DIR=$PWD/runs/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --manifest-path animator/Cargo.toml` | exit 0: 1138 passed, 0 failed, 0 ignored |
+| Rust workspace (isolated) | `CARGO_TARGET_DIR=$PWD/runs/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --manifest-path animator/Cargo.toml` | exit 0: 1206 passed, 0 failed, 0 ignored |
 | Editor dependencies and build | `npm --prefix animator/editor ci` then `npm --prefix animator/editor run build` | `ci` exit 0; build exit 0 (`tsc --noEmit` plus Vite, 3.62 s, one chunk-size warning above 500 kB) |
 | Launcher | `npm run test:launcher` | exit 0: 135 passed, 0 failed, 0 skipped |
 | MCP documented suites | `node --test animator/mcp/tests/protocol.test.mjs animator/mcp/tests/standalone.mjs animator/mcp/tests/standalone-checkpoint.mjs animator/mcp/tests/standalone-variants.mjs animator/mcp/tests/bridge-simulated-peer.mjs animator/mcp/tests/targets.test.mjs animator/mcp/tests/targets-tools.test.mjs` | exit 0: 177 passed, 0 failed, 0 skipped |
@@ -91,10 +91,12 @@ Run from the repository root unless a step changes directory.
 | Agent workflow | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/aiflow.mjs ../../runs/aiflow-rerun` | exit 0: 14 assertions including the 20-tool `tools/list`, two authored clips, previews, analysis, RON export, two undos and a rejected stale edit |
 | Example menu | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/example-picker.mjs ../../runs/example-picker-rerun dist packs` | exit 0: `Fabric`, `Orbit` and `Ribbon` listed and opened, last-item focus verified |
 | Bridge tools | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/bridge.mjs ../../runs/bridge-rerun` | exit 0: 22 assertions; 20-tool `tools/list`, authenticated browser peer, clean disconnect and no console errors |
+| Packaging and archives | `node --test scripts/portable.test.mjs scripts/pack-web.test.mjs scripts/release-sums.test.mjs scripts/verify-web.test.mjs scripts/example-licenses.test.mjs`, then `node scripts/pack-editor.mjs` and `node scripts/pack-web.mjs` into `runs/release-verified` | exit 0: 33 passed, 1 skipped; both v0.1.0 ZIPs rebuilt from clean HEAD, seven `examples/<pack>/license.txt` byte-identical in each archive, manifests and `SHA256SUMS` verified |
+| Extracted archives | `node tests/example-picker.mjs <captures> <extracted bundle> packs` on both extracts, `node scripts/verify-web.mjs <extracted web folder> <captures>` | exit 0: all ten packs open from **Examples** in both archives; Orbit and Tank play under the nested `/releases/v0.1.0/` prefix |
 
 Skipped or not run, stated plainly: the differential parity suite (2 skipped for want of
-an oracle build), the portable packer, and editor browser suites outside the three re-run
-above. The browser evidence is targeted, not full coverage: it covers the agent workflow,
+an oracle build) and the editor browser suites outside the ones re-run above. The browser
+evidence is targeted, not full coverage: it covers the agent workflow,
 the bridge transport, the example menu, reference pixels, export profiles and WebM export,
 and it does not exercise every editor workflow. Results quoted from committed documents
 rather than re-measured here: the large-project benchmark tables, the reference snapshot
