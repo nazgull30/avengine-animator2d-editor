@@ -1,0 +1,191 @@
+(
+    schema_version: 9,
+    name: "animated-mask",
+    units: (
+        pixels_per_unit: 1.0,
+    ),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "root",
+                parent: None,
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "over",
+            name: "Over",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("over_rect"),
+            draw_order: 0,
+            tint: (
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            ),
+        ),
+    ],
+    skins: [
+        (
+            id: "default",
+            name: "Default",
+            slots: [
+                (
+                    slot: "over",
+                    attachments: [
+                        (
+                            id: "over_rect",
+                            name: "over_rect",
+                            pivot: (
+                                offset: (
+                                    x: 0.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "rect",
+                                size: (
+                                    x: 8.0,
+                                    y: 8.0,
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    default_skin: "default",
+    constraints: [],
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    masks: [],
+    slot_range_masks: [
+        (
+            id: "range_1",
+            name: "Range 1",
+            bone: "root",
+            polygon: [
+                (
+                    x: -4.0,
+                    y: -4.0,
+                ),
+                (
+                    x: 4.0,
+                    y: -4.0,
+                ),
+                (
+                    x: 0.0,
+                    y: 4.0,
+                ),
+            ],
+            range: (
+                first: "over",
+                last: "over",
+            ),
+            invert: false,
+            clip_tracks: [
+                (
+                    clip: "wave",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: true,
+                        ),
+                        (
+                            time_s: 1.0,
+                            active: false,
+                        ),
+                        (
+                            time_s: 1.5,
+                            active: true,
+                            offsets: [
+                                (
+                                    x: 1.0,
+                                    y: 0.0,
+                                ),
+                                (
+                                    x: 1.0,
+                                    y: 0.0,
+                                ),
+                                (
+                                    x: 1.0,
+                                    y: 0.0,
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                (
+                    clip: "idle",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    clips: [
+        (
+            id: "wave",
+            name: "wave",
+            duration_s: 2.0,
+            looping: true,
+            mask: None,
+            transform_tracks: [],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+        ),
+        (
+            id: "idle",
+            name: "idle",
+            duration_s: 2.0,
+            looping: true,
+            mask: None,
+            transform_tracks: [],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+        ),
+    ],
+    poses: [],
+)

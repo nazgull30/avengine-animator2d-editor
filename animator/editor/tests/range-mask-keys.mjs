@@ -57,7 +57,17 @@ const document = () => ({
   skeleton: { nodes: [node("root", null, 0, 0)] },
   slots: [
     { id: "under", name: "Under", bone: "root", layer: "base", default_attachment: "under_rect", draw_order: 0 },
-    { id: "over", name: "Over", bone: "root", layer: "base", default_attachment: "over_rect", draw_order: 1 },
+    {
+      id: "over",
+      name: "Over",
+      bone: "root",
+      layer: "base",
+      default_attachment: "over_rect",
+      draw_order: 1,
+      // A distinct tint keeps the masked slot visible in exported pixels
+      // even where the unmasked sibling shares its footprint.
+      tint: { r: 1, g: 0, b: 0, a: 1 },
+    },
   ],
   skins: [
     {
@@ -216,6 +226,23 @@ try {
   assert.deepEqual(maskTrack(doc, "wave").keys.map((key) => key.active), [true, false]);
   assert.deepEqual(maskTrack(doc, "idle").keys.map((key) => key.active), [false]);
   assert.equal(maskTrack(doc, "idle").keys[0].offsets, undefined);
+  // Reactivating at 1.5 s authors a third key from the outline on screen, so
+  // the exported reel has an active, an inactive and a reactivated interval.
+  await field("Clip").selectOption("wave");
+  await seek(36);
+  await field("Animate mask").selectOption("range_1");
+  await maskLane().getByRole("button", { name: "Key mask" }).click();
+  // The sampled state is inactive here, so the toggle reads Off until clicked.
+  await maskLane().getByRole("button", { name: /^(Active|Off)$/ }).click();
+  doc = await save("reactivated");
+  assert.deepEqual(
+    maskTrack(doc, "wave").keys.map((key) => [key.time_s, key.active]),
+    [
+      [0, true],
+      [1, false],
+      [1.5, true],
+    ],
+  );
 
   // Removing a key is one undo step that restores the earlier track.
   const withTwo = maskTrack(doc, "wave").keys.length;
@@ -255,10 +282,11 @@ try {
     return names.map((name) => Buffer.from(zip[name]).toString("base64"));
   })();
   assert.ok(exported.length >= 3, `expected a PNG sequence, got ${exported.length} frames`);
-  // The export completed with the animated mask in the document. Its decoded
-  // frames are compared below with the stage capture, which is the surface that
-  // reflects the sampled activation today.
-  const exportedChanged = await page.evaluate(async (frames) => {
+  // The export completed with the animated mask in the document. The masked
+  // slot is red and the sibling under it is white, so a covered pixel is red,
+  // an uncovered one is the white sibling and an inactive interval paints the
+  // whole rectangle red. Frame indices follow the clip's 2 s duration.
+  const exportedMetrics = await page.evaluate(async ([frames, duration]) => {
     const read = async (source) => {
       const image = new Image();
       image.src = `data:image/png;base64,${source}`;
@@ -270,25 +298,73 @@ try {
       paint.drawImage(image, 0, 0);
       return paint.getImageData(0, 0, image.width, image.height).data;
     };
-    const first = await read(frames[0]);
-    let changed = 0;
-    const last = await read(frames[frames.length - 1]);
-    for (let i = 0; i < last.length; i += 4) {
-      if (last[i] !== first[i] || last[i + 1] !== first[i + 1] || last[i + 2] !== first[i + 2])
-        changed += 1;
-    }
-    return changed;
-  }, exported);
+    const count = (pixels) => {
+      let red = 0;
+      let white = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 200 && pixels[i + 1] < 60 && pixels[i + 2] < 60) red += 1;
+        else if (pixels[i] > 200 && pixels[i + 1] > 200 && pixels[i + 2] > 200) white += 1;
+      }
+      return { red, white };
+    };
+    const at = async (time_s) => {
+      const index = Math.min(
+        frames.length - 1,
+        Math.round((frames.length * time_s) / duration),
+      );
+      return { time_s, index, ...count(await read(frames[index])) };
+    };
+    return Promise.all([
+      at(0),
+      at(1),
+      at(1.5),
+      at((frames.length - 1) * duration / frames.length),
+    ]);
+  }, [exported, 2]);
+  const [exportedActive, exportedInactive, exportedBack, exportedLast] = exportedMetrics;
+  assert.ok(
+    exportedActive.red > 0 && exportedActive.white > 0,
+    `the active export frame is not clipped: ${JSON.stringify(exportedActive)}`
+  );
+  assert.ok(
+    exportedInactive.red > 0 && exportedInactive.white === 0,
+    `the inactive export frame is still clipped: ${JSON.stringify(exportedInactive)}`
+  );
+  assert.ok(
+    exportedInactive.red > exportedActive.red * 1.5,
+    `the inactive interval does not cover the rectangle: ${exportedInactive.red} vs ${exportedActive.red}`
+  );
+  for (const [label, frame] of [["reactivated", exportedBack], ["last", exportedLast]]) {
+    assert.ok(
+      frame.white > 0 && frame.red > 0,
+      `the ${label} export frame is not reactivated: ${JSON.stringify(frame)}`
+    );
+  }
 
   // Stage: in Animate the inactive interval draws the slot that the active key
   // clips away, which is the sampled activation the mask lane controls.
   await click("Animate");
   await field("Clip").selectOption("wave");
-  await click("First frame");
-  const clipped = await canvas.screenshot();
-  for (let step = 0; step < 30; step++) await click("Next frame");
-  const unclipped = await canvas.screenshot();
-  const stageChanged = await page.evaluate(async ([a, b]) => {
+  // The stage redraws asynchronously after a seek, so a capture is accepted
+  // only once two consecutive screenshots agree.
+  const settle = async () => {
+    let previous = await canvas.screenshot();
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await page.waitForTimeout(60);
+      const next = await canvas.screenshot();
+      if (Buffer.compare(previous, next) === 0) return next;
+      previous = next;
+    }
+    return previous;
+  };
+  const stageAt = async (frame) => {
+    await click("First frame");
+    for (let step = 0; step < frame; step++) await click("Next frame");
+    return (await settle()).toString("base64");
+  };
+  const stageShots = [];
+  for (const frame of [0, 24, 36, 47]) stageShots.push(await stageAt(frame));
+  const stageMetrics = await page.evaluate(async (frames) => {
     const read = async (source) => {
       const image = new Image();
       image.src = `data:image/png;base64,${source}`;
@@ -300,18 +376,42 @@ try {
       paint.drawImage(image, 0, 0);
       return paint.getImageData(0, 0, image.width, image.height).data;
     };
-    const left = await read(a);
-    const right = await read(b);
-    let changed = 0;
-    for (let i = 0; i < left.length; i += 4) {
-      if (Math.abs(left[i] - right[i]) + Math.abs(left[i + 1] - right[i + 1]) +
-          Math.abs(left[i + 2] - right[i + 2]) > 24) changed += 1;
-    }
-    return changed;
-  }, [clipped.toString("base64"), unclipped.toString("base64")]);
+    const count = (pixels) => {
+      let red = 0;
+      let white = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 200 && pixels[i + 1] < 60 && pixels[i + 2] < 60) red += 1;
+        else if (pixels[i] > 200 && pixels[i + 1] > 200 && pixels[i + 2] > 200) white += 1;
+      }
+      return { red, white };
+    };
+    const out = [];
+    for (const frame of frames) out.push(count(await read(frame)));
+    return out;
+  }, stageShots);
+  const [stageActive, stageInactive, stageBack, stageLast] = stageMetrics;
+  for (const [label, stage] of [
+    ["active", stageActive],
+    ["reactivated", stageBack],
+    ["last", stageLast],
+  ]) {
+    assert.ok(
+      stage.red > 0 && stage.white > 0,
+      `the ${label} stage frame does not keep the unmasked rim: ${JSON.stringify(stage)}`
+    );
+  }
   assert.ok(
-    stageChanged > 200,
-    `the inactive mask interval did not change the stage: ${stageChanged} pixels differ`,
+    stageInactive.red > 0 && stageInactive.white === 0,
+    `the inactive stage frame still shows the rim: ${JSON.stringify(stageInactive)}`
+  );
+  assert.ok(
+    stageInactive.red > stageActive.red * 1.5,
+    `the inactive stage interval does not cover the rectangle: ${stageInactive.red} vs ${stageActive.red}`
+  );
+  assert.equal(
+    stageInactive.white === 0,
+    exportedInactive.white === 0,
+    "the stage and the export disagree about the inactive interval"
   );
 
   // Save and reopen round-trips the tracks, including the keyed offsets.
@@ -333,7 +433,9 @@ try {
   assert.deepEqual(maskTrack(await save("reopened"), "wave"), maskTrack(saved, "wave"));
   assert.deepEqual(errors, [], `the page reported errors: ${errors.join(" | ")}`);
   console.log(
-    `exported=${exported.length} exportedChangedPixels=${exportedChanged} stageChangedPixels=${stageChanged}`,
+    `exported=${exported.length} activeRed=${exportedActive.red} inactiveRed=${exportedInactive.red} ` +
+      `reactivatedRed=${exportedBack.red} stageActiveRed=${stageActive.red} ` +
+      `stageInactiveRed=${stageInactive.red}`,
   );
 } finally {
   await browser?.close();
