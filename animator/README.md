@@ -1511,7 +1511,10 @@ pose_id?, time_s)` and must not mutate the document.
    so samples of older documents serialize exactly as before. Preview and video
    export must apply each drawable's `clip_mask` outline as a clip path; the
    exporter observes the same sampled drawables as the preview, so both need the
-   same renderer-side clip application and no separate sampling path.
+   same renderer-side clip application and no separate sampling path. The
+   [native rendering contract](../docs/native-render-contract.md) fixes the
+   engine-neutral draw list, colour, clipping and camera conventions a native
+   host adapter consumes, and the budgets it must meet.
 
 ## Atomic command/revision contract
 
