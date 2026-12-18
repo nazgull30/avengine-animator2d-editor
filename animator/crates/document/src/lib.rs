@@ -42,7 +42,8 @@ pub use image_mesh::{
     ImageMeshSummary, convert_image_attachment_to_mesh, image_alpha_mesh,
 };
 pub use key_lock::{
-    LockedKeyState, ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_keys,
+    LockedColorKeyState, LockedKeyState, ensure_locked_color_keys_unchanged,
+    ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_color_keys, snapshot_locked_keys,
 };
 pub use lock::{
     LockedBoneState, LockedTrackState, ensure_locked_bones_unchanged,
@@ -90,7 +91,8 @@ use avengine_animator_runtime::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
-    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedColorKey, LockedKey, LockedTimeRange,
+    LockedTrack, NodeId,
     NodeTransformTrack, ObjectRef, PathDeform, PathDeformKey, PathKeyChannel, PathPointOffset,
     PathTopologyBinding, PathTrack, Pivot, PoseId, SCHEMA_VERSION,
     SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
@@ -263,6 +265,15 @@ pub enum Command {
     /// editing and re-locking in one batch does not survive a rejected step. The
     /// list is version-neutral and omitted from the document while empty.
     SetLockedKeys { keys: Vec<LockedKey> },
+    /// Replace the whole list of authoring-locked slot tint keys.
+    ///
+    /// Each entry names one clip, slot, tint layer and exact `time_s` whose
+    /// current [`SlotColorKey`](avengine_animator_schema::SlotColorKey) value and
+    /// interpolation are protected. The light and dark layers of a slot are
+    /// independent, so locking one end never protects the other. The light end
+    /// of the layer defaults to light, and an empty list unlocks every slot tint
+    /// key. Requires schema v7 because the key it names lives on a v7 track.
+    SetLockedColorKeys { keys: Vec<LockedColorKey> },
     /// Replace the whole list of authoring-locked keyframe time ranges.
     ///
     /// Every entry must name an existing clip and an inclusive
@@ -420,26 +431,52 @@ pub enum Command {
     /// omission. Requires schema v7 and upgrades an older document in the same
     /// revision, because only a v6 document may carry the field.
     SetSlotTint { slot: SlotId, tint: SlotColor },
+    /// Set or clear one slot's optional dark end of the two-color tint.
+    ///
+    /// The dark end maps the darkest source pixels while the light
+    /// `Slot::tint` maps the brightest, interpolated by Rec. 709 luminance.
+    /// Every channel must be finite and within `0..=1`; `None` removes the dark
+    /// end again, so the slot keeps the legacy single-tint behavior and its
+    /// exact bytes. Requires schema v7 and upgrades an older document in the
+    /// same revision.
+    SetSlotDarkTint {
+        slot: SlotId,
+        dark_tint: Option<SlotColor>,
+    },
     /// Upsert one continuous slot tint key in a clip, creating the clip's color
-    /// track for that slot when absent. `time_s` must lie inside the clip's
-    /// `0..=duration_s`; the color channels are finite and within `0..=1`.
-    /// An existing key at the exact same time is replaced with its new color
-    /// and interpolation. Requires schema v7.
+    /// track for that slot and layer when absent. `time_s` must lie inside the
+    /// clip's `0..=duration_s`; the color channels are finite and within
+    /// `0..=1`. An existing key at the exact same time is replaced with its new
+    /// color and interpolation. `layer` selects the light or dark end of the
+    /// tint and defaults to the legacy light end, so an omitted layer keeps the
+    /// previous meaning. Requires schema v7.
     SetSlotColorKey {
         clip: ClipId,
         slot: SlotId,
+        #[serde(default)]
+        layer: SlotTintLayer,
         time_s: f64,
         color: SlotColor,
         #[serde(default)]
         interpolation: Interpolation,
     },
     /// Remove one slot tint key by exact time; the color track is pruned once
-    /// its last key is gone, because the schema rejects empty tracks.
+    /// its last key is gone, because the schema rejects empty tracks. `layer`
+    /// defaults to the legacy light end.
     RemoveSlotColorKey {
         clip: ClipId,
         slot: SlotId,
+        #[serde(default)]
+        layer: SlotTintLayer,
         time_s: f64,
     },
+    /// Clear one slot's authored tint state in a single revision.
+    ///
+    /// Removes the dark end, resets the light end to the identity so the slot
+    /// samples an unmodified source, and drops every color track of that slot
+    /// in every clip. One ordinary undoable edit restores all of it at once.
+    /// Version-neutral, because it only removes state.
+    ResetSlotTint { slot: SlotId },
     /// Upsert one influence key for a constraint in a clip, creating the
     /// clip's influence track when absent.
     SetInfluenceKey {
@@ -1524,19 +1561,21 @@ fn apply_command(
     // its commands on the same staged clone, after any earlier command in it
     // has already applied. Every other command is compared against the
     // protected state captured before it runs, so no command can change a
-    // locked bone, track, key or protected time range by a side effect or
+    // locked bone, track, key, slot tint key or protected time range by a side
     // through a whole-document replacement.
     let guard = !matches!(
         command,
         Command::SetLockedBones { .. }
             | Command::SetLockedTracks { .. }
             | Command::SetLockedKeys { .. }
+            | Command::SetLockedColorKeys { .. }
             | Command::SetLockedTimeRanges { .. }
             | Command::Batch { .. }
     );
     let bones = guard.then(|| snapshot_locked_bones(document));
     let tracks = guard.then(|| snapshot_locked_tracks(document));
     let keys = guard.then(|| snapshot_locked_keys(document));
+    let color_keys = guard.then(|| snapshot_locked_color_keys(document));
     let ranges = guard.then(|| snapshot_locked_time_ranges(document));
     apply_command_unlocked(document, command, metrics)?;
     if let Some(before) = bones {
@@ -1547,6 +1586,9 @@ fn apply_command(
     }
     if let Some(before) = keys {
         ensure_locked_keys_unchanged(document, &before)?;
+    }
+    if let Some(before) = color_keys {
+        ensure_locked_color_keys_unchanged(document, &before)?;
     }
     if let Some(before) = ranges {
         ensure_locked_time_ranges_unchanged(document, &before)?;
@@ -1846,29 +1888,48 @@ pub(crate) fn apply_command_unlocked(
             entry.tint = tint;
             Ok(())
         }
+        Command::SetSlotDarkTint { slot, dark_tint } => {
+            if let Some(dark) = dark_tint {
+                check_slot_tint_channels(dark)?;
+            }
+            let entry = document
+                .slots
+                .iter_mut()
+                .find(|entry| entry.id == slot)
+                .ok_or_else(|| CommandError::unknown_id("slot", slot.as_str()))?;
+            entry.dark_tint = dark_tint;
+            Ok(())
+        }
+        Command::ResetSlotTint { slot } => {
+            let entry = document
+                .slots
+                .iter_mut()
+                .find(|entry| entry.id == slot)
+                .ok_or_else(|| CommandError::unknown_id("slot", slot.as_str()))?;
+            entry.tint = SlotColor::WHITE;
+            entry.dark_tint = None;
+            // The schema rejects an empty track, so a reset drops each of the
+            // slot's color tracks in every clip instead of emptying them.
+            for clip in &mut document.clips {
+                clip.color_tracks.retain(|track| track.slot != slot);
+            }
+            Ok(())
+        }
         Command::SetSlotColorKey {
             clip,
             slot,
+            layer,
             time_s,
             color,
             interpolation,
         } => {
             check_finite_time("time_s", time_s)?;
-            if !color.is_finite() {
-                return Err(CommandError::invalid_argument(
-                    "tint channels must be finite",
-                ));
-            }
-            if !color.is_unit_range() {
-                return Err(CommandError::invalid_argument(
-                    "tint channels must be within 0..=1",
-                ));
-            }
+            check_slot_tint_channels(color)?;
             if !document.slots.iter().any(|entry| entry.id == slot) {
                 return Err(CommandError::unknown_id("slot", slot.as_str()));
             }
             let clip = find_clip_mut(document, &clip)?;
-            let track = find_or_create_color_track(clip, &slot);
+            let track = find_or_create_color_track(clip, &slot, layer);
             upsert_color_key(
                 &mut track.keys,
                 SlotColorKey {
@@ -1882,6 +1943,7 @@ pub(crate) fn apply_command_unlocked(
         Command::RemoveSlotColorKey {
             clip,
             slot,
+            layer,
             time_s,
         } => {
             check_finite_time("time_s", time_s)?;
@@ -1889,7 +1951,7 @@ pub(crate) fn apply_command_unlocked(
             let index = clip
                 .color_tracks
                 .iter()
-                .position(|track| track.slot == slot && track.layer == SlotTintLayer::Light)
+                .position(|track| track.slot == slot && track.layer == layer)
                 .ok_or_else(|| {
                     CommandError::unknown_id("color track for slot", slot.as_str())
                 })?;
@@ -1905,6 +1967,9 @@ pub(crate) fn apply_command_unlocked(
                 clip.color_tracks.remove(index);
             }
             Ok(())
+        }
+        Command::SetLockedColorKeys { keys } => {
+            crate::key_lock::set_locked_color_keys(document, keys)
         }
         Command::SetInfluenceKey {
             clip,
@@ -2778,7 +2843,13 @@ fn command_required_schema_version(command: &Command) -> u32 {
         // upgrades nothing: the document keeps the version it already carries.
         Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
         // Per-slot RGBA tint and color keys are a v6 clip/slot extension.
-        Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V7,
+        // Per-slot RGBA tint, including the optional dark end, its color keys
+        // and the locks that protect those keys, are a v7 slot/clip extension.
+        // Reset only removes state, so it upgrades nothing.
+        Command::SetSlotTint { .. }
+        | Command::SetSlotDarkTint { .. }
+        | Command::SetSlotColorKey { .. }
+        | Command::SetLockedColorKeys { .. } => SCHEMA_VERSION_V7,
         // A keyed path start, spacing or sparse deformation is a v8 clip
         // extension. Removing one upgrades nothing: the document keeps the
         // version it already carries.
@@ -3719,25 +3790,45 @@ fn find_or_create_influence_track<'a>(
         .expect("influence track was just pushed")
 }
 
+/// Find or create the tint track of one slot and layer inside a clip.
+///
+/// A clip holds at most one track per slot and layer, so the light and dark
+/// ends are addressed independently and writing one never disturbs the other.
 fn find_or_create_color_track<'a>(
     clip: &'a mut Clip,
     slot: &SlotId,
+    layer: SlotTintLayer,
 ) -> &'a mut SlotColorTrack {
     if let Some(index) = clip
         .color_tracks
         .iter()
-        .position(|track| &track.slot == slot && track.layer == SlotTintLayer::Light)
+        .position(|track| &track.slot == slot && track.layer == layer)
     {
         return &mut clip.color_tracks[index];
     }
     clip.color_tracks.push(SlotColorTrack {
         slot: slot.clone(),
-        layer: SlotTintLayer::Light,
+        layer,
         keys: Vec::new(),
     });
     clip.color_tracks
         .last_mut()
         .expect("color track was just pushed")
+}
+
+/// Check one authored slot tint end: every channel finite and within `0..=1`.
+fn check_slot_tint_channels(color: SlotColor) -> Result<(), CommandError> {
+    if !color.is_finite() {
+        return Err(CommandError::invalid_argument(
+            "tint channels must be finite",
+        ));
+    }
+    if !color.is_unit_range() {
+        return Err(CommandError::invalid_argument(
+            "tint channels must be within 0..=1",
+        ));
+    }
+    Ok(())
 }
 
 fn find_or_create_path_track<'a>(

@@ -390,6 +390,45 @@ notification.
   it was the last key the whole track is pruned, because the schema rejects
   empty influence tracks. A missing track or key is `unknown_id`.
 
+### Slot tint and its two key layers
+
+The slot tint commands author `Slot::tint`, the optional `Slot::dark_tint` and
+`clip.color_tracks`. All of them upgrade a legacy document to schema v7 in the
+same revision, stage one clone, commit one revision and change nothing on
+failure.
+
+- `set_slot_tint { slot, tint }` — set the static light multiplier.
+  `SlotColor::WHITE` with alpha 1 is the identity and is stored by omission.
+- `set_slot_dark_tint { slot, dark_tint }` — set the optional dark end of the
+  two-color tint, or clear it again with `null`. Every channel must be finite
+  and within `0..=1`; a missing slot is `unknown_id`.
+- `set_slot_color_key { clip, slot, layer?, time_s, color, interpolation? }` —
+  upsert one key in the track for that slot and layer, creating the track when
+  absent and keeping keys time-sorted. `layer` is `light` (the default, so an
+  omitted field keeps the previous meaning) or `dark`. The light and dark
+  tracks of one slot are separate address spaces, so writing one never
+  disturbs the other.
+- `remove_slot_color_key { clip, slot, layer?, time_s }` — remove that key and
+  prune the track once its last key is gone, because the schema rejects empty
+  tracks.
+- `reset_slot_tint { slot }` — clear the slot's static light and dark ends in
+  one revision and drop every color track of that slot in every clip. It only
+  removes state, so it upgrades nothing, and one undo restores all of it.
+
+`set_locked_color_keys { keys }` replaces the whole top-level
+`locked_color_keys` list with `{ clip, slot, layer, time_s }` entries that
+address one tint key each. Every entry must name an existing clip, slot and key
+at that layer and exact time, may appear at most once, and an empty list
+unlocks every tint key. The list requires schema v7 because the track it names
+is a v7 construct. Every other command is checked against it: changing the
+key's color or interpolation, removing it, or dropping its track through
+`reset_slot_tint` is rejected atomically as `invalid_argument` naming the key,
+with the document, revision and both history stacks unchanged. The light and
+dark layers lock independently. `set_locked_color_keys` is the explicit unlock
+path and is never refused by an existing lock, and a batch applies its commands
+in order on one clone, so an unlock, an edit and a re-lock commit as one undo
+step.
+
 ### Keyed path position and spacing
 
 Two typed commands author `clip.path_tracks`, the schema v8 curves for one

@@ -357,6 +357,114 @@ fn key_edit_stale_rejection_undo_redo_and_ron_reimport() {
     assert_eq!(forearm["local"]["rotation_rad"], 0.5);
 }
 
+#[test]
+fn dark_slot_tint_layers_and_lock_roundtrip_through_the_adapter() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(ORBIT_JSON))["ok"], true);
+
+    let set_dark = r#"{"base_revision":0,"command":{"type":"set_slot_dark_tint","slot":"slot.chest","dark_tint":{"r":0.1,"g":0.0,"b":0.3,"a":1.0}}}"#;
+    let applied = parse(&animator.apply_command_json(set_dark));
+    assert_eq!(applied["ok"], true);
+    assert_eq!(applied["revision"], 1);
+
+    // One key per layer at the same time: the layers must not collapse.
+    for (revision, layer, color) in [
+        (1, "light", r#"{"r":0.9,"g":0.4,"b":0.2,"a":1.0}"#),
+        (2, "dark", r#"{"r":0.2,"g":0.0,"b":0.4,"a":1.0}"#),
+    ] {
+        let key = format!(
+            r#"{{"base_revision":{revision},"command":{{"type":"set_slot_color_key","clip":"wave","slot":"slot.chest","layer":"{layer}","time_s":0.5,"color":{color},"interpolation":{{"mode":"linear"}}}}}}"#
+        );
+        let keyed = parse(&animator.apply_command_json(&key));
+        assert_eq!(keyed["ok"], true, "{keyed}");
+        assert_eq!(keyed["revision"], revision + 1);
+    }
+
+    let sampled = parse(&animator.sample_json(
+        r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#,
+    ));
+    let chest = sampled["sample"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|slot| slot["id"] == "slot.chest")
+        .expect("chest slot");
+    assert_eq!(chest["tint"], serde_json::json!({"r":0.9,"g":0.4,"b":0.2,"a":1.0}));
+    assert_eq!(chest["dark_tint"], serde_json::json!({"r":0.2,"g":0.0,"b":0.4,"a":1.0}));
+
+    let lock = r#"{"base_revision":3,"command":{"type":"set_locked_color_keys","keys":[{"clip":"wave","slot":"slot.chest","layer":"dark","time_s":0.5}]}}"#;
+    assert_eq!(parse(&animator.apply_command_json(lock))["revision"], 4);
+
+    let refused = parse(&animator.apply_command_json(
+        r#"{"base_revision":4,"command":{"type":"set_slot_color_key","clip":"wave","slot":"slot.chest","layer":"dark","time_s":0.5,"color":{"r":0.0,"g":0.0,"b":0.0,"a":1.0}}}"#,
+    ));
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"]["code"], "invalid_argument");
+    assert!(refused["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("set_locked_color_keys"));
+
+    // A reset refuses the locked key, so it is refused before the unlock.
+    let refused_reset = parse(&animator.apply_command_json(
+        r#"{"base_revision":4,"command":{"type":"reset_slot_tint","slot":"slot.chest"}}"#,
+    ));
+    assert_eq!(refused_reset["ok"], false);
+
+    // The exported RON carries the dark end, both layers and the lock list.
+    let exported = parse(&animator.export_ron());
+    let ron = exported["document"].as_str().unwrap();
+    assert!(ron.contains("dark_tint"), "{ron}");
+    let mut reimported = AnimatorWasm::new();
+    assert_eq!(parse(&reimported.load_ron(ron))["ok"], true);
+    let snapshot = parse(&reimported.snapshot_json());
+    let chest = snapshot["document"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|slot| slot["id"] == "slot.chest")
+        .expect("chest slot");
+    assert_eq!(
+        chest["dark_tint"],
+        serde_json::json!({"r":0.1,"g":0.0,"b":0.3,"a":1.0})
+    );
+    let tracks = snapshot["document"]["clips"][0]["color_tracks"]
+        .as_array()
+        .unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(snapshot["document"]["locked_color_keys"][0]["layer"], "Dark");
+
+    let unlock = r#"{"base_revision":4,"command":{"type":"set_locked_color_keys","keys":[]}}"#;
+    assert_eq!(parse(&animator.apply_command_json(unlock))["revision"], 5);
+    let reset = parse(&animator.apply_command_json(
+        r#"{"base_revision":5,"command":{"type":"reset_slot_tint","slot":"slot.chest"}}"#,
+    ));
+    assert_eq!(reset["revision"], 6);
+    let reset_snapshot = parse(&animator.snapshot_json());
+    let chest = reset_snapshot["document"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|slot| slot["id"] == "slot.chest")
+        .expect("chest slot");
+    assert_eq!(chest.get("dark_tint"), None);
+    assert_eq!(
+        reset_snapshot["document"]["clips"][0].get("color_tracks"),
+        None
+    );
+    let after_reset = parse(&animator.sample_json(
+        r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#,
+    ));
+    let chest = after_reset["sample"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|slot| slot["id"] == "slot.chest")
+        .expect("chest slot");
+    assert_eq!(chest.get("tint"), None);
+    assert_eq!(chest.get("dark_tint"), None);
+}
+
 fn event_orbit_json() -> String {
     let mut document: Value = serde_json::from_str(ORBIT_JSON).expect("orbit JSON parses");
     document["clips"][0]["events"] = serde_json::json!([

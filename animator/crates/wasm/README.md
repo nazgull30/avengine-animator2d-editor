@@ -218,7 +218,11 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `{ base_revision, command }` (see `animator/README.md`). That includes the
   existing `set_symmetric_pair { left, right }` and
   `remove_symmetric_pair { left, right }` commands through the same validated
-  store path, singly or inside one atomic `batch`. Stale revisions
+  store path, singly or inside one atomic `batch`. The slot tint family is
+  carried the same way: `set_slot_tint`, `set_slot_dark_tint`,
+  `set_slot_color_key` and `remove_slot_color_key` (each with an optional
+  `layer` of `light` or `dark`), `reset_slot_tint` and
+  `set_locked_color_keys`. Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return
   `invalid_document` with `variant`; malformed requests return `parse_error`.
 - `undo` / `redo` take the JS revision number as a `base_revision` check and

@@ -20,7 +20,9 @@
 //! Bone locks stay independent: a locked bone protects its whole track, while a
 //! key lock protects only that key even when its bone is unlocked.
 
-use avengine_animator_schema::{AnimDocument, LockedKey, ScalarKey, TransformChannel, Vec2Key};
+use avengine_animator_schema::{
+    AnimDocument, LockedColorKey, LockedKey, ScalarKey, SlotColorKey, TransformChannel, Vec2Key,
+};
 
 use crate::{CommandError, check_node_exists};
 
@@ -151,4 +153,105 @@ fn captured_key(document: &AnimDocument, key: &LockedKey) -> Option<LockedKeyVal
             .cloned()
             .map(LockedKeyValue::Vec2),
     }
+}
+
+/// Authored state of one protected slot tint key.
+///
+/// A missing key is captured as `None`, so a removal differs from the captured
+/// state and is rejected like a changed color or interpolation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockedColorKeyState {
+    key: LockedColorKey,
+    value: Option<SlotColorKey>,
+}
+
+/// Capture the authored value of every protected slot tint key.
+///
+/// An empty lock list returns an empty vector, which makes the post-command
+/// comparison a no-op for documents that lock no tint key.
+#[must_use]
+pub fn snapshot_locked_color_keys(document: &AnimDocument) -> Vec<LockedColorKeyState> {
+    document
+        .locked_color_keys
+        .iter()
+        .map(|key| LockedColorKeyState {
+            key: key.clone(),
+            value: captured_color_key(document, key),
+        })
+        .collect()
+}
+
+/// Reject the staged command when it changed any protected slot tint key.
+///
+/// The error names the first changed key in lock-list order and is
+/// `invalid_argument`, so callers see the same wire code as other refused
+/// authoring edits. The caller discards the staged clone, which keeps the
+/// document, revision and both history stacks untouched.
+pub fn ensure_locked_color_keys_unchanged(
+    document: &AnimDocument,
+    before: &[LockedColorKeyState],
+) -> Result<(), CommandError> {
+    for captured in before {
+        if captured_color_key(document, &captured.key) != captured.value {
+            return Err(CommandError::invalid_argument(format!(
+                "slot tint keyframe {} is locked; unlock it with set_locked_color_keys before editing",
+                describe_color_key(&captured.key)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Replace the whole slot tint key lock list.
+///
+/// Every entry must name an existing clip and slot and an existing key of that
+/// slot's track for the addressed layer at the exact time, and may appear only
+/// once. An empty list unlocks every slot tint key. Supplied order is kept, so
+/// `set_locked_color_keys` output round-trips exactly.
+pub(crate) fn set_locked_color_keys(
+    document: &mut AnimDocument,
+    keys: Vec<LockedColorKey>,
+) -> Result<(), CommandError> {
+    let mut seen: Vec<String> = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let description = describe_color_key(key);
+        if !document.clips.iter().any(|clip| &clip.id == &key.clip) {
+            return Err(CommandError::unknown_id("clip", key.clip.as_str()));
+        }
+        if !document.slots.iter().any(|slot| &slot.id == &key.slot) {
+            return Err(CommandError::unknown_id("slot", key.slot.as_str()));
+        }
+        if captured_color_key(document, key).is_none() {
+            return Err(CommandError::unknown_id("slot tint keyframe", &description));
+        }
+        if seen.contains(&description) {
+            return Err(CommandError::invalid_argument(format!(
+                "set_locked_color_keys repeats slot tint keyframe {description}"
+            )));
+        }
+        seen.push(description);
+    }
+    document.locked_color_keys = keys;
+    Ok(())
+}
+
+fn describe_color_key(key: &LockedColorKey) -> String {
+    format!(
+        "{}:{}:{:?}@{}",
+        key.clip.as_str(),
+        key.slot.as_str(),
+        key.layer,
+        key.time_s
+    )
+}
+
+fn captured_color_key(document: &AnimDocument, key: &LockedColorKey) -> Option<SlotColorKey> {
+    let clip = document.clips.iter().find(|clip| clip.id == key.clip)?;
+    clip.color_tracks
+        .iter()
+        .find(|track| track.slot == key.slot && track.layer == key.layer)?
+        .keys
+        .iter()
+        .find(|entry| entry.time_s == key.time_s)
+        .copied()
 }
