@@ -1317,6 +1317,7 @@ function AnimatorEditor({
           />
           {gpuStage && (
             <div className="rustStagePane">
+            <StageGuides {...guideProps} />
             <WebGpuStage
               ron={gpuRon}
               plan={gpuPlan}
@@ -1341,7 +1342,6 @@ function AnimatorEditor({
                 releaseStageHost();
               }}
             />
-            <StageGuides {...guideProps} className="stageGuidesAbove" />
             {sample && (
               <StageOverlays
                 sample={meshPreview ?? sample}

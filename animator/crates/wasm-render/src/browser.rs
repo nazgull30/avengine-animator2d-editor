@@ -880,11 +880,18 @@ impl BrowserRenderer {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
+                        // A canvas surface clears transparent so editing guides
+                        // sit behind the artwork; an offscreen target keeps the
+                        // opaque stage colour an exported frame expects.
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: recipe::CLEAR[0],
                             g: recipe::CLEAR[1],
                             b: recipe::CLEAR[2],
-                            a: recipe::CLEAR[3],
+                            a: if self.surface.is_some() {
+                                0.0
+                            } else {
+                                recipe::CLEAR[3]
+                            },
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1418,9 +1425,15 @@ fn configure_existing_surface(
         .ok_or_else(|| JsError::new("canvas reports no default surface configuration"))?;
     config.format = format;
     config.present_mode = wgpu::PresentMode::Fifo;
-    // An opaque canvas presents the cleared alpha as-is, which is what the
-    // offscreen receipt measures; a canvas that cannot do it keeps its default.
+    // A transparent canvas lets the editor draw reference guides behind the
+    // artwork: the page composites the cleared alpha, so prefer a premultiplied
+    // surface and keep the opaque mode only as the fallback race.
     if capabilities
+        .alpha_modes
+        .contains(&CompositeAlphaMode::PreMultiplied)
+    {
+        config.alpha_mode = CompositeAlphaMode::PreMultiplied;
+    } else if capabilities
         .alpha_modes
         .contains(&CompositeAlphaMode::Opaque)
     {
