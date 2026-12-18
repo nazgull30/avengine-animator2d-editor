@@ -1,7 +1,8 @@
 # Native rendering contract
 
-Status: **contract defined, draw-list crate foundation in place, no host
-adapter committed.** This document maps one
+Status: **contract defined, draw-list crate and host adapters committed.** The
+draw list is fixed here and isolated host consumers render it on real devices.
+This document maps one
 sampled animator frame to a generic GPU draw list and then to the conventions the
 two Rust hosts use, the Avengine project checkout and the VFX player checkout. It
 is documentation and read-only investigation: no document field, SDK or external
@@ -9,7 +10,8 @@ repository changed. Its draw-list half now exists as the optional
 [`avengine-animator-render`](../animator/crates/render/README.md) crate, which
 adds no host dependency and creates no device or pipeline. The animator stays
 independent of a particular engine; the host owns the device, the backend, the
-target and the window.
+target and the window. Device, backend and platform receipts are consolidated in
+[`docs/native-platform-support.md`](native-platform-support.md).
 
 ## Verified versions
 
@@ -18,7 +20,7 @@ checkouts, without network access.
 
 | Component | Source | Revision | GPU stack |
 | --- | --- | --- | --- |
-| Animator | this repository | `49ca9e6`, equal to `main` | none: browser-only, PixiJS 8.13, `wasm-bindgen` 0.2.130 |
+| Animator | this repository | `d0d19c4`, equal to `main` | renderer: none, browser PixiJS 8.13 and `wasm-bindgen` 0.2.130; isolated host consumers add `wgpu =30.0.1` |
 | Rust for the animator | [`rust-toolchain.toml`](../rust-toolchain.toml) | channel `1.99.1`, `wasm32-unknown-unknown` | edition 2024 |
 | Avengine | the Avengine project checkout | `1f3a555` on `main` | `wgpu =30.0.1`, `default-features = false`, features `std,dx12,vulkan,metal,gles,wgsl`; `winit =0.30.13`; `glam =0.33.12` |
 | VFX player | the VFX project checkout | `429468d` | `wgpu =30.0.1`, `rust-version = 1.99`, edition 2024 |
@@ -295,17 +297,20 @@ changes.
 | Android, primary | Vulkan 1.1 | `avengine-render` compiles `vulkan` and defaults to `VULKAN \| GL` on Linux/Android; the animator bridge publishes 1.1 as the preferred floor | no Vulkan API version is requested at device creation or recorded in the host docs; no 2D pass exists |
 | Android, allowed | Vulkan 1.0 driver | the animator baseline checks the Vulkan 1.0 required-limit table and the extensions `wgpu-hal 30.0.2` requests for a 1.0 instance and device | static only; no Vulkan 1.0 device ran a pass |
 | Android, fallback | GLES 3.0 | `wgpu-hal 30.0.2` accepts an ES 3.0 context and the animator requests `downlevel_webgl2_defaults()` limits | static only; no GLES 3.0 device ran a pass |
-| Android, ARMv7 | none in either host | the animator render crate `cargo check`s for `armv7-linux-androideabi` with and without the `wgpu` feature; both hosts still ship `arm64-v8a` and `x86_64` only | compilation verified on the build host; no ARMv7 binary or device receipt |
-| Android, device receipt | Vulkan | one real receipt: Mate 20 Pro, Android 10, Mali-G76, cold start, touch, orbit, jump, 60/30 Hz cap | explicitly makes no FPS, thermal or battery claim |
+| Android, ARMv7 | GLES | the committed `consumers/native-render-android` host builds for `armv7-linux-androideabi`, forces one backend per run and verifies its readback; both external hosts still ship `arm64-v8a` and `x86_64` only | measured on a Galaxy A10, Android 10, API 29 |
+| Android, device receipt | GLES; Vulkan unavailable | Galaxy A10 (`SM-A105FN`, Exynos 7884B, Mali-G71) through the committed Android host: GLES 3.2 verified, Vulkan refused by the platform loader with zero physical devices | functional receipt only: it makes no FPS, thermal or battery claim |
 | Windows | Vulkan **and** DX12 | `platform_default()` = `VULKAN \| DX12`, both compiled in; `--dx12` is a supported flag | policy requires native evidence per candidate; not measured here |
 | macOS | Metal | `platform_default()` = `METAL`; VFX capture measured on Apple M1 with backend `Metal` | desktop only |
 | Browser | WebGPU (Dawn) | VFX harness measured: `BrowserWebGpu`, `Bgra8Unorm` canvas surface, `Rgba8Unorm` offscreen, features empty | Chromium only, via `--enable-unsafe-webgpu` |
 | Browser, fallback | WebGL 2 (Pixi) | the editor's video stage already opens Pixi with `preference: "webgl"` | current shipped path; no WebGPU fallback test |
 
-Galaxy A10 (Mali-G71 MP2, 64-bit, Vulkan 1.1-capable on paper) is **not** tested
-by either host; the only Android receipt in Avengine is the Mali-G76 device
-above. A Galaxy A10 receipt has to be produced on the device, not inferred from
-the driver generation.
+Galaxy A10 (Mali-G71 MP2, 32-bit ARMv7, Vulkan 1.1-capable on paper) is the only
+attached physical device and produced the GLES receipt above. Its Vulkan path is
+unavailable rather than untried: the platform service and a direct vendor
+`dlopen` enumerate the Mali-G71, but `libvulkan.so` returns zero physical
+devices, so a `wgpu` Vulkan request exits `2` instead of falling back. Windows,
+Linux, arm64 Android and WebGPU hosts produced no pixel receipt; a backend that
+only compiles is not evidence that it ran.
 
 Conservative fallback: one capability envelope covers every row above — features
 empty, `downlevel_webgl2_defaults()` limits widened only by the adapter
@@ -514,16 +519,17 @@ cargo test --locked -p avengine-render backends
   a 3D `orthographic-iso35-v1` camera. The Avengine mapping here targets its
   backend policy, resource caps and sRGB surface conventions, not a ready 2D
   pass, and the 2D pass itself is future host work.
-- ARMv7 is compile-checked only: `avengine-animator-render` `cargo check`s
-  for `armv7-linux-androideabi` with and without `wgpu`, but neither host
-  ships a 32-bit target, no binary was linked and no device ran it. The
-  contract keeps 32-bit-safe shapes: `u32` indices, ≤ 1.5 MiB instance bytes
-  and no requirement above a 4 GiB address space.
-- Vulkan 1.0 and GLES 3.0 remain unverified on a device: the baseline is
-  compared with the published minimum tables, its extensions are the ones
-  `wgpu-hal 30.0.2` requests, and `check_adapter` reports a shortfall, but no
-  Vulkan or GLES adapter and no Galaxy A10 receipt exists. The only device
-  check is the host `Apple M1 (Metal)` adapter.
+- ARMv7 is now measured, not only compile-checked: `avengine-animator-render`
+  `cargo check`s for `armv7-linux-androideabi` with and without `wgpu`, and
+  `consumers/native-render-android` builds and runs a 32-bit binary on the Galaxy
+  A10. Neither external host ships a 32-bit target itself. The contract keeps
+  32-bit-safe shapes: `u32` indices, ≤ 1.5 MiB instance bytes and no requirement
+  above a 4 GiB address space.
+- Vulkan 1.0 and GLES 3.0 remain unverified as floors: the baseline is compared
+  with the published minimum tables, its extensions are the ones `wgpu-hal
+  30.0.2` requests, and `check_adapter` reports a shortfall. On a device, GLES
+  3.2 ran through the Android host and Vulkan could not open an adapter at all,
+  so neither a Vulkan 1.0 nor a GLES 3.0 device has run a pass.
 - `multiply` and `screen` have no reference-host blend state, so the contract
   still requires an adapter to declare which modes it draws. The native
   renderer's `wgpu` adapter now implements all four by premultiplying in its
