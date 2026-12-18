@@ -1365,3 +1365,116 @@ test("WASM store: a locked bone rolls back the whole group move", async () => {
     "one redo restores the whole group move",
   );
 });
+
+test("shear keys are addressed, moved, copied and deleted like other vectors", () => {
+  const document = syntheticDocument();
+  const track = document.clips[0].transform_tracks.find(
+    (item) => item.node === "chest",
+  );
+  track.shear = [
+    { time_s: 0.25, value: { x: 0.5, y: -0.25 }, interpolation: cubic() },
+  ];
+  const id = kb.keyId({
+    clip: "clip",
+    node: "chest",
+    channel: "shear",
+    time_s: 0.25,
+  });
+  assert.deepEqual(kb.parseKeyId(id), {
+    clip: "clip",
+    node: "chest",
+    channel: "shear",
+    time_s: 0.25,
+  });
+  assert.deepEqual(
+    kb.channelKeys(track, "shear").map((key) => key.value),
+    [{ x: 0.5, y: -0.25 }],
+    "an authored shear lane reads through the shared accessor",
+  );
+  assert.deepEqual(
+    kb.channelKeys({ ...track, shear: undefined }, "shear"),
+    [],
+    "a stored track that omits shear reads as an empty lane",
+  );
+  assert.ok(kb.clipKeyIds(document, "clip").includes(id));
+
+  const copy = kb.copyKeys(document, { clip: "clip", ids: [id] });
+  assert.deepEqual(copy.keys, [
+    {
+      node: "chest",
+      channel: "shear",
+      offset_s: 0,
+      value: { x: 0.5, y: -0.25 },
+      interpolation: CUBIC,
+    },
+  ]);
+
+  const move = kb.planMoveKeys(document, {
+    clip: "clip",
+    revision: 2,
+    ids: [id],
+    delta_s: 0.5,
+  });
+  assert.deepEqual(timesOf(move.written), [["chest", "shear", 0.75]]);
+  assert.equal(move.commands[1].channel, "shear");
+  assert.deepEqual(move.commands[1].value, { x: 0.5, y: -0.25 });
+  assert.deepEqual(move.commands[1].interpolation, CUBIC);
+
+  const remove = kb.planDeleteKeys(document, {
+    clip: "clip",
+    revision: 2,
+    ids: [id],
+  });
+  assert.deepEqual(remove.commands, [
+    { type: "remove_keyframe", clip: "clip", node: "chest", channel: "shear", time_s: 0.25 },
+  ]);
+});
+
+test("WASM store: a shear key survives a keyed edit, one undo and a RON reimport", async () => {
+  const store = await freshStore();
+  const base = store.session.snapshot();
+
+  const set = store.session.batch(store.revision, [
+    {
+      type: "set_keyframe",
+      clip: "wave",
+      node: "upper_arm.R",
+      channel: "shear",
+      time_s: 0.5,
+      value: { x: 0.25, y: -0.5 },
+      interpolation: { mode: "linear" },
+    },
+  ]);
+  const keyed = store.session.snapshot();
+  const shearOf = (document) =>
+    document.clips
+      .find((clip) => clip.id === "wave")
+      .transform_tracks.find((track) => track.node === "upper_arm.R").shear;
+  assert.deepEqual(shearOf(keyed.document), [
+    { time_s: 0.5, value: { x: 0.25, y: -0.5 }, interpolation: { mode: "linear" } },
+  ]);
+  assert.equal(
+    "shear" in
+      base.document.clips
+        .find((clip) => clip.id === "wave")
+        .transform_tracks.find((track) => track.node === "upper_arm.R"),
+    false,
+    "the untouched document still omits the empty channel",
+  );
+
+  const undo = store.session.undo(set);
+  assert.deepEqual(store.session.snapshot().document, base.document);
+  store.session.redo(undo);
+
+  // RON carries the channel, so an export and reimport cannot drop it.
+  const ron = JSON.parse(store.session.animator.export_ron());
+  assert.equal(ron.ok, true);
+  assert.match(ron.document, /shear/);
+  const reloaded = new store.session.animator.constructor();
+  assert.equal(envelope(reloaded.load_ron(ron.document)).revision, 0);
+  assert.deepEqual(
+    envelope(reloaded.snapshot_json()).document,
+    keyed.document,
+    "the exported RON round-trips the keyed shear exactly",
+  );
+});

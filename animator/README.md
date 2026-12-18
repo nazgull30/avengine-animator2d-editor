@@ -298,6 +298,11 @@ suites live in `animator/mcp/tests` and are listed in the
   the optional sparse `deform` block from
   [Keyed path knot and handle deformation](#keyed-path-knot-and-handle-deformation),
   which is skipped when absent.
+- v9 is strictly additive over v1 to v8 and adds `SlotRangeMask::clip_tracks`,
+  described under
+  [Layers and masks](#layers-and-masks). It is skipped when
+  empty, and an older document that keys a mask is rejected with
+  `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are eleven deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -339,9 +344,10 @@ suites live in `animator/mcp/tests` and are listed in the
 - Document space is right-handed: +X right, +Y up. Render adapters targeting a
   Y-down framebuffer flip Y at presentation only; schema values are never
   pre-flipped.
-- `Transform2d` is a TRS transform with fixed composition order `T * R * S`:
-  translation, rotation, non-uniform scale. Scale is dimensionless. Default /
-  identity is zero translation, zero rotation, scale `(1, 1)`.
+- `Transform2d` is a transform with fixed composition order `T * R * Sh * S`:
+  translation, rotation, non-uniform scale and a dimensionless shear pair
+  applied to the scaled axes before the rotation. Default / identity is zero
+  translation, zero rotation, scale `(1, 1)` and zero shear.
 
 ## Schema summary
 
@@ -991,11 +997,12 @@ whole list and an empty list unlocks every track.
 ```
 
 - A protected track is the `NodeTransformTrack` for that node in that clip:
-  its translation, rotation and scale keys, including creating or removing the
-  track. A pair that currently has no track may be locked; creating it later is
-  then still refused. Any command that changes the protected track is rejected
-  atomically as `invalid_argument` naming the node and clip, and the document,
-  revision and both history stacks stay untouched.
+  its translation, rotation, scale and shear keys, including creating or
+  removing the track. A pair that currently has no track may be locked;
+  creating it later is then still refused. Any command that changes the
+  protected track is rejected atomically as `invalid_argument` naming the node
+  and clip, and the document, revision and both history stacks stay
+  untouched.
 - The guard compares state before and after each command on the staged clone, so
   `set_keyframe`, `remove_keyframe`, `move_keyframe`, a clip-wide bake or
   correction, a batch and a whole `replace_document` cannot bypass it. Editing
@@ -1019,8 +1026,8 @@ whole list and an empty list unlocks every track.
 
 `locked_keys` is an optional top-level list of individual transform keyframes
 protected from document commands. Each entry addresses one key by `clip`,
-`node`, `channel` (`translation`, `rotation` or `scale`) and exact `time_s`, the
-same address a keyframe command uses; it stores no value, so the document's
+`node`, `channel` (`translation`, `rotation`, `scale` or `shear`) and exact
+`time_s`, the same address a keyframe command uses; it stores no value, so the
 current key is the locked key. The order is the authored order: `set_locked_keys`
 replaces the whole list and an empty list unlocks every key.
 
@@ -1286,7 +1293,8 @@ Per-clip influence (v2):
 - `Clip.mask` selects nodes/slots the clip may animate. A layer's `mask`
   restricts which slots render on that layer.
 - A v4 `SlotRangeMask { id: ClipMaskId, name, bone: NodeId, polygon: Vec<Vec2>,
-  range: SlotRange { first: SlotId, last: SlotId }, invert }` clips drawing of
+  range: SlotRange { first: SlotId, last: SlotId }, invert, clip_tracks }`
+  clips drawing of
   one contiguous slot run. `polygon` holds at least three finite points in rig
   units relative to `bone`; `first` and `last` name existing slots and must not
   be reversed in `slots` array order. Ranges of different masks may not overlap,
@@ -1298,6 +1306,20 @@ Per-clip influence (v2):
   commands, which upgrade the document to schema v4 in one revision; the mask
   bone's own `inherit_rotation` and `inherit_scale` flags shape the resolved
   outline, as for any other node.
+- A v9 `clip_tracks: Vec<MaskClipTrack>` on a mask animates it inside one or
+  more clips. Each `MaskClipTrack { clip, keys: Vec<MaskClipKey> }` names an
+  existing clip once, and every key has `time_s` in that clip's
+  `0..=duration_s` range with strictly increasing times. `MaskClipKey::active`
+  defaults to `true` and is stepped: the last key at or before the sample time
+  holds. `offsets` are added to the static polygon vertices and interpolated
+  linearly between keys; an empty list means the static outline, and the list
+  must be empty or exactly as long as `polygon`. An inactive mask contributes
+  no clip association for that sample, and an animated outline that becomes
+  empty or area-less falls back to the static polygon, so seeking never emits
+  an unusable clip.
+  A layered `mix` or `crossfade` selects the whole sample from one layer's
+  clip under its `discrete_policy` instead of blending between clips, and a
+  clip without a track for the mask keeps the static outline.
 
 ### Clips, keys, events and discrete tracks
 
@@ -1548,11 +1570,12 @@ pose_id?, time_s)` and must not mutate the document.
    - a clip `mask` (`None` = all) restricts which nodes' transform tracks and
      which slots' attachment/draw-order tracks apply; `invert` flips membership.
 4. **Forward kinematics.** `world(root) = local(root)`; for a child,
-   `world(child) = world(parent) * local(child)` with `T * R * S` convention
-   when the node inherits both parent rotation and scale (the default). With
-   `inherit_rotation: false` or `inherit_scale: false` the parent's linear part
-   is decomposed into rotation and signed scale, the disabled component is
-   replaced by identity, and `world(child) = T(parent.translation) *
+   `world(child) = world(parent) * local(child)` with the local `T * R * Sh * S`
+   convention when the node inherits both parent rotation and scale (the
+   default). With `inherit_rotation: false` or `inherit_scale: false` the
+   parent's linear part is decomposed into rotation and signed scale, the
+   disabled component is replaced by identity, and `world(child) =
+   T(parent.translation) *
    R(inherited rotation) * S(inherited scale) * local(child)`. Matrix
    multiplication order and row/column layout must be fixed and documented by
    the runtime and identical across Rust and WASM/JS. That filtered parent frame

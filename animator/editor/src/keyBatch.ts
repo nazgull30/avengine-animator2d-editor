@@ -46,7 +46,7 @@ export type TransformKeyRef = {
   time_s: number;
 };
 
-/** Scalar for `rotation`, `{x, y}` for `translation` and `scale`. */
+/** Scalar for `rotation`, `{x, y}` for `translation`, `scale` and `shear`. */
 export type KeyValue = number | Vec2;
 
 /**
@@ -127,6 +127,7 @@ const CHANNELS: readonly TransformChannel[] = [
   "translation",
   "rotation",
   "scale",
+  "shear",
 ];
 
 // ---------------------------------------------------------------------------
@@ -145,7 +146,10 @@ function assertFiniteTime(time_s: number, field = "time_s"): number {
 
 function isChannel(value: unknown): value is TransformChannel {
   return (
-    value === "translation" || value === "rotation" || value === "scale"
+    value === "translation" ||
+    value === "rotation" ||
+    value === "scale" ||
+    value === "shear"
   );
 }
 
@@ -333,6 +337,34 @@ function trackOf(clip: Clip, node: NodeId): NodeTransformTrack | undefined {
   return clip.transform_tracks.find((item) => item.node === node);
 }
 
+/**
+ * Authored keys of one transform channel. A stored track omits `shear` while
+ * it is empty, so every reader goes through this accessor instead of indexing
+ * the track directly.
+ */
+export function channelKeys(
+  track: NodeTransformTrack | undefined,
+  channel: "rotation",
+): readonly ScalarKey[];
+export function channelKeys(
+  track: NodeTransformTrack | undefined,
+  channel: Exclude<TransformChannel, "rotation">,
+): readonly Vec2Key[];
+export function channelKeys(
+  track: NodeTransformTrack | undefined,
+  channel: TransformChannel,
+): readonly (ScalarKey | Vec2Key)[];
+export function channelKeys(
+  track: NodeTransformTrack | undefined,
+  channel: TransformChannel,
+): readonly (ScalarKey | Vec2Key)[] {
+  if (!track) return [];
+  if (channel === "rotation") return track.rotation;
+  if (channel === "translation") return track.translation;
+  if (channel === "shear") return track.shear ?? [];
+  return track.scale;
+}
+
 function laneKeys(
   clip: Clip,
   node: NodeId,
@@ -340,9 +372,7 @@ function laneKeys(
 ): ScalarKey[] | Vec2Key[] | null {
   const track = trackOf(clip, node);
   if (!track) return null;
-  if (channel === "rotation") return track.rotation;
-  if (channel === "translation") return track.translation;
-  return track.scale;
+  return channelKeys(track, channel) as ScalarKey[] | Vec2Key[];
 }
 
 function keyValueOf(key: ScalarKey | Vec2Key, channel: TransformChannel) {

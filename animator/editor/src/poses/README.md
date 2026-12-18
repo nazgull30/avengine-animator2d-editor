@@ -76,11 +76,16 @@ stampPose(document, {
 });
 ```
 
-The operation writes translation, rotation and scale keys for every selected
-node at exactly `time_s`, using the pose's local values. Existing tracks keep
-their position; a missing node track is appended. Existing keys at other times
-and all interpolation objects are preserved. New keys are inserted in strictly
-increasing time order.
+The operation writes translation, rotation, scale and shear keys for every
+selected node at exactly `time_s`, using the pose's local values. Existing
+tracks keep their position; a missing node track is appended. Existing keys at
+other times and all interpolation objects are preserved. New keys are inserted
+in strictly increasing time order. Identity shear stays `{0, 0}` when the pose
+omits it.
+
+A per-key or per-track authoring lock is still enforced when the stamped
+document is applied: a stamp that would change a locked shear key or track is
+refused as one revision, so the saved document and its lock lists stay intact.
 
 An existing key at exactly `time_s` is a **collision**. The default
 `collision: "reject"` leaves the document untouched and reports the node,

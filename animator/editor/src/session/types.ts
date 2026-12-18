@@ -77,6 +77,8 @@ export type Transform2d = {
   translation: Vec2;
   rotation_rad: number;
   scale: Vec2;
+  /** Dimensionless X/Y shear, omitted on the wire while both stay zero. */
+  shear?: Vec2;
 };
 
 export type Pivot = {
@@ -127,7 +129,7 @@ export type SymmetricPair = {
 export type AnimDocument = {
   annotations?: ObjectAnnotation[];
   symmetric_pairs?: SymmetricPair[];
-  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   name: string;
   units: Units;
   skeleton: Skeleton;
@@ -169,7 +171,7 @@ export type LockedTrack = { clip: ClipId; node: NodeId };
 export type LockedKey = {
   clip: ClipId;
   node: NodeId;
-  channel: "translation" | "rotation" | "scale";
+  channel: "translation" | "rotation" | "scale" | "shear";
   time_s: number;
 };
 
@@ -431,6 +433,8 @@ export type NodeTransformTrack = {
   translation: Vec2Key[];
   rotation: ScalarKey[];
   scale: Vec2Key[];
+  /** Omitted while empty so an older clip keeps its serialized bytes. */
+  shear?: Vec2Key[];
 };
 
 export type AttachmentKey = {

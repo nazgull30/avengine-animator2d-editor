@@ -1379,13 +1379,13 @@ test('the advertised list stays inside its size budget', () => {
   // legacy ceiling to 36 KiB; that definition is discoverable rather than hidden
   // behind the scope gate. The rig summary mode adds only its enum member
   // and reuses the existing `limit` property while the inspect description was
-  // tightened to keep that headroom. The additive projection measured 10210 B
-  // inside the earlier 10 KiB ceiling, so the next addition had to reclaim or
-  // step the ceiling; the dark tint reference does the latter. The slot tint reference and its two closed
-  // create/update uses fit by compacting the two target tool descriptions. The
-  // optional dark end reuses that same nullable reference in the slot create and
-  // update shapes (72 B), which steps the additive ceiling to 11 KiB (11264 B)
-  // rather than hiding the field from discovery.
+  // tightened to keep that headroom. The additive projection measured 10242 B
+  // inside 10.25 KiB before the merged authoring work. The fourth transform
+  // channel adds one optional `shear` property to the shared transform shape,
+  // and the optional dark end of the slot tint reuses the nullable tint
+  // reference in the slot create and update shapes, so the additive list now
+  // measures 10314 B inside 11 KiB (11264 B, 950 B of headroom) rather than
+  // hiding either field from discovery.
   //
   // The checkpoint, IK reach and motion-variant tools are advertised in both
   // modes and their definitions are shared, so each is budgeted on its own

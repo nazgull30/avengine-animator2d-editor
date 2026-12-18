@@ -3,13 +3,16 @@
 //! outside the interval are preserved, undo/redo restore the exact documents and
 //! rejected requests write nothing.
 
-use avengine_animator_document::{Command, CommandMetricDetail, DocumentStore, ErrorCode};
+use avengine_animator_document::{
+    Command, CommandMetricDetail, DocumentStore, ErrorCode, KeyValue, TransformChannel,
+};
 use avengine_animator_runtime::{
     CubicEasing, MotionVariantsRequest, NoiseChannel, PeriodicChannel, PeriodicMotionRequest,
-    SupportPoint, generate_periodic_motion_clip,
+    SampleRequest, SupportPoint, generate_periodic_motion_clip, sample,
 };
 use avengine_animator_schema::{
-    AnimDocument, ClipId, Node, NodeId, Skeleton, Skin, Transform2d, Units, Vec2,
+    AnimDocument, ClipId, Interpolation, LockedKey, Node, NodeId, Skeleton, Skin, Transform2d,
+    Units, Vec2,
 };
 
 fn transform(tx: f64, ty: f64, rotation_rad: f64) -> Transform2d {
@@ -297,4 +300,135 @@ fn unlocked_variant_bake_writes_interval_keys_in_one_batch() {
     assert_eq!(revision, 2);
     assert_eq!(store.document().locked_bones, vec![NodeId::from("bob")]);
     assert_ne!(store.document().clips, before.document.clips);
+}
+
+#[test]
+fn bake_motion_variant_keys_interval_shear_and_preserves_locks() {
+    let mut store = DocumentStore::new(document_with_periodic_clip()).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetKeyframe {
+                clip: ClipId::from("periodic"),
+                node: NodeId::from("bob"),
+                channel: TransformChannel::Shear,
+                time_s: 0.0,
+                value: KeyValue::Vec2(Vec2::ZERO),
+                interpolation: Interpolation::Linear,
+            },
+        )
+        .expect("identity shear key accepted");
+    store
+        .apply(
+            1,
+            Command::SetKeyframe {
+                clip: ClipId::from("periodic"),
+                node: NodeId::from("bob"),
+                channel: TransformChannel::Shear,
+                time_s: 2.0,
+                value: KeyValue::Vec2(Vec2::new(0.3, -0.2)),
+                interpolation: Interpolation::Linear,
+            },
+        )
+        .expect("authored shear key accepted");
+    let locked = LockedKey {
+        clip: ClipId::from("periodic"),
+        node: NodeId::from("bob"),
+        channel: TransformChannel::Shear,
+        time_s: 0.0,
+    };
+    store
+        .apply(
+            2,
+            Command::SetLockedKeys {
+                keys: vec![locked.clone()],
+            },
+        )
+        .expect("shear key lock accepted");
+    let before = store.document().clone();
+    let times = [0.0, 0.5, 1.0, 1.5, 2.0];
+    let expected: Vec<Vec2> = times
+        .iter()
+        .map(|time_s| {
+            sample(
+                &before,
+                &SampleRequest::clip("periodic", "default", *time_s),
+            )
+            .expect("pre-bake sample")
+            .nodes
+            .iter()
+            .find(|entry| entry.id == NodeId::from("bob"))
+            .expect("bob sampled")
+            .local
+            .shear
+        })
+        .collect();
+
+    store.apply(3, command(0.5, 1.5, 20)).expect("bake applies");
+    let baked = store.document().clone();
+    assert_eq!(baked.locked_keys, vec![locked]);
+    let bob = baked.clips[0]
+        .transform_tracks
+        .iter()
+        .find(|track| track.node == NodeId::from("bob"))
+        .expect("baked bob track");
+    assert_eq!(
+        bob.shear.len(),
+        23,
+        "every bake frame keys the shear and outside keys stay"
+    );
+    assert!(bob.shear.iter().any(|key| key.time_s == 0.0));
+    assert!(bob.shear.iter().any(|key| key.time_s == 2.0));
+    assert!(
+        bob.shear
+            .iter()
+            .any(|key| key.time_s == 1.0 && key.value != Vec2::ZERO)
+    );
+    for (time_s, want) in times.iter().zip(&expected) {
+        let got = sample(
+            &baked,
+            &SampleRequest::clip("periodic", "default", *time_s),
+        )
+        .expect("post-bake sample")
+        .nodes
+        .iter()
+        .find(|entry| entry.id == NodeId::from("bob"))
+        .expect("bob sampled")
+        .local
+        .shear;
+        assert!(
+            (want.x - got.x).abs() < 1e-9 && (want.y - got.y).abs() < 1e-9,
+            "bob shear at {time_s}: expected {want:?}, got {got:?}"
+        );
+    }
+
+    let revision = store.undo(4).expect("bake undoes");
+    assert_eq!(store.document(), &before);
+    store.redo(revision).expect("bake redoes");
+    let reopened = AnimDocument::from_json(&baked.to_json().expect("baked serializes"))
+        .expect("baked document reopens");
+    let reopened_bob = reopened.clips[0]
+        .transform_tracks
+        .iter()
+        .find(|track| track.node == NodeId::from("bob"))
+        .expect("reopened bob track");
+    assert_eq!(reopened_bob.shear.len(), bob.shear.len());
+    for (time_s, want) in times.iter().zip(&expected) {
+        let got = sample(
+            &reopened,
+            &SampleRequest::clip("periodic", "default", *time_s),
+        )
+        .expect("reopened sample")
+        .nodes
+        .iter()
+        .find(|entry| entry.id == NodeId::from("bob"))
+        .expect("bob sampled")
+        .local
+        .shear;
+        assert!(
+            (want.x - got.x).abs() < 1e-9 && (want.y - got.y).abs() < 1e-9,
+            "reopened bob shear at {time_s}: expected {want:?}, got {got:?}"
+        );
+    }
+    assert_eq!(reopened.locked_keys, baked.locked_keys);
 }

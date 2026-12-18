@@ -152,6 +152,12 @@ fn captured_key(document: &AnimDocument, key: &LockedKey) -> Option<LockedKeyVal
             .find(|entry| entry.time_s == key.time_s)
             .cloned()
             .map(LockedKeyValue::Vec2),
+        TransformChannel::Shear => track
+            .shear
+            .iter()
+            .find(|entry| entry.time_s == key.time_s)
+            .cloned()
+            .map(LockedKeyValue::Vec2),
     }
 }
 

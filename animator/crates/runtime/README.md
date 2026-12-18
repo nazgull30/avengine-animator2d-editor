@@ -1255,6 +1255,15 @@ Previews and video export consume this one sampled result, so both must apply
 separate sampling or export-only clipping path is needed. Slot range masks are
 independent of the node/slot selection `Mask` used by clips and layers.
 
+Schema v9 documents may additionally key a mask per clip in `clip_tracks`:
+the last key at or before the sample time supplies a stepped `active` flag and
+per-vertex `offsets` that interpolate linearly on top of the static polygon.
+An inactive key contributes no clip for this sample, a track without a key at
+or before the time holds its first key, and an outline that becomes empty,
+non-finite or area-less falls back to the static polygon. Mask activation is
+sampled fresh on every evaluation, so seeking or switching clips never reuses a
+previous activation.
+
 ## Layered mixing
 
 `mix` composes ordered clip layers over a base pose (node defaults plus an
@@ -1344,6 +1353,14 @@ let result = mix(&document, &request)?;
   participate, and either the topmost (`TopmostActiveLayer`) or bottommost
   (`BottommostActiveLayer`) participating layer wins. A selected attachment
   `None` hides the slot. Slots with no participating track keep their default.
+- Slot range mask tracks follow the same policy: only an enabled layer with
+  `weight > 0` whose clip keys that mask participates, and the topmost or
+  bottommost participant supplies both activation and outline at its own
+  normalized time. A mix or crossfade therefore never blends two clips' mask
+  outlines or activation. A layer whose clip keys no track for the mask
+  contributes nothing, so a static mask stays static and no earlier evaluation
+  leaves state behind. A full-weight single layer reproduces the ordinary
+  sample exactly, and the crossfade endpoints select one clip's mask.
 - `crossfade(&document, &CrossfadeRequest)` is the deterministic two-clip
   helper: it expands to two additive layers with weights `1 - blend` and
   `blend`, so keyed mask-allowed channels are linearly interpolated between

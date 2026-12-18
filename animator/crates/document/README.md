@@ -62,11 +62,11 @@ RON:
 - `replace_document { document }` — replace the whole document; accepts all
   schema edits until typed commands exist.
 - `set_keyframe { clip, node, channel, time_s, value, interpolation? }` —
-  insert or replace one key. `channel` is `translation`, `rotation` or `scale`;
-  `value` is a `{ x, y }` object for translation/scale and a number for
-  rotation. Interpolation defaults to `linear` and supports `stepped`, `linear`
-  and `cubic_bezier { control1, control2 }`. Missing transform tracks are
-  created.
+  insert or replace one key. `channel` is `translation`, `rotation`, `scale` or
+  `shear`; `value` is a `{ x, y }` object for translation, scale and shear and
+  a number for rotation. Interpolation defaults to `linear` and supports
+  `stepped`, `linear` and `cubic_bezier { control1, control2 }`. Missing
+  transform tracks are created.
 - `move_keyframe { clip, node, channel, from_time_s, to_time_s }` — move one
   key, preserving value and interpolation; moving onto another key is
   `invalid_argument`.
@@ -132,11 +132,12 @@ RON:
 - `set_locked_keys { keys }` — replace the whole top-level `locked_keys` list
   with `{ clip, node, channel, time_s }` entries that address one transform
   keyframe each. Every entry must name an existing clip, node and key at that
-  channel and exact time, may appear at most once, and an empty list unlocks
-  every key. The list is version-neutral and omitted while empty. Every other
-  command is checked against it: changing the key's value or interpolation,
-  moving it or removing it is rejected atomically as `invalid_argument` naming
-  the key, with the document, revision and both history stacks unchanged. Other
+  channel (including `shear`) and exact time, may appear at most once, and an
+  empty list unlocks every key. The list is version-neutral and omitted while
+  empty. Every other command is checked against it: changing the key's value
+  or interpolation, moving it or removing it is rejected atomically as
+  `invalid_argument` naming the key, with the document, revision and both
+  history stacks unchanged. Other
   keys of the same channel and other channels stay editable, and because the
   check compares the staged clone with the state before the command, a
   `bake_procedural_motion` or a whole `replace_document` cannot bypass it.

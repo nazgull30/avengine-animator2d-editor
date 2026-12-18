@@ -404,6 +404,11 @@ fn vec2_error(a: Vec2, b: Vec2) -> f64 {
 fn count_transform_keys(clip: &Clip) -> usize {
     clip.transform_tracks
         .iter()
-        .map(|track| track.translation.len() + track.rotation.len() + track.scale.len())
+        .map(|track| {
+            track.translation.len()
+                + track.rotation.len()
+                + track.scale.len()
+                + track.shear.len()
+        })
         .sum()
 }

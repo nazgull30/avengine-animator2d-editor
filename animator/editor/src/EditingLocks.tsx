@@ -7,6 +7,7 @@ import type {
   LockedTrack,
   NodeId,
 } from "./session/types";
+import { channelKeys } from "./keyBatch";
 import type { LockCommand, TransformChannel } from "./session/commands";
 
 type Props = {
@@ -17,11 +18,17 @@ type Props = {
   apply: (command: LockCommand) => void;
 };
 
-const channels: TransformChannel[] = ["translation", "rotation", "scale"];
+const channels: TransformChannel[] = [
+  "translation",
+  "rotation",
+  "scale",
+  "shear",
+];
 const channelLabels: Record<TransformChannel, string> = {
   translation: "Position",
   rotation: "Rotation",
   scale: "Scale",
+  shear: "Shear",
 };
 
 function nameOf(doc: AnimDocument, id: NodeId) {
@@ -70,7 +77,7 @@ export function EditingLocks({ doc, clip, selected, time_s, apply }: Props) {
   const currentKeys = currentTrack
     ? channels
         .flatMap((channel) =>
-          currentTrack[channel].map((key) => ({
+          channelKeys(currentTrack, channel).map((key) => ({
             channel,
             time_s: key.time_s,
           })),
@@ -172,7 +179,7 @@ export function EditingLocks({ doc, clip, selected, time_s, apply }: Props) {
     return (target?.transform_tracks ?? []).reduce(
       (count, track) =>
         count +
-        [...track.translation, ...track.rotation, ...track.scale].filter(
+        [...track.translation, ...track.rotation, ...track.scale, ...(track.shear ?? [])].filter(
           (key) => range.start_s <= key.time_s && key.time_s <= range.end_s,
         ).length,
       0,

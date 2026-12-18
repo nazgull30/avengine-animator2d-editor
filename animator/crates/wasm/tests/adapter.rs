@@ -229,7 +229,7 @@ fn load_json_and_ron_validate_and_failures_keep_existing_store() {
     assert_eq!(snapshot["document"]["name"], "geometric_rig_v1");
 
     // A schema validation failure is structured and does not replace state.
-    let invalid = ORBIT_JSON.replace("\"schema_version\": 1", "\"schema_version\": 9");
+    let invalid = ORBIT_JSON.replace("\"schema_version\": 1", "\"schema_version\": 10");
     let failed = parse(&animator.load_json(&invalid));
     assert_eq!(failed["ok"], false);
     assert_eq!(failed["revision"], 0);
@@ -463,6 +463,46 @@ fn dark_slot_tint_layers_and_lock_roundtrip_through_the_adapter() {
         .expect("chest slot");
     assert_eq!(chest.get("tint"), None);
     assert_eq!(chest.get("dark_tint"), None);
+}
+
+#[test]
+fn shear_key_edit_lock_and_ron_reimport_preserve_the_channel() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(ORBIT_JSON))["ok"], true);
+
+    let edit = r#"{"base_revision":0,"command":{"type":"set_keyframe","clip":"wave","node":"chest","channel":"shear","time_s":0.5,"value":{"x":0.25,"y":-0.5},"interpolation":{"mode":"linear"}}}"#;
+    let applied = parse(&animator.apply_command_json(edit));
+    assert_eq!(applied["ok"], true);
+    assert_eq!(applied["revision"], 1);
+
+    let lock = r#"{"base_revision":1,"command":{"type":"set_locked_keys","keys":[{"clip":"wave","node":"chest","channel":"shear","time_s":0.5}]}}"#;
+    let locked = parse(&animator.apply_command_json(lock));
+    assert_eq!(locked["ok"], true);
+    assert_eq!(locked["revision"], 2);
+
+    let refused = parse(&animator.apply_command_json(
+        r#"{"base_revision":2,"command":{"type":"set_keyframe","clip":"wave","node":"chest","channel":"shear","time_s":0.5,"value":{"x":0.9,"y":0.9},"interpolation":{"mode":"linear"}}}"#,
+    ));
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"]["code"], "invalid_argument");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("Shear"));
+
+    let exported = parse(&animator.export_ron());
+    let ron = exported["document"].as_str().unwrap();
+    assert!(ron.contains("shear"), "{ron}");
+    let mut reimported = AnimatorWasm::new();
+    assert_eq!(parse(&reimported.load_ron(ron))["ok"], true);
+    let snapshot = parse(&reimported.snapshot_json());
+    let tracks = snapshot["document"]["clips"][0]["transform_tracks"]
+        .as_array()
+        .unwrap();
+    let chest = tracks
+        .iter()
+        .find(|track| track["node"] == "chest")
+        .expect("chest track");
+    assert_eq!(chest["shear"][0]["time_s"], 0.5);
+    assert_eq!(chest["shear"][0]["value"], serde_json::json!({"x":0.25,"y":-0.5}));
+    assert_eq!(snapshot["document"]["locked_keys"][0]["channel"], "shear");
 }
 
 fn event_orbit_json() -> String {

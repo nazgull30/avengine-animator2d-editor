@@ -139,12 +139,17 @@ export async function test(orbitText: string, rigText: string) {
   for (const entry of captured.poses[0].nodes) {
     const nodeTrack = track(allStamped, "wave", entry.node);
     check(nodeTrack, `whole-rig stamp track ${entry.node}`);
-    for (const channel of ["translation", "rotation", "scale"] as const) {
+    for (const channel of [
+      "translation",
+      "rotation",
+      "scale",
+      "shear",
+    ] as const) {
       check(
-        nodeTrack[channel].some((key) => key.time_s === 0.987654),
+        nodeTrack[channel]!.some((key) => key.time_s === 0.987654),
         `whole-rig stamp ${entry.node}/${channel}`,
       );
-      assertSorted(nodeTrack[channel], `whole-rig stamp ${entry.node}/${channel}`);
+      assertSorted(nodeTrack[channel]!, `whole-rig stamp ${entry.node}/${channel}`);
     }
   }
   check(apply(orbit, allStamped) === 4, "whole-rig stamp applies once");
@@ -399,8 +404,13 @@ export async function test(orbitText: string, rigText: string) {
   });
   const fractionalArm = track(fractional, "idle", "arm");
   check(fractionalArm, "fractional arm track");
-  for (const channel of ["translation", "rotation", "scale"] as const) {
-    const key = fractionalArm[channel].find((item) => item.time_s === 0.123456);
+  for (const channel of [
+    "translation",
+    "rotation",
+    "scale",
+    "shear",
+  ] as const) {
+    const key = fractionalArm[channel]!.find((item) => item.time_s === 0.123456);
     check(key, `fractional ${channel} key`);
     check(key.interpolation.mode === "cubic_bezier", `fractional ${channel} easing`);
     close(key.interpolation.control1.x, 0.25, `fractional ${channel} control1.x`);
@@ -469,6 +479,10 @@ export async function test(orbitText: string, rigText: string) {
     channelArm.scale.every((key) => key.time_s !== 0.55),
     "channel subset preserves scale",
   );
+  check(
+    (channelArm.shear ?? []).every((key) => key.time_s !== 0.55),
+    "channel subset preserves shear",
+  );
   const deduped = stampPose(subsetPose, {
     pose: "body_arm",
     clip: "idle",
@@ -489,9 +503,14 @@ export async function test(orbitText: string, rigText: string) {
     nodes: ["arm"],
     channels: null,
   });
-  for (const channel of ["translation", "rotation", "scale"] as const)
+  for (const channel of [
+    "translation",
+    "rotation",
+    "scale",
+    "shear",
+  ] as const)
     check(
-      track(allChannels, "idle", "arm")![channel].some(
+      track(allChannels, "idle", "arm")![channel]!.some(
         (key) => key.time_s === 0.55,
       ),
       `null channels stamps ${channel}`,
@@ -506,16 +525,24 @@ export async function test(orbitText: string, rigText: string) {
       }),
     "invalid_argument",
   );
-  expectPoseError(
-    () =>
-      stampPose(subsetPose, {
-        pose: "body_arm",
-        clip: "idle",
-        time_s: 0.55,
-        channels: ["shear"] as never,
-      }),
-    "invalid_argument",
+  const shearPose = cloneDocument(subsetPose);
+  const shearEntry = shearPose.poses
+    .find((pose) => pose.id === "body_arm")!
+    .nodes.find((entry) => entry.node === "arm")!;
+  shearEntry.transform.shear = { x: 0.3, y: -0.2 };
+  const shearedStamp = stampPose(shearPose, {
+    pose: "body_arm",
+    clip: "idle",
+    time_s: 0.6,
+    nodes: ["arm"],
+    channels: ["shear"],
+  });
+  const shearKey = track(shearedStamp, "idle", "arm")!.shear!.find(
+    (key) => key.time_s === 0.6,
   );
+  check(shearKey, "shear-only stamp writes a shear key");
+  close(shearKey.value.x, 0.3, "shear stamp x");
+  close(shearKey.value.y, -0.2, "shear stamp y");
   const channelApplied = apply(rig, channelStamped);
   check(channelApplied === 6, "channel subset applies once");
   check(
@@ -524,6 +551,61 @@ export async function test(orbitText: string, rigText: string) {
     ),
     "channel subset stamp persisted",
   );
+
+  // ---- A stamped shear key stays protected by its key lock ----
+  const lockSession = await createAnimatorSession();
+  check(lockSession.loadJson(rigText) === 0, "lock fixture loads");
+  const lockDoc = cloneDocument(lockSession.snapshot().document);
+  lockDoc.poses.find((pose) => pose.id === "aim")!.nodes[0].transform.shear = {
+    x: 0.15,
+    y: 0.05,
+  };
+  check(apply(lockSession, lockDoc) === 1, "sheared aim pose applies once");
+  const firstShear = stampPose(lockSession.snapshot().document, {
+    pose: "aim",
+    clip: "idle",
+    time_s: 0.4,
+    nodes: ["arm"],
+    channels: ["shear"],
+  });
+  check(apply(lockSession, firstShear) === 2, "shear stamp applies once");
+  const lockedRevision = lockSession.apply(2, {
+    type: "set_locked_keys",
+    keys: [
+      { clip: "idle", node: "arm", channel: "shear", time_s: 0.4 },
+    ],
+  });
+  check(lockedRevision === 3, "shear key lock applies once");
+  const beforeLockedStamp = cloneDocument(lockSession.snapshot().document);
+  const changedLockDoc = cloneDocument(lockSession.snapshot().document);
+  changedLockDoc.poses.find((pose) => pose.id === "aim")!.nodes[0].transform.shear =
+    { x: -0.4, y: 0.2 };
+  const replacingStamp = stampPose(changedLockDoc, {
+    pose: "aim",
+    clip: "idle",
+    time_s: 0.4,
+    nodes: ["arm"],
+    channels: ["shear"],
+    collision: "replace",
+  });
+  expectSessionError(
+    () =>
+      lockSession.apply(
+        lockSession.revision,
+        poseDocumentCommand(replacingStamp),
+      ),
+    "invalid_argument",
+  );
+  check(
+    JSON.stringify(lockSession.snapshot().document) ===
+      JSON.stringify(beforeLockedStamp),
+    "a locked shear stamp leaves the document untouched",
+  );
+  check(
+    lockSession.snapshot().document.locked_keys?.length === 1,
+    "the shear key lock survives the refused stamp",
+  );
+  lockSession.dispose();
 
   // ---- Time, id, interpolation and mask guards ----
   expectPoseError(

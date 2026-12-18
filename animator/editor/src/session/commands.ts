@@ -40,7 +40,11 @@ import type {
   Vec2,
 } from "./types";
 
-export type TransformChannel = "translation" | "rotation" | "scale";
+export type TransformChannel =
+  | "translation"
+  | "rotation"
+  | "scale"
+  | "shear";
 
 export type KeyframeEdit =
   | {
@@ -54,7 +58,7 @@ export type KeyframeEdit =
   | {
       clip: ClipId;
       node: NodeId;
-      channel: "translation" | "scale";
+      channel: "translation" | "scale" | "shear";
       time_s: number;
       value: Vec2;
       interpolation?: Interpolation;
@@ -65,9 +69,9 @@ export type SetKeyframeCommand =
       type: "set_keyframe";
       channel: "rotation";
     })
-  | (Omit<Extract<KeyframeEdit, { channel: "translation" | "scale" }>, "channel"> & {
+  | (Omit<Extract<KeyframeEdit, { channel: "translation" | "scale" | "shear" }>, "channel"> & {
       type: "set_keyframe";
-      channel: "translation" | "scale";
+      channel: "translation" | "scale" | "shear";
     });
 
 export type MoveKeyframeCommand = {

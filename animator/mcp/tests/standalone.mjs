@@ -104,7 +104,7 @@ describe("standalone surface", () => {
       [{ content: "a", extra: true }, /parse arguments: unknown field `extra`, expected `content`/],
       [{ content: "   " }, /JSON parse error: document content is empty/],
       [{ content: "nope" }, /RON parse error:/],
-      [{ content: orbitJson.replace(/"schema_version":\s*\d+/, '"schema_version": 9') }, /UnsupportedVersion/],
+      [{ content: orbitJson.replace(/"schema_version":\s*\d+/, '"schema_version": 10') }, /UnsupportedVersion/],
     ];
     for (const [args, pattern] of cases) {
       const result = await tools.call("animator_open", args);

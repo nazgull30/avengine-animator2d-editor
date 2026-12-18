@@ -294,6 +294,81 @@ fn reset_keeps_other_slots_and_tracks() {
 }
 
 #[test]
+fn reset_clears_every_clip_and_a_lock_in_any_clip_refuses_it() {
+    // A second clip proves the reset is slot-wide rather than sampled-clip-only,
+    // and that a lock anywhere in the document refuses the whole reset.
+    let mut document = fixture();
+    let mut aim = document.clips[0].clone();
+    aim.id = "aim".into();
+    aim.name = "Aim".into();
+    document.clips.push(aim);
+    document.validate().expect("two clips validate");
+    let mut store = DocumentStore::new(document).expect("store");
+
+    let mut revision = store
+        .apply(0, set_layer_key(SlotTintLayer::Dark, 0.5, DARK))
+        .expect("idle dark key");
+    revision = store
+        .apply(revision, Command::SetSlotColorKey {
+            clip: "aim".into(),
+            slot: "arm_slot".into(),
+            layer: SlotTintLayer::Dark,
+            time_s: 0.25,
+            color: DARKER,
+            interpolation: Interpolation::Linear,
+        })
+        .expect("aim dark key");
+    assert_eq!(revision, 2);
+    assert_eq!(store.document().clips[0].color_tracks.len(), 1);
+    assert_eq!(store.document().clips[1].color_tracks.len(), 1);
+
+    // A lock on the second clip's key refuses the reset atomically.
+    let locked = store
+        .apply(revision, Command::SetLockedColorKeys {
+            keys: vec![LockedColorKey {
+                clip: "aim".into(),
+                slot: "arm_slot".into(),
+                layer: SlotTintLayer::Dark,
+                time_s: 0.25,
+            }],
+        })
+        .expect("aim key locked");
+    assert_eq!(
+        store
+            .apply(locked, Command::ResetSlotTint {
+                slot: "arm_slot".into(),
+            })
+            .expect_err("locked key refuses the reset")
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(store.revision(), locked);
+    assert_eq!(store.document().clips[0].color_tracks.len(), 1);
+    assert_eq!(store.document().clips[1].color_tracks.len(), 1);
+
+    // Unlocking lets the reset drop the slot's tracks in both clips at once.
+    let unlocked = store
+        .apply(locked, Command::SetLockedColorKeys {
+            keys: Vec::new(),
+        })
+        .expect("unlock");
+    let reset = store
+        .apply(unlocked, Command::ResetSlotTint {
+            slot: "arm_slot".into(),
+        })
+        .expect("reset");
+    assert_eq!(reset, unlocked + 1);
+    assert!(store.document().clips[0].color_tracks.is_empty());
+    assert!(store.document().clips[1].color_tracks.is_empty());
+
+    let undone = store.undo(reset).expect("undo reset");
+    assert_eq!(store.document().clips[0].color_tracks.len(), 1);
+    assert_eq!(store.document().clips[1].color_tracks.len(), 1);
+    assert_eq!(store.document().clips[1].color_tracks[0].keys[0].color, DARKER);
+    assert_eq!(undone, reset + 1);
+}
+
+#[test]
 fn a_locked_dark_key_refuses_value_remove_and_reset_until_unlocked() {
     let mut store = store();
     let revision = store
@@ -400,6 +475,16 @@ fn dark_keys_interpolate_independently_of_the_light_end() {
     assert!((half.b - (DARK.b + DARKER.b) / 2.0).abs() < 1e-9);
     // The light end is a single key, so it holds for the whole clip.
     assert_eq!(light_tint(document, 0.5), Some(LIGHT));
+    // The drawable carries the same evaluated dark end the stage renders, so a
+    // keyed dark layer is not a document-only change.
+    let sampled = sample_at(document, 0.5);
+    let drawable = sampled
+        .drawables
+        .iter()
+        .find(|drawable| drawable.slot.as_str() == "arm_slot")
+        .expect("arm drawable");
+    assert_eq!(drawable.dark_tint, Some(half));
+    assert_eq!(drawable.tint, LIGHT);
     let keys: Vec<SlotColorKey> = tracks(document)
         .iter()
         .find(|track| track.layer == SlotTintLayer::Dark)
