@@ -3,10 +3,11 @@
 Engine-neutral native draw list for one sampled animator frame, plus an
 optional `wgpu` mapping and adapter. It implements the crate half of
 [`docs/native-render-contract.md`](../../../docs/native-render-contract.md) and
-stops there: no instance, device, queue, surface, window, pipeline, shader or
-texture upload exists in this crate, and none is created by it. The adapter
-borrows a host-owned device, queue, colour target format and pass to upload
-one frame's geometry and record its draws.
+stops there: no instance, device, queue, surface, window, pipeline or shader
+exists in this crate, and none is created by it. The adapter borrows a
+host-owned device, queue, colour target format and pass to upload one frame's
+geometry and record its draws, and the optional `GpuAtlas` uploads host-supplied
+RGBA8 bytes to a texture the host already owns the device for.
 
 The host owns the device and the backend. The animator publishes what to draw.
 
@@ -113,12 +114,67 @@ or a device request in a production build.
 crate, so they keep building without `wgpu`, without a browser dependency and
 without the editor.
 
+## Host-supplied textures
+
+The crate never decodes an image or opens a file. A host decodes its PNG or
+WebP, hands over straight-alpha RGBA8 bytes and keeps the path on its side:
+
+```rust
+let image = TextureImage::from_rgba8("sheet", width, height, TextureColorSpace::Srgb, bytes)?;
+atlas.insert(image.clone());
+let texel = atlas.sample(&asset, Some([x, y, w, h]), [0.5, 0.5])?;
+```
+
+- `TextureImage::from_rgba8` rejects a zero dimension, a dimension above
+  `MAX_TEXTURE_DIMENSION` (2048) and a buffer that is not exactly
+  `width * height * 4` bytes, so a device never sees a malformed upload.
+- `sample_encoded` is clamp-to-edge bilinear sampling over the stored bytes.
+  UV `0` and `1` land on the border texels, UVs outside `0..=1` clamp instead
+  of repeating, and a non-finite UV samples the top-left texel. The result is
+  straight alpha; `premultiply` is the separate renderer step.
+- `region_uv_rect` and `atlas_uv` map an attachment's source-pixel
+  `[x, y, width, height]` region and its region-relative UV onto the shared
+  base image. `TextureRegion` carries the same rectangle.
+- `TextureAtlas` stores one image per stable `AssetId`; every region of that
+  asset shares it. `require` and `sample` report a missing asset instead of a
+  placeholder, and `missing_assets` lists exactly the draw list's unresolved
+  assets in draw order without duplicates.
+- Color space is explicit: `TextureColorSpace::Srgb` marks encoded bytes that
+  are uploaded and sampled unchanged, because the animator blends in encoded
+  space. `sample_linear` and `srgb_to_linear` are diagnostics only and never
+  run on the upload path.
+
+With the `wgpu` feature, `GpuAtlas` borrows a host-owned `Device` and `Queue`
+and uploads each image once per asset id:
+
+- `ensure` creates one `Rgba8Unorm` texture (never `Rgba8UnormSrgb`), writes
+  the bytes with `Queue::write_texture` and returns the entry plus whether it
+  was new. A second image for the same asset id is not re-uploaded; call
+  `remove` and `ensure` to replace one. `remove` drops the texture and view.
+- `sampler_descriptor` and `GpuAtlas::sampler` are linear, one mip level,
+  `ClampToEdge` on every axis. The host still creates its own bind group,
+  pipeline and shader from `GpuTexture::view`.
+- `upload_format` is `Rgba8Unorm` for both source color spaces, and it is
+  deliberately separate from `TargetFormat`, which still rejects an sRGB
+  target. A host must not substitute the sRGB texture format: that would decode
+  on sample and change alpha-edge values.
+
+Reproducible verification: `tests/texture_atlas.rs` runs seven CPU tests in the
+default build and ten tests with `--features wgpu`; the GPU half prints the
+adapter and skips when none exists. On this machine the test adapter was
+`Apple M1 (Metal)`. An 8x8 target reads back the four 2x2 corner texels after a
+straight-alpha blend: the opaque left edge stays `[0, 255, 0, 255]` /
+`[255, 0, 0, 255]`, the half-alpha right edge blends to `[128, 128, 128, 255]`,
+and the zero-alpha corner stays `[0, 0, 0, 255]`, which proves `ClampToEdge`
+and straight-alpha compositing in encoded space rather than wrapping.
+
 ## Checks
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
 ```
 
@@ -152,9 +208,19 @@ tests print a skip reason; the CPU planning tests always run.
 - No CPU clip application: a frame with a clipped item is rejected by
   `PreparedFrame::prepare` instead of drawn unclipped, and the intersection
   that emits clipped triangles is still adapter work.
-- No texture decoding, texture upload or bind group, and no pipeline, shader
-  or blend application: the host's `HostBatches` selects those per batch, and
+- No texture decoding or bind group, and no pipeline, shader or blend
+  application: the host decodes its image into RGBA8 bytes, and its
+  `HostBatches` selects the pipeline and bind group per batch. Upload itself
+  is `TextureImage`/`TextureAtlas` on the CPU and `GpuAtlas` behind `wgpu`;
   the adapter's only pixel check is the test host's own readback.
+- A cropped region samples one shared base texture, so bilinear filtering at an
+  interior region edge blends a neighbouring atlas texel. `tests/texture_atlas.rs`
+  pins that behaviour; a host that needs hard region edges must upload gutters
+  or clamp its UVs to texel centres. Regions flush with the image border clamp
+  exactly like the whole image.
+- Uploads are one mip level, no array layers and no compression, and an asset
+  image is replaced by `remove` plus `ensure`, not by re-uploading under the
+  same id.
 - `multiply` and `screen` are const-expressible but not implemented, matching
   both reference hosts, so a frame needing one is rejected before upload.
 - A target must not be an sRGB format until blending in linear space is
