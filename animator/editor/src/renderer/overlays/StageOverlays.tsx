@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { MotionPath } from "../../motionPath";
 import type { StageSample } from "../../sampleStage";
 import type { BonePath, Vec2 } from "../../session/types";
+import type { BalanceOverlay } from "../../silhouetteBalance.ts";
 import {
   overlayTransform,
   screenToWorld as stageScreenToWorld,
@@ -49,6 +50,8 @@ export type StageOverlaysProps = {
   motion?: MotionPath;
   /** Authored bone path currently edited by a path constraint. */
   path?: BonePath["path"];
+  /** Rendered silhouette rings, support points and centre of mass. */
+  balance?: BalanceOverlay;
   /** Editing pose for gizmo handles; undefined disables dragging. */
   posing?: StagePosing;
   /** Direct motion-path points authored outside the playhead. */
@@ -160,6 +163,7 @@ export function StageOverlays(props: StageOverlaysProps) {
       extent: props.grid ? { width: size.width, height: size.height } : undefined,
       motion: props.motion,
       path: props.path,
+      balance: props.balance,
       handles: grips,
       moving: draft?.id,
       draft: draft?.point,
@@ -174,6 +178,7 @@ export function StageOverlays(props: StageOverlaysProps) {
     props.grid,
     props.motion,
     props.path,
+    props.balance,
     grips,
     draft,
     size.width,
@@ -200,7 +205,8 @@ export function StageOverlays(props: StageOverlaysProps) {
     target.dataset.scale = String(view.scale);
     target.dataset.origin = `${view.x},${view.y}`;
     target.dataset.mirror = String(!!view.mirror);
-  }, [draws, size.width, size.height, ratio, view]);
+    target.dataset.balance = String(props.balance?.silhouette.length ?? 0);
+  }, [draws, size.width, size.height, ratio, view, props.balance]);
   useEffect(() => {
     if (!gesture.current) return;
     const cancel = (event: KeyboardEvent) => {

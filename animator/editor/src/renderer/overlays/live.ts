@@ -10,6 +10,8 @@
 // node's local X axis by its authored length, and its root sits at the sampled
 // world translation. Joints are the sampled world origins of every node.
 
+import type { BalanceOverlay } from "../../silhouetteBalance.ts";
+import { balanceOverlay } from "./balance.ts";
 import type { MotionPath } from "../../motionPath";
 import type { StageSample } from "../../sampleStage";
 import type { BonePath } from "../../session/types";
@@ -50,6 +52,8 @@ export type LiveOverlayInput = {
   moving?: string;
   /** Draft world point for the dragged handle. */
   draft?: WorldPoint;
+  /** Rendered silhouette rings, support points and centre of mass. */
+  balance?: BalanceOverlay;
 };
 
 export type SkeletonDraw = {
@@ -98,7 +102,7 @@ export function skeletonFromSample(
 
 /**
  * Every live draw description, in paint order: skeleton first, motion guide and
- * authored path last so a handle never hides behind a bone.
+ * authored path next, and the balance ring last so its markers stay on top.
  */
 export function liveOverlays(input: LiveOverlayInput): OverlayDraw[] {
   const draws: OverlayDraw[] = [];
@@ -136,5 +140,7 @@ export function liveOverlays(input: LiveOverlayInput): OverlayDraw[] {
   } else if (input.motion) {
     draws.push(motionOverlay({ view: input.view, motion: input.motion }));
   }
+  if (input.balance)
+    draws.push(balanceOverlay({ view: input.view, balance: input.balance }));
   return draws;
 }

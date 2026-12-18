@@ -251,6 +251,193 @@ export function outlineFromPixels(
     .filter((contour) => contour.length >= 3 && contour.every(finite));
 }
 
+const CIRCLE_SEGMENTS = 32;
+
+type Affine = {
+  m11: number;
+  m12: number;
+  m21: number;
+  m22: number;
+  tx: number;
+  ty: number;
+};
+
+/** Signed area of one ring; positive is counter-clockwise in document space. */
+export function ringArea(points: readonly OverlayPoint[]): number {
+  let area = 0;
+  for (let index = 0; index < points.length; index++) {
+    const a = points[index];
+    const b = points[(index + 1) % points.length];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area / 2;
+}
+
+/** One ring oriented so its area is positive, i.e. an outer contour. */
+function outerRing(points: OverlayContour): OverlayContour {
+  return ringArea(points) < 0 ? [...points].reverse() : points;
+}
+
+/** One shape's outline in its own attachment space; a mesh has none here. */
+function localOutline(
+  kind: StageSample["drawables"][number]["kind"],
+): OverlayContour {
+  switch (kind.kind) {
+    case "rect":
+    case "image": {
+      const x = Math.abs(kind.size.x) / 2;
+      const y = Math.abs(kind.size.y) / 2;
+      return [
+        { x: -x, y: -y },
+        { x, y: -y },
+        { x, y },
+        { x: -x, y },
+      ];
+    }
+    case "circle":
+      return Array.from({ length: CIRCLE_SEGMENTS }, (_, index) => {
+        const angle = (Math.PI * 2 * index) / CIRCLE_SEGMENTS;
+        return {
+          x: Math.cos(angle) * kind.radius,
+          y: Math.sin(angle) * kind.radius,
+        };
+      });
+    case "polygon":
+      return kind.points.map(({ x, y }) => ({ x, y }));
+    default:
+      return [];
+  }
+}
+
+/** Apply one attachment transform to a ring of attachment-space points. */
+function transformedRing(
+  matrix: Affine,
+  points: readonly OverlayPoint[],
+): OverlayContour {
+  return points.map(({ x, y }) => ({
+    x: matrix.m11 * x + matrix.m12 * y + matrix.tx,
+    y: matrix.m21 * x + matrix.m22 * y + matrix.ty,
+  }));
+}
+
+/**
+ * Closed boundary loops of one mesh, from its triangles' single-use edges.
+ *
+ * `positions` are document-space vertices and `indices` counter-clockwise
+ * triangles, so every internal edge appears twice in opposite directions and
+ * the remaining directed edges trace each outer loop once.
+ */
+export function meshOutline(
+  positions: readonly OverlayPoint[],
+  indices: readonly number[],
+): OverlayContour[] {
+  const key = (from: number, to: number) => `${from}:${to}`;
+  const edges = new Map<string, [number, number]>();
+  for (let at = 0; at + 2 < indices.length; at += 3) {
+    const corners = [indices[at], indices[at + 1], indices[at + 2]];
+    for (let edge = 0; edge < 3; edge++) {
+      const from = corners[edge];
+      const to = corners[(edge + 1) % 3];
+      const reverse = key(to, from);
+      if (edges.has(reverse)) edges.delete(reverse);
+      else edges.set(key(from, to), [from, to]);
+    }
+  }
+  const outgoing = new Map<number, number[]>();
+  for (const [from, to] of edges.values()) {
+    const list = outgoing.get(from);
+    if (list) list.push(to);
+    else outgoing.set(from, [to]);
+  }
+  const used = new Set<string>();
+  const contours: OverlayContour[] = [];
+  for (const start of edges.values()) {
+    if (used.has(key(start[0], start[1]))) continue;
+    const ring: OverlayPoint[] = [];
+    let from = start[0];
+    let to = start[1];
+    let guard = edges.size + 1;
+    while (guard-- > 0) {
+      used.add(key(from, to));
+      const point = positions[from];
+      if (!point || !finite(point)) {
+        ring.length = 0;
+        break;
+      }
+      ring.push({ x: point.x, y: point.y });
+      const next = outgoing
+        .get(to)
+        ?.find((candidate) => !used.has(key(to, candidate)));
+      if (next === undefined) break;
+      from = to;
+      to = next;
+    }
+    if (ring.length >= 3) contours.push(outerRing(ring));
+  }
+  return contours;
+}
+
+/**
+ * Outer silhouette rings of one sampled pose, in document space.
+ *
+ * The rings come from the same sampled geometry the Rust stage draws: a rect
+ * or image contributes its four corners, a circle a polygon on its radius, a
+ * polygon its own points and a mesh the loops of its boundary triangles. A
+ * texture's own alpha, a clip mask and a blend mode are not part of a
+ * geometric outline, so a masked or alpha-cut slot keeps its attachment shape.
+ */
+export function silhouetteFromSample(sample: StageSample): OverlayContour[] {
+  const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
+  const rings: OverlayContour[] = [];
+  for (const drawable of sample.drawables) {
+    if (!slots.get(drawable.slot)?.visible) continue;
+    const kind = drawable.kind;
+    if (kind.kind === "mesh" || kind.kind === "linked_mesh") {
+      const mesh = sample.meshes?.find(
+        (candidate) =>
+          candidate.attachment === drawable.attachment_id &&
+          candidate.slot === drawable.slot,
+      );
+      if (mesh) rings.push(...meshOutline(mesh.positions, mesh.indices));
+      continue;
+    }
+    const local = localOutline(kind);
+    if (local.length < 3) continue;
+    const ring = transformedRing(drawable.attachment_world, local);
+    if (ring.length >= 3 && ring.every(finite)) rings.push(outerRing(ring));
+  }
+  return rings;
+}
+
+export type OverlayBounds = {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+};
+
+/**
+ * Document-space bounds of one sample: every visible outline plus every node
+ * origin, so a rig with no artwork still has a measurable extent.
+ */
+export function sampleBounds(sample: StageSample): OverlayBounds | undefined {
+  let bounds: OverlayBounds | undefined;
+  const include = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!bounds) bounds = { minX: x, minY: y, maxX: x, maxY: y };
+    else {
+      bounds.minX = Math.min(bounds.minX, x);
+      bounds.minY = Math.min(bounds.minY, y);
+      bounds.maxX = Math.max(bounds.maxX, x);
+      bounds.maxY = Math.max(bounds.maxY, y);
+    }
+  };
+  for (const ring of silhouetteFromSample(sample))
+    for (const point of ring) include(point.x, point.y);
+  for (const { world } of sample.nodes) include(world.tx, world.ty);
+  return bounds;
+}
+
 function hasVisibleGeometry(sample: StageSample): boolean {
   const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
   return sample.drawables.some((drawable) => {
@@ -286,12 +473,14 @@ export function buildBalanceOverlay(
   sample: StageSample,
   loadBalance: () => BalanceReport,
 ): BalanceOverlay {
-  const result: BalanceOverlay = {
-    silhouette: [],
-    silhouetteError: hasVisibleGeometry(sample)
-      ? undefined
-      : "Silhouette unavailable: no visible geometry",
-  };
+  // The live stage has no pixel readback, so the silhouette is traced from the
+  // same sampled geometry the Rust canvas draws.
+  const silhouette = silhouetteFromSample(sample);
+  const result: BalanceOverlay = { silhouette };
+  if (!silhouette.length)
+    result.silhouetteError = hasVisibleGeometry(sample)
+      ? "Silhouette unavailable: no drawn outline"
+      : "Silhouette unavailable: no visible geometry";
   try {
     result.report = loadBalance();
   } catch (error) {

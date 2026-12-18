@@ -47,6 +47,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { zoomBy, type Camera } from "./editorCamera";
+import { fitStageCamera } from "./stageFit";
 import { stageGrid } from "./editorCamera";
 import {
   RendererChoiceSelect,
@@ -87,6 +88,7 @@ import {
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
 import { angleForStage, sampleForStage } from "./sampleForStage";
+import { previewPosePlan } from "./video/capture/preview";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
 import { RigSemantics } from "./RigSemantics";
@@ -378,6 +380,22 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
+  // The Rust pane measures itself, so a fit frames the box the canvas fills.
+  const stagePane = useRef<HTMLDivElement>(null);
+  const [paneSize, setPaneSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const element = stagePane.current;
+    if (!element) return;
+    const measure = () =>
+      setPaneSize({
+        width: element.clientWidth,
+        height: element.clientHeight,
+      });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [gpuStage]);
   // Grid cell, grid placement and world-axis offsets the stage chrome paints
   // in the DOM, so the Rust pane reproduces the stage grid.
   const stageChrome = stageGrid(camera, doc.units.pixels_per_unit);
@@ -487,25 +505,6 @@ function AnimatorEditor({
   React.useLayoutEffect(() => {
     saveMix(mixStorage, project.filename, mix);
   }, [mixStorage, project.filename, mix]);
-  // Scrubbing and export share this render's immutable Preview settings. Only
-  // the sample time and chosen skin vary; stage overlays are not pose inputs.
-  const previewPose = React.useMemo(() => {
-    if (!preview || !clip) return undefined;
-    const { id } = clip;
-    const { active, preset } = angle;
-    const { degrees, mirrored } = angle.view;
-    return {
-      clip: id,
-      mirrored: active && mirrored,
-      sample(skin: string, time_s: number) {
-        const request = { clip: id, pose: null, skin, time_s };
-        if (preset?.joints.length)
-          return angleForStage(session, request, preset, degrees);
-        if (!active && mix.layers.length) return mixSample(session, id, skin, time_s, mix);
-        return sampleForStage(session, request);
-      },
-    };
-  }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
 
   // The Rust stage evaluates the committed Preview mix through one plan.
   // The plan carries no time: the transport alone advances the playhead, so
@@ -542,6 +541,47 @@ function AnimatorEditor({
       crossfade,
     });
   }, [skin, setup, clip?.id, preview, angle.active, mix]);
+  // Scrubbing and export share this render's immutable Preview settings. Only
+  // the sample time, the chosen skin and the stage plan vary; stage overlays
+  // are not pose inputs.
+  const previewPose = React.useMemo(() => {
+    if (!preview || !clip) return undefined;
+    const { id } = clip;
+    const { active, preset } = angle;
+    const { degrees, mirrored } = angle.view;
+    return {
+      clip: id,
+      mirrored: active && mirrored,
+      /** Capture plan for one exported skin, so an export renders this pose. */
+      plan(skin: string) {
+        return previewPosePlan({
+          clip: id,
+          skin,
+          stagePlan: gpuPlan,
+          angle: preset?.joints.length
+            ? { preset, angle_deg: degrees }
+            : undefined,
+        });
+      },
+      sample(skin: string, time_s: number) {
+        const request = { clip: id, pose: null, skin, time_s };
+        if (preset?.joints.length)
+          return angleForStage(session, request, preset, degrees);
+        if (!active && mix.layers.length) return mixSample(session, id, skin, time_s, mix);
+        return sampleForStage(session, request);
+      },
+    };
+  }, [
+    session,
+    preview,
+    clip,
+    mix,
+    gpuPlan,
+    angle.active,
+    angle.preset,
+    angle.view.degrees,
+    angle.view.mirrored,
+  ]);
   const [meshPreview, showMeshPreview] = React.useState<ReturnType<typeof sampleForStage>>();
   /** Draft document the Rust stage presents while a gizmo drag is live. */
   const [stageDraft, setStageDraft] = React.useState<{ ron: string }>();
@@ -988,6 +1028,47 @@ function AnimatorEditor({
       : mode === "Animate" && clip && !playing
         ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
         : undefined;
+  // A fit request frames the playhead pose, the whole live clip and the edited
+  // guides, then leaves the camera alone until the next zoom, pan or clip.
+  useEffect(() => {
+    if (!camera.fit || !sample || !paneSize.width || !paneSize.height) return;
+    let next: Camera;
+    try {
+      next = fitStageCamera({
+        sample: meshPreview ?? sample,
+        live: stagePosing?.clip
+          ? {
+              session,
+              clip: stagePosing.clip,
+              skin,
+              time_s: stagePosing.time_s,
+            }
+          : undefined,
+        posing: bones && !preview ? stagePosing : undefined,
+        width: paneSize.width,
+        height: paneSize.height,
+        pixelsPerUnit: doc.units.pixels_per_unit,
+        preserveOrbit: camera.fit === "open",
+      });
+    } catch {
+      // A pose the stage cannot frame keeps the current view.
+      next = { ...camera, fit: undefined };
+    }
+    setCamera(next);
+  }, [
+    camera,
+    sample,
+    meshPreview,
+    stagePosing,
+    bones,
+    preview,
+    paneSize.width,
+    paneSize.height,
+    doc.units.pixels_per_unit,
+    session,
+    skin,
+    setCamera,
+  ]);
   return (
     <main
       onBlurCapture={(event) => {
@@ -1320,6 +1401,7 @@ function AnimatorEditor({
           />
           {gpuStage && (
             <div
+              ref={stagePane}
               className={"rustStagePane" + (grid && !preview ? " grid" : "")}
               style={
                 grid && !preview
@@ -1385,6 +1467,7 @@ function AnimatorEditor({
                 mirrored={angle.active && angle.view.mirrored}
                 preview={preview}
                 motion={preview ? undefined : overlays?.path}
+                balance={preview ? undefined : overlays?.balance}
                 path={
                   stagePosing && "constraint" in stagePosing
                     ? stagePosing.constraint?.path
