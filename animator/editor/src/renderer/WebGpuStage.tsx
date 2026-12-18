@@ -101,6 +101,10 @@ export type WebGpuStageProps = {
   preview?: boolean;
   /** Sample the hit test walks; the same runtime sample the plan evaluates. */
   sample?: StageSample;
+  /** Draft document a live gizmo drag previews; `undefined` is committed. */
+  draftRon?: string;
+  /** Editor revision this stage presents, exposed for browser checks. */
+  revision?: number;
   select(id: string): void;
   setCamera(camera: Camera): void;
   onStatus(status: RendererStatus): void;
@@ -511,6 +515,27 @@ export function WebGpuStage(props: WebGpuStageProps) {
     present.current();
   }, [props.time_s]);
 
+  // A live gizmo drag presents its draft document while the pointer is down:
+  // the artwork and the overlay read one pose, and the committed revision and
+  // its undo step stay untouched until the release applies that command.
+  React.useEffect(() => {
+    const current = active.current;
+    if (!current) return;
+    try {
+      if (props.draftRon) current.renderer.preview_ron(props.draftRon);
+      else current.renderer.clear_preview();
+    } catch (error) {
+      props.onFallback("exception", String(error));
+      return;
+    }
+    if (host.current) host.current.dataset.draft = props.draftRon ? "1" : "0";
+    present.current();
+  }, [props.draftRon]);
+
+  React.useEffect(() => {
+    if (host.current) host.current.dataset.revision = String(props.revision ?? 0);
+  }, [props.revision]);
+
   // Zoom and pan paint from the same shared transform as the PixiJS stage.
   const cameraKey = JSON.stringify([
     props.camera.x,
@@ -558,6 +583,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       className={"stage webgpuStage" + (props.pan ? " hand" : "")}
       ref={host}
       data-renderer="webgpu"
+      data-draft="0"
       role="img"
       aria-label="WebGPU stage"
       onWheel={(event) => {

@@ -154,10 +154,28 @@ export function keyedTranslationHandles(
 export function previewGesture(p: Pick<StagePosing, "snapshot" | "clip" | "skin" | "time_s">) {
   const baseline = JSON.stringify(p.snapshot.document);
   const scratch = new AnimatorSession(createBackendAnimator());
+  const sample = () =>
+    sampleForStage(scratch, {
+      clip: p.clip?.id ?? null,
+      skin: p.skin,
+      pose: null,
+      time_s: p.time_s,
+    });
   return {
     sample(command: Command) {
       scratch.apply(scratch.loadJson(baseline), command);
-      return sampleForStage(scratch, { clip: p.clip?.id ?? null, skin: p.skin, pose: null, time_s: p.time_s });
+      return sample();
+    },
+    /**
+     * The live sample and the draft document it came from.
+     *
+     * A Rust stage renders the same draft while the pointer is down, so its
+     * artwork and the overlay read one pose. The committed session keeps its
+     * revision until the release commits that command once.
+     */
+    preview(command: Command) {
+      scratch.apply(scratch.loadJson(baseline), command);
+      return { sample: sample(), ron: scratch.exportRon().document };
     },
     dispose: () => scratch.dispose(),
   };

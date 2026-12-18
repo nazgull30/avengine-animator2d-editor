@@ -69,6 +69,9 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `upload_texture(asset, width, height, rgba8)` | decoded straight-alpha RGBA8 texels, once per asset |
 | `set_plan(plan)` | one validated evaluation plan per skin, pose, clip or mix edit |
 | `clear_plan()` | forget the plan; the next plan frame reports an error |
+| `preview_ron(source)` | a draft project for a live gizmo drag; validated like `load_ron`, but only frames read it |
+| `clear_preview()` | return the next frame to the committed document, keeping textures and the plan |
+| `previewing` | whether a draft document is presenting |
 | `encode_frame(clip, time_s, scale, origin_x, origin_y)` | the single-clip recipe path, five primitives in |
 | `set_presentation(scale, origin_x, origin_y, frame_height, mirror_x, mirror_y)` | one pane presentation per resize, zoom, pan or mirror change |
 | `encode_plan_frame(time_s, scale, origin_x, origin_y)` | the playback path: only time and presentation cross per frame |

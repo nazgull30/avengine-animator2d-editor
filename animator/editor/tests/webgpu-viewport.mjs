@@ -119,6 +119,14 @@ async function stableCapture(canvas, page) {
   assert.fail(`the WebGPU canvas never settled on a painted frame after ${attempts} captures`);
 }
 
+/** Painted-block drift between two text metrics; 0 is identical. */
+function gridDrift(left, right) {
+  return left.grid.reduce(
+    (sum, value, index) => sum + Math.abs(value - right.grid[index]),
+    0,
+  );
+}
+
 /** Click each probe point and record which bone the stage picked. */
 async function hitMap(page, host, canvas, probes) {
   await canvas.waitFor({ state: "visible" });
@@ -433,22 +441,131 @@ try {
       Math.abs(overlayMetrics.scale - baseView.scale) < 1e-6,
       `${dpr} overlay scale equals the stage scale`,
     );
+    // 1c. A gizmo drag previews the draft document through the Rust stage
+    //     before the pointer is released, commits exactly one revision, and
+    //     Escape or one Undo restores the original pose and revision.
     if (overlayMetrics.grips > 0) {
       assert.ok(
         overlayMetrics.gripPainted > 0,
         `${dpr} a gizmo handle target sits on painted overlay pixels`,
       );
-      const grip = page.locator(".overlayHandle").first();
+      const autoKey = page.getByRole("button", { name: /Auto Key/ });
+      if (
+        (await autoKey.count()) &&
+        (await autoKey.getAttribute("aria-pressed")) !== "true"
+      )
+        await autoKey.click();
+      const targetGrip = page
+        .locator('.overlayHandle.target:not([aria-disabled="true"])')
+        .first();
+      const grip = (await targetGrip.count())
+        ? targetGrip
+        : page.locator('.overlayHandle:not([aria-disabled="true"])').first();
+      assert.ok(await grip.count(), `${dpr} an enabled gizmo handle is present`);
+      const handleId = await grip.getAttribute("data-handle");
+      const revisionBefore = Number(await host.getAttribute("data-revision"));
       const gripBox = await grip.boundingBox();
-      await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
+      const center = [
+        gripBox.x + gripBox.width / 2,
+        gripBox.y + gripBox.height / 2,
+      ];
+      await page.mouse.move(center[0], center[1]);
       await page.mouse.down();
-      await page.mouse.move(gripBox.x + gripBox.width / 2 + 8, gripBox.y + gripBox.height / 2 - 8, {
-        steps: 3,
-      });
+      await page.mouse.move(center[0] + 28, center[1] - 20, { steps: 4 });
       await page.waitForFunction(
-        () => document.querySelector(".stageOverlays")?.dataset.hint,
+        () =>
+          document.querySelector('[data-renderer="webgpu"]')?.dataset.draft === "1",
         undefined,
-        { timeout: 5_000 },
+        { timeout: 10_000 },
+      );
+      assert.equal(
+        Number(await host.getAttribute("data-revision")),
+        revisionBefore,
+        `${dpr} a live drag keeps the committed revision`,
+      );
+      const liveFrame = await stableCapture(canvas, page);
+      assert.ok(
+        gridDrift(baseline.metrics, liveFrame.metrics) > 4,
+        `${dpr} the Rust artwork follows the live drag before release (${gridDrift(baseline.metrics, liveFrame.metrics).toFixed(2)})`,
+      );
+      const liveGripPainted = await overlay.evaluate((el, id) => {
+        const surface = el.querySelector("canvas");
+        const pixels = surface
+          .getContext("2d")
+          .getImageData(0, 0, surface.width, surface.height).data;
+        const button = el.querySelector(`[data-handle="${id}"]`);
+        if (!button) return 0;
+        const box = button.getBoundingClientRect(),
+          base = surface.getBoundingClientRect();
+        const cx = ((box.left + box.width / 2 - base.left) / base.width) * surface.width;
+        const cy = ((box.top + box.height / 2 - base.top) / base.height) * surface.height;
+        let painted = 0;
+        for (let dy = -12; dy <= 12; dy += 1)
+          for (let dx = -12; dx <= 12; dx += 1) {
+            const x = Math.round(cx + dx),
+              y = Math.round(cy + dy);
+            if (x < 0 || y < 0 || x >= surface.width || y >= surface.height) continue;
+            if (pixels[(y * surface.width + x) * 4 + 3]) painted += 1;
+          }
+        return painted;
+      }, handleId);
+      assert.ok(
+        liveGripPainted > 0,
+        `${dpr} the dragged handle stays on painted overlay pixels`,
+      );
+      await page.mouse.up();
+      await page.waitForFunction(
+        (revision) =>
+          Number(
+            document.querySelector('[data-renderer="webgpu"]')?.dataset.revision,
+          ) === revision &&
+          document.querySelector('[data-renderer="webgpu"]')?.dataset.draft === "0",
+        revisionBefore + 1,
+        { timeout: 10_000 },
+      );
+      const committed = await stableCapture(canvas, page);
+      assert.ok(
+        gridDrift(liveFrame.metrics, committed.metrics) < 2,
+        `${dpr} release keeps the previewed pose`,
+      );
+      const committedRevision = Number(await host.getAttribute("data-revision"));
+      await page.locator('.toolbar button[aria-label="Undo"]').first().click();
+      await page.waitForFunction(
+        (revision) =>
+          Number(
+            document.querySelector('[data-renderer="webgpu"]')?.dataset.revision,
+          ) > revision,
+        committedRevision,
+        { timeout: 10_000 },
+      );
+      assert.equal(
+        Number(await host.getAttribute("data-revision")),
+        committedRevision + 1,
+        `${dpr} one Undo advances the history once`,
+      );
+      const undone = await stableCapture(canvas, page);
+      assert.ok(
+        gridDrift(baseline.metrics, undone.metrics) < 1,
+        `${dpr} one undo restores the original pose (${gridDrift(baseline.metrics, undone.metrics).toFixed(2)})`,
+      );
+      // A second gesture cancelled with Escape must leave pose and revision alone.
+      const cancelRevision = Number(await host.getAttribute("data-revision"));
+      const cancelBox = await grip.boundingBox();
+      await page.mouse.move(
+        cancelBox.x + cancelBox.width / 2,
+        cancelBox.y + cancelBox.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        cancelBox.x + cancelBox.width / 2 + 24,
+        cancelBox.y + cancelBox.height / 2 - 16,
+        { steps: 3 },
+      );
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-renderer="webgpu"]')?.dataset.draft === "1",
+        undefined,
+        { timeout: 10_000 },
       );
       await page.keyboard.press("Escape");
       await page.mouse.up();
@@ -457,6 +574,25 @@ try {
         () => !document.querySelector(".stageOverlays")?.dataset.hint,
         undefined,
         { timeout: 5_000 },
+      );
+      assert.equal(
+        Number(await host.getAttribute("data-revision")),
+        cancelRevision,
+        `${dpr} Escape keeps the committed revision`,
+      );
+      const cancelled = await stableCapture(canvas, page);
+      assert.ok(
+        gridDrift(baseline.metrics, cancelled.metrics) < 1,
+        `${dpr} Escape restores the original pose`,
+      );
+      // Overlays live on their own canvas: hiding them cannot change a
+      // captured artwork frame, so a clean capture never carries gizmos.
+      await overlay.evaluate((el) => (el.style.display = "none"));
+      const cleanCapture = await stableCapture(canvas, page);
+      await overlay.evaluate((el) => (el.style.display = ""));
+      assert.ok(
+        gridDrift(cancelled.metrics, cleanCapture.metrics) < 0.5,
+        `${dpr} artwork captures carry no overlays (${gridDrift(cancelled.metrics, cleanCapture.metrics).toFixed(2)})`,
       );
     }
 

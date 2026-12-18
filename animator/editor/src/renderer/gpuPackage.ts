@@ -86,6 +86,11 @@ export type GpuRenderer = {
   device_is_lost: boolean;
   device_lost_message: string;
   load_ron(source: string): void;
+  /** Present a draft document from a live gizmo drag, without committing. */
+  preview_ron(source: string): void;
+  /** Return the next frame to the committed document. */
+  clear_preview(): void;
+  previewing: boolean;
   upload_texture(
     asset: string,
     width: number,
