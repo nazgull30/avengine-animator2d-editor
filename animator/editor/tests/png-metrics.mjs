@@ -139,6 +139,8 @@ export function paintMetrics(image) {
   const totals = new Array(columns * rows).fill(0);
   const sumsX = new Array(columns * rows).fill(0);
   const sumsY = new Array(columns * rows).fill(0);
+  const representatives = new Array(columns * rows).fill(null);
+  const nearest = new Array(columns * rows).fill(Infinity);
   let coverage = 0;
   let minX = width;
   let minY = height;
@@ -166,6 +168,32 @@ export function paintMetrics(image) {
       if (y > maxY) maxY = y;
     }
   }
+  // A representative painted pixel per cell: the painted pixel closest to the
+  // cell's painted centroid. A plain centroid can fall in a gap between two
+  // shapes, so probes use this point to land on real artwork.
+  for (let y = 0; y < height; y += 1) {
+    const row = Math.min(rows - 1, Math.floor((y * rows) / height));
+    for (let x = 0; x < width; x += 1) {
+      const cell = row * columns + Math.min(columns - 1, Math.floor((x * columns) / width));
+      if (!counts[cell]) continue;
+      const meanX = sumsX[cell] / counts[cell];
+      const meanY = sumsY[cell] / counts[cell];
+      const distance = (x - meanX) ** 2 + (y - meanY) ** 2;
+      // The paint check is repeated here to keep one definition of "painted".
+      const at = (y * width + x) * 4;
+      const painted =
+        Math.abs(pixels[at] - backdrop[0]) +
+          Math.abs(pixels[at + 1] - backdrop[1]) +
+          Math.abs(pixels[at + 2] - backdrop[2]) +
+          Math.abs(pixels[at + 3] - backdrop[3]) >
+        24;
+      if (!painted) continue;
+      if (distance < nearest[cell]) {
+        nearest[cell] = distance;
+        representatives[cell] = [x, y];
+      }
+    }
+  }
   return {
     width,
     height,
@@ -178,6 +206,7 @@ export function paintMetrics(image) {
       count,
       x: count ? sumsX[index] / count : 0,
       y: count ? sumsY[index] / count : 0,
+      representative: representatives[index],
     })),
   };
 }

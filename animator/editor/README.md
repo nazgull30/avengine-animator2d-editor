@@ -472,19 +472,24 @@ and opens the WebGL2 package on an independent second canvas when WebGPU is
 missing or refuses, so the status line names the backend that presents; only a
 browser with neither falls back to PixiJS. A restored canvas context rebuilds
 the generation and replays the current state without modifying the document.
-See [`src/renderer/README.md`](src/renderer/README.md) for the module map,
+
+Both Rust backends use the editor camera, so zoom, pan, Fit, resize, the device
+pixel ratio and the preview mirror place the artwork identically, and the
+stage canvas selects joints and pans with the same pointer rules as PixiJS. See
+[`src/renderer/README.md`](src/renderer/README.md) for the module map,
 selection, lifecycle, presentation, fallback, recovery, the evaluation plan and
 the single transport clock rules.
 
 ```sh
 node --test tests/renderer-choice.mjs     # choice, localized copy, package manifest
 node --test tests/renderer-backends.mjs    # order, fresh canvas, lifecycle, fallback package
+node --test tests/editor-camera.mjs        # camera, picking, DPR, mirror, pan
 npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
 node tests/webgpu-stage.mjs               # production pixels, both switches, failures
-node tests/webgpu-viewport.mjs            # shared camera: drawing, picking, resize
 node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
 
 Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):
