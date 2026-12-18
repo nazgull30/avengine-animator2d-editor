@@ -1127,6 +1127,83 @@ function normalizeQuery(query) {
   return normalized;
 }
 
+/**
+ * Authored rest points and wrap flag of one path constraint.
+ *
+ * The points come in start, control and end order, the order a path
+ * deformation track indexes them, and a weighted path reads each point's rest
+ * position so a bound point and a free one are reported alike. A constraint
+ * that places no chain along a path reports `null`.
+ *
+ * @param {object} constraint Parsed constraint entry.
+ * @returns {{points: Array<{x: number, y: number}>, closed: boolean}|null}
+ */
+function pathConstraintPoints(constraint) {
+  if (!isPlainObject(constraint) || !isPlainObject(constraint.kind)) return null;
+  const kind = constraint.kind;
+  if (kind.kind !== "bone_path" && kind.kind !== "weighted_path") return null;
+  const path = kind.path;
+  if (!isPlainObject(path) || !isArray(path.segments)) return null;
+  const weighted = kind.kind === "weighted_path";
+  const pointOf = (value) => {
+    const point = weighted && isPlainObject(value) ? value.point : value;
+    if (!isPlainObject(point)) return null;
+    if (typeof point.x !== "number" || typeof point.y !== "number") return null;
+    return { x: point.x, y: point.y };
+  };
+  const points = [pointOf(path.start)];
+  for (const segment of path.segments) {
+    if (!isPlainObject(segment)) return null;
+    if (segment.kind === "line") {
+      points.push(pointOf(segment.to));
+    } else if (segment.kind === "cubic") {
+      points.push(pointOf(segment.control1), pointOf(segment.control2), pointOf(segment.to));
+    } else {
+      return null;
+    }
+  }
+  if (points.some((point) => point === null)) return null;
+  return { points, closed: path.closed === true };
+}
+
+/**
+ * Compact read of one clip path track: key times and the sparse deformation.
+ *
+ * A track reports its placement key times per channel and, for a deformation
+ * track, the bound point count and the keyed sparse offsets. Values stay out
+ * of the page because the caller reads a whole document only when it needs
+ * them, so an authored track costs one short row per key here.
+ *
+ * @param {object} track Parsed path track entry.
+ */
+function pathTrackSummary(track) {
+  const times = (keys) => (isArray(keys) ? keys : [])
+    .filter((key) => isPlainObject(key) && typeof key.time_s === "number")
+    .map((key) => key.time_s);
+  const deform = isPlainObject(track.deform) ? track.deform : null;
+  const topology = deform !== null && isPlainObject(deform.topology) ? deform.topology : null;
+  const summary = {
+    constraint: track.constraint,
+    start_key_times: times(track.start),
+    spacing_key_times: times(track.spacing),
+    deform: null,
+  };
+  if (deform === null) return summary;
+  summary.deform = {
+    point_count: topology !== null && isArray(topology.points) ? topology.points.length : 0,
+    closed: topology !== null && topology.closed === true,
+    keys: (isArray(deform.keys) ? deform.keys : [])
+      .filter(isPlainObject)
+      .map((key) => ({
+        time_s: key.time_s,
+        offsets: (isArray(key.offsets) ? key.offsets : [])
+          .filter(isPlainObject)
+          .map((entry) => ({ point: entry.point, offset: entry.offset })),
+      })),
+  };
+  return summary;
+}
+
 function targetEntry(kind, entry, extra) {
   switch (kind) {
     case "node":
@@ -1157,6 +1234,12 @@ function targetEntry(kind, entry, extra) {
         influence_track_count: isArray(entry.influence_tracks) ? entry.influence_tracks.length : 0,
         color_track_count: isArray(entry.color_tracks) ? entry.color_tracks.length : 0,
         path_track_count: isArray(entry.path_tracks) ? entry.path_tracks.length : 0,
+        // Path tracks are the only track kind a compact clip row expands,
+        // because a deformation key names authored points the caller cannot
+        // derive from a count alone.
+        path_tracks: (isArray(entry.path_tracks) ? entry.path_tracks : [])
+          .filter(isPlainObject)
+          .map(pathTrackSummary),
         event_count: isArray(entry.events) ? entry.events.length : 0,
       };
     case "slot":
@@ -2959,6 +3042,14 @@ function collectViolations(document) {
     }
   }
 
+  // Live path topology per constraint, so a deformation binding is checked
+  // against the curve the document currently authors rather than its keys.
+  const pathTopology = new Map();
+  for (const constraint of readCollection(document, ["constraints"])) {
+    if (!isPlainObject(constraint) || typeof constraint.id !== "string") continue;
+    const topology = pathConstraintPoints(constraint);
+    if (topology !== null) pathTopology.set(constraint.id, topology);
+  }
   const clipSeen = new Set();
   for (const clip of readCollection(document, ["clips"])) {
     if (!isPlainObject(clip) || typeof clip.id !== "string") {
@@ -3086,7 +3177,11 @@ function collectViolations(document) {
       }
       pathTrackConstraints.add(track.constraint);
       const channels = ["start", "spacing"];
-      const keyed = channels.some((channel) => isArray(track[channel]) && track[channel].length > 0);
+      const deform = isPlainObject(track.deform) ? track.deform : null;
+      const deformKeys = deform !== null && isArray(deform.keys) ? deform.keys : [];
+      const keyed =
+        deformKeys.length > 0 ||
+        channels.some((channel) => isArray(track[channel]) && track[channel].length > 0);
       if (!keyed) {
         push(
           "invalid_value",
@@ -3125,6 +3220,125 @@ function collectViolations(document) {
             );
           }
         }
+      if (deform !== null) {
+        const authored = pathTopology.get(track.constraint) ?? null;
+        const topology = isPlainObject(deform.topology) ? deform.topology : null;
+        const prefix = `clip:${clip.id}:path_deform:${track.constraint}`;
+        if (authored === null) {
+          push(
+            "invalid_value",
+            `${prefix}:kind`,
+            "clips",
+            `clip "${clip.id}" deforms a path for constraint "${track.constraint}" that places no chain along a path`,
+          );
+        } else if (topology === null) {
+          push(
+            "invalid_value",
+            `${prefix}:topology`,
+            "clips",
+            `clip "${clip.id}" has a deformation block without a topology binding for constraint "${track.constraint}"`,
+          );
+        } else {
+          const bound = isArray(topology.points) ? topology.points : [];
+          if ((topology.closed === true) !== authored.closed) {
+            push(
+              "invalid_value",
+              `${prefix}:closed`,
+              "clips",
+              `clip "${clip.id}" deformation for constraint "${track.constraint}" binds a different closed flag`,
+            );
+          } else if (bound.length !== authored.points.length) {
+            push(
+              "invalid_value",
+              `${prefix}:points`,
+              "clips",
+              `clip "${clip.id}" deformation binds ${bound.length} points but the path has ${authored.points.length}`,
+            );
+          } else {
+            for (let index = 0; index < bound.length; index += 1) {
+              const point = bound[index];
+              const live = authored.points[index];
+              if (!isPlainObject(point) || point.x !== live.x || point.y !== live.y) {
+                push(
+                  "invalid_value",
+                  `${prefix}:point:${index}`,
+                  "clips",
+                  `clip "${clip.id}" deformation point ${index} no longer matches the path for constraint "${track.constraint}"`,
+                );
+                break;
+              }
+            }
+          }
+        }
+        if (deformKeys.length === 0) {
+          push(
+            "invalid_value",
+            `${prefix}:empty`,
+            "clips",
+            `clip "${clip.id}" has a deformation block without keys for constraint "${track.constraint}"`,
+          );
+        }
+        const pointCount = authored === null ? 0 : authored.points.length;
+        let previousTime = null;
+        for (const key of deformKeys) {
+          if (!isPlainObject(key) || typeof key.time_s !== "number") continue;
+          if (duration !== null && (key.time_s < 0 || key.time_s > duration)) {
+            push(
+              "invalid_value",
+              `${prefix}:time:${key.time_s}`,
+              "clips",
+              `clip "${clip.id}" deformation key at ${key.time_s}s is beyond duration ${duration}s`,
+            );
+          }
+          if (previousTime !== null && key.time_s <= previousTime) {
+            push(
+              "invalid_value",
+              `${prefix}:order:${key.time_s}`,
+              "clips",
+              `clip "${clip.id}" deformation key times are not strictly increasing`,
+            );
+          }
+          previousTime = key.time_s;
+          let previousPoint = null;
+          for (const entry of isArray(key.offsets) ? key.offsets : []) {
+            if (!isPlainObject(entry) || !Number.isInteger(entry.point)) {
+              push(
+                "invalid_entry",
+                `${prefix}:offset:${key.time_s}`,
+                "clips",
+                `clip "${clip.id}" has a malformed deformation offset at ${key.time_s}s`,
+              );
+              continue;
+            }
+            if (entry.point < 0 || entry.point >= pointCount) {
+              push(
+                "invalid_value",
+                `${prefix}:point_index:${key.time_s}:${entry.point}`,
+                "clips",
+                `clip "${clip.id}" deformation offset at ${key.time_s}s names point ${entry.point} outside the path's ${pointCount} points`,
+              );
+            }
+            if (previousPoint !== null && entry.point <= previousPoint) {
+              push(
+                "invalid_value",
+                `${prefix}:point_order:${key.time_s}:${entry.point}`,
+                "clips",
+                `clip "${clip.id}" deformation offsets at ${key.time_s}s are not strictly increasing point indices`,
+              );
+            }
+            previousPoint = entry.point;
+            const offset = entry.offset;
+            if (!isPlainObject(offset) || !Number.isFinite(offset.x) || !Number.isFinite(offset.y)) {
+              push(
+                "invalid_value",
+                `${prefix}:offset_value:${key.time_s}:${entry.point}`,
+                "clips",
+                `clip "${clip.id}" deformation offset at ${key.time_s}s must be finite`,
+              );
+            }
+          }
+        }
+      }
       }
     }
     const eventSeen = new Set();

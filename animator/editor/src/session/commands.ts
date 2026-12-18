@@ -27,6 +27,7 @@ import type {
   ObjectAnnotation,
   ObjectRef,
   PathKeyChannel,
+  PathPointOffset,
   PoseId,
   Sample,
   SkinId,
@@ -110,7 +111,10 @@ export type StackCommand =
   | { type: "set_path_key"; clip: ClipId; constraint: ConstraintId; channel: PathKeyChannel;
       time_s: number; value: number; interpolation?: Interpolation }
   | { type: "remove_path_key"; clip: ClipId; constraint: ConstraintId; channel: PathKeyChannel;
-      time_s: number };
+      time_s: number }
+  | { type: "set_path_deform_key"; clip: ClipId; constraint: ConstraintId; time_s: number;
+      offsets: PathPointOffset[]; interpolation?: Interpolation }
+  | { type: "remove_path_deform_key"; clip: ClipId; constraint: ConstraintId; time_s: number };
 
 export type MeshKeyCommand = { clip: ClipId; attachment: AttachmentId } & (
   | { type: "set_mesh_deform_key"; time_s: number; offsets: MeshVertexOffset[]; interpolation?: Interpolation }

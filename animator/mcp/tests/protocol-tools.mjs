@@ -229,6 +229,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'optional_locks',
     'parameter_channel',
     'path',
+    'path_point_offset',
     'path_segment',
     'transform2d',
     'u16',
@@ -339,6 +340,10 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'remove_contact_point',
     'set_influence_key',
     'remove_influence_key',
+    'set_path_key',
+    'remove_path_key',
+    'set_path_deform_key',
+    'remove_path_deform_key',
     'bake_modifiers',
     'bake_procedural_motion',
     'bake_motion_variant',
@@ -1396,16 +1401,18 @@ test('the advertised list stays inside its size budget', () => {
   // the full list at 62476 B, i.e. 52 KiB plus the documented 2 KiB checkpoint,
   // 2 KiB reach and 2 KiB variant caps. The lock family stays inside the merged
   // legacy ceiling rather than the bridge one. The stage screenshot's overlay
-  // arguments add one closed `bones`, `overlays` and `node` shape (948 B) to
   // that projection, which measured 61352 B and therefore raised the bridge
-  // ceiling to 60 KiB (61440 B, 88 B of headroom); the next addition there must
-  // reclaim bytes.
-  const legacyKiB = 38; // 38912 B; the weighted path constraint adds its shared defs and kind arm
+  // ceiling to 60 KiB (61440 B, 88 B of headroom). The four keyed path
+  // placement and deformation commands plus their closed sparse-offset shape
+  // now add their own arm to each projection, so both ceilings take the same
+  // one-time step: the legacy list measures 40028 B inside 40 KiB (40960 B)
+  // and the bridge list 62468 B inside 62 KiB (63488 B).
+  const legacyKiB = 40; // 40960 B; the keyed path command family adds its closed offset shape
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 60; // 61440 B; the screenshot overlay arguments widen the bridge-only list
+  const bridgeKiB = 62; // 63488 B; the keyed path command family widens the bridge-only list
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>

@@ -470,6 +470,30 @@ export type PathTrack = {
   constraint: ConstraintId;
   start: ScalarKey[];
   spacing: ScalarKey[];
+  /** Sparse deformation of the path's own knots and handles. */
+  deform?: PathDeform;
+};
+
+/** Displacement of one authored path point: a knot or a Bezier handle. */
+export type PathPointOffset = { point: number; offset: Vec2 };
+
+/**
+ * Exact ordered rest points and wrap flag a deformation track was authored
+ * against, in the start, control and end order the schema indexes.
+ */
+export type PathTopologyBinding = { points: Vec2[]; closed: boolean };
+
+/** One keyed sparse deformation state of a path, in clip-local seconds. */
+export type PathDeformKey = {
+  time_s: number;
+  offsets: PathPointOffset[];
+  interpolation: Interpolation;
+};
+
+/** Sparse knot and handle deformation of one path constraint's own curve. */
+export type PathDeform = {
+  topology: PathTopologyBinding;
+  keys: PathDeformKey[];
 };
 
 // Deformation data mirrors `MeshDeformTrack` in the schema. A track binds one

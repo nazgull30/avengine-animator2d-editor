@@ -533,6 +533,18 @@ reordered, moved, retopologized or closed differently is rejected instead of
 silently deforming a different point. A path track naming a non-path constraint
 is rejected as before.
 
+`set_path_deform_key { clip, constraint, time_s, offsets, interpolation? }`
+and `remove_path_deform_key { clip, constraint, time_s }` author those keys as
+undoable document commands. The first key of a track captures the live curve
+as its topology binding, and the command sorts the sparse offsets by `point`
+while refusing a repeated index. While a deformation track exists, an edit or
+a constraint update that would change the curve is refused, so the sparse
+indices always keep their meaning; removing every deformation key drops the
+block and lets the next edit bind the new curve. The `deform` block is pruned
+at the same time, and the whole track is pruned once its placement channels are
+empty too, so keyed `start`, `spacing` and deformation stay independent across
+edits, undo, redo and a save/reopen in RON or JSON.
+
 ### Mesh attachments
 
 A `mesh` attachment is a v2-only, additive attachment kind. It is geometry plus

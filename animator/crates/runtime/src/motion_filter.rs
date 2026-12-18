@@ -452,6 +452,11 @@ fn count_changed_keys(before: &Clip, after: &Clip) -> usize {
                 changed += 1;
             }
         }
+        for (old, new) in old_track.shear.iter().zip(&new_track.shear) {
+            if vec2_bits(old.value) != vec2_bits(new.value) {
+                changed += 1;
+            }
+        }
     }
     changed
 }

@@ -15,6 +15,7 @@ const STAMP_CHANNELS: readonly StampChannel[] = [
   "translation",
   "rotation",
   "scale",
+  "shear",
 ];
 
 type Props = {

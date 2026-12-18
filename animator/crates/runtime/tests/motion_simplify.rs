@@ -514,3 +514,38 @@ fn options_are_validated_and_simplification_is_deterministic() {
         ));
     }
 }
+
+#[test]
+fn simplify_preserves_authored_shear_and_counts_its_keys() {
+    let mut clip = base_clip();
+    let mut track = translation_track(vec![
+        linear_vec2_key(0.0, 0.0, 0.0),
+        linear_vec2_key(0.25, 0.25, 0.0),
+        linear_vec2_key(0.5, 0.5, 0.0),
+        linear_vec2_key(0.75, 0.75, 0.0),
+        linear_vec2_key(1.0, 1.0, 0.0),
+    ]);
+    let shear = vec![
+        linear_vec2_key(0.0, 0.0, 0.0),
+        linear_vec2_key(0.25, 0.1, -0.1),
+        linear_vec2_key(1.0, 0.4, -0.4),
+    ];
+    track.shear = shear.clone();
+    clip.transform_tracks = vec![track];
+
+    let simplified = simplify_clip_motion(
+        &clip,
+        &MotionSimplifyOptions {
+            tolerance: 0.05,
+            samples_per_span: 8,
+        },
+    )
+    .expect("clip simplifies");
+    assert_eq!(simplified.clip.transform_tracks[0].shear, shear);
+    assert_eq!(simplified.keys_before, 8);
+    assert_eq!(
+        simplified.keys_after,
+        simplified.clip.transform_tracks[0].translation.len() + shear.len()
+    );
+    assert!(simplified.removed_keys > 0);
+}

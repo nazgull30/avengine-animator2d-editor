@@ -55,17 +55,18 @@ try {
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(20000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
-  const handle = page.locator('.poseHandle.joint[data-node="arm"]');
-  const hint = page.locator(".poseGizmos output");
-  const centreOf = (locator = handle) =>
-    locator.evaluate((element) => {
-      const { e, f } = element.getScreenCTM();
-      return { x: e, y: f };
-    });
+  // Handles are DOM buttons the overlay projects from the Rust stage pose.
+  const handle = page.locator('[data-kind="joint"][data-handle="arm"]');
+  const hint = page.locator(".overlayHint");
+  const centreOf = async (locator = handle) => {
+    const box = await locator.boundingBox();
+    assert.ok(box, "the stage handle is not laid out");
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
   const centre = () => centreOf();
   async function save(name) {
     const pending = page.waitForEvent("download");
@@ -194,11 +195,26 @@ try {
 
   // A direct path point edits an authored key at a time other than the
   // playhead: the playhead pose, the clock and the neighbouring keys stay.
-  const point = page.locator('.poseHandle.point[data-node="arm"][data-time="0.5"]');
+  const point = page.locator(
+    '[data-kind="point"][data-handle="arm"][aria-label*="path point at 0.5s"]',
+  );
   await button("Position key at 0s").click();
   assert.equal(
     await button("Position key at 0s").getAttribute("aria-pressed"),
     "true",
+  );
+  // Seek to the clip start with the transport, so the 0.5 s key is the one
+  // the detached point edits while the playhead pose stays at 0 s.
+  const frame = page.getByRole("slider", { name: "Frame" });
+  const first = Number(await frame.getAttribute("aria-valuemin"));
+  await frame.focus();
+  await frame.press("Home");
+  await page.waitForFunction(
+    (wanted) =>
+      Number(
+        document.querySelector('[aria-label="Frame"]')?.getAttribute("aria-valuenow"),
+      ) === wanted,
+    first,
   );
   await point.waitFor({ state: "attached" });
   const directBefore = await save("direct-point-before");

@@ -904,6 +904,134 @@
             {
               "additionalProperties": false,
               "properties": {
+                "channel": {
+                  "enum": [
+                    "start",
+                    "spacing"
+                  ],
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interp"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_path_key"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "channel",
+                "time_s",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "enum": [
+                    "start",
+                    "spacing"
+                  ],
+                  "type": "string"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_path_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "channel",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "interpolation": {
+                  "$ref": "#/$defs/interp"
+                },
+                "offsets": {
+                  "items": {
+                    "$ref": "#/$defs/path_point_offset"
+                  },
+                  "type": "array"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_path_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_path_deform_key"
+                }
+              },
+              "required": [
+                "type",
+                "clip",
+                "constraint",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "clip": {
                   "type": "string"
                 },
@@ -2638,6 +2766,25 @@
           "required": [
             "start",
             "segments"
+          ],
+          "type": "object"
+        },
+        "path_point_offset": {
+          "additionalProperties": false,
+          "description": "Displacement of one authored path point: a knot or a Bezier handle, indexed in start, control and end order.",
+          "properties": {
+            "offset": {
+              "$ref": "#/$defs/vec2"
+            },
+            "point": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "point",
+            "offset"
           ],
           "type": "object"
         },

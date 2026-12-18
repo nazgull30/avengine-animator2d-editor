@@ -911,7 +911,19 @@ pub fn bake_motion_variant_interval(
                 .ok_or_else(|| MotionVariantError::UnknownSupportNode { node: node.clone() })?;
             values.push((*time_s, local));
         }
-        write_variant_track(&mut baked, node, start_s, end_s, &values);
+        write_variant_track(
+            &mut baked,
+            node,
+            start_s,
+            end_s,
+            &values,
+            document
+                .skeleton
+                .nodes
+                .iter()
+                .find(|entry| &entry.id == node)
+                .map_or(Vec2::ZERO, |entry| entry.local.shear),
+        );
     }
     let keys_after = clip_key_count(&baked);
     if keys_after > MAX_VARIANT_BAKE_KEYS {
@@ -952,7 +964,12 @@ fn variant_bake_times(start_s: f64, end_s: f64, fps: u32) -> Vec<f64> {
 fn clip_key_count(clip: &Clip) -> usize {
     clip.transform_tracks
         .iter()
-        .map(|track| track.translation.len() + track.rotation.len() + track.scale.len())
+        .map(|track| {
+            track.translation.len()
+                + track.rotation.len()
+                + track.scale.len()
+                + track.shear.len()
+        })
         .sum()
 }
 
@@ -962,6 +979,7 @@ fn write_variant_track(
     start_s: f64,
     end_s: f64,
     values: &[(f64, Transform2d)],
+    base_shear: Vec2,
 ) {
     let index = match clip
         .transform_tracks
@@ -990,6 +1008,12 @@ fn write_variant_track(
     track
         .scale
         .retain(|key| key.time_s < start_s || key.time_s > end_s);
+    let keyed_shear = values.iter().any(|(_, local)| local.shear != base_shear);
+    if keyed_shear {
+        track
+            .shear
+            .retain(|key| key.time_s < start_s || key.time_s > end_s);
+    }
     for (time_s, local) in values {
         track.translation.push(Vec2Key {
             time_s: *time_s,
@@ -1006,8 +1030,18 @@ fn write_variant_track(
             value: local.scale,
             interpolation: Interpolation::Linear,
         });
+        if keyed_shear {
+            track.shear.push(Vec2Key {
+                time_s: *time_s,
+                value: local.shear,
+                interpolation: Interpolation::Linear,
+            });
+        }
     }
     track.translation.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
     track.rotation.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
     track.scale.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    if keyed_shear {
+        track.shear.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
 }

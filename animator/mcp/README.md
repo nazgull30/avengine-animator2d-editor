@@ -195,6 +195,9 @@ Stable error codes match the document store: `stale_revision`,
   two-bone IK/FK switch commands in
   [Two-bone IK/FK switch commands](#two-bone-ikfk-switch-commands), the three
   four motion correction commands in [Motion corrections](#motion-corrections), the
+  four keyed path placement and deformation commands in
+  [Keyed path position and spacing](#keyed-path-position-and-spacing) and
+  [Keyed path knot and handle deformation](#keyed-path-knot-and-handle-deformation), the
   two contact point commands in
   [Contact and support points over MCP](#contact-and-support-points-over-mcp),
   the four authoring lock commands in
@@ -1417,6 +1420,36 @@ clip targets report `path_track_count`, the whole track is visible in an
 `animator_inspect` snapshot under `clips[].path_tracks`, and a patch that would
 leave a dangling, duplicate, empty or non-positive-spacing path track is
 refused before it writes a revision.
+
+## Keyed path knot and handle deformation
+
+The same path track may carry sparse knot and handle keys. The format, the
+topology binding and the sampling rules are specified in
+[`../README.md#keyed-path-position-and-spacing-v8`](../README.md#keyed-path-position-and-spacing-v8)
+and [`../crates/document/README.md`](../crates/document/README.md#keyed-path-knot-and-handle-deformation).
+`animator_apply` accepts the two closed commands, and a `batch` of them with
+placement keys is one revision and one undo step:
+
+- `set_path_deform_key { clip, constraint, time_s, offsets, interpolation? }`
+  upserts one key whose `offsets: [{ point, offset }]` list is sparse and is
+  sorted by `point`. `point` indexes the authored path points in start,
+  control and end order. `interpolation` defaults to `linear`. A non-finite
+  offset, an out-of-range or repeated point, a non-finite time and a
+  constraint that is not a path constraint are `invalid_argument`; a time
+  outside the clip is `invalid_document`; a refusal writes no revision.
+- `remove_path_deform_key { clip, constraint, time_s }` removes that key and
+  prunes an empty `deform` block and then an empty track. Keyed `start` and
+  `spacing` are untouched, so the three channels stay independent.
+
+The first key binds the curve's authored points and wrap flag. An edit or a
+constraint update that would change the curve while keys exist is refused
+until the keys are removed, so a sparse index never points at a different
+point. `animator_select` clip targets also report `path_tracks` rows
+`{ constraint, start_key_times, spacing_key_times, deform }`, where `deform` is
+`{ point_count, closed, keys: [{ time_s, offsets }] }` or `null`. The validator
+refuses a deformation key outside the clip, out of order, naming a point
+outside the curve, repeating a point, carrying a non-finite offset or bound to
+a curve whose points or wrap flag changed.
 
 ## Symmetric pairs
 
