@@ -20,11 +20,16 @@
 //!   draw is rejected instead of silently degraded;
 //! - [`DrawList::batches`], which merges only adjacent items sharing texture,
 //!   blend mode and clip;
+//! - [`TextureImage`], [`TextureAtlas`] and the region helpers, which validate
+//!   host-supplied RGBA8 bytes, sample them with clamp-to-edge filtering and map
+//!   cropped source regions without opening any file;
 //! - the optional `wgpu` module, which maps the blend modes, limits and
 //!   capability set onto `wgpu =30.0.1` types without creating anything;
 //! - the optional `wgpu` adapter, which accepts a host-owned device, queue,
 //!   target format and pass to prepare one frame and record its draws without
-//!   creating, clearing or submitting anything.
+//!   creating, clearing or submitting anything;
+//! - the optional [`GpuAtlas`], which uploads each validated RGBA8 image
+//!   once per asset id to a host-owned device.
 //!
 //! The `wgpu` feature is off by default. `avengine-animator-schema` and
 //! `avengine-animator-runtime` do not depend on this crate, so they keep
@@ -44,11 +49,28 @@ use avengine_animator_schema::{
 mod camera;
 mod capability;
 
+#[cfg(feature = "wgpu")]
+#[path = "gpu_atlas.rs"]
+mod gpu_atlas;
+
 pub use camera::{
     ATTACHMENT_X_AXIS, ATTACHMENT_Y_AXIS, AttachmentAxes, Camera, CameraError, VIEWPORT_X_AXIS,
     VIEWPORT_Y_AXIS, Viewport, WORLD_X_AXIS, WORLD_Y_AXIS,
 };
 pub use capability::{BlendSupport, Capabilities, CapabilityError};
+
+mod texture_atlas;
+
+pub use texture_atlas::{
+    MAX_TEXTURE_DIMENSION, RGBA8_TEXEL_BYTES, RegionError, TextureAtlas, TextureColorSpace,
+    TextureError, TextureImage, TextureRegion, atlas_uv, premultiply, region_uv_rect,
+    srgb_to_linear,
+};
+
+#[cfg(feature = "wgpu")]
+pub use gpu_atlas::{
+    GpuAtlas, GpuTexture, UPLOAD_FORMAT, UPLOAD_USAGE, sampler_descriptor, upload_format,
+};
 
 #[cfg(feature = "wgpu")]
 mod wgpu_bridge;

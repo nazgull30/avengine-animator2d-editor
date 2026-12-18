@@ -206,6 +206,14 @@ changes.
   clamp-to-edge addressing, uploaded once per stable asset id, released when the
   project closes. `image` and `mesh` attachments carry `region` as
   `[x, y, width, height]` source pixels; UVs already exclude the region offset.
+  The render crate's `texture_atlas` module implements this contract on
+  host-supplied RGBA8 bytes: `TextureAtlas` validates and samples with
+  clamp-to-edge filtering, `region_uv_rect` maps a region onto the shared base
+  image, and `GpuAtlas` (feature `wgpu`) uploads `Rgba8Unorm` once per asset id.
+  Upload format stays non-sRGB even for encoded sRGB bytes, which is separate
+  from the target format, still rejected as sRGB. Bilinear filtering at an
+  interior region edge blends a neighbouring atlas texel; a host that needs a
+  hard crop edge must upload gutters.
 - Size limits: the Avengine resolver caps a resource dimension at
   `MAX_RESOURCE_DIMENSION` (2048) and the renderer refuses a document target
   larger than `device.limits().max_texture_dimension_2d`; the animator caps an
