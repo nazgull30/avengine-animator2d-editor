@@ -181,7 +181,8 @@ pub struct BrowserRenderer {
     surface_format: wgpu::TextureFormat,
     /// Alpha mode the canvas surface was configured with, or `None` offscreen.
     surface_alpha: Option<wgpu::CompositeAlphaMode>,
-    /// Set by the canvas `webglcontextlost` listener, cleared when it restores.
+    /// Latched by the canvas `webglcontextlost` listener: a generation whose
+    /// context went away never presents again, restored or not.
     #[cfg(feature = "webgl")]
     context_lost: Option<Arc<AtomicBool>>,
     /// Canvas listeners, kept alive for this generation's lifetime and detached
@@ -946,7 +947,11 @@ impl BrowserRenderer {
             .map_or_else(String::new, |alpha| format!("{alpha:?}"))
     }
 
-    /// Whether the canvas reported a WebGL2 context loss it has not restored.
+    /// Whether this generation's canvas lost its WebGL2 context.
+    ///
+    /// The flag is latched: a restored context is still a dead device, because
+    /// the loss took every GL resource with it. A generation that reports `true`
+    /// is finished, and its owner creates a new renderer for the canvas.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn context_lost(&self) -> bool {
@@ -1254,35 +1259,38 @@ fn gl_instance() -> wgpu::Instance {
     wgpu::Instance::new(descriptor)
 }
 
-/// Watch a canvas for WebGL2 context loss and restoration.
+/// Watch a canvas for WebGL2 context loss.
 ///
 /// The flag is shared with the renderer, so `draw` reports a loss instead of
-/// presenting into a context that no longer exists. The closures come back to the
-/// caller, which keeps them alive for as long as the listeners should fire and
-/// hands them to [`BrowserRenderer`], which detaches them when it is dropped.
+/// presenting into a context that no longer exists. It is latched: a loss takes
+/// the GL device and every resource it holds with it, so the generation that saw
+/// one never presents again, and the browser restoring the context does not make
+/// that dead generation usable. The owner reads [`BrowserRenderer::context_lost`]
+/// and builds a new renderer instead.
+///
+/// Only the loss listens: a restore belongs to the generation the owner builds
+/// next, and a listener that cleared this flag would advertise a dead device as
+/// presenting. The closure comes back to the caller, which keeps it alive for as
+/// long as the listener should fire and hands it to [`BrowserRenderer`], which
+/// detaches it when it is dropped.
 #[cfg(feature = "webgl")]
 fn watch_context_loss(
     canvas: &web_sys::HtmlCanvasElement,
 ) -> Result<(Arc<AtomicBool>, Vec<CanvasListener>), JsError> {
     let lost = Arc::new(AtomicBool::new(false));
     let target: &web_sys::EventTarget = canvas.as_ref();
-    let mut listeners = Vec::with_capacity(2);
-    for (name, is_loss) in [("webglcontextlost", true), ("webglcontextrestored", false)] {
-        let flag = Arc::clone(&lost);
-        let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-            // The default action of a loss keeps the context dead; asking the
-            // browser to restore it is what makes a recovery possible.
-            if is_loss {
-                event.prevent_default();
-            }
-            flag.store(is_loss, Ordering::Relaxed);
-        });
-        target
-            .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
-            .map_err(|error| JsError::new(&format!("no canvas {name} listener: {error:?}")))?;
-        listeners.push((name, listener));
-    }
-    Ok((lost, listeners))
+    let name = "webglcontextlost";
+    let flag = Arc::clone(&lost);
+    let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        // The default action of a loss keeps the context dead; asking the
+        // browser to restore it is what makes a replacement generation possible.
+        event.prevent_default();
+        flag.store(true, Ordering::Relaxed);
+    });
+    target
+        .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
+        .map_err(|error| JsError::new(&format!("no canvas {name} listener: {error:?}")))?;
+    Ok((lost, vec![(name, listener)]))
 }
 
 /// Request a WebGL2 device for a surface that already exists.

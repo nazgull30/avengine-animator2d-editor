@@ -88,16 +88,43 @@ const settle = (page) =>
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
   );
 
-/** Text metrics of the presenting canvas, retaken until a frame settles. */
-async function waitForPixels(canvas, page) {
-  let metrics;
+/** One settled frame: the decoded capture and the text metrics of it. */
+async function settleFrame(canvas, page) {
+  let image;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await settle(page);
-    metrics = captureMetrics(decodePng(await canvas.screenshot()));
-    if (metrics.opaque > 0.95 && metrics.nonUniform > 0.02) return metrics;
+    image = decodePng(await canvas.screenshot());
+    const metrics = captureMetrics(image);
+    if (metrics.opaque > 0.95 && metrics.nonUniform > 0.02) return { image, metrics };
     await page.waitForTimeout(100);
   }
-  assert.fail(`the fallback canvas stayed blank: ${JSON.stringify(metrics)}`);
+  assert.fail(
+    `the fallback canvas stayed blank: ${JSON.stringify(captureMetrics(image))}`,
+  );
+}
+
+/**
+ * How closely two captures of the same size show the same frame.
+ *
+ * `agreement` is the share of pixels whose every channel is within `tolerance`,
+ * which is what a rebuilt generation presenting the same paused pose has to
+ * reproduce; a cleared or partially uploaded canvas scores near zero.
+ */
+function frameAgreement(before, after, tolerance = 8) {
+  assert.equal(before.width, after.width, "matched frame widths");
+  assert.equal(before.height, after.height, "matched frame heights");
+  let agree = 0;
+  for (let at = 0; at < before.pixels.length; at += 4) {
+    let differs = 0;
+    for (let channel = 0; channel < 4; channel += 1) {
+      differs = Math.max(
+        differs,
+        Math.abs(before.pixels[at + channel] - after.pixels[at + channel]),
+      );
+    }
+    if (differs <= tolerance) agree += 1;
+  }
+  return agree / (before.width * before.height);
 }
 
 let browser;
@@ -143,7 +170,7 @@ try {
     undefined,
     { timeout: 40_000 },
   );
-  const first = await waitForPixels(canvas(), page);
+  const first = (await settleFrame(canvas(), page)).metrics;
   assert.equal(await stage().getAttribute("data-renderer-generation"), "1");
 
   // 2. An unsaved edit made before the fallback survives it untouched.
@@ -191,7 +218,8 @@ try {
   });
   assert.equal(resized.width, backing.width, "the frame matches the canvas backing store");
   assert.equal(resized.height, backing.height);
-  const resizedMetrics = await waitForPixels(canvas(), page);
+  const resizedFrame = await settleFrame(canvas(), page);
+  const resizedMetrics = resizedFrame.metrics;
 
   // 5. Context restore: a lost context rebuilds the generation from the current
   // document and playhead, and the unsaved edit is still unsaved.
@@ -222,7 +250,19 @@ try {
     undefined,
     { timeout: 40_000 },
   );
-  const restored = await waitForPixels(canvas(), page);
+  const restoredFrame = await settleFrame(canvas(), page);
+  const restored = restoredFrame.metrics;
+  // The rebuilt generation presents the artwork the pane showed before the
+  // loss, not a surface that cleared itself: the pause holds the same pose, so
+  // the frames are the same size and nearly every pixel has to agree. A colour
+  // count on its own would accept a canvas that presented noise or a corner.
+  assert.equal(restored.width, resizedMetrics.width, "the restore keeps the pane size");
+  assert.equal(restored.height, resizedMetrics.height);
+  const agreement = frameAgreement(resizedFrame.image, restoredFrame.image);
+  assert.ok(
+    agreement > 0.97,
+    `the restored frame matches the pre-loss frame: ${(agreement * 100).toFixed(2)}% of pixels`,
+  );
   assert.match(
     await status().innerText(),
     /WebGL2/,
@@ -249,7 +289,8 @@ try {
       `playback ${before.toFixed(3)}->${played.toFixed(3)} s, ` +
       `resize ${beforeResize.width}x${beforeResize.height}->${resized.width}x${resized.height} ` +
       `(${resizedMetrics.colours} colours), restore generation 2 ` +
-      `(${restored.colours} colours), unsaved edit exported`,
+      `(${restored.colours} colours, ${(agreement * 100).toFixed(2)}% of the pre-loss frame), ` +
+      "unsaved edit exported",
   );
 } finally {
   await browser?.close();
