@@ -17,6 +17,8 @@
 //   animator/mcp/*               the bridge/protocol modules and tools.json
 //   animator/mcp/node_modules/   only the dependencies animator/mcp declares
 //   animator/editor/dist/**      the production bundle
+//   animator/editor/dist/webgpu/**  the WebGPU renderer: manifest, glue, module
+//   animator/editor/dist/webgl2/**  its WebGL2 fallback, built from the same crate
 //   animator/crates/wasm/pkg/**  the prebuilt WebAssembly package, its ESM glue
 //                                and the package.json that marks it as ESM
 //
@@ -36,6 +38,7 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 
 import { writeZip, readZip, DEFAULT_MODE } from "./portable-zip.mjs";
+import { assertGpuPackages } from "./gpu-packages.mjs";
 
 /** Format version of PORTABLE-MANIFEST.json. */
 export const PORTABLE_FORMAT = 1;
@@ -251,7 +254,7 @@ need the editor UI, use the MCP server above.
 | \`start.mjs\` | portable entry point |
 | \`animator/launcher/\` | loopback server and CLI client |
 | \`animator/mcp/\` | MCP server, protocol, bridge and tool list |
-| \`animator/editor/dist/\` | built editor bundle |
+| \`animator/editor/dist/\` | built editor bundle, with \`webgpu/\` and \`webgl2/\` beside it |
 | \`animator/crates/wasm/pkg/\` | prebuilt WebAssembly package and its glue |
 | \`PORTABLE-MANIFEST.json\` | path, size and SHA-256 of every shipped file |
 
@@ -723,6 +726,17 @@ export async function collectPortable({ root }) {
     if (index >= 0) files.splice(index, 1);
   }
   assertDistWasmMatchesBundle({ files, wasmBinary });
+  // The portable folder serves the same editor bundle a browser opens, so it
+  // needs both lazy renderer packages and the bytes this checkout built. The
+  // static web packer runs the same check on its own bundle.
+  await assertGpuPackages({
+    root: resolvedRoot,
+    files,
+    basePath: "animator/editor/dist/",
+    label: "the portable editor build",
+    rebuild: "npm --prefix animator/editor run build",
+    error: portableError,
+  });
 
   files.push(...(await collectMcpDependencies(context)));
 

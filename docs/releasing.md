@@ -72,14 +72,14 @@ ones were not run.
 ## 3. Build both artifacts
 
 Both renderer packages are rebuilt from the tagged commit first, then the two
-bundles. The Pages build emits whichever `crates/wasm-render/pkg` and
-`pkg-webgl` directories exist, so a stale or absent one would ship a stage that
-cannot start or a wasm module older than the source beside it. Both mistakes
-are silent in a bundle, so the web packer refuses them: each package must be
-complete, consistent with the `manifest.json` emitted beside it, and equal to
-the directory this checkout built. The two packers read different builds of
-the same commit, so pack the portable folder next, then replace its bundle
-with the Pages build:
+bundles. Each build emits whichever `crates/wasm-render/pkg` and `pkg-webgl`
+directories exist, so a stale or absent one would ship a stage that cannot start
+or a wasm module older than the source beside it. Both mistakes are silent in a
+bundle, so both packers refuse them with the same shared check
+(`scripts/gpu-packages.mjs`): each package must be complete, consistent with the
+`manifest.json` emitted beside it, and equal to the directory this checkout
+built. The two packers read different builds of the same commit, so pack the
+portable folder next, then replace its bundle with the Pages build:
 
 ```sh
 mkdir -p runs/release runs/build-slots
@@ -165,12 +165,15 @@ for (const name of ["THIRD_PARTY_NOTICES.md", "examples/vine/license.txt", "exam
 The portable entry list keeps the same checks as before: exactly one
 `avengine-animator-portable/` root, one `start.mjs`, no `.map`, no `.node`
 add-on, no `.git`, no `runs/`, no Cargo source, no undeclared `node_modules`, no
-absolute path, no private key material and no Git LFS pointer. The packer
-refuses a bundle whose embedded WebAssembly module differs from
-`animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm`. It carries exactly
-one `examples/<pack>/license.txt` for each of the seven licensed packs, and each
-of those is byte-identical to the checkout, CRLF included; run the loop above
-against the portable archive too.
+absolute path, no private key material and no Git LFS pointer. It carries both
+renderer packages as four files each under `animator/editor/dist/webgpu/` and
+`webgl2/`, byte-identical to `crates/wasm-render/pkg` and `pkg-webgl`. The packer
+refuses a portable folder whose embedded JSON adapter differs from
+`animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm`, and one whose renderer
+package is missing, stale or unlike the checkout that built it. It carries
+exactly one `examples/<pack>/license.txt` for each of the seven licensed packs,
+and each of those is byte-identical to the checkout, CRLF included; run the loop
+above against the portable archive too.
 
 ## 5. Smoke-test both extracted folders
 
@@ -184,11 +187,13 @@ cd runs/release/smoke/avengine-animator-portable
 node start.mjs --no-build --no-open --port 4317
 ```
 
-In a second shell, confirm the launcher serves the built editor and then stop
-the launcher with Ctrl+C:
+In a second shell, confirm the launcher serves the built editor and both renderer
+packages from the extracted folder, then stop the launcher with Ctrl+C:
 
 ```sh
 curl -fsS http://127.0.0.1:4317/ >/dev/null && echo "index ok"
+curl -fsS http://127.0.0.1:4317/webgpu/manifest.json >/dev/null && echo "webgpu ok"
+curl -fsS http://127.0.0.1:4317/webgl2/manifest.json >/dev/null && echo "webgl2 ok"
 ```
 
 The default port is `4310`; pick another one when a local launcher is already

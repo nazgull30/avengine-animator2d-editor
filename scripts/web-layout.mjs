@@ -42,6 +42,11 @@ import {
   validateShippedBytes,
   verifyArchive,
 } from "./portable-layout.mjs";
+import {
+  GPU_PACKAGE_FILE_NAMES,
+  GPU_PACKAGES,
+  assertGpuPackages,
+} from "./gpu-packages.mjs";
 
 /** Format version of WEB-MANIFEST.json. */
 export const WEB_FORMAT = 1;
@@ -181,9 +186,11 @@ async function lstatOrNull(absPath) {
 function assertBundlePath(relativePath) {
   if (ROOT_FILES.has(relativePath)) return;
   if (relativePath.startsWith("assets/") || relativePath.startsWith("help/")) return;
-  for (const [prefix, files] of GPU_PACKAGES) {
+  for (const { served } of GPU_PACKAGES) {
+    const prefix = `${served}/`;
     if (!relativePath.startsWith(prefix)) continue;
-    if (!files.has(relativePath)) {
+    const name = relativePath.slice(prefix.length);
+    if (!GPU_PACKAGE_FILE_NAMES.includes(name)) {
       throw webError(
         `refusing to ship ${relativePath}: ${prefix} ships only its manifest, glue, wasm module and package marker`,
       );
@@ -191,109 +198,6 @@ function assertBundlePath(relativePath) {
     return;
   }
   throw webError(`refusing to ship ${relativePath}: it is outside the static web allowlist`);
-}
-
-/** Top-level directory the lazy WebGPU host ships in. */
-const WEBGPU_DIR_PREFIX = "webgpu/";
-
-/** Top-level directory the lazy WebGL2 fallback ships in. */
-const WEBGL2_DIR_PREFIX = "webgl2/";
-
-/** The exact files `prefix` may contain; no typings, maps or extra files. */
-function gpuPackageFiles(prefix) {
-  return new Set([
-    `${prefix}manifest.json`,
-    `${prefix}avengine_animator_wasm_render.js`,
-    `${prefix}avengine_animator_wasm_render_bg.wasm`,
-    `${prefix}package.json`,
-  ]);
-}
-
-/** Both lazy packages, keyed by the directory they are served from. */
-const GPU_PACKAGES = [
-  [WEBGPU_DIR_PREFIX, gpuPackageFiles(WEBGPU_DIR_PREFIX)],
-  [WEBGL2_DIR_PREFIX, gpuPackageFiles(WEBGL2_DIR_PREFIX)],
-];
-
-/** Prebuilt package each served directory is emitted from, in the checkout. */
-const GPU_PACKAGE_SOURCES = [
-  [WEBGPU_DIR_PREFIX, "animator/crates/wasm-render/pkg"],
-  [WEBGL2_DIR_PREFIX, "animator/crates/wasm-render/pkg-webgl"],
-];
-
-/** Build command that refreshes one prebuilt package. */
-const GPU_PACKAGE_BUILD = new Map([
-  [WEBGPU_DIR_PREFIX, "animator/crates/wasm-render/build.sh"],
-  [WEBGL2_DIR_PREFIX, "animator/crates/wasm-render/build-webgl.sh"],
-]);
-
-/** Runtime files of one package: the glue and the module it instantiates. */
-const GPU_PACKAGE_RUNTIME = [
-  "avengine_animator_wasm_render.js",
-  "avengine_animator_wasm_render_bg.wasm",
-];
-
-/**
- * Require both lazy GPU packages in a shipped bundle to be the ones this
- * checkout built.
- *
- * The studio presents with the Rust renderer only, so a release that carries
- * neither package is a site whose stage can never start, and one that carries
- * an older wasm module is a site measured against source it does not ship. The
- * build emits a package only when its prebuilt directory exists, and nothing in
- * the bundle records where those bytes came from, so both mistakes are silent.
- * The packer therefore refuses them: `webgpu/` and `webgl2/` must be complete,
- * the emitted manifest must hash the files it ships beside, and those bytes
- * must equal the package the same checkout built.
- */
-async function verifyGpuPackages(context, files) {
-  const shipped = new Map(files.map((file) => [file.path, file]));
-  for (const [prefix, sourceRel] of GPU_PACKAGE_SOURCES) {
-    const build = GPU_PACKAGE_BUILD.get(prefix);
-    for (const name of gpuPackageFiles(prefix)) {
-      if (!shipped.has(name)) {
-        throw webError(
-          `static web bundle has no ${name}: build ${sourceRel} with ${build}, then rerun npm run build:pages`,
-        );
-      }
-    }
-    let manifest;
-    try {
-      manifest = JSON.parse(shipped.get(`${prefix}manifest.json`).data.toString("utf8"));
-    } catch (error) {
-      throw webError(`${prefix}manifest.json is not valid JSON: ${error.message}`);
-    }
-    if (manifest?.format !== 1) {
-      throw webError(`${prefix}manifest.json carries format ${manifest?.format}, not the supported 1`);
-    }
-    if (!GPU_PACKAGE_RUNTIME.includes(manifest.entry) || !GPU_PACKAGE_RUNTIME.includes(manifest.wasm)) {
-      throw webError(`${prefix}manifest.json does not name the shared glue and wasm module`);
-    }
-    for (const entry of Array.isArray(manifest.files) ? manifest.files : []) {
-      const file = shipped.get(`${prefix}${entry?.name}`);
-      if (file === undefined) {
-        throw webError(`${prefix}manifest.json lists ${entry?.name}, which the bundle does not ship`);
-      }
-      if (entry.sha256 !== file.sha256 || entry.bytes !== file.data.length) {
-        throw webError(`${prefix}${entry.name} changed after its manifest was written; rerun npm run build:pages`);
-      }
-    }
-    const sourceDir = path.join(context.root, sourceRel);
-    const sourceInfo = await lstatOrNull(sourceDir);
-    if (sourceInfo === null || !sourceInfo.isDirectory()) {
-      throw webError(
-        `static web bundle carries ${prefix} but ${sourceRel} is absent: build it with ${build} before packing so the release ships its own renderer`,
-      );
-    }
-    for (const name of GPU_PACKAGE_RUNTIME) {
-      const prebuilt = await readFile(path.join(sourceDir, name));
-      if (!prebuilt.equals(shipped.get(`${prefix}${name}`).data)) {
-        throw webError(
-          `${prefix}${name} is not the package ${sourceRel} built: rebuild it with ${build} and rerun npm run build:pages`,
-        );
-      }
-    }
-  }
 }
 
 /**
@@ -456,7 +360,13 @@ export async function collectStaticWeb({ root }) {
   const version = await webVersion(resolvedRoot);
   const files = await readBundleTree(context);
   for (const file of files) assertBundlePath(file.path);
-  await verifyGpuPackages(context, files);
+  await assertGpuPackages({
+    root: context.root,
+    files,
+    label: "static web bundle",
+    rebuild: "npm run build:pages",
+    error: webError,
+  });
 
   files.push(await readFileGuarded(context, "THIRD_PARTY_NOTICES.md", "licenses of every distributed component"));
   files.push(...(await collectPackLicenses(context)));
