@@ -931,6 +931,13 @@ describe("patchTargets", () => {
     assert.equal(codeOf(() => patchTargets(doc, [{ op: "delete", kind: "node", id: "root" }])), "node_in_use");
     // The only layer still owns a slot.
     assert.equal(codeOf(() => patchTargets(doc, [{ op: "delete", kind: "layer", id: "body" }])), "layer_in_use");
+    // A clip color track keeps the slot addressable too.
+    const doc3 = tinyDocument();
+    doc3.clips[0].color_tracks = [{ slot: "slot.arm", color: { r: 1, g: 1, b: 1, a: 1 } }];
+    assert.equal(
+      codeOf(() => patchTargets(doc3, [{ op: "delete", kind: "slot", id: "slot.arm" }])),
+      "slot_in_use",
+    );
     const doc2 = tinyDocument();
     doc2.layers[0].locked = true;
     assert.equal(
