@@ -79,6 +79,14 @@ try {
   assert.equal(await page.locator(".tree .selected").innerText(), "Chest");
   const scale = page.locator(".toolbar code");
   assert.equal(await scale.innerText(), "200%");
+  // The manual zoom and pan ended automatic framing, so a clip switch keeps the
+  // view exactly where it was set instead of refitting.
+  const switched = await view({ clip: "wave" });
+  assert.equal(switched.clip, "wave");
+  assert.equal(switched.zoom, 2);
+  assert.deepEqual(switched.pan, pan);
+  await view({ clip: "second", time_s: 0.321 });
+  assert.equal(await scale.innerText(), "200%");
   for (const bad of [{ clip: "wave", joint: "unknown" }, { clip: "bad" }, { zoom: 0 },
     { fit: true, pan }, { pan: { x: 2 } }, { time_s: 3 }, { playing: 1 }, { extra: true }]) {
     await tool("view", bad, false);
