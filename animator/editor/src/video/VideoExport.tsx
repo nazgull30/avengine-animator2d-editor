@@ -82,7 +82,6 @@ function VideoDialog({
   clips,
   clipLabels,
   clip: current,
-  previewPose,
   skins,
   skinLabels,
   skin: active,
@@ -92,8 +91,6 @@ function VideoDialog({
   const job = useRef<AbortController | null>(null);
   const [clip, setClip] = useState(current ?? "");
   const [skin, setSkin] = useState(active);
-  const [usePreview, setUsePreview] = useState(true);
-  const matchingPreview = previewPose?.clip === clip ? previewPose : undefined;
   const [format, setFormat] = useState<ExportFormat>(DEFAULT_EXPORT_SETTINGS.format);
   const [preset, setPreset] = useState<VideoOptions["preset"]>(
     DEFAULT_EXPORT_SETTINGS.preset,
@@ -237,52 +234,29 @@ function VideoDialog({
   }
 
   /**
-   * The PNG archive: the capture path when WebGPU is selected, else PixiJS.
+   * The PNG archive: the shared PNG worker over the clean capture path.
    *
-   * A capture that cannot run (no package, no adapter, a lost device) is not a
-   * user error, so it falls back to the stage adapter exactly like the stage
-   * does. The settings and the entry names are shared by both paths.
+   * Entry names, one-based padding and the stored payloads come from that
+   * worker, so a captured archive and the sheet export address the same reel.
    */
   async function pngWithCapture(
     settings: VideoOptions,
     signal: AbortSignal,
     progress: (fraction: number) => void,
   ) {
-    const { captureSelected, captureUnavailable, exportCapturePngZip } = await import(
-      "../capture/export"
-    );
-    if (captureSelected()) {
-      try {
-        return await exportCapturePngZip(session, images, settings, signal, progress);
-      } catch (reason) {
-        if (signal.aborted || !captureUnavailable(reason)) throw reason;
-      }
-    }
-    const { exportVideo } = await import("./exportVideo");
-    return exportVideo(session, images, settings, signal, progress, undefined);
+    const { exportCapturePngZip } = await import("../capture/export");
+    return exportCapturePngZip(session, images, settings, signal, progress);
   }
 
-  /** The sprite sheet: the capture path when WebGPU is selected, else PixiJS. */
+  /** The sprite sheet: the same capture path, laid out by the shared plan. */
   async function sheetWithCapture(
     options: SheetOptions,
     signal: AbortSignal,
     progress: (fraction: number) => void,
-    preview?: PreviewPose,
   ) {
-    const { captureSelected, captureUnavailable, exportCaptureSheet } = await import(
-      "../capture/export"
-    );
-    if (captureSelected() && !preview) {
-      try {
-        return await exportCaptureSheet(session, images, options, signal, progress);
-      } catch (reason) {
-        if (signal.aborted || !captureUnavailable(reason)) throw reason;
-      }
-    }
-    const { exportSpriteSheet } = await import("./sheet/exportSheet");
-    return exportSpriteSheet(session, images, options, signal, progress, preview);
+    const { exportCaptureSheet } = await import("../capture/export");
+    return exportCaptureSheet(session, images, options, signal, progress);
   }
-
   async function render() {
     if (job.current || result || !clips.length) return;
     reset();
@@ -294,10 +268,6 @@ function VideoDialog({
       if (job.current === controller)
         setProgress(Math.max(0, Math.min(1, fraction)));
     };
-    // The editor-only Preview pose (mix layers, angle preset, mirroring) has no
-    // capture-plan equivalent yet, so a selected capture stays off while it is
-    // in play and the stage adapter keeps its existing pixels.
-    const preview = usePreview ? matchingPreview : undefined;
     try {
       if (format === "sheet") {
         const blob = await sheetWithCapture(
@@ -314,7 +284,6 @@ function VideoDialog({
           },
           signal,
           report,
-          preview,
         );
         if (signal.aborted) return;
         if (!blob.size || blob.size > maxBytes) {
@@ -338,11 +307,10 @@ function VideoDialog({
         background: transparent ? "transparent" : color,
         maxBytes: isStatic(format) ? undefined : bytes,
       };
-      // PNG sequences keep their offscreen worker unless a Preview pose is in
-      // play; every video format goes through the shared export selector, which
-      // prefers the clean capture path and falls back to the PixiJS stage.
+      // Every format renders on the shared capture path: PNG keeps its offscreen
+      // worker and the video formats share the selector's reel plan.
       const blob =
-        format === "png" && !preview
+        format === "png"
           ? await pngWithCapture(settings, signal, report)
           : await exportSelectedVideo({
               session,
@@ -350,7 +318,6 @@ function VideoDialog({
               options: settings,
               signal,
               progress: report,
-              previewPose: preview,
             });
       if (signal.aborted) return;
       const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
@@ -463,18 +430,6 @@ function VideoDialog({
                 ))}
               </select>
             </label>
-            {matchingPreview && (
-              <div className="videoBackground">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={usePreview}
-                    onChange={(event) => setUsePreview(event.target.checked)}
-                  />
-                  Use Preview
-                </label>
-              </div>
-            )}
             <div className="videoPair">
               <label>
                 Skin

@@ -1,10 +1,9 @@
-// Independent video export: the clean capture path feeds the existing encoders.
+// One video file through the shared capture path and the existing encoders.
 //
-// This entry point is deliberately separate from `../exportVideo`. The PixiJS
-// adapter keeps its preview-pose seam; this path renders every frame on the
-// shared Rust offscreen renderer through `openCapture`, so it never reads the
-// stage, the editor camera or a presented canvas. PNG sequences and sprite
-// sheets stay on their own paths.
+// This is the route `../exportVideo.ts` and the selector hand their video
+// requests to. Every frame is rendered on the shared Rust offscreen renderer
+// through `openCapture`, so nothing reads the stage, the editor camera or a
+// presented canvas.
 
 import type { CaptureSource } from "../../capture/frame";
 import type { CaptureVideoBackground } from "./source";

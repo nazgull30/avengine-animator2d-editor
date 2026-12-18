@@ -10,9 +10,9 @@
 // The encoder owns its canvas, so this module composites each captured frame
 // onto that canvas with Canvas2D: a transparent background keeps the capture's
 // own alpha, and an opaque background is a caller colour painted underneath.
-// The PixiJS stage in `../render/stage` stays the default video path; this
-// source is opt-in and the caller falls back to the stage when the WebGPU
-// package or adapter is unavailable.
+// This is the only video frame source: `../exportVideo` fits the reel through
+// it, so a browser without WebGPU opens the same session on its WebGL2 fallback
+// package instead of a separate offscreen stage.
 
 import { fitCaptureCamera } from "../../capture/fit";
 import { openCapture, type CaptureBackend, type CaptureSource } from "../../capture/frame";
