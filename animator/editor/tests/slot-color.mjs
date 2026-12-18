@@ -71,12 +71,16 @@ const document = () => ({
       attachment_tracks: [],
       draw_order_tracks: [],
       color_tracks: [
+        // The PNG sequence reel samples [0, duration_s), so the restore key sits
+        // one exported frame inside the clip: at the compact preset's 24 fps the
+        // twelfth and last frame is 11/24 s, and a key at 0.5 s would leave the
+        // archive mid-fade instead of restored.
         {
           slot: "over",
           keys: [
             { time_s: 0, color: { r: 1, g: 0, b: 0, a: 1 }, interpolation: { mode: "linear" } },
             { time_s: 0.25, color: { r: 1, g: 0, b: 0, a: 0 }, interpolation: { mode: "linear" } },
-            { time_s: 0.5, color: { r: 1, g: 0, b: 0, a: 1 }, interpolation: { mode: "linear" } },
+            { time_s: 0.4, color: { r: 1, g: 0, b: 0, a: 1 }, interpolation: { mode: "linear" } },
           ],
         },
       ],
@@ -90,14 +94,33 @@ const server = await preview({
   preview: { host: "127.0.0.1", port: 0, open: false },
 });
 
+// The stage presents with the Rust backend named by ANIMATOR_RENDERER, `webgpu`
+// by default. `webgl2` hides `navigator.gpu` so the fallback package runs the
+// same checks; either way the presented backend must be the requested one.
+const backend = process.env.ANIMATOR_RENDERER ?? "webgpu";
+assert(["webgpu", "webgl2"].includes(backend), `unknown ANIMATOR_RENDERER ${backend}`);
+const launchArgs =
+  backend === "webgl2"
+    ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+    : ["--enable-unsafe-webgpu"];
+
 let browser;
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    args: launchArgs,
   });
-  console.log(browser.version());
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  console.log(browser.version(), backend);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  if (backend === "webgl2") {
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        get: () => undefined,
+        configurable: true,
+      });
+    });
+  }
+  const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -203,7 +226,7 @@ try {
     await (await pending).saveAs(path);
     const zip = unzipSync(await readFile(path));
     const names = Object.keys(zip).filter((name) => name.endsWith(".png")).sort();
-    assert(names.length >= 3, `expected a PNG sequence, got ${names.length} frames`);
+    assert.equal(names.length, 12, `expected twelve frames for 0.5 s at 24 fps, got ${names.length}`);
     const decoded = [];
     for (const name of names) {
       decoded.push(await center(Buffer.from(zip[name]).toString("base64")));
@@ -214,6 +237,12 @@ try {
 
   await page.goto(server.resolvedUrls.local[0]);
   await canvas.waitFor();
+  await page.waitForFunction(
+    (wanted) =>
+      document.querySelector(".webgpuStage")?.dataset.rendererBackend === wanted,
+    backend,
+    { timeout: 60000 },
+  );
   for (const label of ["Show grid", "Show skeleton"]) {
     if (await button(label).getAttribute("aria-pressed") === "true") await click(label);
   }

@@ -152,17 +152,33 @@ const server = await preview({
   preview: { host: "127.0.0.1", port: 0, open: false },
 });
 
+// The stage presents with the Rust backend named by ANIMATOR_RENDERER, `webgpu`
+// by default. `webgl2` hides `navigator.gpu` so the fallback package runs the
+// same checks; either way the stage must present the requested backend rather
+// than silently choosing another one.
+const backend = process.env.ANIMATOR_RENDERER ?? "webgpu";
+assert(["webgpu", "webgl2"].includes(backend), `unknown ANIMATOR_RENDERER ${backend}`);
+
 let browser;
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    // A real WebGPU adapter is required: the Rust stage and the PNG sequence
-    // export present through it, and the check must not fall back to another
-    // renderer. The flag exposes the host adapter to Playwright's Chromium.
+    // A real adapter is required: the Rust stage and the PNG sequence export
+    // present through it. The flag exposes the host adapter to Playwright's
+    // Chromium.
     args: ["--enable-unsafe-webgpu"],
   });
-  console.log(browser.version());
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  console.log(browser.version(), backend);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  if (backend === "webgl2") {
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        get: () => undefined,
+        configurable: true,
+      });
+    });
+  }
+  const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -298,6 +314,12 @@ try {
 
   await page.goto(server.resolvedUrls.local[0]);
   await canvas.waitFor();
+  await page.waitForFunction(
+    (wanted) =>
+      document.querySelector(".webgpuStage")?.dataset.rendererBackend === wanted,
+    backend,
+    { timeout: 60000 },
+  );
   for (const label of ["Show grid", "Show skeleton"]) {
     if ((await button(label).getAttribute("aria-pressed")) === "true")
       await click(label);
