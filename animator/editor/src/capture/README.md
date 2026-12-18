@@ -27,6 +27,7 @@ the frame the request named.
 | [`fit.ts`](fit.ts) | Artwork bounds from a readback, and the camera that fits them |
 | [`stageView.ts`](stageView.ts) | The shared editor stage camera mapped onto a capture target |
 | [`handler.ts`](handler.ts) | One hosted session across requests, reloaded when the document revision changes |
+| [`editor.ts`](editor.ts) | Editor-to-capture seam: source and hosted host over the mounted editor |
 | [`png.ts`](png.ts) | Bare base64 PNG from one frame or sheet, in an `OffscreenCanvas` |
 | [`preview.ts`](preview.ts) | PNG worker entry point and the fitted, stateful preview handler |
 | [`bridge.ts`](bridge.ts) | MCP adapters: `onPreview` capture, screenshot handler and envelope |
@@ -73,6 +74,19 @@ one record and one readback — not a new adapter, document parse or upload. A
 document edit replaces the text through `session.reload(source)`; the device and
 its uploaded textures for unchanged ids are the only state a session keeps.
 
+## Shared editor entry
+
+`editorCaptureSource(editor)` and `editorCaptureHost(current)` are the one place a
+mounted editor becomes a capture source: RON text from `session.exportRon()`,
+asset ids and blobs from `ImageAssets`, and the live revision and clip/skin
+selection. The video dialog and the `animator_export_video` bridge reach it
+through [`../video/capture/select.ts`](../video/capture/select.ts), which is also
+the single renderer decision.
+
+The PNG sequence and sprite sheet exports in [`export.ts`](export.ts) build their
+sessions from `editorCaptureSource`, so one seam serves the dialog, the bridge and
+the PNG products instead of a second host.
+
 Both generations expose the same `openCapture`, `captureFrame`,
 `capturePreviewPng` and handler API, so a PNG, sheet or video worker does not
 branch on the backend: `openCapture` asks WebGPU only when the page offers it
@@ -112,6 +126,23 @@ localized capture error instead of rendering nothing.
   the untouched readback. Intermediate values fade the backdrop and leave
   artwork alone. Artwork painted in exactly the clear colour is treated as
   background too — a limit of the shared pass, not of this module.
+
+## Composed plans for preview surfaces
+
+A clean capture derives its plan from `clip`, `skin` and `pose`, so it always
+evaluates exactly one of each. A request may instead name its own `plan`: the
+JSON the WASM renderer validates once and seeks per playhead. That is how the
+secondary surfaces render what the editor would show without touching it —
+
+- [preview](../preview/README.md) presents one sheet per request, reloading the
+  document on its one offscreen device between compared versions;
+- the [rehearsal monitor](../rehearsal/capture.ts) keeps one device for its
+  lifetime and installs a crossfade plan so the monitored blend is the runtime's
+  own crossfade rather than a JavaScript approximation.
+
+Both read the frames back and compose them on a Canvas2D sheet, and both release
+the device they opened. A plan request is validated by the renderer like any
+other: an unknown clip, skin or mask id is an error, not a silent empty frame.
 
 ## Editor exports
 

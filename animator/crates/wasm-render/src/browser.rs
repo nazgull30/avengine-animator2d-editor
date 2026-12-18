@@ -183,9 +183,11 @@ pub struct BrowserRenderer {
     /// Set by the canvas `webglcontextlost` listener, cleared when it restores.
     #[cfg(feature = "webgl")]
     context_lost: Option<Arc<AtomicBool>>,
-    /// Canvas listeners, kept alive for this generation's lifetime.
+    /// Canvas listeners, kept alive for this generation's lifetime and detached
+    /// with it: a canvas outlives the renderer that watched it, so a listener
+    /// left registered would call a freed wasm-bindgen closure.
     #[cfg(feature = "webgl")]
-    context_listeners: Vec<Closure<dyn FnMut(web_sys::Event)>>,
+    context_listeners: Vec<CanvasListener>,
     /// Reason the browser reported the device lost, set once by the host callback.
     device_lost: Arc<Mutex<Option<String>>>,
     sampler: wgpu::Sampler,
@@ -201,6 +203,34 @@ pub struct BrowserRenderer {
     view: Option<PaneView>,
     frames: Vec<PreparedFrame>,
     batches: Cell<u32>,
+}
+
+/// One canvas event listener: its event name, so [`Drop`] can detach it, and the
+/// wasm-bindgen closure the browser calls.
+#[cfg(feature = "webgl")]
+type CanvasListener = (&'static str, Closure<dyn FnMut(web_sys::Event)>);
+
+#[cfg(feature = "webgl")]
+impl Drop for BrowserRenderer {
+    /// Detach the canvas listeners before their closures are freed.
+    ///
+    /// The stage removes the canvas and frees the generation in that order, and
+    /// dropping the surface makes the browser report a lost context. A listener
+    /// still registered at that point would call a closure wasm-bindgen has
+    /// already dropped, which it rejects as "closure invoked recursively or
+    /// after being dropped" instead of presenting a frame.
+    fn drop(&mut self) {
+        let Some(canvas) = self.canvas.as_ref() else {
+            return;
+        };
+        let target: &web_sys::EventTarget = canvas.as_ref();
+        for (name, listener) in self.context_listeners.drain(..) {
+            let _ = target.remove_event_listener_with_callback(
+                name,
+                listener.as_ref().unchecked_ref(),
+            );
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -1209,11 +1239,12 @@ fn gl_instance() -> wgpu::Instance {
 ///
 /// The flag is shared with the renderer, so `draw` reports a loss instead of
 /// presenting into a context that no longer exists. The closures come back to the
-/// caller, which keeps them alive for as long as the listeners should fire.
+/// caller, which keeps them alive for as long as the listeners should fire and
+/// hands them to [`BrowserRenderer`], which detaches them when it is dropped.
 #[cfg(feature = "webgl")]
 fn watch_context_loss(
     canvas: &web_sys::HtmlCanvasElement,
-) -> Result<(Arc<AtomicBool>, Vec<Closure<dyn FnMut(web_sys::Event)>>), JsError> {
+) -> Result<(Arc<AtomicBool>, Vec<CanvasListener>), JsError> {
     let lost = Arc::new(AtomicBool::new(false));
     let target: &web_sys::EventTarget = canvas.as_ref();
     let mut listeners = Vec::with_capacity(2);
@@ -1230,7 +1261,7 @@ fn watch_context_loss(
         target
             .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
             .map_err(|error| JsError::new(&format!("no canvas {name} listener: {error:?}")))?;
-        listeners.push(listener);
+        listeners.push((name, listener));
     }
     Ok((lost, listeners))
 }

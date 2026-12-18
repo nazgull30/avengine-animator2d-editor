@@ -52,7 +52,12 @@ import {
   RendererStatusLine,
 } from "./renderer/Status";
 import { WebGpuStage } from "./renderer/WebGpuStage";
+import { releaseStageHost } from "./renderer/stageHost";
 import { StageOverlays } from "./renderer/overlays/StageOverlays";
+import { MeshOverlays } from "./renderer/overlays/MeshOverlays";
+import { blendedCorrectiveOffsets, deformVertices } from "./renderer/overlays/meshPreview";
+import { MeshSetup } from "./MeshSetup";
+import { WeightBrush } from "./WeightBrush";
 import {
   browserRendererStorage,
   queryRendererChoice,
@@ -130,7 +135,12 @@ import {
   usePlayback,
 } from "./Events";
 import { NoteEditor, NoteLabel, NoteMarkers } from "./Notes";
-import type { SetMeshVertexWeights, TransformChannel } from "./session/commands";
+import type {
+  MeshCorrectiveCommand,
+  MeshVertexCommand,
+  SetMeshVertexWeights,
+  TransformChannel,
+} from "./session/commands";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
@@ -303,6 +313,12 @@ function AnimatorEditor({
     writeRendererChoice(browserRendererStorage(), choice);
     setRendererStatus(choice === "webgpu" ? { kind: "loading" } : { kind: "pixi" });
   };
+  // A fallback or an explicit switch to PixiJS must not keep a GPU device
+  // alive: the stage keeps it across project opens, the studio frees it when
+  // the Rust stage is no longer presenting.
+  React.useEffect(() => {
+    if (rendererChoice !== "webgpu") releaseStageHost();
+  }, [rendererChoice]);
   const gpuRon = React.useMemo(() => {
     if (!gpuStage) return "";
     try {
@@ -648,6 +664,45 @@ function AnimatorEditor({
     sample.slots.some(s => s.id === m.slot && s.visible));
   const editableMesh = visibleMesh && !doc.layers.some(l => l.id === visibleMesh.layer && l.locked) && !playing
     ? visibleMesh : undefined;
+  const meshEditing = setup && !pathId && sample ? {
+    sample, revision, layers: doc.layers,
+    apply(command: MeshVertexCommand | MeshCorrectiveCommand) {
+      play(false);
+      session.apply(revision, command);
+      const next = session.snapshot();
+      refresh(next);
+      report("");
+      return next.revision;
+    },
+  } : undefined;
+  const meshBrush = painting && editableMesh && target?.kind.kind === "mesh" ? {
+    identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, target?.id, selected]),
+    mesh: editableMesh, kind: target.kind, bone: selected, radius,
+    delta: (reduce ? -strength : strength) / 100,
+    commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
+  } : undefined;
+  // Mesh and weight overlay data for the Rust stage: one sampled mesh, its
+  // document weights and the preview accents the current pose drives.
+  const stageMesh = React.useMemo(() => {
+    const geometry = influenceMesh && sample?.meshes?.find(m =>
+      m.attachment === influenceMesh.id && m.source_attachment === influenceMesh.source);
+    if (!influenceMesh || !sample || !geometry) return undefined;
+    const { kind } = influenceMesh;
+    const drawable = sample.drawables.find(d => d.slot === geometry.slot &&
+      d.attachment_id === geometry.attachment);
+    return {
+      positions: geometry.positions,
+      triangles: kind.triangles,
+      weights: kind,
+      corrective: kind.corrective_shapes?.length && drawable
+        ? blendedCorrectiveOffsets(kind.corrective_shapes, sample.nodes, drawable.attachment_world)
+        : undefined,
+      deform: deformVertices(
+        clip?.mesh_deform_tracks?.find(t => t.attachment === influenceMesh.source),
+        time_s,
+      ),
+    };
+  }, [influenceMesh, sample, clip, time_s]);
   const local = sample?.nodes.find((n) => n.id === selected)?.local;
   function mutate(action: () => void, refusalHint = "") {
     play(false);
@@ -1279,11 +1334,11 @@ function AnimatorEditor({
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
-                // A failed preference is not remembered: the next session opens
-                // on PixiJS, and the banner keeps the explicit retry.
+                // A fallback ends this presentation, not the preference: the
+                // stored choice survives, so the next compatible project opens
+                // on the Rust stage again and the banner keeps the retry.
                 setRendererStatus({ kind: "fallback", failure, detail: "" });
-                setRendererChoice("pixi");
-                writeRendererChoice(browserRendererStorage(), "pixi");
+                releaseStageHost();
               }}
             />
             <StageGuides {...guideProps} className="stageGuidesAbove" />
@@ -1316,6 +1371,40 @@ function AnimatorEditor({
                 onDraft={(next) => setStageDraft(next ? { ron: next.ron } : undefined)}
                 select={select}
               />
+            )}
+            {sample && (
+              <MeshOverlays
+                camera={camera}
+                pixelsPerUnit={doc.units.pixels_per_unit}
+                mirrored={angle.active && angle.view.mirrored}
+                preview={preview}
+                mesh={stageMesh}
+                corrective={stageMesh?.corrective}
+                bone={influenceMesh ? selected : undefined}
+                painting={!!influenceMesh && painting && !!editableMesh}
+              >
+                {(view) => (
+                  <>
+                    {meshEditing && (
+                      <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit} />
+                    )}
+                    {meshBrush && (
+                      <WeightBrush
+                        key={JSON.stringify([
+                          meshBrush.identity,
+                          view.x,
+                          view.y,
+                          view.scale,
+                        ])}
+                        brush={meshBrush}
+                        x={view.x}
+                        y={view.y}
+                        scale={view.scale}
+                      />
+                    )}
+                  </>
+                )}
+              </MeshOverlays>
             )}
             </div>
           )}
@@ -1353,23 +1442,8 @@ function AnimatorEditor({
           {sample ? (
             <Stage
               influenceMesh={influenceMesh}
-              meshEditing={setup && !pathId ? {
-                sample, revision, layers: doc.layers,
-                apply(command) {
-                  play(false);
-                  session.apply(revision, command);
-                  const next = session.snapshot();
-                  refresh(next);
-                  report("");
-                  return next.revision;
-                },
-              } : undefined}
-              brush={painting && editableMesh && target?.kind.kind === "mesh" ? {
-                identity: JSON.stringify([revision, mode, clip?.id, time_s, skin, target?.id, selected]),
-                mesh: editableMesh, kind: target.kind, bone: selected, radius,
-                delta: (reduce ? -strength : strength) / 100,
-                commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
-              } : undefined}
+              meshEditing={meshEditing}
+              brush={meshBrush}
               backdrop={gpuStage ? undefined : <ReferenceLayer controller={ghost} time_s={time_s} />}
               setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
                 <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}

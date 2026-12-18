@@ -22,7 +22,6 @@ import { applyBackgroundAlpha } from "./alpha";
 import {
   CAPTURE_FLIP_HEIGHT,
   CaptureRequestError,
-  capturePlan,
   normalizeCaptureRequest,
   type CaptureRequest,
   type CaptureRequestInput,
@@ -287,6 +286,18 @@ export async function openCapture(
     await upload();
   };
 
+  const installPlan = (json: string) => {
+    try {
+      renderer.set_plan(json);
+    } catch (error) {
+      throw new CaptureRequestError(
+        "invalid_request",
+        `capture plan: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    plan = json;
+  };
+
   await load(source);
 
   return {
@@ -321,18 +332,8 @@ export async function openCapture(
         width = request.width;
         height = request.height;
       }
-      const nextPlan = capturePlan(request);
-      if (nextPlan !== plan) {
-        try {
-          renderer.set_plan(nextPlan);
-        } catch (error) {
-          throw new CaptureRequestError(
-            "invalid_request",
-            `capture plan: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        plan = nextPlan;
-      }
+      const nextPlan = request.plan;
+      if (nextPlan !== plan) installPlan(nextPlan);
       // A package with `set_presentation` frames the pane the host drew, so the
       // target's own height carries the single Y flip and a mirrored stage
       // reflects about the same origin. Without it the shared entry keeps its
