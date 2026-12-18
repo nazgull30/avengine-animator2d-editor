@@ -3,10 +3,8 @@
 Status: **contract defined, draw-list crate foundation in place, no adapter
 implemented.** This document maps one
 sampled animator frame to a generic GPU draw list and then to the conventions the
-two local Rust hosts use, the Avengine checkout at
-`/Volumes/T7/Documents/Projects/Sources/avengine` and the VFX host at
-`/Volumes/T7/orca/workspaces/avengine-vfx-editor/player`. The contract itself is
-documentation and read-only investigation: no document field, SDK or external
+two Rust hosts use, the Avengine project checkout and the VFX player checkout. It
+is documentation and read-only investigation: no document field, SDK or external
 repository changed. Its draw-list half now exists as the optional
 [`avengine-animator-render`](../animator/crates/render/README.md) crate, which
 adds no host dependency and creates no device or pipeline. The animator stays
@@ -15,26 +13,20 @@ target and the window.
 
 ## Verified versions
 
-All three trees were read on 2026-12-18 (Asia/Krasnoyarsk) from local checkouts,
-without network access.
+All three trees were read on 2026-12-18 (Asia/Krasnoyarsk) from the three
+checkouts, without network access.
 
-| Component | Location | Revision | GPU stack |
+| Component | Source | Revision | GPU stack |
 | --- | --- | --- | --- |
-| Animator (this tree) | this worktree, branch `nazgull30/native-render-contract` | `49ca9e6`, equal to `main` | none: browser-only, PixiJS 8.13, `wasm-bindgen` 0.2.130 |
+| Animator | this repository | `49ca9e6`, equal to `main` | none: browser-only, PixiJS 8.13, `wasm-bindgen` 0.2.130 |
 | Rust for the animator | [`rust-toolchain.toml`](../rust-toolchain.toml) | channel `1.99.1`, `wasm32-unknown-unknown` | edition 2024 |
-| Avengine | `/Volumes/T7/Documents/Projects/Sources/avengine` | `1f3a555` on `main` | `wgpu =30.0.1`, `default-features = false`, features `std,dx12,vulkan,metal,gles,wgsl`; `winit =0.30.13`; `glam =0.33.12` |
-| VFX host | `/Volumes/T7/orca/workspaces/avengine-vfx-editor/player` | `429468d` | `wgpu =30.0.1`, `rust-version = 1.99`, edition 2024 |
+| Avengine | the Avengine project checkout | `1f3a555` on `main` | `wgpu =30.0.1`, `default-features = false`, features `std,dx12,vulkan,metal,gles,wgsl`; `winit =0.30.13`; `glam =0.33.12` |
+| VFX player | the VFX project checkout | `429468d` | `wgpu =30.0.1`, `rust-version = 1.99`, edition 2024 |
 
 `wgpu 30.0.1` is the same pin in both hosts, so one adapter source can serve
-them. The VFX measured numbers quoted below come from the VFX
-`docs/RENDERING.md` at
-commit `4eeae8c`, not from the current head, so they describe a revision rather
-than a date.
-
-Gap found while verifying: the sibling path `../avengine` of the main checkout,
-`/Volumes/T7/orca/workspaces/avengine`, holds only a `.DS_Store` and no checkout.
-The verified Avengine source is the `Documents/Projects/Sources` tree above.
-Nothing was cloned or fetched to close the gap.
+them. The VFX measured numbers quoted below come from the VFX `docs/RENDERING.md`
+at commit `4eeae8c`, not from the verified revision, so they describe a revision
+rather than a date.
 
 ## What one frame owns
 
@@ -240,16 +232,16 @@ listed backend; anything richer needs a declared capability and a fallback.
 
 Measured numbers come from the committed benchmark at
 [`animator/bench/README.md`](../animator/bench/README.md) (2026-12-17, Apple M1,
-8 GiB, shared host at 1-minute load 5.7–7.3) and from one re-run in this worktree
-on 2026-12-18 (load 3.6). Nothing else here was measured.
+8 GiB, shared host at 1-minute load 5.7–7.3) and from one re-run in this
+repository on 2026-12-18 (load 3.6). Nothing else here was measured.
 
 ### Measured
 
 | Measurement | Value | Source |
 | --- | --- | --- |
-| In-process frame sample, 1 152 rest vertices | 2.36 ms median, 2.42 ms p95, 3.56 ms max | this worktree, `run.mjs --scenario sample` |
-| Same sample through the MCP JSON envelope | 7.99 ms median, 13.35 ms p95 | this worktree |
-| Equivalent single-thread sampling rate | 423.7 frames/s at the median | this worktree |
+| In-process frame sample, 1 152 rest vertices | 2.36 ms median, 2.42 ms p95, 3.56 ms max | this repository, `run.mjs --scenario sample` |
+| Same sample through the MCP JSON envelope | 7.99 ms median, 13.35 ms p95 | this repository |
+| Equivalent single-thread sampling rate | 423.7 frames/s at the median | this repository |
 | In-process frame sample, recorded run | 2.49 ms median, 3.24 ms p95 | bench README |
 | Mesh sweep, 96 vertices | 0.41 ms sample, renderer main 3.8–4.3 ms, GPU process 0.7 ms | bench README |
 | Mesh sweep, 1 152 vertices | 2.4–2.7 ms sample, renderer main 5.4–5.7 ms | bench README |
@@ -310,22 +302,22 @@ git diff --check main...HEAD                                   # run before comm
 ```
 
 ```sh
-# Not run in this worktree, listed so the claim is repeatable.
+# Not run for this revision, listed so the claim is repeatable.
 npm --prefix animator/editor ci && npm --prefix animator/editor run build
 node animator/bench/browser-metrics.mjs --modes gpu --frames 300 --json
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo test --locked --manifest-path animator/Cargo.toml
 ```
 
-Host-side verification, read-only, in the other checkouts:
+Host-side verification, read-only, run inside each project's own checkout:
 
 ```sh
-cd /Volumes/T7/orca/workspaces/avengine-vfx-editor/player
-export CARGO_TARGET_DIR="$PWD/runs/VFX-7/target"
+# VFX player checkout at 429468d
+export CARGO_TARGET_DIR="$PWD/runs/vfx-target"
 cargo build --locked -j 2 -p vfx-render --bin capture
 cargo test --locked -j 2 -p vfx-render     # enforces the empty feature set
 
-cd /Volumes/T7/Documents/Projects/Sources/avengine
+# Avengine checkout at 1f3a555
 cargo test --locked -p avengine-render backends
 ```
 
@@ -355,8 +347,6 @@ cargo test --locked -p avengine-render backends
   a 3D `orthographic-iso35-v1` camera. The Avengine mapping here targets its
   backend policy, resource caps and sRGB surface conventions, not a ready 2D
   pass, and the 2D pass itself is future host work.
-- The sibling `../avengine` path is empty; the verified checkout lives under
-  `Documents/Projects/Sources`.
 - No 32-bit Android target exists in the host (`arm64-v8a`, `x86_64` only), so
   the card's ARMv7 requirement needs a host change that this task must not make.
   The contract keeps 32-bit-safe shapes anyway: `u32` indices, ≤ 1.5 MiB instance
@@ -370,10 +360,10 @@ cargo test --locked -p avengine-render backends
 - Blending in encoded versus linear space is decided here on the VFX precedent
   and the animator's stated formulas, and it conflicts with Avengine's sRGB
   swapchain preference. Not measured on Avengine.
-- No browser check was run here: this worktree has no `animator/editor/dist`,
-  no `node_modules` and no Playwright install, so the browser half of the
-  benchmark was not re-measured and no image was opened.
-- The VFX measured table belongs to commit `4eeae8c`, not the current head; the
-  VFX capture binary was not rebuilt in a read-only checkout.
+- No browser check was run for this revision, so the browser half of the
+  benchmark was not re-measured and no image was opened; text metrics carry the
+  acceptance signal instead.
+- The VFX measured table belongs to commit `4eeae8c`, not the verified
+  `429468d`; the VFX capture binary was not rebuilt for this revision.
 - Proposed budgets are proposals. None is backed by a measurement on Android,
   ARMv7, GLES, DX12 or a WebGPU fallback.
