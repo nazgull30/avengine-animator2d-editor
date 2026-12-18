@@ -7,7 +7,7 @@
 // Group 0 is one uniform per draw: the physical target size, the atlas region
 // that draw samples in normalized texture coordinates, and one texel in the
 // same units. Group 1 is the shared atlas texture and its clamp-to-edge
-// sampler. Vertex locations match the 48-byte `QuadInstance` instance layout in
+// sampler. Vertex locations match the 64-byte `QuadInstance` instance layout in
 // vertex slot 1 plus the unit quad in slot 0.
 //
 // Positions arrive in physical pixels, so the camera projection, the mirroring
@@ -37,6 +37,7 @@ struct VertexOut {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
     @location(1) color: vec4f,
+    @location(2) dark: vec4f,
 };
 
 fn to_clip(pixel: vec2f) -> vec4f {
@@ -50,11 +51,13 @@ fn vs_sprite(
     @location(2) size: vec2f,
     @location(3) uv_rect: vec4f,
     @location(4) color: vec4f,
+    @location(5) dark: vec4f,
 ) -> VertexOut {
     var out: VertexOut;
     out.position = to_clip(center + (corner - vec2f(0.5, 0.5)) * size);
     out.uv = mix(uv_rect.xy, uv_rect.zw, corner);
     out.color = color;
+    out.dark = dark;
     return out;
 }
 
@@ -67,11 +70,25 @@ fn region_uv(uv: vec2f) -> vec2f {
     return clamp(mix(frame.region_min, frame.region_max, uv), low, high);
 }
 
-// The sampled texel and the instance's straight RGBA tint are applied once,
-// then the straight result is premultiplied for the host's fixed-function
-// blend state: every mode composites `rgb * alpha, alpha`.
+// Two-color tint gain for one sampled texel, in straight non-premultiplied
+// RGBA. The source luminance weights the dark end at its darkest and the light
+// end at its brightest, so identical ends reproduce the single tint exactly and
+// the exact-equality branch keeps the legacy path bit-for-bit unchanged.
+fn tint_gain(dark: vec4f, light: vec4f, source: vec3f) -> vec4f {
+    if (all(dark == light)) {
+        return light;
+    }
+    let luma = clamp(dot(source, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    return mix(dark, light, luma);
+}
+
+// The sampled texel and the instance's two-color gain are applied once, then
+// the straight result is premultiplied for the host's fixed-function blend
+// state: every mode composites `rgb * alpha, alpha`.
 @fragment
 fn fs_sprite(in: VertexOut) -> @location(0) vec4f {
-    let straight = textureSample(atlas, atlas_sampler, region_uv(in.uv)) * in.color;
+    let texel = textureSample(atlas, atlas_sampler, region_uv(in.uv));
+    let gain = tint_gain(in.dark, in.color, texel.rgb);
+    let straight = texel * gain;
     return vec4f(straight.rgb * straight.a, straight.a);
 }

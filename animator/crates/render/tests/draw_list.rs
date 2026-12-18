@@ -114,6 +114,7 @@ fn rotated_rect_and_circle_become_triangles() {
         draw_order: 0,
         blend: BlendMode::Normal,
         tint: SlotColor::WHITE,
+        dark_tint: None,
         texture: None,
         clip: None,
         geometry: Geometry::Quad {
@@ -188,6 +189,7 @@ fn only_adjacent_items_with_the_same_key_batch() {
         draw_order: 0,
         blend,
         tint: SlotColor::WHITE,
+        dark_tint: None,
         texture: asset.map(|asset| TextureBinding {
             asset: asset.into(),
             region: None,
@@ -233,6 +235,7 @@ fn capability_validation_rejects_unimplemented_blend_and_large_textures() {
         draw_order: 0,
         blend,
         tint: SlotColor::WHITE,
+        dark_tint: None,
         texture: Some(TextureBinding {
             asset: "sheet".into(),
             region,

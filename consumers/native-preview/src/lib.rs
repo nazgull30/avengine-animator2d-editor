@@ -23,10 +23,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use avengine_animator_render::{
-    BatchKey, BatchTexture, BlendSupport, Camera, Capabilities, DrawKind, DrawList, Frame, GpuAtlas,
-    HostBatches, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame,
-    RenderResources, SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage,
-    Viewport, blend_state,
+    BatchKey, BatchTexture, BlendSupport, Camera, Capabilities, DrawKind, DrawList, Frame,
+    GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms,
+    PreparedFrame, QuadInstance, RenderResources, SPRITE_WGSL, SpriteUniforms, TargetFormat,
+    TextureColorSpace, TextureImage, Viewport, blend_state,
 };
 use avengine_animator_runtime::SampleRequest;
 use avengine_animator_schema::{AnimDocument, AssetId, BlendMode, ClipId, SkinId};
@@ -772,8 +772,8 @@ impl Pipelines {
             source: wgpu::ShaderSource::Wgsl(MESH_WGSL.into()),
         });
         const CORNERS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
-        const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4
+        const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
         ];
         let mesh_attributes: [wgpu::VertexAttribute; 2] =
             MESH_VERTEX_ATTRIBUTES.map(|(shader_location, offset, components)| {
@@ -830,7 +830,7 @@ impl Pipelines {
                         attributes: &CORNERS,
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 48,
+                        array_stride: QuadInstance::BYTE_SIZE as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &INSTANCE,
                     }),
@@ -963,6 +963,7 @@ impl HostBatches for BatchHost<'_> {
         key: &BatchKey,
         kind: DrawKind,
         tint: [f32; 4],
+        dark: [f32; 4],
     ) {
         self.draws
             .lock()
@@ -983,10 +984,12 @@ impl HostBatches for BatchHost<'_> {
                 .expect("valid sprite uniform")
                 .to_le_bytes()
                 .to_vec(),
-            DrawKind::Triangles => MeshUniforms::new(self.target_px, key.region, texture_px, tint)
-                .expect("valid mesh uniform")
-                .to_le_bytes()
-                .to_vec(),
+            DrawKind::Triangles => {
+                MeshUniforms::new(self.target_px, key.region, texture_px, tint, dark)
+                    .expect("valid mesh uniform")
+                    .to_le_bytes()
+                    .to_vec()
+            }
         };
         let pipeline = match kind {
             DrawKind::InstancedQuads => &self.pipelines.sprite[blend_index(key.blend)],

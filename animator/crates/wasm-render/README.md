@@ -172,6 +172,16 @@ NODE_PATH="$PWD/runs/node_modules" \
 AVENGINE_WASM_RENDER_PKG="$PWD/runs/wasm-render-webgl" \
   node animator/crates/wasm-render/tests/webgl2_pixels.mjs
 
+NODE_PATH="$PWD/runs/node_modules" AVENGINE_TINT_BACKEND=webgpu \
+CHROMIUM_PATH="<chromium>" \
+AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
+  node animator/crates/wasm-render/tests/dark_tint_pixels.mjs
+
+NODE_PATH="$PWD/runs/node_modules" AVENGINE_TINT_BACKEND=webgl2 \
+CHROMIUM_PATH="<chromium>" \
+AVENGINE_WASM_RENDER_PKG="$PWD/runs/wasm-render-webgl" \
+  node animator/crates/wasm-render/tests/dark_tint_pixels.mjs
+
 NODE_PATH="$PWD/runs/node_modules" \
 AVENGINE_WASM_RENDER_PKG="$PWD/runs/wasm-render-webgl" \
   node animator/crates/wasm-render/tests/webgl2_canvas.mjs
@@ -203,6 +213,14 @@ frame with one sprite and one mesh item, the same frame drawn with a flat
 one-pixel upload in a fresh generation (different pixels, two colours instead
 of dozens), and the committed slot range mask fixture rendered with and
 without its mask, where the mask may only remove already painted pixels.
+`tests/dark_tint_pixels.mjs` runs on both packages. It loads the synthetic
+schema v7 fixture with one textured mesh and two image quads, uploads three
+one-texel assets from code and probes the exact pixel of each slot: a mid-gray
+mesh maps to the dark end, a white image to the light end and a translucent
+red image shows the projected alpha over the opaque clear. It renders the
+fixture with the blue dark end, with equal ends and with no dark end; the last
+two must hash identically, which is the legacy-pixel guarantee for a disabled
+tint, while the blue dark end must move the mesh and shade probes.
 `tests/webgl2_canvas.mjs` is the presentation receipt. It builds a
 `create_webgl2_for_canvas` generation on a real `<canvas>` in the same
 GPU-less page and compares a Chromium screenshot of that element with the same

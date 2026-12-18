@@ -71,6 +71,7 @@ fn quad_item(clip: Option<&str>) -> DrawItem {
         draw_order: 0,
         blend: BlendMode::Normal,
         tint: SlotColor::WHITE,
+        dark_tint: None,
         texture: None,
         clip: clip.map(ClipMaskId::from),
         geometry: Geometry::Quad {

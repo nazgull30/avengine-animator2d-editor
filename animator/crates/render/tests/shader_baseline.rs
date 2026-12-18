@@ -202,7 +202,7 @@ fn production_shaders_match_the_published_sprite_layout() {
     assert_eq!(
         instance_bytes,
         QuadInstance::BYTE_SIZE as u64,
-        "sprite instance stride must cover the published 48-byte layout"
+        "sprite instance stride must cover the published 64-byte layout"
     );
 }
 

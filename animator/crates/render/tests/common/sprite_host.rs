@@ -7,7 +7,9 @@
 
 use std::sync::Mutex;
 
-use avengine_animator_render::{BatchKey, DrawKind, HostBatches, SPRITE_WGSL, SpriteUniforms};
+use avengine_animator_render::{
+    BatchKey, DrawKind, HostBatches, QuadInstance, SPRITE_WGSL, SpriteUniforms,
+};
 use avengine_animator_schema::BlendMode;
 
 /// Index of a blend mode in the host's four-element pipeline arrays.
@@ -81,8 +83,8 @@ impl SpritePipeline {
             immediate_size: 0,
         });
         const CORNERS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
-        const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4
+        const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
         ];
         let build = |mode| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -99,7 +101,7 @@ impl SpritePipeline {
                             attributes: &CORNERS,
                         }),
                         Some(wgpu::VertexBufferLayout {
-                            array_stride: 48,
+                            array_stride: QuadInstance::BYTE_SIZE as u64,
                             step_mode: wgpu::VertexStepMode::Instance,
                             attributes: &INSTANCE,
                         }),
@@ -219,6 +221,7 @@ impl HostBatches for SpriteHost<'_> {
         key: &BatchKey,
         kind: DrawKind,
         _tint: [f32; 4],
+        _dark: [f32; 4],
     ) {
         assert_eq!(kind, DrawKind::InstancedQuads, "sprite host draws quads");
         self.draws.lock().expect("draw log").push(key.clone());

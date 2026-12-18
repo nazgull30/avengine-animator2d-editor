@@ -7,10 +7,10 @@
 //
 // Group 0 is one uniform per draw: the physical target size, the atlas region
 // that draw samples in normalized texture coordinates, one texel in the same
-// units, and the draw's straight RGBA tint. It extends the sprite pass's
-// 32-byte `SpriteUniforms` with that tint, and reuses the same group 0
-// binding, so a host can bind one 48-byte mesh uniform through the sprite
-// uniform layout.
+// units, the draw's straight RGBA light tint and its dark tint end. It extends
+// the sprite pass's 32-byte `SpriteUniforms` with those two ends, and reuses
+// the same group 0 binding, so a host binds one 64-byte mesh uniform through
+// the sprite uniform layout.
 // Group 1 is the shared atlas texture and its clamp-to-edge sampler.
 //
 // Vertex slot 0 is the 16-byte indexed-mesh vertex: `Float32x2` position at
@@ -29,10 +29,10 @@
 // centres keeps every tap inside the region and leaves the interior untouched;
 // a region one texel wide collapses to that texel's centre.
 //
-// `MeshFrame` extends the sprite pass's 32-byte region uniform with one
-// straight RGBA `tint`: the sampled texel and the draw tint are applied once,
-// then premultiplied for the host's fixed-function blend state, exactly like
-// the sprite pass.
+// `MeshFrame` extends the sprite pass's 32-byte region uniform with the two
+// straight RGBA tint ends: the sampled texel and the draw's two-color gain are
+// applied once, then premultiplied for the host's fixed-function blend state,
+// exactly like the sprite pass. Identical ends reproduce the single tint.
 
 struct MeshFrame {
     target_px: vec2f,
@@ -40,6 +40,7 @@ struct MeshFrame {
     region_max: vec2f,
     texel_size: vec2f,
     tint: vec4f,
+    dark: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> frame: MeshFrame;
@@ -76,8 +77,21 @@ fn region_uv(uv: vec2f) -> vec2f {
     return clamp(mix(frame.region_min, frame.region_max, uv), low, high);
 }
 
+// Two-color tint gain for one sampled texel, in straight non-premultiplied
+// RGBA. Identical ends reproduce the single tint exactly, so the exact-
+// equality branch keeps the legacy path bit-for-bit unchanged.
+fn tint_gain(dark: vec4f, light: vec4f, source: vec3f) -> vec4f {
+    if (all(dark == light)) {
+        return light;
+    }
+    let luma = clamp(dot(source, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    return mix(dark, light, luma);
+}
+
 @fragment
 fn fs_mesh(in: VertexOut) -> @location(0) vec4f {
-    let straight = textureSample(atlas, atlas_sampler, region_uv(in.uv)) * frame.tint;
+    let texel = textureSample(atlas, atlas_sampler, region_uv(in.uv));
+    let gain = tint_gain(frame.dark, frame.tint, texel.rgb);
+    let straight = texel * gain;
     return vec4f(straight.rgb * straight.a, straight.a);
 }
