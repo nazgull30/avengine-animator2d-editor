@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use avengine_animator_render::{
-    BatchKey, DrawKind, Frame, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES,
-    MESH_WGSL, MeshUniforms, PreparedFrame, Presentation, RenderResources, SPRITE_WGSL,
-    SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
+    BatchKey, BatchTexture, DrawKind, Frame, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
+    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, Presentation, RenderResources,
+    SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_runtime::SampleRequest;
 use avengine_animator_schema::{AnimDocument, BlendMode};
@@ -719,13 +719,10 @@ impl HostBatches for BatchHost<'_> {
             .expect("draw log")
             .push((key.clone(), kind));
         let (view, texture_px) = match &key.texture {
-            Some(asset) => {
-                let texture = self
-                    .resources
-                    .require(asset)
-                    .expect("every textured batch has a resident asset");
-                (texture.view(), texture.size())
-            }
+            Some(asset) => match self.resources.batch_texture(asset) {
+                BatchTexture::Resident(texture) => (texture.view(), texture.size()),
+                BatchTexture::Missing(_) => (self.white, [1, 1]),
+            },
             None => (self.white, [1, 1]),
         };
         let uniforms = match kind {

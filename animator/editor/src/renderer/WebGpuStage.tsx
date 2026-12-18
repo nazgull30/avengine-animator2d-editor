@@ -271,6 +271,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
         paints.current += 1;
         host.current.dataset.paints = String(paints.current);
         host.current.dataset.meshes = String(receipt.meshes);
+        // A document may name artwork this stage never received; the count is
+        // published so a placeholder silhouette stays visible to a probe.
+        host.current.dataset.missingTextures = String(
+          generation.renderer.missing_texture_batches,
+        );
         host.current.dataset.view = JSON.stringify({
           width: frame.width,
           height: frame.height,
@@ -331,9 +336,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
         }
         return code;
       } catch (error) {
-        // A device, a surface and an exception differ only in the sentence the
-        // status line shows; the document is untouched by any of them.
-        throw staged(error, "surface-lost");
+        // A lost surface and a lost device come back as return codes; anything
+        // thrown here is neither. Naming it `surface-lost` would offer a
+        // reconfigure for a defect it cannot repair, so it is reported as the
+        // unexpected stop it is and the document stays untouched.
+        throw staged(error, "exception");
       }
     };
 

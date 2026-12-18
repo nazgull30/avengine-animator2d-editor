@@ -77,10 +77,10 @@ per track; the document is about 3.1 MiB of JSON. Use `--params
 the project opens in the real store, that every clip repeats the same geometry
 binding, that the default workload stays deterministic and bounded, and that a
 heavier mesh load leaves the skeleton pose, the base-rig drawables and the
-shared mesh's deformed vertices byte-identical. `node --test
-animator/bench/tests/stage-report.test.mjs` checks the backend mapping, the stage
-receipts and the explicit unavailable GPU timing without a browser. No timing is
-asserted.
+shared mesh's deformed vertices byte-identical. `npm run test:animator-bench`
+also runs `animator/bench/tests/stage-report.test.mjs`, which checks the backend
+mapping, the stage receipts, the placeholder batch count and the explicit
+unavailable GPU timing without a browser. No timing is asserted.
 
 ## What is measured
 
@@ -338,14 +338,16 @@ The `Renderer` setting is untouched: the probe never changes a stored renderer
 choice, and `--renderers auto` keeps the default run byte-for-byte equivalent to
 the earlier pipeline.
 
-The generated large fixture currently traps inside the Rust renderer on open, so
-the studio falls back and the report says `pixi` with `backend_matches: false`
-and the localized fallback sentence in `status`. `--fixture <project file>` points
-the app measurement at a project the stage presents, for example
-`examples/orbit/animator.ron`, and the edit step then falls back from the
-fixture's generated bone to the first tree node with a rotation field. The probe
-reports what it observed either way; it never rewrites the editor state to make a
-backend appear.
+The generated large fixture now presents on both Rust backends. Its mesh
+attachments name three artwork assets no host uploads, which used to trap the
+WASM host; the stage draws them as placeholder silhouettes and the report keeps
+that state in `stage.missing_textures`. A run therefore states `webgpu` or
+`webgl2` with `backend_matches: true`, plus its paint, mesh and placeholder
+counts. `--fixture <project file>` still points the app measurement at another
+project, for example `examples/orbit/animator.ron`, and the edit step falls back
+from the fixture's generated bone to the first tree node with a rotation field.
+The probe reports what it observed either way; it never rewrites the editor state
+to make a backend appear.
 
 ### What one sampled frame contains
 

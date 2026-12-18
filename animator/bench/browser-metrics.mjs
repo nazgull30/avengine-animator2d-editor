@@ -218,6 +218,9 @@ async function stageInfo(page, requested = "auto") {
             paints: host.dataset.paints ?? null,
             draws: host.dataset.drawCode ?? null,
             meshes: host.dataset.meshes ?? null,
+            // Placeholder batches: artwork the document names but this page never
+            // received, drawn on the host's white texel rather than failing.
+            missing_textures: host.dataset.missingTextures ?? null,
             frame_time_s: host.dataset.frameTime ?? null,
           }
         : null,
