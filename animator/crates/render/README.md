@@ -105,6 +105,7 @@ The camera, sprite and pixel checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
 | `cargo test --offline -p avengine-animator-render --features wgpu` | 111 passed in 16 suites |
 | `cargo test --locked` (workspace) | 1271 passed |
 | `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
+| `cargo test --offline --manifest-path consumers/native-render-host/Cargo.toml` | 1 passed |
 
 `Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
 the draw list from a camera directly. `tests/sprite.rs` walks Orbit and Owl
@@ -581,12 +582,20 @@ cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-r
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test clipping
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test clipping_capture
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
+cargo run   --offline --manifest-path consumers/native-render-host/Cargo.toml
+cargo test  --offline --manifest-path consumers/native-render-host/Cargo.toml
 ```
 
-The last command is the standalone external consumer in
-[`consumers/native-drawlist`](../../../consumers/native-drawlist). It lives
-outside the animator workspace, enables the `wgpu` feature and runs without a
-device.
+The last three commands cover the two standalone external consumers. Both live
+outside the animator workspace, enable the `wgpu` feature and resolve their
+own dependency graph without a pinned lockfile.
+[`consumers/native-drawlist`](../../../consumers/native-drawlist)
+proves that a host can build the draw list and validate it without creating a
+device. [`consumers/native-render-host`](../../../consumers/native-render-host)
+goes through pixels: one Metal device, a real `examples/fabric` clip sampled
+through `Frame::from_document`, two instances recorded into a caller-owned
+pass, readback assertions and a texture rebind receipt. Its README records the
+measured evidence and the limits of its palette checks.
 
 The capture commands write ignored PNG evidence to `runs/native-capture/`; leave
 that directory untracked with the rest of `runs/`.
