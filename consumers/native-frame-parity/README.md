@@ -7,6 +7,11 @@ through a host-owned Metal device. It is the differential half of
 [`docs/native-render-contract.md`](../../docs/native-render-contract.md): the
 editor is the reference the native host must agree with at fixed clip times.
 
+It also carries `native-frame-bench`, a separate binary that measures the native
+half of the same path on a host-owned Metal device: preparation, texture upload,
+submission, readback, draw counts and memory, cold and warm. It reuses the parity
+projects, clips and times and adds two synthetic dense meshes.
+
 Nothing here is a reference image. Both products are reduced to the same small
 text record — coverage, painted extent, mean painted colour and a 16x16 colour
 grid — and compared under per-case tolerances that a **neighbouring frame and a
@@ -20,6 +25,7 @@ the ignored `runs/native-parity/` directory of the worktree that runs them.
 | Browser capture | [`animator/editor/tests/native-frame-parity.mjs`](../../animator/editor/tests/native-frame-parity.mjs) | Drives the production video stage, writes Pixi PNGs and `cases.json` with the fitted camera |
 | Browser module | [`animator/editor/tests/native-frame-parity.browser.ts`](../../animator/editor/tests/native-frame-parity.browser.ts) | Loads the project, samples the clip, fits one camera, paints and encodes the frames |
 | Native comparison | `src/lib.rs` | Replays the same project, clip, times and camera on Metal, computes both metric sets, compares and reports |
+| Frame benchmark | `src/bench.rs`, `src/bin/native-frame-bench.rs` | Measures sample, plan, prepare, upload, record, submit, readback and GPU pass time with draw and memory counts |
 | Tests | `src/lib.rs` (`mod tests`), `tests/frames.rs` | Metric and tolerance rules without a device; the end-to-end receipt when a capture exists |
 
 The comparison tool is deliberately separate from the Android and render-host
@@ -56,6 +62,10 @@ export CARGO_PROFILE_TEST_DEBUG=0
 # Native half: replay on Metal, compare, write the report and its PNGs.
 cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml -- runs/native-parity
 cargo test --offline --manifest-path consumers/native-frame-parity/Cargo.toml
+
+# Frame-cost benchmark: release profile, 10 warmup and 40 measured frames per case.
+cargo run --release --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin native-frame-bench -- runs/native-bench
 ```
 
 The binary exits non-zero when any aligned frame is outside its tolerance, when a
@@ -123,11 +133,58 @@ Why these numbers:
 - A misalignment control pans the camera by `width / 50 / zoom` rig units (about
   6.4 output pixels) for the first frame of every case and must be rejected.
 
+## Frame-cost benchmark
+
+`native-frame-bench` measures the production draw list and host path one phase
+at a time on a fresh device per case. Times are host wall-clock milliseconds
+except `gpu`, which is the span between two timestamp writes inside the render
+pass. `sample` is runtime sampling and draw-list build, `plan` is the CPU frame
+plan, `prepare` creates device buffers and the target, `record` encodes the
+pass, `submit` is `Queue::submit` alone, and `readback` is the staging copy,
+device poll, map and un-premultiply, so it includes GPU completion.
+
+Measured on macOS 15.1 (24B83), Apple M1 (8 cores, 8 GiB), Rust 1.99.1,
+`wgpu 30.0.1`, release profile, shared host at 1-minute load 2.2 and 22 logged-in
+users. Target `512x512` `Rgba8Unorm`, 10 warmup frames, 40 measured frames per
+case. A repeat run reproduced every median within about 5 %; the cold first
+frame moved up to 15 % (`tint` 5.7–6.7 ms), so treat it as an order of magnitude.
+
+| Case | Draws | Quads | Mesh tri | Cold wall | Warm wall median/p95 | Sample | Prepare | Record | Submit | Readback | GPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sprites` | 36 | 0 | 776 | 5.160 | 2.938 / 3.025 | 1.456 | 0.056 | 0.338 | 0.012 | 1.064 | 0.075 |
+| `tint` | 35 | 0 | 753 | 6.719 | 4.084 / 4.332 | 2.668 | 0.053 | 0.317 | 0.012 | 0.993 | 0.083 |
+| `mesh` | 2 | 1 | 24 | 1.566 | 0.927 / 0.974 | 0.012 | 0.080 | 0.035 | 0.010 | 0.787 | 0.032 |
+| `mask` | 2 | 2 | 210 | 1.779 | 0.939 / 1.009 | 0.066 | 0.053 | 0.037 | 0.009 | 0.761 | 0.031 |
+| `motion` | 18 | 0 | 343 | 2.477 | 1.468 / 1.737 | 0.378 | 0.043 | 0.165 | 0.011 | 0.855 | 0.039 |
+| `dense-4k` | 1 | 0 | 7 938 | 1.774 | 1.049 / 1.160 | — | 0.129 | 0.036 | 0.009 | 0.872 | 0.048 |
+| `dense-16k` | 1 | 0 | 32 258 | 2.009 | 1.298 / 1.370 | 0.052 | 0.274 | 0.036 | 0.010 | 0.926 | 0.099 |
+
+| Case | Textures | Resident texture bytes | Frame geometry bytes | Cold upload |
+| --- | ---: | ---: | ---: | ---: |
+| `sprites` | 38 | 7 059 100 | 19 984 | 1.829 |
+| `tint` | 38 | 7 059 100 | 19 308 | 1.517 |
+| `mesh` | 1 | 65 536 | 656 | 0.040 |
+| `mask` | 0 | 0 | 6 312 | 0.001 |
+| `motion` | 1 | 1 048 576 | 8 532 | 0.213 |
+| `dense-4k` | 1 | 65 536 | 160 792 | 0.034 |
+| `dense-16k` | 1 | 65 536 | 649 240 | 0.034 |
+
+The cold frame is the first measured frame after the device, pipelines and
+textures exist; it excludes device creation and shader pipeline compilation but
+includes first use of them. Warm wall is the whole frame including `sample`, so
+the phase columns approximately add up to it. `dense-4k` and `dense-16k` are one textured grid
+mesh over `examples/fabric`'s committed PNG with 4 096 and 16 384 vertices;
+they are synthetic draw lists, not documents, because no committed project has a
+dense mesh. The five rig cases use the parity projects, clips and times but a
+fixed camera, not the browser-fitted parity camera.
+
 ## Retained reports
 
 `runs/native-parity/` holds `cases.json`, `pixi/`, `native/`,
 `native-parity-report.json` (every metric, tolerance, reason and PNG path) and
-`native-parity-report.md` (the table above). Nothing under `runs/` is committed.
+`native-parity-report.md` (the table above). `runs/native-bench/` holds
+`native-bench-report.json` and `native-bench-report.md` with every phase summary
+and the cold frame. Nothing under `runs/` is committed.
 
 ## Scope and limitations
 
@@ -149,3 +206,13 @@ Why these numbers:
   (6 % instead of 2–3 %).
 - `mask` and `motion` use one rig each; no case combines a mask with textured
   artwork because no committed fixture does.
+- The benchmark has no adapter allocator statistic: wgpu 30 exposes no resident
+  allocation query. Its memory rows are the uploaded texture bytes it can count
+  from the decoded images and the CPU geometry bytes a prepared frame holds.
+- The readback column includes GPU completion because mapping waits; `gpu` is
+  the pass span from timestamp queries and is absent on an adapter without
+  `TIMESTAMP_QUERY`. Neither number is an engine-level vsync or frame-pacing
+  measurement.
+- `sprites` and `tint` record no instanced quads at this camera and pose: a
+  rotated attachment is published as a triangle mesh, so their draw count is
+  the mesh path. `mesh` and `mask` cover quads.
