@@ -205,6 +205,10 @@ export function WebGpuStage(props: WebGpuStageProps) {
     let detach: (() => void) | undefined;
     let scheduled = 0;
     let rebuilding = false;
+    // A rebuild that exists because the device went away: when it cannot
+    // produce a replacement, the fallback has to name the loss rather than the
+    // adapter error the replacement attempt happened to raise.
+    let replacingDevice = false;
     const alive = () => !stopped;
 
     // A real loss cannot be recovered in place: rebuild the generation, which
@@ -213,8 +217,10 @@ export function WebGpuStage(props: WebGpuStageProps) {
     const recoverDevice = () => {
       if (rebuilding || !alive()) return;
       rebuilding = true;
+      replacingDevice = true;
       void life.current?.rebuild("device-lost").finally(() => {
         rebuilding = false;
+        replacingDevice = false;
       });
     };
 
@@ -336,6 +342,13 @@ export function WebGpuStage(props: WebGpuStageProps) {
         }
         return code;
       } catch (error) {
+        // A device destroyed between the plan and the draw throws before `draw`
+        // gets to report code 4, and the loss still owns the path: replace the
+        // device instead of ending the presentation on an exception.
+        if (generation.renderer.device_is_lost) {
+          recoverDevice();
+          return 4;
+        }
         // A lost surface and a lost device come back as return codes; anything
         // thrown here is neither. Naming it `surface-lost` would offer a
         // reconfigure for a defect it cannot repair, so it is reported as the
@@ -481,7 +494,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
         }
         schedule();
       },
-      onFallback: (failure, detail) => fail(failure, detail),
+      onFallback: (failure, detail) =>
+        fail(replacingDevice ? "device-lost" : failure, detail),
     });
     life.current = lifecycle;
     void lifecycle.start();

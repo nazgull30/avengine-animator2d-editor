@@ -2,6 +2,7 @@
 //
 //   npm run build:pages        # with fresh animator/crates/wasm-render packages
 //   node tests/rust-stage-live-edits.mjs [capture-dir]
+//   AVENGINE_FORCE_WEBGL2=1 node tests/rust-stage-live-edits.mjs   # fallback backend
 //
 // The browser compatibility matrix switches projects on the WebGPU and WebGL2
 // backends and reports what that costs, but it never edits a rig afterwards.
@@ -135,6 +136,17 @@ try {
   const overlays = page.locator(".stageOverlays");
   const exampleLabels = { orbit: "Orbit", ribbon: "Ribbon" };
   const evidence = { backend: {}, path: {}, mesh: {}, rig: {} };
+  // `AVENGINE_FORCE_WEBGL2=1` removes `navigator.gpu` before the studio starts,
+  // so the same live edits run on the fallback backend a browser without WebGPU
+  // uses. Every assertion below already reads the backend it presented on.
+  if (process.env.AVENGINE_FORCE_WEBGL2 === "1") {
+    await page.addInitScript(() => {
+      Object.defineProperty(window.navigator, "gpu", {
+        value: undefined,
+        configurable: true,
+      });
+    });
+  }
 
   const fact = async (name) => Number(await host.getAttribute(name));
   const backend = async () => {
