@@ -3012,6 +3012,7 @@ fn validate_locked_keys(doc: &AnimDocument) -> Result<(), ValidationError> {
                 .iter()
                 .any(|entry| entry.time_s == key.time_s),
             TransformChannel::Scale => track.scale.iter().any(|entry| entry.time_s == key.time_s),
+            TransformChannel::Shear => track.shear.iter().any(|entry| entry.time_s == key.time_s),
         });
         if !exists {
             return Err(ValidationError::InvalidValue {

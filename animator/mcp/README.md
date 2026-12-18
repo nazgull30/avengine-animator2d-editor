@@ -522,8 +522,9 @@ A bone lock protects that node's record, its transform track in every clip
 (including creating or removing one) and its transform entry in every named
 pose. A track lock protects one clip and node pair only, so another node in the
 same clip or the same node in another clip stays editable. A key lock protects
-the value and interpolation of one exact clip, node, channel and `time_s`, while
-sibling keys stay editable. A time range lock protects the set of authored key
+the value and interpolation of one exact clip, node, channel (`translation`,
+`rotation`, `scale` or `shear`) and `time_s`, while sibling keys stay
+editable. A time range lock protects the set of authored key
 times inside the inclusive `start_s..=end_s` bounds: inserting an in-range key,
 removing one, or moving a key into, out of or across the range is refused, while
 a value edit at an already keyed in-range time and every out-of-range key stay
@@ -1287,6 +1288,19 @@ instead of disappearing. `animator_patch` accepts the same two booleans on node
 `true` removes the field again. The runtime semantics — the filtered parent
 frame shared by the sampler, constraint solvers, bind and rest hierarchies —
 are specified in
+[`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Shear transforms and the shear channel
+
+`transform2d` and the node `rest`/`local` objects of `animator_patch` accept an
+optional `shear: { x, y }` beside translation, rotation and scale. Zero shear is
+the identity slant and is written by omission, so a node that never shears
+keeps its previous bytes. The same pair is a fourth transform channel:
+`set_keyframe`, `move_keyframe`, `remove_keyframe`, `set_locked_keys` and
+`apply_proposed_edits` accept `"channel": "shear"` with a `{ x, y }` value like
+translation and scale, `animator_select` reads authored shear back only while
+it is non-zero, and a shear key lock protects exactly that key without
+touching the node's other channels. Sample semantics are specified in
 [`../crates/runtime/README.md`](../crates/runtime/README.md).
 
 ## Slot range clipping masks

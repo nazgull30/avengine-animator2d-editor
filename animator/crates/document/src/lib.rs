@@ -137,7 +137,7 @@ pub enum ErrorCode {
     NotLoaded,
 }
 
-/// Keyframe value: scalar for rotation, vector for translation and scale.
+/// Keyframe value: scalar for rotation, vector for translation, scale and shear.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum KeyValue {
@@ -1561,14 +1561,27 @@ pub(crate) fn apply_command_unlocked(
                     };
                     upsert_vec2_key(&mut track.scale, key);
                 }
+                (TransformChannel::Shear, KeyValue::Vec2(value)) => {
+                    let key = Vec2Key {
+                        time_s,
+                        value,
+                        interpolation,
+                    };
+                    upsert_vec2_key(&mut track.shear, key);
+                }
                 (TransformChannel::Rotation, KeyValue::Vec2(_)) => {
                     return Err(CommandError::invalid_argument(
                         "rotation keyframes require a scalar value",
                     ));
                 }
-                (TransformChannel::Translation | TransformChannel::Scale, KeyValue::Scalar(_)) => {
+                (
+                    TransformChannel::Translation
+                    | TransformChannel::Scale
+                    | TransformChannel::Shear,
+                    KeyValue::Scalar(_),
+                ) => {
                     return Err(CommandError::invalid_argument(
-                        "translation and scale keyframes require a {x, y} value",
+                        "translation, scale and shear keyframes require a {x, y} value",
                     ));
                 }
             }
@@ -1594,6 +1607,7 @@ pub(crate) fn apply_command_unlocked(
                     move_vec2_key(&mut track.translation, from_time_s, to_time_s)
                 }
                 TransformChannel::Scale => move_vec2_key(&mut track.scale, from_time_s, to_time_s),
+                TransformChannel::Shear => move_vec2_key(&mut track.shear, from_time_s, to_time_s),
             }
         }
         Command::RemoveKeyframe {
@@ -1610,6 +1624,7 @@ pub(crate) fn apply_command_unlocked(
                 TransformChannel::Rotation => remove_scalar_key(&mut track.rotation, time_s),
                 TransformChannel::Translation => remove_vec2_key(&mut track.translation, time_s),
                 TransformChannel::Scale => remove_vec2_key(&mut track.scale, time_s),
+                TransformChannel::Shear => remove_vec2_key(&mut track.shear, time_s),
             }
         }
         Command::ApplyProposedEdits { edits, selections } => {

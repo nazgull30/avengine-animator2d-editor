@@ -335,9 +335,10 @@ suites live in `animator/mcp/tests` and are listed in the
 - Document space is right-handed: +X right, +Y up. Render adapters targeting a
   Y-down framebuffer flip Y at presentation only; schema values are never
   pre-flipped.
-- `Transform2d` is a TRS transform with fixed composition order `T * R * S`:
-  translation, rotation, non-uniform scale. Scale is dimensionless. Default /
-  identity is zero translation, zero rotation, scale `(1, 1)`.
+- `Transform2d` is a transform with fixed composition order `T * R * Sh * S`:
+  translation, rotation, non-uniform scale and a dimensionless shear pair
+  applied to the scaled axes before the rotation. Default / identity is zero
+  translation, zero rotation, scale `(1, 1)` and zero shear.
 
 ## Schema summary
 
@@ -921,11 +922,12 @@ whole list and an empty list unlocks every track.
 ```
 
 - A protected track is the `NodeTransformTrack` for that node in that clip:
-  its translation, rotation and scale keys, including creating or removing the
-  track. A pair that currently has no track may be locked; creating it later is
-  then still refused. Any command that changes the protected track is rejected
-  atomically as `invalid_argument` naming the node and clip, and the document,
-  revision and both history stacks stay untouched.
+  its translation, rotation, scale and shear keys, including creating or
+  removing the track. A pair that currently has no track may be locked;
+  creating it later is then still refused. Any command that changes the
+  protected track is rejected atomically as `invalid_argument` naming the node
+  and clip, and the document, revision and both history stacks stay
+  untouched.
 - The guard compares state before and after each command on the staged clone, so
   `set_keyframe`, `remove_keyframe`, `move_keyframe`, a clip-wide bake or
   correction, a batch and a whole `replace_document` cannot bypass it. Editing
@@ -949,8 +951,8 @@ whole list and an empty list unlocks every track.
 
 `locked_keys` is an optional top-level list of individual transform keyframes
 protected from document commands. Each entry addresses one key by `clip`,
-`node`, `channel` (`translation`, `rotation` or `scale`) and exact `time_s`, the
-same address a keyframe command uses; it stores no value, so the document's
+`node`, `channel` (`translation`, `rotation`, `scale` or `shear`) and exact
+`time_s`, the same address a keyframe command uses; it stores no value, so the
 current key is the locked key. The order is the authored order: `set_locked_keys`
 replaces the whole list and an empty list unlocks every key.
 
@@ -1451,11 +1453,12 @@ pose_id?, time_s)` and must not mutate the document.
    - a clip `mask` (`None` = all) restricts which nodes' transform tracks and
      which slots' attachment/draw-order tracks apply; `invert` flips membership.
 4. **Forward kinematics.** `world(root) = local(root)`; for a child,
-   `world(child) = world(parent) * local(child)` with `T * R * S` convention
-   when the node inherits both parent rotation and scale (the default). With
-   `inherit_rotation: false` or `inherit_scale: false` the parent's linear part
-   is decomposed into rotation and signed scale, the disabled component is
-   replaced by identity, and `world(child) = T(parent.translation) *
+   `world(child) = world(parent) * local(child)` with the local `T * R * Sh * S`
+   convention when the node inherits both parent rotation and scale (the
+   default). With `inherit_rotation: false` or `inherit_scale: false` the
+   parent's linear part is decomposed into rotation and signed scale, the
+   disabled component is replaced by identity, and `world(child) =
+   T(parent.translation) *
    R(inherited rotation) * S(inherited scale) * local(child)`. Matrix
    multiplication order and row/column layout must be fixed and documented by
    the runtime and identical across Rust and WASM/JS. That filtered parent frame
