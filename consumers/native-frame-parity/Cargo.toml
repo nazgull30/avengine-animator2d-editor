@@ -3,7 +3,7 @@ name = "avengine-animator-native-frame-parity"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Isolated native host that re-renders the Pixi parity captures on Metal and compares both products with one text-metric implementation"
+description = "Isolated native host that re-renders the Pixi parity captures on Metal, compares both products and measures native frame costs"
 
 # Its own workspace root, so the comparison tool is not a member of
 # `animator/Cargo.toml` and shares no build with the editor or with the

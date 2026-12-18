@@ -347,6 +347,45 @@ Two limits belong to those numbers: frame pacing is vsync-limited, so any cost
 below about 14 ms is invisible in it; and no hardware GPU execution time exists
 anywhere in either host — the benchmark reports GPU-process task time and says so.
 
+### Native Metal frame costs
+
+A separate host-owned benchmark, `native-frame-bench` in
+[`consumers/native-frame-parity`](../consumers/native-frame-parity/README.md),
+measures the production draw list through Metal without a browser or window. It
+runs on 2026-12-18 on macOS 15.1, Apple M1 (8 cores, 8 GiB), Rust 1.99.1,
+`wgpu 30.0.1`, release profile, shared host at 1-minute load 2.2, `512x512`
+`Rgba8Unorm`, 10 warmup and 40 measured frames per case. Columns are host
+wall-clock milliseconds unless marked GPU, warm wall is the whole frame including
+sample, and the cold column is the first frame after device, pipelines and
+textures exist.
+
+| Workload | Draws | Sample+plan | Prepare | Record | Submit | Readback | GPU pass | Cold wall | Warm wall median/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| raptor `walk`, 38 textures | 36 | 1.463 | 0.056 | 0.338 | 0.012 | 1.064 | 0.075 | 5.160 | 2.938 / 3.025 |
+| raptor `roar`, 38 textures | 35 | 2.674 | 0.053 | 0.317 | 0.012 | 0.993 | 0.083 | 6.719 | 4.084 / 4.332 |
+| fabric `breeze` | 2 | 0.012 | 0.080 | 0.035 | 0.010 | 0.787 | 0.032 | 1.566 | 0.927 / 0.974 |
+| marionette masked `wave` | 2 | 0.068 | 0.053 | 0.037 | 0.009 | 0.761 | 0.031 | 1.779 | 0.939 / 1.009 |
+| spineboy `run` | 18 | 0.382 | 0.043 | 0.165 | 0.011 | 0.855 | 0.039 | 2.477 | 1.468 / 1.737 |
+| dense mesh, 4 096 vertices | 1 | 0.013 | 0.129 | 0.036 | 0.009 | 0.872 | 0.048 | 1.774 | 1.049 / 1.160 |
+| dense mesh, 16 384 vertices | 1 | 0.052 | 0.274 | 0.036 | 0.010 | 0.926 | 0.099 | 2.009 | 1.298 / 1.370 |
+
+Memory is the same run's countable state: the raptor set is 38 textures and
+7 059 100 resident bytes, spineboy 1 texture and 1 048 576 bytes, fabric and the
+dense meshes 65 536 bytes each, and a prepared dense 16 384-vertex frame holds
+649 240 geometry bytes. The adapter exposes no allocator statistic, so these are
+uploaded image bytes and prepared CPU geometry bytes, not device heap totals.
+
+Against the proposals below, on this one machine: draw calls stay at or below 36
+of 256; prepared geometry stays below 1.5 MiB; resident texture bytes stay below
+32 MiB; and total host wall time at `512x512` stays below 8 ms warm and below
+6.72 ms cold, with the GPU pass at or below 0.14 ms. Two differences matter. The
+committed raptor set needs 38 distinct textures, above the proposed 16, so that
+budget is not met by an existing fixture. And the 0.5 ms draw-list budget is
+stated for 1 152 vertices and 33 drawables, while the measured sample includes
+38 textured attachments and runtime sampling, so only the CPU plan (0.052 ms at
+16 384 vertices) is directly comparable. Android and ARMv7 budgets remain
+unmeasured by this benchmark.
+
 ### Proposed (not measured)
 
 Budgets a native adapter should be held to before it can replace or shadow the
@@ -402,6 +441,9 @@ cargo test --offline --manifest-path animator/Cargo.toml -p avengine-animator-re
 # Window-free capture: offscreen target, padded readback and PNG evidence.
 cargo test --offline --manifest-path animator/Cargo.toml \
   -p avengine-animator-render --features wgpu --test capture -- --nocapture
+# Native frame costs on the host Metal adapter, release profile.
+cargo run --release --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin native-frame-bench -- runs/native-bench
 ```
 ```sh
 # Mobile baseline: production shaders with no adapter, then limits and the host adapter.

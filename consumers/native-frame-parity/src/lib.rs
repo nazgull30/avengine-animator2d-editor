@@ -26,6 +26,8 @@ use avengine_animator_runtime::SampleRequest;
 use avengine_animator_schema::{AnimDocument, AssetId, BlendMode, Vec2};
 use serde_json::{Map, Value, json};
 
+pub mod bench;
+
 /// Metric grid the comparison records, matching the editor's pixel reference.
 pub const GRID: [usize; 2] = [16, 16];
 
@@ -866,6 +868,8 @@ struct DeviceHost {
     pipelines: Pipelines,
     sampler: wgpu::Sampler,
     white: wgpu::TextureView,
+    /// Whether the adapter and device expose the timestamp query pair.
+    timestamps: bool,
 }
 
 impl DeviceHost {
@@ -884,9 +888,15 @@ impl DeviceHost {
                 info.backend
             ));
         }
+        let requested = wgpu::Features::TIMESTAMP_QUERY;
+        let timestamps = adapter.features().contains(requested);
         let (device, queue) = pollster(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("animator parity device"),
-            required_features: wgpu::Features::empty(),
+            required_features: if timestamps {
+                requested
+            } else {
+                wgpu::Features::empty()
+            },
             required_limits: wgpu::Limits::downlevel_defaults(),
             ..Default::default()
         }))
@@ -901,6 +911,7 @@ impl DeviceHost {
             pipelines,
             sampler,
             white,
+            timestamps,
         })
     }
 
