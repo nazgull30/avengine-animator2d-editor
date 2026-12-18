@@ -68,6 +68,7 @@ mod motion_variants;
 mod noise_motion;
 mod parameter;
 mod path;
+mod path_deform;
 mod periodic_motion;
 mod path_smoothing;
 mod playback;
@@ -156,6 +157,7 @@ pub use motion_variants::{
     MotionVariantsRequest, SupportDrift, SupportPoint, VariantChannelOffsets,
     bake_motion_variant_interval, generate_motion_variants,
 };
+pub use path_deform::{PathDeformSample, clip_path_deform_offsets, sample_path_deform_offsets};
 pub use path::{
     PATH_DEGENERATE_TANGENT, PATH_LENGTH_TOLERANCE, PATH_MAX_KNOTS_PER_SEGMENT, PATH_MAX_SEGMENTS,
     PATH_MAX_SUBDIVISION_DEPTH, PATH_MIN_TANGENT_SPEED, PATH_PARAMETER_BISECTION_STEPS,
@@ -825,6 +827,31 @@ fn keyed_path_track<'a>(
     .filter(|track| !track.is_empty())
 }
 
+/// Interpolated live-point deformation of one path constraint at the sampled
+/// time.
+///
+/// A clip without a deformation block, or one whose block is empty, yields an
+/// empty vector, so a deformation-free document takes no extra work. `time_s` in
+/// the influence context is already the source key time, so the block is never
+/// retimed twice.
+fn path_deformation(
+    influence: Option<InfluenceContext<'_>>,
+    constraint: &ConstraintId,
+) -> Vec<Vec2> {
+    influence
+        .and_then(|context| {
+            context.clip.and_then(|clip| {
+                path_deform::clip_path_deform_offsets_at_source_time(
+                    clip,
+                    constraint,
+                    0,
+                    context.time_s,
+                )
+            })
+        })
+        .unwrap_or_default()
+}
+
 /// Effective `spacing` and `start` of one path constraint at the clip-local
 /// sample time.
 ///
@@ -1293,18 +1320,21 @@ fn apply_constraints(
                 start,
                 mode,
             } => {
-                // Keyed placement is interpolated first, then the evaluated
-                // path is solved with the sampled distance and spacing, so an
-                // open path still clamps and a closed path still wraps.
+                // Keyed placement and the keyed curve deformation are resolved
+                // first, then the evaluated path is solved with the sampled
+                // distance and spacing, so an open path still clamps and a
+                // closed path still wraps.
                 let (spacing, start) =
                     path_placement(influence, &constraint.id, *spacing, *start);
+                let path =
+                    path_deform::offset_path_spec(path, &path_deformation(influence, &constraint.id));
                 let solved = modifier::solve_bone_path(
                     &solve_context,
                     &constraint.id,
                     locals,
                     &worlds,
                     chain,
-                    path,
+                    &path,
                     spacing,
                     start,
                     *mode,
@@ -1320,10 +1350,12 @@ fn apply_constraints(
                 start,
                 mode,
             } => {
-                // The live curve is resolved before this entry solves it; the
-                // keyed placement is interpolated on the same pre-solve step.
+                // The live curve and its deformation are resolved before this
+                // entry solves it; the keyed placement is interpolated on the
+                // same pre-solve step.
                 let (spacing, start) =
                     path_placement(influence, &constraint.id, *spacing, *start);
+                let deformation = path_deformation(influence, &constraint.id);
                 let solved = modifier::solve_weighted_path(
                     &solve_context,
                     &constraint.id,
@@ -1331,6 +1363,7 @@ fn apply_constraints(
                     &worlds,
                     chain,
                     path,
+                    &deformation,
                     spacing,
                     start,
                     *mode,

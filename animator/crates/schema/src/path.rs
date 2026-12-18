@@ -15,7 +15,7 @@
 //!   point at authoring time.
 
 use serde::{Deserialize, Serialize};
-use crate::document::ScalarKey;
+use crate::document::{Interpolation, ScalarKey};
 use crate::geometry::Vec2;
 use crate::id::{ConstraintId, NodeId};
 
@@ -133,6 +133,27 @@ impl PathSpec {
             segments,
             closed,
         }
+    }
+
+    /// Every authored point in start, control and end order, which is the order
+    /// a [`PathDeform`] key indexes.
+    pub fn points(&self) -> impl Iterator<Item = Vec2> {
+        std::iter::once(self.start).chain(self.segments.iter().flat_map(|segment| {
+            let mut points: [Option<Vec2>; 3] = [None, None, None];
+            match *segment {
+                PathSegment::Line { to } => points[0] = Some(to),
+                PathSegment::Cubic {
+                    control1,
+                    control2,
+                    to,
+                } => {
+                    points[0] = Some(control1);
+                    points[1] = Some(control2);
+                    points[2] = Some(to);
+                }
+            }
+            points.into_iter().flatten()
+        }))
     }
 
     /// Whether any segment can contribute length starting from the path start.
@@ -402,12 +423,97 @@ pub struct PathTrack {
     pub start: Vec<ScalarKey>,
     #[serde(default)]
     pub spacing: Vec<ScalarKey>,
+    /// Optional sparse knot and handle deformation of the curve itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deform: Option<PathDeform>,
 }
 
 impl PathTrack {
-    /// Whether neither channel carries a key, which the schema rejects.
+    /// Whether neither channel nor the deformation block carries a key, which
+    /// the schema rejects.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.start.is_empty() && self.spacing.is_empty()
+        self.start.is_empty()
+            && self.spacing.is_empty()
+            && self.deform.as_ref().is_none_or(PathDeform::is_empty)
+    }
+}
+
+/// Displacement of one authored path point: a knot or a Bezier handle.
+///
+/// `point` indexes the path's authored points in start, control and end order,
+/// the order [`PathSpec::points`] and [`WeightedPathSpec::points`] report.
+/// `offset` is a document-space displacement in rig units (+X right, +Y up).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathPointOffset {
+    pub point: u16,
+    pub offset: Vec2,
+}
+
+/// One keyed sparse deformation state of a path, in clip-local seconds.
+///
+/// `offsets` is sparse: a point absent from a key has a zero offset there, so a
+/// track costs one entry per moving knot or handle per key rather than one per
+/// point. The canonical encoding is strictly increasing `point` with no
+/// repeats, which validation enforces instead of sorting.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathDeformKey {
+    pub time_s: f64,
+    #[serde(default)]
+    pub offsets: Vec<PathPointOffset>,
+    #[serde(default)]
+    pub interpolation: Interpolation,
+}
+
+/// Exact authored topology a path deformation track was authored against.
+///
+/// `points` records the ordered rest points (`start`, then every control and
+/// end point) and `closed` the authored wrap flag. Validation compares this with
+/// the addressed constraint's path, so a track whose path was reordered, moved
+/// or closed differently is rejected even when the point count still matches.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathTopologyBinding {
+    pub points: Vec<Vec2>,
+    pub closed: bool,
+}
+
+/// Sparse knot and handle deformation of one path constraint's own curve.
+///
+/// Unlike the `start` and `spacing` channels of a [`PathTrack`], which place
+/// the chain along the curve, this block keys the curve itself: each key
+/// displaces individual authored points by a document-space offset. Offsets are
+/// added to the *live* points, so a free point moves by the offset directly and
+/// a weighted point moves by the offset after its normalized influence average,
+/// which keeps a deformation independent of the driver weights. The deformed
+/// curve is resolved before arc length, `start`, `spacing` and `chain_scale`
+/// placement apply, so a moved knot changes both the sampled position and the
+/// curve's length.
+///
+/// Sparse and optional: a track without this block keeps its exact v8 bytes and
+/// the authored rest curve, so the block is part of the same v8 keyed path
+/// track rather than a separate schema version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathDeform {
+    /// Topology the sparse `point` indices were authored against.
+    pub topology: PathTopologyBinding,
+    #[serde(default)]
+    pub keys: Vec<PathDeformKey>,
+}
+
+impl PathDeform {
+    /// Whether the block carries no key, which the schema rejects.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Number of authored points this track's offsets may address.
+    #[must_use]
+    pub fn point_count(&self) -> usize {
+        self.topology.points.len()
     }
 }
