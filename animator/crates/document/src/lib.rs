@@ -3642,6 +3642,7 @@ fn find_or_create_path_track<'a>(
         constraint: constraint.clone(),
         start: Vec::new(),
         spacing: Vec::new(),
+        deform: None,
     });
     clip.path_tracks
         .last_mut()

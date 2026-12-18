@@ -96,6 +96,7 @@ fn keyed_track(start: Vec<ScalarKey>, spacing: Vec<ScalarKey>) -> PathTrack {
         constraint: "chain_on_path".into(),
         start,
         spacing,
+        deform: None,
     }
 }
 
