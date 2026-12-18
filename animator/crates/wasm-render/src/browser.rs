@@ -348,6 +348,7 @@ impl BrowserRenderer {
             return Err(JsError::new("canvas dimensions must be non-zero"));
         }
         let (surface, surface_format, surface_alpha) = configure_surface(
+            wgpu::Backend::BrowserWebGpu,
             &host.instance,
             &host.device,
             &host.adapter,
@@ -406,8 +407,14 @@ impl BrowserRenderer {
                 .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
                 .map_err(|error| JsError::new(&format!("no WebGL2 canvas surface: {error}")))?;
             let host = request_gl_device(instance, &surface).await?;
-            let (surface_format, surface_alpha) =
-                configure_existing_surface(&surface, &host.device, &host.adapter, width, height)?;
+            let (surface_format, surface_alpha) = configure_existing_surface(
+                wgpu::Backend::Gl,
+                &surface,
+                &host.device,
+                &host.adapter,
+                width,
+                height,
+            )?;
             let mut renderer = Self::from_host(
                 host,
                 width,
@@ -1023,6 +1030,7 @@ impl BrowserRenderer {
         };
         self.surface = None;
         let (surface, format, alpha) = configure_surface(
+            self.info.backend,
             &self.instance,
             &self.device,
             &self.adapter,
@@ -1061,6 +1069,7 @@ impl BrowserRenderer {
             canvas.set_height(height);
             self.surface = None;
             let (surface, format, alpha) = configure_surface(
+                self.info.backend,
                 &self.instance,
                 &self.device,
                 &self.adapter,
@@ -1404,6 +1413,7 @@ fn offscreen_target(
 
 /// Build and configure a canvas surface, choosing a format the browser offers.
 fn configure_surface(
+    backend: wgpu::Backend,
     instance: &wgpu::Instance,
     device: &wgpu::Device,
     adapter: &wgpu::Adapter,
@@ -1421,21 +1431,32 @@ fn configure_surface(
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
         .map_err(|error| JsError::new(&format!("no canvas surface: {error}")))?;
-    let (format, alpha) = configure_existing_surface(&surface, device, adapter, width, height)?;
+    let (format, alpha) =
+        configure_existing_surface(backend, &surface, device, adapter, width, height)?;
     Ok((surface, format, alpha))
 }
 
 /// Alpha mode to configure a canvas surface with, from what it offers.
 ///
-/// Premultiplied alpha is the WebGPU canvas default and keeps the guide layer
-/// visible behind the artwork. The GL backend reports only `Opaque`, and asking
-/// it for an unsupported mode traps instead of returning an error, so the first
-/// reported mode is the fallback; `None` means the surface offered none.
-fn surface_alpha_mode(modes: &[CompositeAlphaMode]) -> Option<CompositeAlphaMode> {
-    if modes.contains(&CompositeAlphaMode::PreMultiplied) {
-        return Some(CompositeAlphaMode::PreMultiplied);
+/// Premultiplied alpha keeps the layer the editor draws behind the artwork -
+/// reference media, onion skins, the grid and the world axes - composited by the
+/// page through the cleared pixels. The WebGPU canvas presents that way by
+/// default, but wgpu's web backend advertises only `Opaque` for it while still
+/// accepting `PreMultiplied` when the surface is configured, so the WebGPU
+/// generation asks for it directly instead of trusting the list.
+///
+/// A GL canvas is different: asking it for a mode the backend does not support
+/// traps the wasm host instead of returning an error, and its reported `Opaque`
+/// mode still composites the cleared alpha, so the first reported mode is used
+/// there. `None` means the surface offered none.
+fn surface_alpha_mode(
+    backend: wgpu::Backend,
+    modes: &[CompositeAlphaMode],
+) -> Option<CompositeAlphaMode> {
+    if backend == wgpu::Backend::Gl {
+        return modes.first().copied();
     }
-    modes.first().copied()
+    Some(CompositeAlphaMode::PreMultiplied)
 }
 
 /// Configure a surface that already exists and report what it presents with.
@@ -1444,6 +1465,7 @@ fn surface_alpha_mode(modes: &[CompositeAlphaMode]) -> Option<CompositeAlphaMode
 /// reports for this exact canvas, so the caller's pipelines and the receipt
 /// describe the surface the browser will composite.
 fn configure_existing_surface(
+    backend: wgpu::Backend,
     surface: &wgpu::Surface<'_>,
     device: &wgpu::Device,
     adapter: &wgpu::Adapter,
@@ -1465,14 +1487,10 @@ fn configure_existing_surface(
         .ok_or_else(|| JsError::new("canvas reports no default surface configuration"))?;
     config.format = format;
     config.present_mode = wgpu::PresentMode::Fifo;
-    // A transparent canvas lets the editor draw reference guides behind the
-    // artwork: the page composites the cleared alpha. The WebGPU canvas wants
-    // premultiplied alpha, but the GL backend advertises only the modes it can
-    // configure, and asking for an unsupported one traps the wasm host instead
-    // of returning an error. Pick from the reported capabilities; a WebGL2
-    // canvas still keeps its alpha channel, so the page composites the cleared
-    // pixels with a supported mode.
-    let alpha = surface_alpha_mode(&capabilities.alpha_modes)
+    // A transparent canvas lets the editor draw reference guides, the grid and
+    // the world axes behind the artwork: the page composites the cleared alpha.
+    // The backend decides how that mode is chosen; see `surface_alpha_mode`.
+    let alpha = surface_alpha_mode(backend, &capabilities.alpha_modes)
         .ok_or_else(|| JsError::new("canvas reports no surface alpha mode"))?;
     config.alpha_mode = alpha;
     surface.configure(device, &config);

@@ -79,8 +79,10 @@ const pixel = (image, x, y) => {
   return [image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]];
 };
 const magenta = ([r, g, b]) => r > 70 && b > 70 && g < 60;
+// The Rust pane shows the same stage backdrop as the PixiJS one, including the
+// work grid over it; a grid line is only a few levels brighter than the pane.
 const stageBackground = ([r, g, b]) =>
-  Math.abs(r - 10) < 12 && Math.abs(g - 13) < 12 && Math.abs(b - 18) < 12;
+  Math.abs(r - 25) < 14 && Math.abs(g - 28) < 14 && Math.abs(b - 34) < 14;
 
 const server = await preview({
   build: { outDir: "dist" },

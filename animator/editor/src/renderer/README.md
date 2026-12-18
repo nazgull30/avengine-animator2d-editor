@@ -66,6 +66,31 @@ whose textured batch has no resident asset traps the WASM host, which looked
 like a stage failure and produced an early partial frame; the readiness flag
 removes both.
 
+## Stage chrome: backdrop, grid and axes
+
+The PixiJS stage paints its backdrop as the `#191c22` viewport colour, its work
+grid as a CSS background and its two world axes as DOM lines above the guide
+layer and under the artwork. The Rust pane reproduces that stack from one
+source: `stageGrid` in [`../editorCamera.ts`](../editorCamera.ts) turns the
+shared camera into the grid cell, the grid placement and the two axis offsets,
+and both stages place their chrome with it.
+
+The pane order is the PixiJS order: stage colour and grid, the guide canvas
+([`StageGuides`](reference/StageGuides.tsx)), the world axes, the Rust canvas and
+then the editing overlays. That stack only works while the presented canvas is
+transparent, so the WebGPU generation configures premultiplied alpha; an opaque
+surface paints over the grid, the axes and the reference media. The WebGL2
+generation uses the mode its surface reports, which still composites the cleared
+alpha.
+
+[`../../tests/rust-stage-grid.mjs`](../../tests/rust-stage-grid.mjs) compares the
+composited pane of both renderers, on WebGPU and on WebGL2, at the same camera:
+backdrop colour, grid cell and phase, axis offsets and colours, and the outer
+ring of the pane after a pan, a zoom and a device-pixel-ratio change, plus the
+grid and axis visibility controls, Preview, and the reference above the grid and
+under the axes. The clean capture path stays untouched: it clears to `#0a0d12`
+offscreen.
+
 ## Presentation without per-frame readback
 
 `BrowserRenderer.create_for_canvas` creates a surface from the caller's

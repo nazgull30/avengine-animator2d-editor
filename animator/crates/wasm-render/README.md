@@ -322,12 +322,14 @@ again without reloading the document or the page.
 - A lost device is reported, not rebuilt here: the host owner creates a new
   renderer, which is what the editor does before falling back.
 - The browser canvas is configured with a non-srgb format the adapter offers, so
-  the shared pipelines keep their blend state without an sRGB conversion step,
-  and with premultiplied alpha when the surface reports it, otherwise the first
-  reported mode. The GL backend reports only `Opaque`; asking it for
-  `PreMultiplied` used to trap the wasm host, so the choice is capability-led.
-  The WebGL2 context still keeps its alpha channel, so the page composites the
-  cleared pixels over the guides behind the canvas.
+  the shared pipelines keep their blend state without an sRGB conversion step.
+  The WebGPU generation presents premultiplied alpha, which is what makes the
+  page composite the cleared pixels over the guides, grid and axes the editor
+  draws behind the canvas; wgpu's web backend advertises only `Opaque` for that
+  surface even though it accepts `PreMultiplied` when configured. The GL backend
+  is capability-led instead: asking it for a mode it does not support traps the
+  wasm host, and its reported `Opaque` mode still composites the cleared alpha,
+  so the WebGL2 generation uses the first mode the surface reports.
 - The canvas receipt reads the composited element through a screenshot, so it
   asserts the pixels the browser shows at device scale 1; a rotated, scaled or
   filtered canvas element is outside it.
