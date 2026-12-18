@@ -152191,7 +152191,7 @@
                         ),
                         (
                             time_s: 0.16666666666666666,
-                            value: -3.1086244689504387e-15,
+                            value: -3.108624468950439e-15,
                             interpolation: (
                                 mode: "linear",
                             ),
@@ -155788,7 +155788,86 @@
                     ],
                 ),
             ],
-            attachment_tracks: [],
+            attachment_tracks: [
+                (
+                    slot: "eye-back-iris",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.07315152,
+                            attachment: Some("spring-cape.eye-back-iris.eye-back-iris"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-back-pupil",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.07315152,
+                            attachment: Some("spring-cape.eye-back-pupil.eye-back-pupil"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-back-white",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.07315152,
+                            attachment: Some("spring-cape.eye-back-white.eye-back-white"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-front-iris",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.07315152,
+                            attachment: Some("spring-cape.eye-front-iris.eye-front-iris"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-front-pupil",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.07315152,
+                            attachment: Some("spring-cape.eye-front-pupil.eye-front-pupil"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-front-white",
+                    keys: [
+                        (
+                            time_s: 0.03333333,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.07315152,
+                            attachment: Some("spring-cape.eye-front-white.eye-front-white"),
+                        ),
+                    ],
+                ),
+            ],
             draw_order_tracks: [],
             events: [],
         ),
@@ -156829,7 +156908,7 @@
                         ),
                         (
                             time_s: 0.23333333333333336,
-                            value: 9.10259245756606e-9,
+                            value: 9.102592457566061e-9,
                             interpolation: (
                                 mode: "linear",
                             ),
@@ -169924,7 +170003,7 @@
                         ),
                         (
                             time_s: 0.48333333333333334,
-                            value: 8.881784197001009e-16,
+                            value: 8.88178419700101e-16,
                             interpolation: (
                                 mode: "linear",
                             ),
@@ -202957,7 +203036,7 @@
                         ),
                         (
                             time_s: 2.216666666666667,
-                            value: -3.1086244689504387e-15,
+                            value: -3.108624468950439e-15,
                             interpolation: (
                                 mode: "linear",
                             ),
@@ -215662,7 +215741,134 @@
                     scale: [],
                 ),
             ],
-            attachment_tracks: [],
+            attachment_tracks: [
+                (
+                    slot: "eye-back-iris",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.17315152,
+                            attachment: Some("spring-cape.eye-back-iris.eye-back-iris"),
+                        ),
+                        (
+                            time_s: 2.266667,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 2.3,
+                            attachment: Some("spring-cape.eye-back-iris.eye-back-iris"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-back-pupil",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.17315152,
+                            attachment: Some("spring-cape.eye-back-pupil.eye-back-pupil"),
+                        ),
+                        (
+                            time_s: 2.266667,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 2.3,
+                            attachment: Some("spring-cape.eye-back-pupil.eye-back-pupil"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-back-white",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.17315152,
+                            attachment: Some("spring-cape.eye-back-white.eye-back-white"),
+                        ),
+                        (
+                            time_s: 2.266667,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 2.3,
+                            attachment: Some("spring-cape.eye-back-white.eye-back-white"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-front-iris",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.17315152,
+                            attachment: Some("spring-cape.eye-front-iris.eye-front-iris"),
+                        ),
+                        (
+                            time_s: 2.266667,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 2.3,
+                            attachment: Some("spring-cape.eye-front-iris.eye-front-iris"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-front-pupil",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.17315152,
+                            attachment: Some("spring-cape.eye-front-pupil.eye-front-pupil"),
+                        ),
+                        (
+                            time_s: 2.266667,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 2.3,
+                            attachment: Some("spring-cape.eye-front-pupil.eye-front-pupil"),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "eye-front-white",
+                    keys: [
+                        (
+                            time_s: 0.13333334,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 0.17315152,
+                            attachment: Some("spring-cape.eye-front-white.eye-front-white"),
+                        ),
+                        (
+                            time_s: 2.266667,
+                            attachment: None,
+                        ),
+                        (
+                            time_s: 2.3,
+                            attachment: Some("spring-cape.eye-front-white.eye-front-white"),
+                        ),
+                    ],
+                ),
+            ],
             draw_order_tracks: [],
             events: [],
         ),
