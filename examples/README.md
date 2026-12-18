@@ -240,23 +240,41 @@ any copy of the folder, and keep it in any ZIP made from the folder.
 
 ## Vine
 
-A single curling vine drawn with one licensed image, grown by rotating a chain
-one bone at a time and then swaying in a light wind. It is the repository's
-smallest art-only growth example: one skin, one textured attachment, nine
-bones and two clips.
+A single curling vine drawn with one licensed image, grown by driving a path
+and then swaying in a light wind. It is the repository's smallest art-only
+growth example and its path-constraint showcase: one skin, one textured
+attachment, four path drivers, a thirteen-bone chain and two clips.
 
 Open it with **Examples → Vine**, or use **Project → Open Project folder** and
 choose the `vine` folder containing `animator.ron`.
 
-- Press **Play** to watch **Grow**. The clip does not loop: the stem sweeps
-  upward, its bends settle, and it holds the grown shape at the end. Pause, pick
-  **Sway** from the clip menu and play again for the looped idle sway.
-- Scrub the **Frame** ruler: each segment's rotation is keyed in sequence, so the
-  curl appears to unroll from the root outward instead of the whole stem moving
-  at once.
+- Press **Play** to watch **Grow**. The clip does not loop: the stem extends
+  along its path, its bends settle, and it holds the grown shape at the end.
+  Pause, pick **Sway** from the clip menu and play again for the looped idle
+  sway.
+- The rig is a `weighted_path` constraint in `chain_scale` placement. The four
+  `vine-control` bones bend the curve, and the thirteen `vine1`…`vine13` bones
+  ride it, each one stretching to reach the next arc-length sample. Select a
+  control bone and open **Graph** to see the rotation and scale keys that shape
+  the growth. Only the first chain bone, `vine1`, also has scale keys.
+- **Grow** also keys the path spacing under **Path**, so the chain starts
+  nearly collapsed and lengthens as the vine grows. The spacing curve compensates
+  for differences in arc-length sampling along the bends. **Slot colour** fades
+  the stem from warm gold to near white by 10.37 s.
+- Scrub the **Frame** ruler: the driver keys advance in sequence, so the curl
+  appears to unroll from the root outward instead of the whole stem moving at
+  once.
 - The **Setup** panel lists one image, `vine`. The document binds it through its
   `textures` map (`vine` → `parts/vine.png`); **Replace image** swaps the bytes
   without touching the rig.
+
+`node --test animator/mcp/tests/standalone-vine.mjs` checks the rig shape, the
+Grow and Sway keys, the colour track and the reopen round trip through the
+standalone MCP surface, and compares sampled landmarks with the upstream Spine
+timeline when `ANIMATOR_VINE_REFERENCE` names a generated landmark file.
+When generating landmarks, evaluate each scale axis with its own Bézier controls:
+the first four values describe X and the next four describe Y. Using X controls
+for both axes distorts the driver poses between keys.
 
 The art is third-party material under a noncommercial licence: see
 [`examples/vine/license.txt`](vine/license.txt). Keep that file beside `animator.ron` in
