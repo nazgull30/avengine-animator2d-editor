@@ -3,9 +3,12 @@
 //
 //   npm run build:pages   # or build animator/crates/wasm-render/pkg
 //   node tests/capture-frame.mjs
+//   AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-frame.mjs
 //
 // The page loads the editor's own transpiled capture modules and the built
-// WebGPU package. Every capture is read back from the renderer's colour target,
+// package for the selected backend. With `AVENGINE_CAPTURE_BACKEND=webgl2`
+// `navigator.gpu` is hidden before any page script, so the same PNG, sheet and
+// seek checks run through the WebGL2 fallback package and its offscreen target. Every capture is read back from the renderer's colour target,
 // so the checks assert what a seek actually produced: the same request twice is
 // byte identical, a different time differs, a different camera differs, an
 // opaque request is fully opaque, a transparent request clears only the shared
@@ -30,12 +33,24 @@ import { compileModules } from "./transpile-modules.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const editor = resolve(HERE, "..");
 const root = resolve(editor, "../..");
-const pkg = resolve(process.env.AVENGINE_WASM_RENDER_PKG ?? join(root, "animator/crates/wasm-render/pkg"));
+const pkg = resolve(
+  process.env.AVENGINE_WASM_RENDER_PKG ??
+    join(
+      root,
+      process.env.AVENGINE_CAPTURE_BACKEND === "webgl2"
+        ? "animator/crates/wasm-render/pkg-webgl"
+        : "animator/crates/wasm-render/pkg",
+    ),
+);
+const BACKEND = process.env.AVENGINE_CAPTURE_BACKEND === "webgl2" ? "webgl2" : "webgpu";
 const project = join(root, "examples/fabric");
 
 const BUILD_HINT =
-  `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
-  `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build.sh "$PWD/runs/wasm-render"`;
+  BACKEND === "webgl2"
+    ? `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
+      `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build-webgl.sh "$PWD/animator/crates/wasm-render/pkg-webgl"`
+    : `CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" ` +
+      `CARGO_PROFILE_DEV_DEBUG=0 animator/crates/wasm-render/build.sh "$PWD/runs/wasm-render"`;
 
 const ENTRY = "avengine_animator_wasm_render.js";
 const WASM = "avengine_animator_wasm_render_bg.wasm";
@@ -47,7 +62,7 @@ try {
   entryBytes = null;
 }
 if (!entryBytes) {
-  console.log(`skip: the WebGPU package is not built at ${pkg}`);
+  console.log(`skip: the ${BACKEND === "webgl2" ? "WebGL2" : "WebGPU"} package is not built at ${pkg}`);
   console.log(`build it with: ${BUILD_HINT}`);
   process.exit(0);
 }
@@ -68,12 +83,17 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/alpha.ts",
   "src/capture/sheet.ts",
   "src/capture/png.ts",
+  "src/video/codec/names.ts",
+  "src/video/codec/errors.ts",
   "src/capture/frame.ts",
+  "src/decodedImage.ts",
   "src/capture/fit.ts",
   "src/capture/handler.ts",
   "src/capture/preview.ts",
   "src/capture/bridge.ts",
   "src/video/render/fit.ts",
+  "src/video/sheet/plan.ts",
+  "src/video/render/plan.ts",
   "src/renderer/gpuPackage.ts",
   "src/renderer/backends.ts",
   "src/renderer/textures.ts",
@@ -97,6 +117,8 @@ const harness = `<!doctype html>
       import { openCapture } from "/src/capture/frame.mjs";
       import { encodePngBase64 } from "/src/capture/png.mjs";
       import { capturePreviewPng } from "/src/capture/preview.mjs";
+      import { capturePngSequence } from "/src/capture/png.mjs";
+      import { captureSpriteSheet } from "/src/capture/sheet.mjs";
 
       const WIDTH = 320;
       const HEIGHT = 160;
@@ -189,6 +211,7 @@ const harness = `<!doctype html>
           rgba: transparent.rgba,
         });
         const adapter = session.adapter;
+        const backend = session.backend;
         const resident = session.resident_textures;
         session.close();
         const sheet = await capturePreviewPng(source, {
@@ -201,9 +224,65 @@ const harness = `<!doctype html>
           times_s: [0, 0.5, 0],
           columns: 2,
         });
+        const sequenceRequest = {
+          width: 160,
+          height: 80,
+          clip: "breeze",
+          skin: "fabric",
+          camera: { scale: 0.2, origin_px: [80, 40] },
+          alpha: 0,
+          stem: "breeze",
+          times_s: [0, 0.5, 0],
+        };
+        const sequence = await capturePngSequence(source, sequenceRequest);
+        const sequenceAgain = await capturePngSequence(source, sequenceRequest);
+        const spriteSheet = await captureSpriteSheet(source, {
+          width: 160,
+          height: 80,
+          clip: "breeze",
+          skin: "fabric",
+          camera: { scale: 0.2, origin_px: [80, 40] },
+          background: "#203040",
+          padding: 4,
+          columns: 2,
+          times_s: [0, 0.5, 0],
+        });
+        const transparentSheet = await captureSpriteSheet(source, {
+          width: 160,
+          height: 80,
+          clip: "breeze",
+          skin: "fabric",
+          camera: { scale: 0.2, origin_px: [80, 40] },
+          background: "transparent",
+          padding: 4,
+          columns: 2,
+          times_s: [0, 0.5, 0],
+        });
+        const progress = [];
+        const progressRun = await capturePngSequence(source, {
+          ...sequenceRequest,
+          onProgress: (value) => progress.push(value),
+        });
+        const controller = new AbortController();
+        let abortedAfter = 0;
+        let cancelled = null;
+        try {
+          await capturePngSequence(source, {
+            ...sequenceRequest,
+            signal: controller.signal,
+            onProgress: () => {
+              abortedAfter += 1;
+              controller.abort();
+            },
+          });
+        } catch (error) {
+          cancelled = { name: error.name, code: error.code || null, abortedAfter };
+        }
+        const afterCancel = await capturePngSequence(source, sequenceRequest);
         const pngBytes = atob(opaquePng).length;
         return {
           adapter,
+          backend,
           resident,
           canvasElements: document.querySelectorAll("canvas").length,
           projectRequests,
@@ -229,6 +308,32 @@ const harness = `<!doctype html>
             background: sheet.background,
             layout: sheet.layout,
           },
+          progress,
+          sequence: {
+            names: sequence.names,
+            width: sequence.width,
+            height: sequence.height,
+            frame_count: sequence.frame_count,
+            entries: sequence.entries,
+            repeated: sequenceAgain.entries.every(
+              (entry, index) => entry.png === sequence.entries[index].png,
+            ),
+            progressCount: progressRun.entries.length,
+            afterCancel: afterCancel.entries.every(
+              (entry, index) => entry.png === sequence.entries[index].png,
+            ),
+          },
+          spriteSheet: {
+            png: spriteSheet.png,
+            layout: spriteSheet.layout,
+            times_s: spriteSheet.times_s,
+            background: spriteSheet.background,
+          },
+          transparentSheet: {
+            png: transparentSheet.png,
+            layout: transparentSheet.layout,
+          },
+          cancelled,
           timings_ms: { total: Math.round(performance.now() - started) },
         };
       }
@@ -282,10 +387,10 @@ const server = createServer((request, response) => {
   } else if (pathname.startsWith("/src/")) {
     const name = pathname.slice("/src/".length);
     path = compiled.get(`src/${name.replace(/\.mjs$/, ".ts")}`) ?? join(scratch, "src", name);
-  } else if (pathname === "/webgpu/manifest.json") {
+  } else if (pathname === `/${BACKEND}/manifest.json`) {
     path = join(scratch, "manifest.json");
-  } else if (pathname.startsWith("/webgpu/")) {
-    path = join(pkg, pathname.slice("/webgpu/".length));
+  } else if (pathname.startsWith(`/${BACKEND}/`)) {
+    path = join(pkg, pathname.slice(`/${BACKEND}/`.length));
   } else if (pathname.startsWith("/project/")) {
     path = join(project, pathname.slice("/project/".length));
   } else {
@@ -302,7 +407,13 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 
 const launchOptions = {
   headless: true,
-  args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
+  args:
+    BACKEND === "webgl2"
+      ? [
+          "--use-angle=swiftshader",
+          "--enable-unsafe-swiftshader",
+        ]
+      : ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
 };
 if (process.env.CHROMIUM_PATH) launchOptions.executablePath = process.env.CHROMIUM_PATH;
 
@@ -322,6 +433,14 @@ function check(condition, message) {
 
 try {
   const page = await browser.newPage();
+  if (BACKEND === "webgl2") {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        configurable: true,
+        get: () => undefined,
+      });
+    });
+  }
   page.on("console", (message) => {
     if (message.type() === "error") console.log(`page console: ${message.text()}`);
   });
@@ -334,10 +453,13 @@ try {
     console.log(`failed: the capture harness reported ${result.reason}`);
     process.exitCode = 1;
   } else {
-    for (const field of ["opaque", "transparent", "sheet"]) {
+    for (const field of ["opaque", "transparent", "sheet", "spriteSheet", "transparentSheet"]) {
       if (result[field] && typeof result[field].png === "string") {
         result[field].png = Buffer.from(result[field].png, "base64");
       }
+    }
+    for (const entry of result.sequence.entries) {
+      entry.png = Buffer.from(entry.png, "base64");
     }
     check(result.canvasElements === 0, `the capture path exposes no canvas, got ${result.canvasElements}`);
     check(result.sourceUnchanged === true, "the capture source document is unchanged");
@@ -418,8 +540,115 @@ try {
       check(artwork > 100, `sheet cell ${index} drew ${artwork} artwork pixels in an 80-pixel-high target`);
     }
 
+    const sequenceImages = result.sequence.entries.map((entry) => decodePng(entry.png));
+    check(result.sequence.frame_count === 3, `sequence frame count ${result.sequence.frame_count}`);
+    check(
+      result.sequence.names.join(",") === "breeze_0001.png,breeze_0002.png,breeze_0003.png",
+      `sequence names ${result.sequence.names.join(",")}`
+    );
+    check(result.sequence.width === 160 && result.sequence.height === 80, "the sequence reports its target size");
+    check(
+      sequenceImages.every((image) => image.width === 160 && image.height === 80),
+      "every sequence PNG is exactly 160x80"
+    );
+    check(
+      Buffer.compare(sequenceImages[0].pixels, sequenceImages[2].pixels) === 0,
+      "a repeated timestamp encodes the same sequence pixels"
+    );
+    check(
+      Buffer.compare(sequenceImages[0].pixels, sequenceImages[1].pixels) !== 0,
+      "a different timestamp encodes different sequence pixels"
+    );
+    check(result.sequence.repeated === true, "a repeated sequence export encodes byte-identical PNGs");
+    check(result.sequence.afterCancel === true, "a cancelled sequence leaves the capture path usable");
+    check(
+      result.progress.length === 3 && result.progress[2] === 1 && result.progress[1] > result.progress[0],
+      `sequence progress was ${result.progress.join(",")}`
+    );
+    check(
+      result.cancelled !== null && result.cancelled.name === "AbortError" && result.cancelled.abortedAfter === 1,
+      `cancellation ${JSON.stringify(result.cancelled)}`
+    );
+
+    const spriteImage = decodePng(result.spriteSheet.png);
+    const spriteLayout = result.spriteSheet.layout;
+    assert.deepEqual(spriteLayout, {
+      frameCount: 3,
+      columns: 2,
+      rows: 2,
+      cellWidth: 160,
+      cellHeight: 80,
+      padding: 4,
+      width: 332,
+      height: 172,
+    });
+    check(
+      spriteImage.width === 332 && spriteImage.height === 172,
+      `sprite sheet is ${spriteImage.width}x${spriteImage.height}`
+    );
+    const sheetPixel = (image, layout, x, y) => {
+      const at = (y * layout.width + x) * 4;
+      return [...image.pixels.subarray(at, at + 4)];
+    };
+    const fill = [32, 48, 64, 255];
+    assert.deepEqual(sheetPixel(spriteImage, spriteLayout, 0, 0), fill, "outer padding fill");
+    assert.deepEqual(sheetPixel(spriteImage, spriteLayout, 166, 10), fill, "gutter fill");
+    assert.deepEqual(sheetPixel(spriteImage, spriteLayout, 168, 88), fill, "unused cell fill");
+    const cellPixels = (image, layout, index) => {
+      const column = index % layout.columns;
+      const row = Math.floor(index / layout.columns);
+      const x = layout.padding + column * (layout.cellWidth + layout.padding);
+      const y0 = layout.padding + row * (layout.cellHeight + layout.padding);
+      const out = Buffer.alloc(layout.cellWidth * layout.cellHeight * 4);
+      for (let y = 0; y < layout.cellHeight; y += 1) {
+        const from = ((y0 + y) * layout.width + x) * 4;
+        image.pixels.copy(out, y * layout.cellWidth * 4, from, from + layout.cellWidth * 4);
+      }
+      return out;
+    };
+    const expectedCell = (source, background) => {
+      const out = Buffer.from(source.pixels);
+      if (!background) return out;
+      for (let at = 0; at < out.length; at += 4) {
+        if (out[at + 3] !== 0) continue;
+        out[at] = background[0];
+        out[at + 1] = background[1];
+        out[at + 2] = background[2];
+        out[at + 3] = 255;
+      }
+      return out;
+    };
+    for (const [index, source] of [0, 1, 0].entries()) {
+      check(
+        Buffer.compare(cellPixels(spriteImage, spriteLayout, index), expectedCell(sequenceImages[source], fill)) === 0,
+        `opaque sheet cell ${index} matches sequence frame ${source} in request order`
+      );
+    }
+    check(
+      result.spriteSheet.background.length === 3 && result.spriteSheet.background.every((count) => count > 0),
+      "every sheet cell captured a transparent background"
+    );
+
+    const transparentSheetImage = decodePng(result.transparentSheet.png);
+    const transparentSheetLayout = result.transparentSheet.layout;
+    check(
+      transparentSheetImage.width === 332 && transparentSheetImage.height === 172,
+      `transparent sheet is ${transparentSheetImage.width}x${transparentSheetImage.height}`
+    );
+    assert.deepEqual(sheetPixel(transparentSheetImage, transparentSheetLayout, 0, 0), [0, 0, 0, 0]);
+    for (const [index, source] of [0, 1, 0].entries()) {
+      check(
+        Buffer.compare(
+          cellPixels(transparentSheetImage, transparentSheetLayout, index),
+          expectedCell(sequenceImages[source], null),
+        ) === 0,
+        `transparent sheet cell ${index} keeps sequence frame ${source} pixels`
+      );
+    }
+
+    check(result.backend === BACKEND, `capture backend expected ${BACKEND}, got ${result.backend}`);
     console.log("clean capture receipt");
-    console.log(`adapter: ${result.adapter}`);
+    console.log(`adapter: ${result.adapter}, backend: ${result.backend}`);
     console.log(
       `target 320x160, coverage ${result.coverage.covered}, opacity ${opaqueMetrics.opaque}, ` +
         `colours ${opaqueMetrics.colours}`,

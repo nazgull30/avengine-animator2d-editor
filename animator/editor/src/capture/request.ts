@@ -81,6 +81,79 @@ export type CaptureRequestInput = {
   alpha?: number;
 };
 
+/**
+ * One frame of a reel: the clip to evaluate and the playhead it is captured at.
+ *
+ * A single-clip worker names `clip` on the request and only supplies timestamps;
+ * a reel that spans several clips names one clip per frame instead. Both shapes
+ * resolve to this list before any device is created.
+ */
+export type CaptureReelFrame = {
+  /** Clip to sample, or `null` for the setup pose. */
+  readonly clip: string | null;
+  readonly time_s: number;
+};
+
+/** Unvalidated frame list a reel request may carry. */
+export type CaptureReelFramesInput = {
+  readonly clip?: string | null;
+  readonly times_s?: readonly number[];
+  readonly frames?: readonly CaptureReelFrame[];
+};
+
+function timestampOf(value: unknown, name: string): number {
+  const number = finite(value, name);
+  if (number < 0) return invalid(`${name} must not be negative`);
+  return number;
+}
+
+/**
+ * Resolve the frames one reel names, from timestamps on one clip or a list.
+ *
+ * Exactly one shape is allowed, and the single-clip timestamps keep the
+ * messages the PNG export already reports. A multi-clip reel installs its plan
+ * per clip change inside one session, so a reel still costs one device.
+ */
+export function reelFrames(
+  request: CaptureReelFramesInput,
+  limit: number,
+): CaptureReelFrame[] {
+  if (request.frames !== undefined) {
+    if (request.times_s !== undefined) {
+      return invalid("name either times_s or frames, not both");
+    }
+    const frames = request.frames;
+    if (!Array.isArray(frames) || frames.length === 0) {
+      invalid("a reel needs at least one frame");
+    }
+    if (frames.length > limit) invalid(`a reel holds at most ${limit} frames`);
+    return frames.map((frame, index) => {
+      if (typeof frame !== "object" || frame === null) {
+        return invalid(`frames[${index}] must be an object`);
+      }
+      const clip = frame.clip === undefined || frame.clip === null
+        ? null
+        : id(frame.clip, `frames[${index}].clip`);
+      return {
+        clip,
+        time_s: timestampOf(frame.time_s, `frames[${index}].time_s`),
+      };
+    });
+  }
+  const times = request.times_s;
+  if (!Array.isArray(times) || times.length === 0) {
+    invalid("a reel needs at least one timestamp");
+  }
+  if (times.length > limit) invalid(`a reel holds at most ${limit} frames`);
+  const clip = request.clip === undefined || request.clip === null
+    ? null
+    : id(request.clip, "clip");
+  return times.map((value, index) => ({
+    clip,
+    time_s: timestampOf(value, `times_s[${index}]`),
+  }));
+}
+
 /** Typed capture failure; `code` is stable for automation. */
 export class CaptureRequestError extends Error {
   constructor(

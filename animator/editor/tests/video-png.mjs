@@ -102,8 +102,11 @@ try {
   const pngLink = dialog.getByRole("link", { name: "Download PNG sequence" });
   await pngLink.or(dialog.getByRole("alert")).first().waitFor({ timeout: 120_000 });
   assert(await pngLink.isVisible(), await dialog.innerText());
+  const preview = await dialog.locator(".videoPreview").innerText();
+  assert.equal(preview, "48 PNG frames in a ZIP");
   const status = await dialog.getByRole("status").innerText();
-  assert.match(status, /PNG sequence: 48 frames/);
+  const bytes = Number(status.match(/([\d,]+) bytes/)?.[1].replaceAll(",", ""));
+  assert(bytes > 0, status);
 
   const transparentZip = await downloadZip(page, pngLink, join(dir, "orbit-wave.zip"));
   const expected = Array.from(

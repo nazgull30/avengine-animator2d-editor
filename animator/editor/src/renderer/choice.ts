@@ -125,6 +125,21 @@ export function browserRendererStorage(): RendererStorage | undefined {
   }
 }
 
+/**
+ * The renderer the studio is presenting with, without opening a stage.
+ *
+ * It resolves the same way startup does: an explicit query wins, then the
+ * remembered choice, and an unreadable value stays PixiJS. Export paths use it
+ * to pick a renderer-independent capture only when WebGPU was selected, so the
+ * PixiJS default never changes.
+ */
+export function selectedRendererChoice(
+  search: string | undefined = (globalThis as { location?: { search: string } }).location?.search,
+  storage: RendererStorage | undefined = browserRendererStorage(),
+): RendererChoice {
+  return (search === undefined ? undefined : queryRendererChoice(search)) ?? readRendererChoice(storage);
+}
+
 /** Storage key the Help language choice already owns; the editor shares it. */
 const LANGUAGE_STORAGE_KEY = "avengine.animator.help.language";
 

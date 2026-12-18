@@ -7,15 +7,17 @@
 // The archive reuses the portable project ZIP writer so entry names, CRC32 and
 // container bounds have one implementation. PNG payloads are already
 // compressed, so they are stored instead of deflated again.
-import { buildZip } from "../../portable/zip";
+import { buildZip, type ZipWriteFile } from "../../portable/zip";
 import { MAX_OUTPUT_FRAMES } from "../render/plan";
 import type { EncodedVideo } from "../encode";
 import { throwIfAborted, VideoEncodeError } from "./errors";
+import { pngFrameNames, safeStem } from "./names";
+
+export { pngFrameNames, safeStem };
 
 const MIN_SIZE = 32;
 const MAX_SIZE = 2160;
 const MAX_FPS = 120;
-const DEFAULT_STEM = "sequence";
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47];
 
 export type PngSequenceRequest = {
@@ -37,30 +39,6 @@ function invalid(message: string): never {
   throw new VideoEncodeError("invalid_input", message);
 }
 
-/** A file-system-safe stem shared by the ZIP name and every entry. */
-export function safeStem(stem: string | undefined): string {
-  const cleaned = (stem ?? DEFAULT_STEM)
-    .replace(/[^\p{L}\p{N}_.-]+/gu, "_")
-    .replace(/^[._-]+|[._-]+$/g, "")
-    .slice(0, 100);
-  return cleaned || DEFAULT_STEM;
-}
-
-/**
- * Frame entry names, one-based. Padding is at least four digits and expands
- * with the real frame count, so a 10,000-frame reel keeps a sortable order.
- */
-export function pngFrameNames(stem: string | undefined, frameCount: number): string[] {
-  if (!Number.isInteger(frameCount) || frameCount < 1) {
-    invalid("frameCount must be a positive integer");
-  }
-  const base = safeStem(stem);
-  const width = Math.max(4, String(frameCount).length);
-  return Array.from(
-    { length: frameCount },
-    (_, index) => `${base}_${String(index + 1).padStart(width, "0")}.png`,
-  );
-}
 
 function validate(request: PngSequenceRequest): PngSequenceRequest {
   if (!request || typeof request !== "object") invalid("request must be an object");
@@ -101,6 +79,17 @@ function encodeFrame(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   });
 }
 
+/**
+ * Package already encoded PNG entries into the archive the dialog downloads.
+ *
+ * The capture path encodes offscreen readbacks instead of Canvas2D frames, so
+ * both paths share this one container: stored payloads, one entry per frame and
+ * the same archive bounds. Entry names come from `pngFrameNames` either way.
+ */
+export function zipPngEntries(files: readonly ZipWriteFile[]): Uint8Array {
+  return buildZip(files, { compression: "store" });
+}
+
 /** Encode a whole reel as `frameCount` PNG entries inside one ZIP blob. */
 export async function encodePngSequence(
   request: PngSequenceRequest,
@@ -138,7 +127,7 @@ export async function encodePngSequence(
   }
   throwIfAborted(signal);
 
-  const archive = buildZip(files, { compression: "store" });
+  const archive = zipPngEntries(files);
   return Object.assign(new Blob([archive as BlobPart], { type: "application/zip" }), {
     png: { frames: frameCount, names },
   });

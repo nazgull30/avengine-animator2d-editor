@@ -30,6 +30,7 @@ the frame the request named.
 | [`png.ts`](png.ts) | Bare base64 PNG from one frame or sheet, in an `OffscreenCanvas` |
 | [`preview.ts`](preview.ts) | PNG worker entry point and the fitted, stateful preview handler |
 | [`bridge.ts`](bridge.ts) | MCP adapters: `onPreview` capture, screenshot handler and envelope |
+| [`export.ts`](export.ts) | Editor PNG archive and sprite sheet actions on the capture path, with the stage fallback |
 
 ## Interface for PNG workers
 
@@ -112,6 +113,33 @@ localized capture error instead of rendering nothing.
   artwork alone. Artwork painted in exactly the clear colour is treated as
   background too — a limit of the shared pass, not of this module.
 
+## Editor exports
+
+The Export Video dialog's **PNG sequence** and **Sprite sheet** actions use this
+path when the studio presents with the WebGPU renderer:
+
+```ts
+const zip = await exportCapturePngZip(session, images, videoOptions, signal, progress);
+const sheet = await exportCaptureSheet(session, images, sheetOptions, signal, progress);
+```
+
+`exportCapturePngZip` and `exportCaptureSheet` read the settings the dialog
+already validated, build the reel with the shared `planReel`, capture every
+output frame through one session and package the result with the shared PNG
+naming (`video/codec/names.ts`) and the shared sheet grid and compositor. Entry
+names, index padding, cell size, gutter, outer padding, column selection and the
+fill behind padding and unused cells therefore match the PixiJS adapters
+exactly. A reel that spans several clips names a clip per frame, so the session
+re-installs its plan only when the clip changes.
+
+`captureSelected()` resolves the renderer the same way startup does (explicit
+`?renderer=` query, then the remembered choice, PixiJS otherwise). A capture
+that cannot run reports `captureUnavailable()` and the dialog falls back to the
+stage adapter, which is the same recovery the stage offers; a request the
+document cannot honour stays an error. An active editor Preview pose (mix
+layers, angle preset, mirroring) keeps the stage adapter, because a capture plan
+carries none of those editor-only inputs.
+
 ## MCP bridge
 
 `bridge.ts` exposes the two adapters and the two long-lived handlers the editor
@@ -149,9 +177,11 @@ reopening the device, and the screenshot envelope keeps the document revision.
 ```sh
 node --test tests/capture-request.mjs      # request, alpha, sheet, envelopes; no browser
 node tests/capture-frame.mjs               # real offscreen pixels, seek and document state
+AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-frame.mjs  # same PNG and sheet checks, forced WebGL2
 node tests/capture-handlers.mjs            # fitted camera, immediate seek, edit freshness
 node tests/capture-bridge.mjs              # real editor, real bridge tool calls, WebGPU route
 AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-bridge.mjs  # same flow, forced WebGL2
+node tests/capture-export.mjs              # editor PNG archive and sheet, with a stub renderer
 ```
 
 `tests/capture-frame.mjs` needs the built GPU package
@@ -163,7 +193,9 @@ a different time and a different camera differ, an opaque request is fully
 opaque, a transparent request clears exactly the reported background pixels, and
 a three-timestamp sheet keeps its requested cell order with an empty fourth
 cell. The harness page exposes no `<canvas>`, so no check can pass by
-snapshotting a presented surface.
+snapshotting a presented surface. `AVENGINE_CAPTURE_BACKEND=webgl2` hides
+`navigator.gpu`, serves `pkg-webgl` and asserts `session.backend` is `webgl2`
+while the same PNGs, transparent cells and sheets keep their measured bytes.
 
 `tests/capture-handlers.mjs` uses the same package and browser, but drives the
 hosted handlers against a fake editor host. It checks that the fitted camera
@@ -216,6 +248,19 @@ canvas elements:  0 in the capture page
 immutable state:  project fetched twice, one resident texture, source RON and
                   asset ids unchanged; an earlier frame keeps its own bytes
 timings:          whole harness 1.2 s including five frames and two sheets
+```
+
+Forced WebGL2 offscreen frames, same project, `navigator.gpu` hidden and the
+fallback package loaded:
+
+```text
+backend:          webgl2, ANGLE SwiftShader adapter
+frame:            coverage 3042 pixels, 31 colours, fully opaque, same as WebGPU
+seek and camera:  t=0 repeated byte for byte; t=0.5 differs by 5292 bytes;
+                  camera 0.2/0.4 differs by 9486 bytes
+png:              opaque 2687 B, transparent 8629 B, 48169 background pixels
+sheet:            same 12052 / 12059 / 12052 background pixels, 1291-byte cells
+canvas elements:  0; no presented canvas took part
 ```
 
 Handler receipt, same platform and project:
@@ -272,13 +317,14 @@ pixi switch:  the Pixi canvas screenshot route still answers
 - Overlays and bones always take the canvas preview route, and any clean capture
   failure falls back to it, so a call never fails because the GPU path is
   unavailable.
+- Only the dialog's PNG sequence and sprite sheet actions use this path. The
+  video formats still render through the stage adapter, so a change to the shared
+  reel settings in `video/exportVideo.ts` must be mirrored in `export.ts` until
+  the video worker switches too.
 - No bones, motion path, balance markers or other diagnostic overlays.
 - A fit probes the capture itself, so artwork larger than the probe target costs
   a few extra frames before the accepted camera. Bounds are not read from the
   document, so a pose that never appears in the requested times is not fitted.
-- Transparent output is clear-colour keying, not an alpha clear in the pass.
-- One device and one colour target per session at a time; concurrent captures
-  need one session each.
 - Transparent output is clear-colour keying, not an alpha clear in the pass.
 - One device and one colour target per session at a time; concurrent captures
   need one session each.
