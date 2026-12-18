@@ -15,6 +15,8 @@ use avengine_animator_render::{
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
 use wasm_bindgen::prelude::*;
+#[cfg(feature = "webgl")]
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use wgpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState, BufferBindingType,
@@ -40,6 +42,32 @@ pub fn webgpu_available() -> bool {
     match js_sys::Reflect::get(&navigator, &JsValue::from_str("gpu")) {
         Ok(gpu) => !gpu.is_undefined() && !gpu.is_null(),
         Err(_) => false,
+    }
+}
+
+/// Whether the browser exposes a WebGL2 canvas context to this module.
+///
+/// A canvas only reports WebGL2 after `getContext` initializes it, so the probe
+/// creates a throwaway element. A package built without the `webgl` feature
+/// answers `false`: it links no GL entry point.
+#[wasm_bindgen]
+pub fn webgl2_available() -> bool {
+    #[cfg(feature = "webgl")]
+    {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return false;
+        };
+        let Ok(element) = document.create_element("canvas") else {
+            return false;
+        };
+        let Ok(canvas) = element.dyn_into::<web_sys::HtmlCanvasElement>() else {
+            return false;
+        };
+        matches!(canvas.get_context("webgl2"), Ok(Some(_)))
+    }
+    #[cfg(not(feature = "webgl"))]
+    {
+        false
     }
 }
 
@@ -186,6 +214,46 @@ impl BrowserRenderer {
             None,
             wgpu::TextureFormat::Rgba8Unorm,
         ))
+    }
+
+    /// Create an offscreen host on the browser's WebGL2 backend.
+    ///
+    /// This is the fallback generation for a browser without `navigator.gpu`:
+    /// the same shared Rust frame, pipelines and readback, drawn by wgpu's GL
+    /// backend. The adapter needs a WebGL2 context, so the host creates a
+    /// detached canvas for it and keeps the offscreen colour target.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the package was built without the `webgl`
+    /// feature, the browser offers no WebGL2 context, or the device request
+    /// fails.
+    pub async fn create_webgl2(width: u32, height: u32) -> Result<BrowserRenderer, JsError> {
+        #[cfg(feature = "webgl")]
+        {
+            if width == 0 || height == 0 {
+                return Err(JsError::new("target dimensions must be non-zero"));
+            }
+            let host = request_webgl2_host(width, height).await?;
+            let (target, target_view) = offscreen_target(&host.device, width, height);
+            Ok(Self::from_host(
+                host,
+                width,
+                height,
+                Some(target),
+                Some(target_view),
+                None,
+                None,
+                wgpu::TextureFormat::Rgba8Unorm,
+            ))
+        }
+        #[cfg(not(feature = "webgl"))]
+        {
+            let _ = (width, height);
+            Err(JsError::new(
+                "this package was built without the webgl feature",
+            ))
+        }
     }
 
     /// Create a host that presents every frame to an isolated `<canvas>`.
@@ -805,6 +873,14 @@ impl BrowserRenderer {
                     }
                 });
         });
+        // The WebGPU backend resolves the mapping promise from its own event
+        // loop. wgpu-core, which owns the GL backend, only invokes the mapping
+        // callback during a device poll, so the GL generation waits here.
+        if self.info.backend == wgpu::Backend::Gl {
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|error| JsError::new(&format!("readback poll: {error}")))?;
+        }
         JsFuture::from(promise).await.map_err(|error| {
             JsError::new(&format!(
                 "readback failed: {}",
@@ -878,6 +954,100 @@ async fn request_host() -> Result<HostDevice, JsError> {
         queue,
         lost,
     })
+}
+
+/// Request a WebGL2 device for an offscreen target.
+///
+/// wgpu's web GL backend obtains the adapter from a canvas WebGL2 context, so
+/// this creates a detached canvas and its surface before asking for the
+/// adapter. The adapter keeps that context alive; the colour target stays an
+/// offscreen texture, so `read_pixels` works exactly as on WebGPU.
+#[cfg(feature = "webgl")]
+async fn request_webgl2_host(width: u32, height: u32) -> Result<HostDevice, JsError> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| JsError::new("the browser exposes no document"))?;
+    let element = document
+        .create_element("canvas")
+        .map_err(|error| JsError::new(&format!("no canvas element: {error:?}")))?;
+    let canvas = element
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .map_err(|_| JsError::new("created element is not a canvas"))?;
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::GL;
+    // WebGL has no fences, so a `poll(Wait)` can only complete when the GL
+    // backend treats the submission as finished once its commands are flushed.
+    // wgpu documents this option as required for `poll(Wait)` on WebGL.
+    descriptor.backend_options.gl.fence_behavior = wgpu::GlFenceBehavior::AutoFinish;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter_surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(|error| JsError::new(&format!("no WebGL2 surface: {error}")))?;
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&adapter_surface),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| JsError::new(&format!("no WebGL2 adapter: {error}")))?;
+    let info = adapter.get_info();
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("animator browser host WebGL2 device"),
+            required_features: wgpu::Features::empty(),
+            // The documented WebGL2 envelope; a larger request is rejected.
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| JsError::new(&format!("WebGL2 device request failed: {error}")))?;
+    drop(adapter_surface);
+    let lost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let sink = Arc::clone(&lost);
+    device.set_device_lost_callback(move |reason, message| {
+        if let Ok(mut slot) = sink.lock() {
+            *slot = Some(format!("{message} ({reason:?})"));
+        }
+    });
+    Ok(HostDevice {
+        instance,
+        adapter,
+        info,
+        device,
+        queue,
+        lost,
+    })
+}
+
+/// Create the offscreen colour target and its view for a host generation.
+#[cfg(feature = "webgl")]
+fn offscreen_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("animator browser host target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    (target, view)
 }
 
 /// Build and configure a canvas surface, choosing a format the browser offers.

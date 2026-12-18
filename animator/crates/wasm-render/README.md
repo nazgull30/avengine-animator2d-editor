@@ -1,7 +1,8 @@
 # avengine-animator-wasm-render
 
-Optional browser WebGPU host and narrow WebAssembly bindings over the shared
-Rust renderer. It is the browser twin of
+Optional browser WebGPU host, an optional WebGL2 generation of the same host,
+and narrow WebAssembly bindings over the shared Rust renderer. It is the
+browser twin of
 [`consumers/native-render-host`](../../../consumers/native-render-host): one host
 owns the instance, adapter, device, colour target, pipelines, pass, submission
 and readback, while the renderer only publishes the draw list, the two WGSL
@@ -14,6 +15,12 @@ keep loading no GPU code on that path. Nothing is enabled by default: the
 workspace test suite builds no GPU code, and the editor reaches this package only
 through its lazy `webgpu/` URL after the user chooses WebGPU (see
 [`animator/editor/src/renderer`](../../editor/src/renderer/README.md)).
+
+A second package adds wgpu's WebGL2 backend for a browser whose
+`navigator.gpu` is missing. It is built from the same source by
+[`build-webgl.sh`](build-webgl.sh) with `--features wgpu,webgl`, so a WebGPU
+browser never downloads GL code and both packages share the frame, shaders,
+pipelines and readback.
 
 ## What it reuses
 
@@ -47,6 +54,8 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | Binding | Direction |
 | --- | --- |
 | `webgpu_available()` | one boolean, `false` in Node |
+| `webgl2_available()` | one boolean; the WebGL2 package reports whether the page can create a WebGL2 context |
+| `BrowserRenderer.create_webgl2(width, height)` | async; offscreen WebGL2 host with the same readback, or rejects with a message |
 | `BrowserRenderer.create(width, height)` | async; offscreen target for readback, or rejects with a message |
 | `BrowserRenderer.create_for_canvas(canvas, width, height)` | async; presents to the caller's `<canvas>` surface |
 | `adapter_name`, `adapter_backend`, `adapter_driver`, `max_texture_dimension` | host identity, read once |
@@ -85,6 +94,14 @@ AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
   animator/crates/wasm-render/build.sh "$PWD/animator/crates/wasm-render/pkg"
 ```
 
+The fallback package carries the `webgl` feature on top of the same build:
+
+```sh
+CARGO_TARGET_DIR="$PWD/runs/animator/target" \
+AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+  animator/crates/wasm-render/build-webgl.sh "$PWD/runs/wasm-render-webgl"
+```
+
 The generic script reads `AVENGINE_BUILD_PACKAGE` (default
 `avengine-animator-wasm`) and `AVENGINE_BUILD_FEATURES` (default empty), derives
 the artifact name from the package name, and applies the same host-path remap to
@@ -92,14 +109,15 @@ every package. With neither variable set it builds the JSON adapter exactly as
 before: rebuilding `crates/wasm/pkg` into a scratch directory reproduces the four
 committed files byte for byte.
 
-The GPU package is **not committed**. It is opt-in, unpublished and never shipped
-with the editor, so [`pkg/`](.gitignore) is entirely ignored and a checkout
-carries no multi-megabyte GPU module. Regenerating it is a local build step.
+The GPU packages are **not committed**. They are opt-in, unpublished and never
+shipped with the editor, so [`pkg/`](.gitignore) and `pkg-webgl/` are entirely
+ignored and a checkout carries no multi-megabyte GPU module. Regenerating
+either one is a local build step.
 
 ## Verification
 
-Run from the repository root. The browser receipt needs Playwright and a
-Chromium that exposes WebGPU; the package receipt needs only Node.
+Run from the repository root. The browser receipts need Playwright and a
+Chromium that exposes WebGPU or WebGL2; the package receipt needs only Node.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
@@ -119,6 +137,10 @@ AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
 NODE_PATH="$PWD/runs/node_modules" \
 AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
   node animator/crates/wasm-render/tests/playback_pixels.mjs
+
+NODE_PATH="$PWD/runs/node_modules" \
+AVENGINE_WASM_RENDER_PKG="$PWD/runs/wasm-render-webgl" \
+  node animator/crates/wasm-render/tests/webgl2_pixels.mjs
 ```
 
 `tests/package.mjs` stages each package next to a `{"type":"module"}`
@@ -139,6 +161,14 @@ track shifts the painted mean. The production stage itself is checked by
 `animator/editor/tests/webgpu-playback.mjs`, which seeks, plays, pauses and loops
 on the editor's single transport and fails if the receipt time advances faster
 than wall time.
+`tests/webgl2_pixels.mjs` is the fallback receipt. It removes `navigator.gpu`
+before any module runs, loads the WebGL2 package, and asserts that
+`webgl2_available()` is true while `webgpu_available()` is false and the host
+reports the `Gl` backend. It then reads three things back: a textured fabric
+frame with one sprite and one mesh item, the same frame drawn with a flat
+one-pixel upload in a fresh generation (different pixels, two colours instead
+of dozens), and the committed slot range mask fixture rendered with and
+without its mask, where the mask may only remove already painted pixels.
 
 ### Measured result
 
@@ -180,6 +210,25 @@ read on the browser backend, measured once per frame; it is a verification path
 only. A `create_for_canvas` generation presents through the surface instead and
 never copies a pixel back, which is what the editor's renderer choice uses.
 
+The WebGL2 fallback receipt on the same host, with `navigator.gpu` removed and
+Chromium running its ANGLE/SwiftShader WebGL2 context:
+
+```text
+browser WebGL2 fallback pixels
+adapter: ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0)),
+         SwiftShader driver) (Gl), target 320x160, max texture 2048
+webgpu false, webgl2 true, navigator.gpu undefined
+fabric: 1 texture, items 2 (quads 1, meshes 1, 72 indices),
+        textured 3031px 65 colours, flat 3031px 2 colours
+clipping: open 192px, masked 64px, removed 128, added 0
+```
+
+The textured coverage is the same `3031` painted pixels the WebGPU receipt and
+the native host report for that frame, so the fallback renders the shared frame
+rather than a second implementation of it. The clipping fixture draws four
+overlapping eight-pixel rectangles in a `320x160` target; masking the middle two
+removes exactly the `128` pixels they covered and adds none.
+
 ## Deliberate gaps
 
 - Presentation is either offscreen or a canvas, one per renderer. A canvas
@@ -195,9 +244,17 @@ never copies a pixel back, which is what the editor's renderer choice uses.
 - One device and one target per `BrowserRenderer`. Two instances in one frame share
   the device and pass, as the native host proves, but nothing here creates a
   second device.
-- WebGL and native fallbacks are out of scope: the package builds with
-  `--features wgpu` for `wasm32-unknown-unknown` only, and it reports unavailable
-  rather than degrading when `navigator.gpu` is absent.
+- WebGL2 is an offscreen generation in this milestone: `create_webgl2` renders,
+  reads back and blends the same shared frame, but the canvas-presenting variant,
+  the editor's renderer choice and the recovery and unsaved-state checks are not
+  wired yet. WebGL2 uses wgpu's GL backend, which needs a WebGL2 context before
+  it exposes an adapter, so the host keeps one detached canvas alive for it.
+  The GL generation also polls the device after scheduling a readback map and
+  sets `GlFenceBehavior::AutoFinish`, because WebGL exposes no fences; the WebGPU
+  path never polls and keeps its own event-loop mapping.
+- Native and non-WebGL2 fallbacks remain out of scope: both browser packages
+  build for `wasm32-unknown-unknown` only, and a browser with neither API gets
+  an explicit unavailable result rather than a degraded render.
 - The harness decodes the project PNG with `createImageBitmap` and
   `getImageData`, which may apply the browser's colour management; the native
   host decodes the same file with the `png` crate. Both upload straight-alpha
