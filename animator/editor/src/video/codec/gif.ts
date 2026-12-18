@@ -108,9 +108,9 @@ export async function encodeGif(request: CodecRequest, colors: number): Promise<
   for (let index = 0; index < frameCount; index += plan.frameStep) kept.push(index);
   if (kept[kept.length - 1] !== frameCount - 1) kept.push(frameCount - 1);
 
-  const drawFrame = (index: number): Uint8ClampedArray => {
+  const drawFrame = async (index: number): Promise<Uint8ClampedArray> => {
     try {
-      request.draw(canvas, index);
+      await request.draw(canvas, index);
     } catch (error) {
       throw new VideoEncodeError(
         "frame_draw",
@@ -139,7 +139,7 @@ export async function encodeGif(request: CodecRequest, colors: number): Promise<
   let sampled = 0;
   for (const index of [...sampledIndices].sort((a, b) => a - b)) {
     throwIfAborted(signal);
-    const pixels = drawFrame(index);
+    const pixels = await drawFrame(index);
     buffered.set(index, pixels);
     samplePixels.set(pixels, pixelBytes * sampled);
     sampled += 1;
@@ -200,7 +200,7 @@ export async function encodeGif(request: CodecRequest, colors: number): Promise<
     const sourceIndex = kept[position];
     const bufferedPixels = buffered.get(sourceIndex);
     if (bufferedPixels) buffered.delete(sourceIndex);
-    const pixels = bufferedPixels ?? drawFrame(sourceIndex);
+    const pixels = bufferedPixels ?? (await drawFrame(sourceIndex));
     const indexed = applyPalette(pixels, matchPalette, format);
 
     let frameIndices: Uint8Array = indexed;

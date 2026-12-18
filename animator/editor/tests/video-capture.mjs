@@ -1,0 +1,652 @@
+// Independent video export through the clean capture path.
+//
+// Every frame is rendered by the shared Rust offscreen renderer through
+// `openCapture`, composited by `src/video/capture/source.ts` and then encoded by
+// the production `src/video/encode.ts` stack. The check never touches the
+// editor stage, a presented canvas or the PixiJS renderer.
+//
+//   AVENGINE_WASM_RENDER_PKG=<built pkg> \
+//     NODE_PATH=<editor node_modules> CHROMIUM_PATH=<chromium> \
+//     node tests/video-capture.mjs
+//
+// Encoded files are verified numerically: container parsers assert frame count,
+// per-frame delays and total duration (GIF, WebP, WebM, MP4), the browser
+// decodes GIF/WebP frames and seeks WebM/MP4 video to compare motion, and alpha
+// is checked on decoded pixels plus the WebM alpha layer. Cancellation and two
+// consecutive exports of the same reel are part of the same run.
+//
+// Without the built package, Playwright, Chromium or a WebGPU adapter the suite
+// prints one `skip:` line and exits zero. MP4 is checked `where supported`:
+// when the browser exposes no H.264 decoder the container still has to be
+// valid and the decode part is reported as skipped.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { containerMetrics } from "./video-containers.mjs";
+import { compileModules } from "./transpile-modules.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const editor = resolve(HERE, "..");
+const root = resolve(editor, "../..");
+const pkg = resolve(
+  process.env.AVENGINE_WASM_RENDER_PKG ?? join(root, "animator/crates/wasm-render/pkg"),
+);
+const project = join(root, "examples/fabric");
+const ENTRY = "avengine_animator_wasm_render.js";
+const WASM = "avengine_animator_wasm_render_bg.wasm";
+
+try {
+  await stat(join(pkg, ENTRY));
+} catch {
+  console.log(`skip: the WebGPU package is not built at ${pkg}`);
+  process.exit(0);
+}
+
+let chromium;
+try {
+  ({ chromium } = createRequire(import.meta.url)("playwright"));
+} catch (error) {
+  console.log(`skip: playwright is unavailable (${error.message.split("\n")[0]})`);
+  process.exit(0);
+}
+
+const require = createRequire(import.meta.url);
+let gifencModule;
+let mp4Module;
+try {
+  const gifDir = dirname(require.resolve("gifenc/package.json"));
+  const gifPackage = JSON.parse(await readFile(join(gifDir, "package.json"), "utf8"));
+  gifencModule = resolve(gifDir, gifPackage.module);
+  const mp4Root = dirname(dirname(require.resolve("mp4-muxer")));
+  const mp4Package = JSON.parse(await readFile(join(mp4Root, "package.json"), "utf8"));
+  mp4Module = resolve(mp4Root, mp4Package.exports.import);
+} catch (error) {
+  console.log(`skip: encoder dependencies are unavailable (${error.message.split("\n")[0]})`);
+  process.exit(0);
+}
+
+const scratch = await mkdtemp(join(tmpdir(), "video-capture-"));
+process.once("exit", () => rm(scratch, { recursive: true, force: true }));
+
+const compiled = await compileModules(editor, scratch, [
+  "src/capture/alpha.ts",
+  "src/capture/frame.ts",
+  "src/capture/request.ts",
+  "src/renderer/gpuPackage.ts",
+  "src/renderer/textures.ts",
+  "src/video/capture/export.ts",
+  "src/video/capture/source.ts",
+  "src/video/codec/errors.ts",
+  "src/video/codec/gif.ts",
+  "src/video/codec/mp4.ts",
+  "src/video/codec/types.ts",
+  "src/video/codec/webcodecs.ts",
+  "src/video/codec/webm-writer.ts",
+  "src/video/codec/webm.ts",
+  "src/video/codec/webp.ts",
+  "src/video/encode.ts",
+  "src/video/render/plan.ts",
+]);
+
+async function manifest() {
+  const files = [];
+  for (const name of [ENTRY, WASM]) {
+    const bytes = await readFile(join(pkg, name));
+    files.push({
+      name,
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+  }
+  return { format: 1, entry: ENTRY, wasm: WASM, files };
+}
+
+const harness = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Independent video capture harness</title>
+    <script type="importmap">
+      { "imports": { "gifenc": "/vendor/gifenc.js", "mp4-muxer": "/vendor/mp4-muxer.mjs" } }
+    </script>
+  </head>
+  <body>
+    <script type="module">
+      import { openCaptureVideoFrames } from "/src/video/capture/source.mjs";
+      import { exportCaptureVideo } from "/src/video/capture/export.mjs";
+      import { encodeVideo } from "/src/video/encode.mjs";
+      import { planReel } from "/src/video/render/plan.mjs";
+
+      const SIZE = 96;
+      const FPS = 12;
+      const DURATION_S = 1;
+      const REPEATS = 2;
+      const BACKGROUND = "#1d2b36";
+      const CAMERA = { scale: 0.22, origin_px: [SIZE / 2, SIZE * 0.62] };
+      const REPEAT_SIZE = 360;
+      const REPEAT_CAMERA = {
+        scale: 0.22 * (REPEAT_SIZE / SIZE),
+        origin_px: [REPEAT_SIZE / 2, REPEAT_SIZE * 0.62],
+      };
+      const documentModel = {
+        clips: [{ id: "breeze", duration_s: DURATION_S }],
+        skins: [{ id: "fabric" }],
+        default_skin: "fabric",
+      };
+      const reel = planReel(documentModel, "breeze", FPS, REPEATS);
+
+      function base64(bytes) {
+        let text = "";
+        for (let at = 0; at < bytes.length; at += 0x8000) {
+          text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+        }
+        return btoa(text);
+      }
+
+      function checksum(bytes) {
+        let hash = 0x811c9dc5;
+        for (let at = 0; at < bytes.length; at += 1) {
+          hash ^= bytes[at];
+          hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+        return hash >>> 0;
+      }
+
+      function pixelStats(a, b) {
+        let differing = 0;
+        let clear = 0;
+        let opaque = 0;
+        let coloured = 0;
+        for (let at = 0; at < a.length; at += 4) {
+          if (a[at + 3] === 0) clear += 1;
+          else if (a[at + 3] === 255) opaque += 1;
+          else coloured += 1;
+          if (b && (a[at] !== b[at] || a[at + 1] !== b[at + 1] || a[at + 2] !== b[at + 2] || a[at + 3] !== b[at + 3])) {
+            differing += 1;
+          }
+        }
+        return { differing, clear, opaque, coloured };
+      }
+
+      async function loadProject() {
+        const requests = [];
+        const fetchTracked = async (path) => {
+          requests.push(path);
+          return fetch(path);
+        };
+        const ron = await (await fetchTracked("/project/animator.ron")).text();
+        const texture = await (await fetchTracked("/project/parts/fabric.png")).blob();
+        const assets = {
+          ids: () => ["fabric"],
+          file: (id) => (id === "fabric" ? texture : undefined),
+        };
+        return { source: { ron, assets }, requests };
+      }
+
+      async function imageDecode(blob, picks) {
+        if (typeof ImageDecoder !== "function") return { supported: false };
+        let decoder;
+        try {
+          decoder = new ImageDecoder({ data: blob.stream(), type: blob.type });
+          await decoder.tracks.ready;
+          const track = decoder.tracks.selectedTrack;
+          const count = track ? track.frameCount : 0;
+          const frames = [];
+          for (const index of picks) {
+            if (index >= count) continue;
+            const { image } = await decoder.decode({ frameIndex: index });
+            const canvas = document.createElement("canvas");
+            canvas.width = SIZE;
+            canvas.height = SIZE;
+            const context = canvas.getContext("2d");
+            context.clearRect(0, 0, SIZE, SIZE);
+            context.drawImage(image, 0, 0);
+            const data = context.getImageData(0, 0, SIZE, SIZE).data;
+            image.close();
+            frames.push({ index, pixels: data, checksum: checksum(data) });
+          }
+          return {
+            supported: true,
+            frameCount: count,
+            frames: frames.map((frame) => ({
+              index: frame.index,
+              checksum: frame.checksum,
+              stats: pixelStats(frame.pixels),
+            })),
+            motion: frames.length > 1
+              ? pixelStats(frames[0].pixels, frames[1].pixels).differing
+              : 0,
+          };
+        } catch (error) {
+          return { supported: false, reason: String(error && error.message ? error.message : error) };
+        } finally {
+          if (decoder) try { decoder.close(); } catch {}
+        }
+      }
+
+      async function videoDecode(blob) {
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        const url = URL.createObjectURL(blob);
+        video.src = url;
+        try {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(Error("metadata timeout")), 10000);
+            video.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
+            video.onerror = () => {
+              clearTimeout(timer);
+              reject(Error(video.error && video.error.message ? video.error.message : "video error"));
+            };
+          });
+          const grab = async (time_s) => {
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(Error("seek timeout")), 10000);
+              video.onseeked = () => { clearTimeout(timer); resolve(); };
+              video.currentTime = time_s;
+            });
+            const canvas = document.createElement("canvas");
+            canvas.width = SIZE;
+            canvas.height = SIZE;
+            const context = canvas.getContext("2d");
+            context.drawImage(video, 0, 0, SIZE, SIZE);
+            const data = context.getImageData(0, 0, SIZE, SIZE).data;
+            return { checksum: checksum(data), stats: pixelStats(data), data };
+          };
+          const first = await grab(0.01);
+          const middle = await grab(Math.max(0.05, video.duration / 3));
+          return {
+            supported: true,
+            duration_s: video.duration,
+            frameWidth: video.videoWidth,
+            frameHeight: video.videoHeight,
+            motion: pixelStats(first.data, middle.data).differing,
+            first: { checksum: first.checksum, stats: first.stats },
+          };
+        } catch (error) {
+          return { supported: false, reason: String(error && error.message ? error.message : error) };
+        } finally {
+          video.removeAttribute("src");
+          video.load();
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      async function encodeViaSource(source, format, transparent) {
+        const controller = new AbortController();
+        const frames = await openCaptureVideoFrames(source, {
+          size: SIZE,
+          reel,
+          skin: "fabric",
+          camera: CAMERA,
+          background: transparent ? "transparent" : BACKGROUND,
+          signal: controller.signal,
+        });
+        let lastProgress = 0;
+        try {
+          const blob = await encodeVideo({
+            format,
+            size: SIZE,
+            fps: FPS,
+            frameCount: reel.frameCount,
+            transparent,
+            signal: controller.signal,
+            progress: (fraction) => { lastProgress = fraction; },
+            draw: frames.draw,
+          });
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          return {
+            format,
+            transparent,
+            mime: blob.type,
+            bytes,
+            adapter: frames.adapter,
+            residents: frames.resident_textures,
+            captured: frames.captured,
+            lastProgress,
+          };
+        } finally {
+          frames.close();
+        }
+      }
+
+      async function decode(blob, format, transparent) {
+        if (format === "gif" || format === "webp") {
+          return {
+            kind: "image",
+            ...(await imageDecode(blob, [0, Math.max(1, Math.floor(reel.frameCount / 4))])),
+          };
+        }
+        const video = await videoDecode(blob);
+        return { kind: "video", ...video, transparent };
+      }
+
+      async function encodeAndDecode(source, format, transparent) {
+        const encoded = await encodeViaSource(source, format, transparent);
+        const blob = new Blob([encoded.bytes], { type: encoded.mime });
+        const decoded = await decode(blob, format, transparent);
+        return {
+          format,
+          transparent,
+          mime: encoded.mime,
+          adapter: encoded.adapter,
+          residents: encoded.residents,
+          captured: encoded.captured,
+          lastProgress: encoded.lastProgress,
+          base64: base64(encoded.bytes),
+          decoded,
+        };
+      }
+
+      async function cancellation(source) {
+        const controller = new AbortController();
+        const frames = await openCaptureVideoFrames(source, {
+          size: SIZE,
+          reel,
+          skin: "fabric",
+          camera: CAMERA,
+          background: BACKGROUND,
+          signal: controller.signal,
+        });
+        let error = null;
+        try {
+          await encodeVideo({
+            format: "gif",
+            size: SIZE,
+            fps: FPS,
+            frameCount: reel.frameCount,
+            transparent: false,
+            signal: controller.signal,
+            progress: (fraction) => {
+              if (fraction >= 0.3) controller.abort();
+            },
+            draw: frames.draw,
+          });
+        } catch (reason) {
+          error = { name: reason && reason.name, message: String(reason && reason.message ? reason.message : reason) };
+        } finally {
+          window.__cancelCaptured = frames.captured;
+          frames.close();
+        }
+        return { error, captured: window.__cancelCaptured, frameCount: reel.frameCount };
+      }
+
+      async function repeat() {
+        const options = {
+          clip: "breeze",
+          skin: "fabric",
+          format: "gif",
+          preset: "compact",
+          background: BACKGROUND,
+          repeats: REPEATS,
+        };
+        // The dialog presets are 360/512/720; the source is size-driven here,
+        // so the exporter signature is exercised with the real option shape.
+        return options;
+      }
+
+      async function main() {
+        const started = performance.now();
+        const { source, requests } = await loadProject();
+        const results = [];
+        for (const [format, transparent] of [
+          ["gif", false],
+          ["webp", false],
+          ["webm", false],
+          ["mp4", false],
+          ["gif", true],
+          ["webp", true],
+          ["webm", true],
+        ]) {
+          results.push(await encodeAndDecode(source, format, transparent));
+        }
+
+        const cancel = await cancellation(source);
+
+        // Two consecutive full exports of the same reel: the second one must
+        // reproduce the same container metrics and decoded first frame.
+        const options = await repeat();
+        const first = await exportCaptureVideo(
+          source,
+          documentModel,
+          options,
+          REPEAT_CAMERA,
+          new AbortController().signal,
+          () => {},
+        );
+        const second = await exportCaptureVideo(
+          source,
+          documentModel,
+          options,
+          REPEAT_CAMERA,
+          new AbortController().signal,
+          () => {},
+        );
+        const firstBytes = new Uint8Array(await first.arrayBuffer());
+        const secondBytes = new Uint8Array(await second.arrayBuffer());
+        const repeatDecoded = await imageDecode(first, [0]);
+        const secondDecoded = await imageDecode(second, [0]);
+
+        return {
+          size: SIZE,
+          fps: FPS,
+          frameCount: reel.frameCount,
+          adapter: results[0].adapter,
+          residents: results[0].residents,
+          requests,
+          results: results.map(({ base64, ...rest }) => ({ ...rest, base64 })),
+          cancel,
+          repeat: {
+            firstLength: firstBytes.length,
+            secondLength: secondBytes.length,
+            equalBytes: firstBytes.length === secondBytes.length && firstBytes.every((value, at) => value === secondBytes[at]),
+            first: repeatDecoded.frames && repeatDecoded.frames[0] ? repeatDecoded.frames[0] : null,
+            second: secondDecoded.frames && secondDecoded.frames[0] ? secondDecoded.frames[0] : null,
+          },
+          timings_ms: { total: Math.round(performance.now() - started) },
+        };
+      }
+
+      try {
+        window.__videoCaptureResult = await main();
+      } catch (error) {
+        window.__videoCaptureResult = {
+          status: "error",
+          reason: String(error && error.stack ? error.stack : error),
+        };
+      }
+    </script>
+  </body>
+</html>
+`;
+
+await writeFile(join(scratch, "harness.html"), harness);
+await writeFile(join(scratch, "manifest.json"), JSON.stringify(await manifest()));
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".png": "image/png",
+  ".ron": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+};
+
+function serve(response, path) {
+  return stat(path).then(
+    (info) => {
+      if (!info.isFile()) throw Error("not a file");
+      response.writeHead(200, {
+        "content-type": MIME[extname(path)] ?? "application/octet-stream",
+        "content-length": info.size,
+      });
+      createReadStream(path).pipe(response);
+    },
+    () => {
+      response.writeHead(404, { "content-type": "text/plain" });
+      response.end("not found");
+    },
+  );
+}
+
+const server = createServer((request, response) => {
+  const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+  let path;
+  if (pathname === "/" || pathname === "/harness.html") {
+    path = join(scratch, "harness.html");
+  } else if (pathname.startsWith("/src/")) {
+    const name = pathname.slice("/src/".length);
+    path = compiled.get(`src/${name.replace(/\.mjs$/, ".ts")}`) ?? join(scratch, "src", name);
+  } else if (pathname === "/webgpu/manifest.json") {
+    path = join(scratch, "manifest.json");
+  } else if (pathname.startsWith("/webgpu/")) {
+    path = join(pkg, pathname.slice("/webgpu/".length));
+  } else if (pathname.startsWith("/project/")) {
+    path = join(project, pathname.slice("/project/".length));
+  } else if (pathname === "/vendor/gifenc.js") {
+    path = gifencModule;
+  } else if (pathname === "/vendor/mp4-muxer.mjs") {
+    path = mp4Module;
+  } else {
+    path = join(scratch, pathname.slice(1));
+  }
+  serve(response, path).catch(() => {
+    response.writeHead(500);
+    response.end();
+  });
+});
+
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const launchOptions = {
+  headless: true,
+  args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
+};
+if (process.env.CHROMIUM_PATH) launchOptions.executablePath = process.env.CHROMIUM_PATH;
+
+let browser;
+try {
+  browser = await chromium.launch(launchOptions);
+} catch (error) {
+  console.log(`skip: Chromium did not start (${error.message.split("\n")[0]})`);
+  server.close();
+  process.exit(0);
+}
+
+const failures = [];
+function check(condition, message) {
+  if (!condition) failures.push(message);
+}
+function passes(name, detail) {
+  console.log(`PASS ${name}: ${detail}`);
+}
+
+try {
+  const page = await browser.newPage();
+  page.on("console", (message) => {
+    if (message.type() === "error") console.log(`page console: ${message.text()}`);
+  });
+  await page.goto(`${origin}/harness.html`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__videoCaptureResult !== undefined, null, {
+    timeout: 300_000,
+  });
+  const result = await page.evaluate(() => window.__videoCaptureResult);
+  if (result.status === "error") {
+    console.log(`failed: the video capture harness reported ${result.reason}`);
+    process.exitCode = 1;
+  } else {
+    check(result.requests.length === 2, `two project fetches, got ${result.requests.length}`);
+    check(result.residents === 1, `one resident texture, got ${result.residents}`);
+    check(result.frameCount === 24, `the reel has 24 output frames, got ${result.frameCount}`);
+
+    const byKey = new Map(result.results.map((entry) => [`${entry.format}-${entry.transparent}`, entry]));
+    const expected = {
+      gif: { frames: result.frameCount, totalMs: (result.frameCount * 1000) / result.fps },
+      webp: { frames: result.frameCount, totalMs: (result.frameCount * 1000) / result.fps },
+      webm: { frames: result.frameCount, durationS: result.frameCount / result.fps },
+      mp4: { samples: result.frameCount, durationS: result.frameCount / result.fps },
+    };
+
+    for (const [key, entry] of byKey) {
+      const buffer = Buffer.from(entry.base64, "base64");
+      check(buffer.length > 100, `${key}: file has ${buffer.length} bytes`);
+      check(entry.lastProgress === 1, `${key}: progress reached 1, got ${entry.lastProgress}`);
+      check(entry.captured === result.frameCount, `${key}: captured ${entry.captured} frames`);
+      const metrics = containerMetrics(entry.format, buffer);
+      const want = expected[entry.format];
+      if (entry.format === "gif") {
+        check(metrics.width === result.size && metrics.height === result.size, `${key}: ${metrics.width}x${metrics.height}`);
+        check(metrics.frames === want.frames, `${key}: ${metrics.frames} frames, expected ${want.frames}`);
+        check(Math.abs(metrics.delays.reduce((sum, value) => sum + value, 0) - want.totalMs) <= 10, `${key}: delays sum to ${metrics.delays.reduce((sum, value) => sum + value, 0)} ms`);
+        check(metrics.loops === 0, `${key}: loops forever`);
+        if (entry.transparent) check(metrics.transparentFrames === metrics.frames, `${key}: every frame is transparent`);
+      } else if (entry.format === "webp") {
+        check(metrics.width === result.size && metrics.height === result.size, `${key}: ${metrics.width}x${metrics.height}`);
+        check(metrics.frames.length === want.frames, `${key}: ${metrics.frames.length} frames, expected ${want.frames}`);
+        check(Math.abs(metrics.totalMs - want.totalMs) <= 10, `${key}: total ${metrics.totalMs} ms`);
+        check(metrics.loop === 0, `${key}: loops forever`);
+        if (entry.transparent) check(metrics.alpha === true, `${key}: alpha flag set`);
+      } else if (entry.format === "webm") {
+        check(metrics.width === result.size && metrics.height === result.size, `${key}: ${metrics.width}x${metrics.height}`);
+        check(metrics.frames === want.frames, `${key}: ${metrics.frames} frames, expected ${want.frames}`);
+        check(Math.abs(metrics.durationS - want.durationS) <= 0.05, `${key}: ${metrics.durationS.toFixed(3)} s`);
+        if (entry.transparent) check(metrics.alphaFrames === metrics.frames, `${key}: ${metrics.alphaFrames} alpha frames`);
+      } else if (entry.format === "mp4") {
+        check(metrics.width === result.size && metrics.height === result.size, `${key}: ${metrics.width}x${metrics.height}`);
+        check(metrics.samples === want.samples, `${key}: ${metrics.samples} samples, expected ${want.samples}`);
+        check(Math.abs(metrics.durationS - want.durationS) <= 0.05, `${key}: ${metrics.durationS.toFixed(3)} s`);
+        check(metrics.handler === "vide", `${key}: video handler`);
+      }
+
+      const decoded = entry.decoded;
+        const firstFrame = decoded.first ?? (decoded.frames && decoded.frames[0]);
+      if (decoded.supported) {
+        check(decoded.frameWidth === undefined || (decoded.frameWidth === result.size && decoded.frameHeight === result.size), `${key}: decoded ${decoded.frameWidth}x${decoded.frameHeight}`);
+        check(decoded.frameCount === undefined || decoded.frameCount === want.frames, `${key}: decoder reports ${decoded.frameCount} frames`);
+        check(decoded.motion > 0, `${key}: decoded frames move by ${decoded.motion} pixels`);
+        if (decoded.duration_s !== undefined) {
+          check(Math.abs(decoded.duration_s - want.durationS) <= 0.05, `${key}: decoded duration ${decoded.duration_s.toFixed(3)} s`);
+        }
+        if (entry.transparent && entry.format !== "webm") {
+          check(firstFrame.stats.clear > 0, `${key}: decoded alpha keeps ${firstFrame.stats.clear} clear pixels`);
+        }
+        if (!entry.transparent) {
+          check(firstFrame.stats.clear === 0, `${key}: opaque output has no clear pixels`);
+        }
+      } else {
+        console.log(`skip ${key}: browser decode unavailable (${decoded.reason ?? "unsupported"})`);
+        check(entry.format === "mp4" || entry.format === "webm", `${key}: only video decode may skip`);
+      }
+    }
+
+    check(result.cancel.error !== null, "cancellation rejects the export");
+    check(result.cancel.error && result.cancel.error.name === "AbortError", `cancellation raised ${result.cancel.error && result.cancel.error.name}`);
+    check(result.cancel.captured > 0 && result.cancel.captured < result.cancel.frameCount, `cancellation stopped after ${result.cancel.captured} of ${result.cancel.frameCount} frames`);
+    check(result.repeat.equalBytes === true, "two exports of the same reel are byte identical");
+    check(result.repeat.first && result.repeat.second && result.repeat.first.checksum === result.repeat.second.checksum, "two exports decode to the same first frame");
+
+    if (failures.length > 0) {
+      for (const message of failures) console.log(`FAIL ${message}`);
+      process.exitCode = 1;
+    } else {
+      passes(
+        "independent video capture",
+        `${result.results.length} files, ${result.frameCount} frames, ` +
+          `GIF/WebP/WebM/MP4 cadence, motion, alpha, cancellation and two exports`,
+      );
+      passes("timings", `whole harness ${result.timings_ms.total} ms`);
+    }
+  }
+} finally {
+  await browser.close().catch(() => {});
+  server.close();
+}
