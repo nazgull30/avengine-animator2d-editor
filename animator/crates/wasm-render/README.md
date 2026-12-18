@@ -101,7 +101,7 @@ inside WASM. No mesh JSON crosses the boundary per frame, and the receipt's
 `time_s` is the sampler's normalized time, which is how a loop wraps without a
 second clock.
 
-## Build (opt-in package)
+## Build (lazy package)
 
 The build reuses [`crates/wasm/build.sh`](../wasm/build.sh) for the remap flags,
 the build slot, the timeout and `wasm-bindgen`, selecting only this package and
@@ -128,10 +128,11 @@ every package. With neither variable set it builds the JSON adapter exactly as
 before: rebuilding `crates/wasm/pkg` into a scratch directory reproduces the four
 committed files byte for byte.
 
-The GPU packages are **not committed**. They are opt-in, unpublished and built
-on demand, so [`pkg/`](.gitignore) and `pkg-webgl/` are entirely ignored and a
+The GPU packages are **not committed**. They are unpublished and built on
+demand, so [`pkg/`](.gitignore) and `pkg-webgl/` are entirely ignored and a
 checkout carries no multi-megabyte GPU module. Regenerating either one is a
-local build step.
+local build step; a checkout that skipped it starts the studio on PixiJS with
+the localized package sentence instead of a 404.
 
 The production browser bundle ships whichever packages were built: the editor's
 [`vite.webgpu.ts`](../../editor/vite.webgpu.ts) and
@@ -139,7 +140,7 @@ The production browser bundle ships whichever packages were built: the editor's
 `webgl2/` with one reproducible manifest each (same inputs, same bytes and
 SHA-256), the portable web layout allowlists exactly those four files per
 directory, and [`backends.ts`](../../editor/src/renderer/backends.ts) selects
-WebGPU first and WebGL2 second while
+WebGPU first and WebGL2 second on the studio's default Rust stage, while
 [`lifecycle.ts`](../../editor/src/renderer/lifecycle.ts) rebuilds a generation on
 a restored context and replays the current document without modifying it.
 

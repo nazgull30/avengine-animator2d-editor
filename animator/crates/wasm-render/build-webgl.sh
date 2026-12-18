@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the opt-in browser WebGL2 package for avengine-animator-wasm-render.
+# Build the browser WebGL2 package for avengine-animator-wasm-render.
 #
 # This is the fallback twin of ./build.sh: the same reproducible build and
 # remap flags, with the `webgl` feature added so the package carries wgpu's GL
 # backend as well as the WebGPU one. It is a separate package because a browser
-# without WebGPU should fetch only the code it can run, and because the default
-# WebGPU package must not grow a GL backend it never selects.
+# without WebGPU should fetch only the code it can run, and because the WebGPU
+# package must not grow a GL backend it never selects.
 #
 #   CARGO_TARGET_DIR="$PWD/runs/animator/target" \
 #   AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \

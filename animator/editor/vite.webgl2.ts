@@ -10,8 +10,8 @@
 // The package is emitted under `webgl2/` beside the bundle, so the studio
 // resolves it relatively at the site root, under a nested Pages path and from an
 // unpacked ZIP. Nothing is emitted when the prebuilt directory is absent: a
-// checkout that did not build the fallback keeps PixiJS and reports the
-// localized "package unavailable" fallback instead of a 404 mid-render.
+// checkout that did not build the fallback reports the localized "package
+// unavailable" fallback instead of a 404 mid-render.
 
 import path from "node:path";
 

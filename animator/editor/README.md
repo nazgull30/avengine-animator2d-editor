@@ -464,17 +464,20 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 
 ## Renderer choice
 
-The stage toolbar offers **PixiJS** (default) and **Rust (WebGPU, then
-WebGL2)**. The choice is remembered per browser, never enters the document, and
-never reloads the project, so switching or falling back keeps unsaved edits,
-history and the selection. The production build emits both lazy GPU packages
-beside the bundle, each from the same reproducible collector: `webgpu/` for the
-WebGPU host and `webgl2/` for the fallback built from the same crate with its
-`webgl` feature. A PixiJS start downloads neither. Rust mode tries WebGPU first
-and opens the WebGL2 package on an independent second canvas when WebGPU is
-missing or refuses, so the status line names the backend that presents; only a
-browser with neither falls back to PixiJS. A restored canvas context rebuilds
-the generation and replays the current state without modifying the document.
+The stage toolbar offers **Rust (WebGPU, then WebGL2)** (default) and
+**PixiJS**. The choice is remembered per browser, never enters the document,
+and never reloads the project, so switching or falling back keeps unsaved
+edits, history and the selection. A first launch with nothing stored uses the
+Rust renderer; only an explicitly stored **PixiJS** keeps the PixiJS stage. The
+production build emits both lazy GPU packages beside the bundle, each from the
+same reproducible collector: `webgpu/` for the WebGPU host and `webgl2/` for the
+fallback built from the same crate with its `webgl` feature. Rust mode tries
+WebGPU first and opens the WebGL2 package on an independent second canvas when
+WebGPU is missing or refuses, so the status line names the backend that
+presents; only a browser with neither falls back to PixiJS, and a build without
+the packages reports the localized package sentence. A restored canvas context
+rebuilds the generation and replays the current state without modifying the
+document.
 
 Both Rust backends use the editor camera, so zoom, pan, Fit, resize, the device
 pixel ratio and the preview mirror place the artwork identically, and the

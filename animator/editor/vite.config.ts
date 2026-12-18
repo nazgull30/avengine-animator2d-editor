@@ -26,11 +26,11 @@ const releaseVersion = JSON.parse(
 ).version as string;
 
 export default {
-  // The opt-in GPU packages are emitted beside the bundle and served in dev
-  // from the same directories: `webgpu/` for the WebGPU host and `webgl2/` for
-  // the fallback built from the same crate. Without a prebuilt package nothing
-  // is added for it and the studio keeps its PixiJS renderer, so a plain
-  // checkout ships no GPU code.
+  // The Rust GPU packages are emitted beside the bundle and served in dev from
+  // the same directories: `webgpu/` for the WebGPU host and `webgl2/` for the
+  // fallback built from the same crate. Without a prebuilt package nothing is
+  // added for it and the studio reports the localized package sentence on
+  // PixiJS, so a plain checkout ships no GPU code.
   plugins: [webgpuPackage(), webgl2Package()],
   define: { __APP_VERSION__: JSON.stringify(releaseVersion) },
   server: {

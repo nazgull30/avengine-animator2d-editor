@@ -1,7 +1,7 @@
 // Renderer status line under the stage toolbar.
 //
-// It is the only place the studio explains the renderer: which one is live, why
-// WebGPU handed the stage back to PixiJS, and how to retry. Every sentence is
+// It is the only place the studio explains the renderer: which backend is live,
+// why the stage moved back to PixiJS, and how to retry. Every sentence is
 // localized in the editor's two languages and follows the Help language toggle
 // while the editor is open.
 
@@ -18,14 +18,14 @@ export type RendererStatusLineProps = {
   status: RendererStatus;
   /** Switch back to PixiJS explicitly. */
   onPixi(): void;
-  /** Try WebGPU again after a fallback. */
+  /** Try the Rust renderer again after a fallback. */
   onRetry(): void;
 };
 
 const COPY = {
   loading: {
-    en: "Starting the WebGPU renderer…",
-    ru: "Запуск рендерера WebGPU…",
+    en: "Starting the Rust renderer…",
+    ru: "Запуск рендерера Rust…",
   },
   webgpu: {
     en: "WebGPU stage",
@@ -43,7 +43,7 @@ const COPY = {
     en: "PixiJS stage",
     ru: "Сцена PixiJS",
   },
-  retry: { en: "Try WebGPU", ru: "Попробовать WebGPU" },
+  retry: { en: "Try Rust", ru: "Попробовать Rust" },
   back: { en: "Use PixiJS", ru: "Перейти на PixiJS" },
   renderer: { en: "Stage renderer", ru: "Рендерер сцены" },
   pixiOption: { en: "PixiJS", ru: "PixiJS" },

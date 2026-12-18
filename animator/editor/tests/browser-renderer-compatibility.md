@@ -43,7 +43,8 @@ the switching and recovery rows come from one full run.
 | A lost context and a project open racing the restore | WebGL2 | the new stage presents on WebGL2, no fallback, no page error |
 | Stored `webgpu` choice, no query override, then a project open | WebGL2 | backend unchanged, storage still `webgpu` |
 | Temporary fallback with `webgpu` stored, then the environment recovers | WebGPU | PixiJS during the fallback, storage still `webgpu`, the next project retries the Rust stage on one fresh device |
-| Default start | PixiJS | no GPU package requested |
+| Default start, nothing stored | WebGPU | the Rust stage presents and fetches its package |
+| Stored `pixi` choice, no query override | PixiJS | no GPU package requested |
 
 The `webgpu/` package is fetched once on the WebGPU path and never on the
 WebGL2 path. The `webgl2/` package is fetched once on the fallback path. The
@@ -72,7 +73,7 @@ same WebKit family. Against the review server's production bundle at
 with HTTP 200, then raised one uncaught page error,
 `Unreachable code should not be executed (evaluating
 'wasm.wasm_bindgen_…_convert__closures…')`, and left the status line on
-"Starting the WebGPU renderer…" for at least 17 s with no canvas. That is the
+"Starting the Rust renderer…" for at least 17 s with no canvas. That is the
 reported startup: the WebGL2 wasm host panicked inside a future the page never
 settled, and the stage had no startup budget to leave it. Safari 18.1 exposes no
 `navigator.gpu` on its own, so the stall was on the fallback path, not on a

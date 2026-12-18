@@ -13,9 +13,9 @@
 //   a WebGPU context never returns a WebGL2 one, so reusing the WebGPU canvas
 //   would report "no WebGL2" on a browser that has it.
 //
-// PixiJS stays the default for the whole migration: this module is only reached
-// once the user has chosen a Rust renderer, and every failure path returns to
-// PixiJS with a localized sentence from [`./choice.ts`](./choice.ts).
+// Rust mode is the studio default: this module runs on startup, and only a
+// browser that presents neither backend returns to PixiJS with a localized
+// sentence from [`./choice.ts`](./choice.ts).
 
 import type { GpuRenderer } from "./gpuPackage";
 import type { RendererFailure } from "./choice";

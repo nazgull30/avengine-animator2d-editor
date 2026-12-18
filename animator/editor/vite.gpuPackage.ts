@@ -1,9 +1,9 @@
 // Reproducible lazy GPU package for the production browser bundle.
 //
-// The studio keeps PixiJS as its default renderer and must not download a byte
-// of GPU code unless the user explicitly chooses one, so each browser renderer
-// ships as a separate, multi-megabyte WASM package beside the bundle and is
-// imported lazily by URL:
+// The studio presents with the Rust renderer by default and still must not
+// bundle GPU code into the main chunk, so each browser renderer ships as a
+// separate, multi-megabyte WASM package beside the bundle and is imported
+// lazily by URL:
 //
 // - `collectGpuPackage` reads one prebuilt package directory and produces the
 //   exact files and the manifest a build ships. Same inputs, same output, no
@@ -12,9 +12,8 @@
 //   bundle, so a Pages build served from any nested path resolves them
 //   relatively, and answers the same URLs from the same directory in dev.
 //
-// A checkout without the prebuilt package emits nothing: the studio then keeps
-// PixiJS, and choosing that renderer reports the localized "package
-// unavailable" fallback instead of a 404 mid-render.
+// A checkout without the prebuilt package emits nothing: the studio then reports
+// the localized "package unavailable" fallback instead of a 404 mid-render.
 
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";

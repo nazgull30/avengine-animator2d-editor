@@ -618,7 +618,7 @@ try {
       `overlays ${overlays.colours} colours`,
   );
 
-  // --- the default PixiJS renderer keeps the canvas screenshot route
+  // --- an explicitly chosen PixiJS renderer keeps the canvas screenshot route
   await page.getByLabel("Renderer").selectOption("pixi");
   await page.locator(".stage > canvas").first().waitFor();
   const pixi = metrics(screenshotImage(await tool("screenshot")));

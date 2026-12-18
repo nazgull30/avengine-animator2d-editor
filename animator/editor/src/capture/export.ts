@@ -6,8 +6,9 @@
 // stored ZIP with the shared PNG entry names, or one padded sheet PNG with the
 // shared cell geometry. No naming, padding or grid logic lives here.
 //
-// The capture path is only used when the studio is presenting with WebGPU. A
-// PixiJS studio keeps its current export, and a capture that cannot run (no
+// The capture path is used whenever the studio presents with the Rust renderer,
+// which is the default: either browser backend captures through the same crate.
+// A PixiJS studio keeps its current export, and a capture that cannot run (no
 // package, no adapter, a lost device) reports `captureUnavailable` so the caller
 // falls back to the PixiJS adapter, the same recovery the stage offers.
 
@@ -53,7 +54,7 @@ export type CaptureExportOptions = {
   readonly camera?: CaptureCamera;
 };
 
-/** Whether the studio is presenting with the renderer that has a capture path. */
+/** Whether the studio presents with the Rust renderer, which has a capture path. */
 export function captureSelected(
   search?: string,
   storage: RendererStorage | undefined = browserRendererStorage(),

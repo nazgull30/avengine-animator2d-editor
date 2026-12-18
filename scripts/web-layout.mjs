@@ -164,11 +164,10 @@ async function lstatOrNull(absPath) {
  * The built bundle may only contain root files, the emitted asset and Help trees,
  * and the optional lazy GPU renderer packages.
  *
- * `webgpu/` holds the opt-in WebGPU host and `webgl2/` the fallback built from
- * the same crate. The studio downloads neither while it presents with PixiJS,
- * and the ZIP must carry both beside the bundle: a nested Pages path resolves
- * them relatively, and each is fetched only after the user chooses a Rust
- * renderer.
+ * `webgpu/` holds the WebGPU host and `webgl2/` the fallback built from the
+ * same crate. The studio presents with them by default and fetches only the one
+ * it can run, and the ZIP must carry both beside the bundle: a nested Pages path
+ * resolves them relatively, and a build without them still starts on PixiJS.
  */
 function assertBundlePath(relativePath) {
   if (ROOT_FILES.has(relativePath)) return;
