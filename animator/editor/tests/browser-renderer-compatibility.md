@@ -24,7 +24,11 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/webkit-startup-timeout.mjs .
 ```
 
 That run also reports its own gaps and exits zero when no bundle or no
-Playwright WebKit is installed.
+Playwright WebKit is installed. It covers the startup cases and the guide layer:
+a solid reference goes in through the real file chooser, and the guided and
+guide-free captures of the same pane decide the stage backdrop and the guide
+colour, so the compositing checks are region shares over those two captures and
+Preview is checked for the measured guide colour instead of a fixed value.
 
 ## Measured coverage
 
@@ -113,6 +117,15 @@ first and third runs are simulated. The Chromium matrix rows are separate
 evidence and are not a substitute for a Safari run: no Safari session or Remote
 Automation setting was touched.
 
+The same run covers the guide layer. On WebKit 27.2 the solid reference measured
+`117,17,122` over the `25,28,34` stage backdrop and filled 81.9 % of the pane,
+while 0.0 % of the artwork interior changed, so the guides are composited behind
+the artwork; Preview then kept 0.00 % of that guide colour with the plan
+reporting `data-guides="0"`. Both colours are measured from the capture pair -
+the backdrop is the guide-free pane's dominant colour and the guide colour is the
+most common colour the guide changed - so the checks are region shares and never
+fixed cross-engine colours.
+
 ## Findings
 
 - **The wasm-bindgen closure error on the WebGL2 stage is fixed at the
@@ -180,10 +193,11 @@ Automation setting was touched.
 
 ## Limitations
 
-- WebKit coverage is the startup and WebGL2 presentation path on WebKit 27.2,
-  now including the presented canvas read back as text metrics (2414 colours,
-  14.8 % non-uniform). Guide transparency and pixel equality against Chromium
-  are not asserted, and Safari 18.1 itself was not automated because that needs
+- WebKit coverage is the startup path, the presented WebGL2 canvas read back as
+  text metrics (2414 colours, 14.8 % non-uniform) and the guide layer as region
+  shares behind the artwork and in Preview, all on WebKit 27.2. Guide
+  compositing is measured within WebKit rather than compared pixel for pixel
+  with Chromium, and Safari 18.1 itself was not automated because that needs
   Remote Automation, a system setting.
 - One engine: Chromium 161 with Metal 3 on an Apple M1. Firefox and Safari
   WebGPU, and any Windows/Linux adapter, are not covered here.
