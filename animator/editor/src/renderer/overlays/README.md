@@ -16,6 +16,8 @@ overlay encoder can draw the same data without a second projection path.
 | [`weightColors.ts`](weightColors.ts) | The five-stop influence palette shared with the PixiJS weight overlay |
 | [`canvas.ts`](canvas.ts) | The single Canvas2D painter, device-pixel scaling and real font metrics for labels |
 | [`StageOverlays.tsx`](StageOverlays.tsx) | The overlay canvas over the stage: pane sizing, `stageView`, DPR changes and repaint |
+| [`MeshOverlays.tsx`](MeshOverlays.tsx) | The mesh and weight overlay canvas over the Rust stage, plus the existing mesh input components on the same centred camera |
+| [`meshPreview.ts`](meshPreview.ts) | Read-only corrective blend and keyed deform vertices for the preview accents |
 
 ## Camera contract
 
@@ -82,8 +84,10 @@ node --experimental-strip-types --test tests/renderer-overlay-mesh.mjs
 node --experimental-strip-types --test tests/renderer-overlay-live.mjs
 node --experimental-strip-types --test tests/renderer-overlay-canvas.mjs
 ./node_modules/.bin/tsc --noEmit
+node --experimental-strip-types tests/renderer-overlay-mesh-preview.mjs
 node tests/renderer-overlay-mesh-browser.mjs
 node tests/renderer-overlay-canvas-browser.mjs
+node tests/mesh-overlays-stage.mjs
 ```
 
 The tests need no browser and no GPU. They compare projected primitives against
@@ -125,6 +129,15 @@ revisioned command on release; Escape or a lost pointer capture applies nothing.
 The canvas behind them takes no pointer input, so a click on artwork stays with
 the renderer's own pick. The PixiJS stage remains mounted for an instant switch
 but out of flow, so the Rust pane owns the size and pointer input.
+
+`MeshOverlays` paints the mesh wireframe accents, influence-coloured vertices,
+per-bone locks and the corrective and deform previews on that same camera, from
+`meshOverlay`. `meshPreview.ts` reads the same document data the runtime reads:
+a positive directed degree arc with a smoothstep blend, and the vertices of the
+keys bracketing the sampled deform time. The canvas takes no pointer input, so
+`MeshSetup` and `WeightBrush` keep owning vertex dragging, geometry commands and
+the weight stroke; they receive the centred camera the Rust pane uses, which
+keeps their input aligned under zoom and a device-pixel pane.
 
 ## Stage overlay checks
 
