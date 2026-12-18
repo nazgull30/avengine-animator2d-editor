@@ -77,6 +77,17 @@ const document = () => ({
       draw_order_tracks: [],
       events: [],
     },
+    {
+      id: "wave",
+      name: "Wave",
+      duration_s: 2,
+      looping: true,
+      mask: null,
+      transform_tracks: [],
+      attachment_tracks: [],
+      draw_order_tracks: [],
+      events: [],
+    },
   ],
 });
 
@@ -267,6 +278,51 @@ describe("standalone slot dark tint", () => {
     assert.deepEqual((await sample(0.5)).slots[0].dark_tint, DARKER);
     assert.deepEqual((await sample(0.5)).slots[0].tint, LIGHT);
     assert.equal(revision, 5);
+  });
+
+  test("a locked dark key in another clip refuses the all-clip reset", async () => {
+    let revision = (await apply(0, key("dark", 0.5, DARK))).revision;
+    revision = (await apply(revision, {
+      type: "set_slot_color_key",
+      clip: "wave",
+      slot: SLOT,
+      layer: "dark",
+      time_s: 0.25,
+      color: DARKER,
+      interpolation: { mode: "linear" },
+    })).revision;
+    revision = (await apply(revision, {
+      type: "set_locked_color_keys",
+      keys: [{ clip: "wave", slot: SLOT, layer: "dark", time_s: 0.25 }],
+    })).revision;
+    assert.equal(revision, 3);
+    assert.equal((await snapshot()).clips[1].color_tracks.length, 1);
+
+    // The reset is slot-wide, so a lock in the second clip stops it entirely
+    // instead of silently dropping the idle clip's key first.
+    const refused = bodyOf(
+      await tools.call("animator_apply", {
+        base_revision: revision,
+        command: { type: "reset_slot_tint", slot: SLOT },
+      }),
+    );
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error.code, "invalid_argument");
+    assert.match(refused.error.message, /set_locked_color_keys/);
+    const untouched = await snapshot();
+    assert.equal(untouched.clips[0].color_tracks.length, 1);
+    assert.equal(untouched.clips[1].color_tracks.length, 1);
+
+    // Unlocking lets one reset clear the slot in every clip and undo restores it.
+    revision = (await apply(revision, { type: "set_locked_color_keys", keys: [] })).revision;
+    revision = (await apply(revision, { type: "reset_slot_tint", slot: SLOT })).revision;
+    assert.equal(revision, 5);
+    const reset = await snapshot();
+    assert.equal(Object.hasOwn(reset.clips[0], "color_tracks"), false);
+    assert.equal(Object.hasOwn(reset.clips[1], "color_tracks"), false);
+    const undone = envelopeOf(await tools.call("animator_undo", { base_revision: revision }));
+    assert.equal(undone.revision, 6);
+    assert.equal((await snapshot()).clips[1].color_tracks.length, 1);
   });
 
   test("a saved document reopens with both layers intact", async () => {
