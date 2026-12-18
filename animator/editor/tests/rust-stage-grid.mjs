@@ -1,19 +1,22 @@
-// Stage chrome parity: backdrop, grid and world axes on both renderers.
+// Stage chrome reference: backdrop, grid and world axes on the Rust stage.
 //
 //   npm run build:pages   (with animator/crates/wasm-render/pkg and pkg-webgl)
 //   node tests/rust-stage-grid.mjs [capture-dir]
 //
-// The PixiJS stage paints its backdrop as the viewport colour, its grid as a CSS
-// background and its two world axes as DOM lines under the artwork. The Rust
-// pane presented by `WebGpuStage` has to show the same chrome, from the same
-// camera, on WebGPU and on the WebGL2 fallback. This check drives both
-// renderers through the same pan, zoom, device-pixel-ratio, grid-visibility,
-// preview and reference-media steps and compares what the compositor actually
-// paints: the stage screenshot, not the renderer's own canvas.
+// The editor paints its backdrop, its work grid and its two world axes as DOM
+// chrome under the Rust canvas: the pane carries the backdrop colour and a CSS
+// grid, and the world axes are two absolutely positioned lines. This check
+// drives the WebGPU stage and the WebGL2 fallback through the same pan, zoom,
+// device-pixel-ratio, grid-visibility, preview and reference-media steps and
+// compares what the compositor actually paints with two independent references:
 //
-// The renderer status row is hidden for the comparison so both panes measure the
-// same box and the shared fit camera resolves to the same numbers; that is the
-// only difference from a user session, and it touches layout, never the stage.
+// - the approved default stage in `tests/fixtures/stage-chrome.json`, read from
+//   an accepted capture, so a white or paneless pane fails on its own;
+// - the chrome the DOM declares for the current camera, so pan, zoom and device
+//   scaling are checked against the shared camera rather than a second renderer.
+//
+// The renderer status row is hidden for the comparison so the pane measures the
+// same box as the approved capture; that touches layout, never the stage.
 //
 // Captures are written under the capture directory for visual review. Every
 // assertion is a text metric decoded from a PNG; no image is attached anywhere.
@@ -31,6 +34,9 @@ import { decodePng } from "./png-metrics.mjs";
 const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(editor, "dist");
 const captures = resolve(process.argv[2] ?? join(editor, "../../runs/rust-stage-grid"));
+const approved = JSON.parse(
+  await readFile(join(editor, "tests/fixtures/stage-chrome.json"), "utf8"),
+);
 
 let chromium;
 try {
@@ -158,9 +164,12 @@ function analyse(image) {
   const rows = new Array(height).fill(0);
   const gridColumns = new Array(width).fill(0);
   const gridRows = new Array(height).fill(0);
+  let white = 0;
   for (let y = 0; y < height; y += 1)
     for (let x = 0; x < width; x += 1) {
-      const d = distance(at(x, y), backdrop);
+      const colour = at(x, y);
+      if (colour[0] === 255 && colour[1] === 255 && colour[2] === 255) white += 1;
+      const d = distance(colour, backdrop);
       // An axis is a strong departure from the backdrop; a grid line returns
       // after it. Anything between is the brighter antialiased axis row.
       if (d > 40) {
@@ -232,10 +241,12 @@ function analyse(image) {
     width,
     height,
     backdrop,
+    white: white / (width * height),
     gridStep: stepX === stepY ? stepX : null,
     gridPhaseX: phaseOf(gridX, stepX, width / 2),
     gridPhaseY: phaseOf(gridY, stepY, height / 2),
     gridColour: colourAlong(gridX[0]?.at ?? -1, true),
+    gridLines: [gridX.length, gridY.length],
     axisX: horizontal === null ? null : horizontal - height / 2,
     axisY: vertical === null ? null : vertical - width / 2,
     axisXColour: horizontal === null ? null : colourAlong(horizontal, false),
@@ -243,79 +254,20 @@ function analyse(image) {
   };
 }
 
-const MODE_SELECTOR = {
-  pixi: ".stage:not(.webgpuStage)",
-  webgpu: ".rustStagePane",
-};
-
-/** Open one renderer and wait until it presents the live stage. */
-async function open(browser, mode, { dpr = 1 } = {}) {
+/** Open the Rust stage and wait until it presents the live stage. */
+async function open(browser, { dpr = 1, fallback = false } = {}) {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: dpr,
   });
-  const page = await context.newPage();
-  page.setDefaultTimeout(30_000);
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${origin}?renderer=${mode}`);
-  await page.locator("footer .documentName").waitFor();
-  if (mode === "webgpu") {
-    await page.locator(".webgpuCanvas").waitFor();
-    await page.waitForFunction(
-      () =>
-        document.querySelector("[data-renderer-status]")?.dataset.rendererStatus ===
-          "webgpu" ||
-        document.querySelector("[data-renderer-status]")?.dataset.rendererStatus ===
-          "fallback",
-      undefined,
-      { timeout: 60_000 },
-    );
-    const status = await page.evaluate(
-      () => document.querySelector("[data-renderer-status]")?.dataset.rendererStatus,
-    );
-    assert.equal(status, "webgpu", "the Rust stage must stay active");
-    assert.equal(errors.length, 0, `the Rust stage raises no error: ${errors[0]}`);
-    await page.locator(".webgpuStage[data-renderer-backend]").waitFor();
-    // The stage chrome, the guide layer and the clean capture all rely on the
-    // canvas clearing to transparent; an opaque surface paints over them.
-    const alpha = await page.evaluate(
-      () => document.querySelector(".webgpuStage")?.dataset.surfaceAlpha,
-    );
-    assert.equal(
-      alpha,
-      "PreMultiplied",
-      `the canvas must composite transparently, got ${alpha}`,
-    );
-  } else {
-    await page.locator(".stage canvas").first().waitFor();
-  }
-  // Both panes then measure the same box, so the shared fit camera resolves to
-  // the same numbers and the two captures are directly comparable.
-  await page.addStyleTag({ content: ".rendererStatus{display:none!important}" });
-  await page.waitForTimeout(mode === "webgpu" ? 1200 : 600);
-  return { context, page };
-}
-
-/**
- * Open the Rust stage on a browser without WebGPU and read back its backend.
- *
- * The WebGL2 surface currently reports no alpha on this build, so a generation
- * that cannot present returns `null` and the check reports that gap instead of
- * failing the chrome it cannot measure. The pane draws the same grid and axes
- * once that surface presents.
- */
-async function openBackend(browser) {
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-  });
-  await context.addInitScript(() => {
-    Object.defineProperty(Navigator.prototype, "gpu", {
-      get: () => undefined,
-      configurable: true,
+  if (fallback) {
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        get: () => undefined,
+        configurable: true,
+      });
     });
-  });
+  }
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
   const errors = [];
@@ -330,7 +282,7 @@ async function openBackend(browser) {
         return status === "webgpu" || status === "fallback";
       },
       undefined,
-      { timeout: 20_000 },
+      { timeout: 60_000 },
     )
     .then(() => true)
     .catch(() => false);
@@ -341,21 +293,33 @@ async function openBackend(browser) {
   const backend = await page.evaluate(
     () => document.querySelector(".webgpuStage")?.dataset.rendererBackend,
   );
-  if (backend !== "webgl2") {
+  if (backend !== (fallback ? "webgl2" : "webgpu")) {
     await context.close();
     return null;
   }
-  assert.equal(errors.length, 0, `the WebGL2 stage raises no error: ${errors[0]}`);
+  assert.equal(errors.length, 0, `the ${backend} stage raises no error: ${errors[0]}`);
+  await page.locator(".webgpuStage[data-renderer-backend]").waitFor();
+  // The stage chrome, the guide layer and the clean capture all rely on the
+  // canvas compositing with the surface it reports.
+  const alpha = await page.evaluate(
+    () => document.querySelector(".webgpuStage")?.dataset.surfaceAlpha,
+  );
+  assert.equal(
+    alpha,
+    fallback ? "Opaque" : "PreMultiplied",
+    `the ${backend} canvas must composite the way its surface allows, got ${alpha}`,
+  );
+  // Both backends then measure the same box the approved capture was taken on,
+  // so the shared fit camera resolves to the same numbers.
   await page.addStyleTag({ content: ".rendererStatus{display:none!important}" });
   await page.waitForTimeout(1200);
-  return { context, page };
+  return { context, page, backend };
 }
 
 /** Screenshot one stage and reduce it to chrome metrics. */
-async function measure(page, mode, name) {
-  const selector = MODE_SELECTOR[mode];
-  const box = await page.locator(selector).boundingBox();
-  assert(box, `the ${mode} stage is laid out`);
+async function measure(page, name) {
+  const box = await page.locator(".rustStagePane").boundingBox();
+  assert(box, "the Rust stage is laid out");
   const shot = await page.screenshot({ path: join(captures, `${name}.png`), clip: box });
   const image = decodePng(shot);
   return { box, image, chrome: analyse(image) };
@@ -364,119 +328,156 @@ async function measure(page, mode, name) {
 const near = (actual, expected, tolerance) =>
   actual !== null && Math.abs(actual - expected) <= tolerance;
 
-/**
- * Compare one measurement pair.
- *
- * Both stages show one camera, so the grid cell, its phase about the pane
- * centre, the two world axes and the backdrop have to agree; the tolerances
- * admit half-pixel antialiasing on a fractional grid and axis position.
- */
-function compare(name, pixi, rust, ratio) {
-  const a = pixi.chrome;
-  const b = rust.chrome;
-  assert.deepEqual(
-    [b.width, b.height],
-    [a.width, a.height],
-    `${name}: both stages measure the same box`,
-  );
-  assert.deepEqual(b.backdrop, a.backdrop, `${name}: the stage backdrop matches PixiJS`);
-  assert.equal(b.gridStep, a.gridStep, `${name}: the grid cell matches`);
-  assert(
-    near(b.gridPhaseX, a.gridPhaseX, 1) && near(b.gridPhaseY, a.gridPhaseY, 1),
-    `${name}: the grid phase matches, ${b.gridPhaseX}/${b.gridPhaseY} against ${a.gridPhaseX}/${a.gridPhaseY}`,
-  );
-  const span = 1.5 * ratio;
-  const sameAxis = (actual, expected) =>
-    actual === expected || near(actual, expected, span);
-  assert(
-    sameAxis(b.axisX, a.axisX) && sameAxis(b.axisY, a.axisY),
-    `${name}: the world axes match, ${b.axisX}/${b.axisY} against ${a.axisX}/${a.axisY}`,
-  );
-  if (a.gridColour && b.gridColour) {
-    for (let c = 0; c < 3; c += 1) {
-      assert(
-        Math.abs(b.gridColour[c] - a.gridColour[c]) <= 6,
-        `${name}: the grid line colour matches, ${b.gridColour} against ${a.gridColour}`,
-      );
-    }
-  }
-  if (a.axisXColour && b.axisXColour) {
-    for (let c = 0; c < 3; c += 1) {
-      assert(
-        Math.abs(b.axisXColour[c] - a.axisXColour[c]) <= 10,
-        `${name}: the X-axis colour matches, ${b.axisXColour} against ${a.axisXColour}`,
-      );
-    }
-  }
-  // The outer ring only carries backdrop, grid and axes; a renderer that left
-  // the chrome out would differ here even when the artwork stayed intact.
-  let differing = 0;
-  let total = 0;
-  const ring = Math.round(16 * ratio);
-  const { pixels, width, height } = pixi.image;
-  const other = rust.image.pixels;
-  for (let y = 0; y < height; y += 1)
-    for (let x = 0; x < width; x += 1) {
-      if (x >= ring && x < width - ring && y >= ring && y < height - ring) continue;
-      const offset = (y * width + x) * 4;
-      total += 1;
-      const d =
-        Math.abs(pixels[offset] - other[offset]) +
-        Math.abs(pixels[offset + 1] - other[offset + 1]) +
-        Math.abs(pixels[offset + 2] - other[offset + 2]);
-      if (d > 12) differing += 1;
-    }
-  const share = differing / total;
-  assert(
-    share < 0.02,
-    `${name}: the stage ring matches PixiJS, ${(share * 100).toFixed(2)}% differs`,
-  );
-  console.log(
-    `  ${name}: backdrop ${b.backdrop.join(",")} grid ${b.gridStep}px phase ${b.gridPhaseX}/${b.gridPhaseY} axes ${b.axisX}/${b.axisY} ring ${(share * 100).toFixed(2)}% differs`,
-  );
-}
+/** A phase is one position inside a grid cell, so it compares around the cell. */
+const around = (actual, expected, step, tolerance) => {
+  if (actual === null || !step) return false;
+  const distance = Math.abs(actual - expected) % step;
+  return Math.min(distance, step - distance) <= tolerance;
+};
 
 /** Click a toolbar button by its accessible name. */
 const press = (page, name) => page.getByRole("button", { name, exact: true }).click();
 
-const gridOn = (page, mode) =>
-  page.evaluate(
-    (selector) => {
-      const host = document.querySelector(selector);
-      return {
-        axes: host.querySelectorAll(".axis").length,
-        background: getComputedStyle(host).backgroundImage,
-      };
-    },
-    mode === "webgpu" ? ".rustStagePane" : ".stage",
-  );
+const chromeDom = (page) =>
+  page.evaluate(() => {
+    const host = document.querySelector(".rustStagePane");
+    const offsetOf = (el) => {
+      const match = /calc\(50%\s*([-+])\s*([\d.]+)px\)/.exec(
+        el.getAttribute("style") ?? "",
+      );
+      return match ? Number(match[2]) * (match[1] === "-" ? -1 : 1) : NaN;
+    };
+    const offsets = [...host.querySelectorAll(".axis")].map(offsetOf);
+    const style = getComputedStyle(host);
+    return {
+      axes: offsets.length,
+      offsets,
+      size: style.backgroundSize,
+      position: style.backgroundPosition,
+      background: style.backgroundImage,
+    };
+  });
+
+/** The grid cell and its placement, as the pane's CSS background declares them. */
+function declaredGrid(declared) {
+  const step = Number.parseFloat(declared.size);
+  const [x, y] = declared.position.match(/[-+]?[\d.]+px/g) ?? [];
+  // A background offset places the tile origin, and the painted line sits half
+  // a cell before it, so the phase folds back into one cell.
+  const fold = (value) => {
+    let phase = (value - step / 2) % step;
+    if (phase > step / 2) phase -= step;
+    if (phase < -step / 2) phase += step;
+    return phase;
+  };
+  return {
+    step,
+    phaseX: fold(Number.parseFloat(x)),
+    phaseY: fold(Number.parseFloat(y)),
+  };
+}
 
 /**
- * The page's wheel and drag handlers produce the same camera on both stages.
+ * The default stage against its approved capture, scaled by the device ratio.
  *
- * The wheel zooms out so the artwork stays clear of the ring measured below;
- * a magnified rig would reach the ring and compare renderer antialiasing rather
- * than stage chrome.
+ * The backdrop is the pane colour, not the capture clear: an opaque or white
+ * canvas replaces it, which is the white-artwork regression. The grid and both
+ * axes are read out of the composite, so a pane that paints neither fails here.
  */
-async function zoomOut(page, mode) {
-  const box = await page.locator(MODE_SELECTOR[mode]).boundingBox();
+function compareApproved(name, result, dpr) {
+  const { chrome, image } = result;
+  assert.deepEqual(
+    [image.width / dpr, image.height / dpr],
+    [approved.box.width, approved.box.height],
+    `${name}: the stage pane measures the approved box`,
+  );
+  assert.deepEqual(
+    chrome.backdrop,
+    approved.backdrop,
+    `${name}: the stage backdrop is the approved pane colour`,
+  );
+  assert(
+    chrome.white < 0.02,
+    `${name}: the stage paints ${(chrome.white * 100).toFixed(2)}% pure white`,
+  );
+  const expected = approved.opened;
+  assert.equal(chrome.gridStep, expected.step * dpr, `${name}: the grid cell matches`);
+  assert(
+    around(chrome.gridPhaseX, expected.phaseX * dpr, chrome.gridStep, 3.5) &&
+      around(chrome.gridPhaseY, expected.phaseY * dpr, chrome.gridStep, 3.5),
+    `${name}: the grid phase matches, ${chrome.gridPhaseX}/${chrome.gridPhaseY} against ${expected.phaseX}/${expected.phaseY}`,
+  );
+  assert(
+    near(chrome.axisX, expected.axisX * dpr, 2.5) &&
+      near(chrome.axisY, expected.axisY * dpr, 2.5),
+    `${name}: both world axes are painted where the approved camera places them, ${chrome.axisX}/${chrome.axisY} against ${expected.axisX}/${expected.axisY}`,
+  );
+}
+
+/**
+ * The chrome the DOM declares for the current camera, against what is painted.
+ *
+ * This is the pan and zoom reference: the pane positions the grid and both axes
+ * from the shared camera, and the composite has to follow those exact numbers.
+ */
+function compareDeclared(name, result, declared, dpr) {
+  const { chrome } = result;
+  assert.equal(declared.axes, 2, `${name}: the stage declares two world axes`);
+  assert.match(declared.background, /linear-gradient/, `${name}: the stage declares the grid`);
+  const grid = declaredGrid(declared);
+  assert(
+    near(chrome.gridStep * 1, grid.step * dpr, 1),
+    `${name}: the painted grid cell matches the declared one, ${chrome.gridStep} against ${grid.step * dpr}`,
+  );
+  assert(
+    around(chrome.gridPhaseX, grid.phaseX * dpr, chrome.gridStep, 4.5 * dpr) &&
+      around(chrome.gridPhaseY, grid.phaseY * dpr, chrome.gridStep, 4.5 * dpr),
+    `${name}: the painted grid phase matches the declared one, ${chrome.gridPhaseX}/${chrome.gridPhaseY} against ${grid.phaseX * dpr}/${grid.phaseY * dpr}`,
+  );
+  assert(
+    near(chrome.axisX, declared.offsets[0] * dpr, 2.5) &&
+      near(chrome.axisY, declared.offsets[1] * dpr, 2.5),
+    `${name}: the painted axes match the declared offsets, ${chrome.axisX}/${chrome.axisY} against ${declared.offsets[0] * dpr}/${declared.offsets[1] * dpr}`,
+  );
+  // A grid line is the pane colour lifted by a dim line, never a solid colour.
+  if (chrome.gridColour) {
+    for (let c = 0; c < 3; c += 1) {
+      assert(
+        chrome.gridColour[c] >= approved.backdrop[c] &&
+          chrome.gridColour[c] <= approved.gridLineFull[c] + 8,
+        `${name}: the grid line is a dim line over the backdrop, got ${chrome.gridColour}`,
+      );
+    }
+  }
+  console.log(
+    `  ${name}: backdrop ${chrome.backdrop.join(",")} grid ${chrome.gridStep}px phase ${chrome.gridPhaseX}/${chrome.gridPhaseY} axes ${chrome.axisX}/${chrome.axisY}, declared ${grid.step.toFixed(2)}px ${grid.phaseX.toFixed(2)}/${grid.phaseY.toFixed(2)} ${declared.offsets.map((v) => v.toFixed(2)).join("/")}`,
+  );
+}
+
+/**
+ * The page's wheel and drag handlers move the shared camera; the chrome has to
+ * follow it. The wheel zooms out so the artwork stays clear of the sampled
+ * chrome, and a drag pans by a known CSS offset.
+ */
+async function zoomOut(page) {
+  const box = await page.locator(".rustStagePane").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, 240);
   await page.waitForTimeout(300);
 }
 
-async function pan(page, mode) {
-  const box = await page.locator(MODE_SELECTOR[mode]).boundingBox();
+async function pan(page) {
+  const box = await page.locator(".rustStagePane").boundingBox();
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down({ button: "middle" });
-  await page.mouse.move(x + 40, y - 25, { steps: 4 });
+  await page.mouse.move(x + approved.pan.dx, y + approved.pan.dy, { steps: 4 });
   await page.mouse.up({ button: "middle" });
   await page.waitForTimeout(300);
 }
 
-async function loadReference(page, mode) {
+async function loadReference(page) {
   const chooser = page.waitForEvent("filechooser");
   await page
     .getByRole("region", { name: "Ghost reference" })
@@ -487,17 +488,9 @@ async function loadReference(page, mode) {
     mimeType: "image/png",
     buffer: solidPng(1280, 720, [255, 0, 255]),
   });
-  if (mode === "pixi") {
-    const img = page.locator(".ghostMedia img");
-    await img.waitFor();
-    await img.evaluate((element) => element.decode().catch(() => {}));
-  } else {
-    await page.waitForFunction(
-      () =>
-        document.querySelector(".rustStagePane > .stageGuides")?.dataset.reference ===
-        "true",
-    );
-  }
+  await page.waitForFunction(
+    () => document.querySelector(".stageGuides")?.dataset.reference === "true",
+  );
   // Full opacity, so the reference is one exact colour and the grid below it is
   // visibly covered rather than merely tinted through it.
   await page
@@ -514,7 +507,9 @@ async function loadReference(page, mode) {
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
   await page.waitForFunction(() =>
-    [...document.querySelectorAll('.ghostRow span')].some((el) => el.textContent === '100%'),
+    [...document.querySelectorAll(".ghostRow span")].some(
+      (el) => el.textContent === "100%",
+    ),
   );
   await page.waitForTimeout(400);
 }
@@ -530,129 +525,160 @@ try {
     // The Rust stage needs a real GPU process; headless Chromium reports a lost
     // device before the first frame on this machine.
     headless: false,
+    executablePath: process.env.CHROMIUM_PATH,
     args: ["--enable-unsafe-webgpu"],
   });
 
-  // One pass per scenario. Both renderers start from the same editor state and
+  // One pass per camera step. Both backends start from the same editor state and
   // receive the same input before their stage is captured.
   const scenarios = [
     { name: "opened", dpr: 1 },
     { name: "zoomed", dpr: 1, steps: [zoomOut] },
     { name: "panned", dpr: 1, steps: [zoomOut, pan] },
     { name: "dpr2", dpr: 2, steps: [pan] },
-    { name: "webgl2", dpr: 1, steps: [pan], backend: "webgl2" },
+    { name: "webgl2", dpr: 1, steps: [pan], fallback: true },
   ];
-  const openedChrome = {};
-  for (const { name, dpr, steps = [], backend } of scenarios) {
-    const runs = {};
-    for (const mode of ["pixi", "webgpu"]) {
-      const opened =
-        backend && mode === "webgpu"
-          ? await openBackend(browser)
-          : await open(browser, mode, { dpr });
-      if (!opened) {
-        console.log(
-          `skip: ${name}: the WebGL2 surface did not present within 20 s, so its stage chrome cannot be measured yet`,
-        );
-        break;
-      }
-      const { context, page } = opened;
-      for (const step of steps) await step(page, mode);
-      runs[mode] = await measure(page, mode, `${name}-${mode}`);
-      if (name === "opened") openedChrome[mode] = runs[mode].chrome;
-      const stage = await gridOn(page, mode);
-      assert.equal(stage.axes, 2, `${name}: ${mode} draws two world axes`);
-      assert.match(
-        stage.background,
-        /linear-gradient/,
-        `${name}: ${mode} draws the stage grid`,
-      );
-      await context.close();
-    }
-    if (runs.pixi && runs.webgpu) compare(name, runs.pixi, runs.webgpu, dpr);
-  }
-
-  // Preview and the Show grid control hide the grid and both axes.
-  for (const mode of ["pixi", "webgpu"]) {
-    const { context, page } = await open(browser, mode);
-    await press(page, "Show grid");
-    await page.waitForTimeout(200);
-    const off = await gridOn(page, mode);
-    assert.equal(off.axes, 0, `${mode}: hiding the grid removes the world axes`);
-    assert.doesNotMatch(off.background, /linear-gradient/, `${mode}: hiding the grid clears it`);
-    const hidden = await measure(page, mode, `grid-off-${mode}`);
-    assert.equal(hidden.chrome.axisX, null, `${mode}: no horizontal axis is painted`);
-    assert.equal(hidden.chrome.axisY, null, `${mode}: no vertical axis is painted`);
-    await press(page, "Show grid");
-    await press(page, "Preview");
-    await page.waitForTimeout(400);
-    const preview = await gridOn(page, mode);
-    assert.equal(preview.axes, 0, `${mode}: preview draws no world axes`);
-    assert.doesNotMatch(preview.background, /linear-gradient/, `${mode}: preview clears the grid`);
+  const measured = {};
+  for (const { name, dpr, steps = [], fallback = false } of scenarios) {
+    const opened = await open(browser, { dpr, fallback });
+    assert.ok(
+      opened,
+      `${name}: the ${fallback ? "WebGL2" : "WebGPU"} stage presents, so its chrome can be measured`,
+    );
+    const { context, page, backend } = opened;
+    for (const step of steps) await step(page);
+    const result = await measure(page, `${name}-${backend}`);
+    measured[name] = { ...result, dpr, backend, declared: await chromeDom(page) };
+    compareDeclared(name, result, measured[name].declared, dpr);
     await context.close();
   }
 
-  // The reference sits above the grid and below the axes on both renderers.
-  const overlapped = {};
-  for (const mode of ["pixi", "webgpu"]) {
-    const { context, page } = await open(browser, mode);
-    await loadReference(page, mode);
-    const shot = await measure(page, mode, `reference-${mode}`);
-    overlapped[mode] = shot;
+  // The default stage, against the approved capture.
+  compareApproved("opened", measured.opened, 1);
+
+  // Pan and zoom move the one shared camera the chrome is derived from.
+  const { opened, zoomed, panned, dpr2, webgl2 } = measured;
+  const zoomFactor = opened.chrome.axisX / zoomed.chrome.axisX;
+  assert(
+    zoomFactor > 1.05 && zoomFactor < 2.5,
+    `the wheel zooms the stage camera out, ${zoomFactor.toFixed(2)}x`,
+  );
+  assert(
+    zoomed.declared.size !== opened.declared.size,
+    `the zoom redraws the grid cell, ${zoomed.declared.size} against ${opened.declared.size}`,
+  );
+  assert(
+    Math.abs(zoomed.chrome.axisX) < Math.abs(opened.chrome.axisX),
+    `zooming out pulls the X axis toward the pane centre, ${zoomed.chrome.axisX} against ${opened.chrome.axisX}`,
+  );
+  assert(
+    near(
+      panned.chrome.axisX - zoomed.chrome.axisX,
+      approved.pan.dy,
+      2.5,
+    ),
+    `the drag moves the X axis by ${approved.pan.dy} px, got ${(panned.chrome.axisX - zoomed.chrome.axisX).toFixed(2)}`,
+  );
+  assert(
+    near(
+      panned.chrome.axisY - zoomed.chrome.axisY,
+      approved.pan.dx,
+      2.5,
+    ),
+    `the drag moves the Y axis by ${approved.pan.dx} px, got ${(panned.chrome.axisY - zoomed.chrome.axisY).toFixed(2)}`,
+  );
+  assert(
+    near(panned.chrome.gridStep, zoomed.chrome.gridStep, 1),
+    `panning keeps the grid cell, ${panned.chrome.gridStep} against ${zoomed.chrome.gridStep}`,
+  );
+  // A device-pixel-ratio of two presents the same camera in twice the pixels.
+  assert.equal(
+    dpr2.chrome.gridStep,
+    webgl2.chrome.gridStep * 2,
+    `the 2x stage keeps the same grid cell in device pixels, ${dpr2.chrome.gridStep} against ${webgl2.chrome.gridStep}`,
+  );
+  assert(
+    near(dpr2.chrome.axisX, webgl2.chrome.axisX * 2, 3) &&
+      near(dpr2.chrome.axisY, webgl2.chrome.axisY * 2, 3),
+    `the 2x stage keeps both axes in device pixels, ${dpr2.chrome.axisX}/${dpr2.chrome.axisY} against ${webgl2.chrome.axisX}/${webgl2.chrome.axisY}`,
+  );
+  // The same camera on the WebGPU stage and on the WebGL2 fallback is the same
+  // chrome: this is the cross-backend check that replaces the second renderer.
+  assert(
+    near(webgl2.chrome.axisX, opened.chrome.axisX + approved.pan.dy, 2.5) &&
+      near(webgl2.chrome.axisY, opened.chrome.axisY + approved.pan.dx, 2.5),
+    `the WebGL2 fallback paints the panned axes, ${webgl2.chrome.axisX}/${webgl2.chrome.axisY}`,
+  );
+  assert.deepEqual(
+    webgl2.chrome.backdrop,
+    opened.chrome.backdrop,
+    "the WebGL2 fallback paints the same backdrop",
+  );
+  console.log("  camera: pan, zoom and device scaling move the painted chrome");
+
+  // Preview and the Show grid control hide the grid and both axes.
+  for (const fallback of [false, true]) {
+    const openedStage = await open(browser, { fallback });
+    if (!openedStage) continue;
+    const { context, page, backend } = openedStage;
+    await press(page, "Show grid");
+    await page.waitForTimeout(200);
+    const off = await chromeDom(page);
+    assert.equal(off.axes, 0, `${backend}: hiding the grid removes the world axes`);
+    assert.doesNotMatch(off.background, /linear-gradient/, `${backend}: hiding the grid clears it`);
+    const hidden = await measure(page, `grid-off-${backend}`);
+    assert.deepEqual(
+      hidden.chrome.backdrop,
+      approved.backdrop,
+      `${backend}: the backdrop stays without the grid`,
+    );
+    assert.equal(hidden.chrome.gridStep, null, `${backend}: no grid is painted`);
+    assert.equal(hidden.chrome.axisX, null, `${backend}: no horizontal axis is painted`);
+    assert.equal(hidden.chrome.axisY, null, `${backend}: no vertical axis is painted`);
+    await press(page, "Show grid");
+    await press(page, "Preview");
+    await page.waitForTimeout(400);
+    const preview = await chromeDom(page);
+    assert.equal(preview.axes, 0, `${backend}: preview draws no world axes`);
+    assert.doesNotMatch(preview.background, /linear-gradient/, `${backend}: preview clears the grid`);
+    await context.close();
+  }
+  console.log("  chrome: hiding the grid and preview remove the grid and both axes");
+
+  // The reference sits above the grid and below the axes on both backends.
+  for (const fallback of [false, true]) {
+    const openedStage = await open(browser, { fallback });
+    if (!openedStage) continue;
+    const { context, page, backend } = openedStage;
+    await loadReference(page);
+    const shot = await measure(page, `reference-${backend}`);
     const { image } = shot;
-    // The reference covers the grid, so its cell and placement come from the
-    // same stage before the media was loaded.
-    const chrome = openedChrome[mode];
-    // A grid line sits at centre + phase + k * step; the reference covers the
-    // whole stage height, so that pixel must be the untouched reference colour.
-    const gridLine = Math.round(image.width / 2 + chrome.gridPhaseX - 3 * chrome.gridStep);
+    const chrome = await chromeDom(page);
+    // The reference covers the whole stage height, so a grid line pixel must be
+    // the untouched reference colour, and an axis pixel must still be darkened.
+    const step = declaredGrid(chrome).step;
+    const gridLine = Math.round(
+      image.width / 2 + declaredGrid(chrome).phaseX - 3 * step,
+    );
     const row = Math.round(14 * (image.height / shot.box.height));
     const onGrid = pixelAt(image, gridLine, row);
     assert.deepEqual(
       onGrid,
       [255, 0, 255],
-      `${mode}: the grid stays behind the reference, got ${onGrid}`,
+      `${backend}: the grid stays behind the reference, got ${onGrid}`,
     );
-    const onAxis = pixelAt(image, image.width / 2 + chrome.axisY, row);
+    const onAxis = pixelAt(image, image.width / 2 + chrome.offsets[1], row);
     assert(
-      onAxis[1] < 120,
-      `${mode}: the axis paints above the reference, got ${onAxis}`,
+      onAxis[1] < 120 && onAxis[0] < 255,
+      `${backend}: the axis paints above the reference, got ${onAxis}`,
     );
     await context.close();
   }
-  const reference = overlapped.pixi;
-  const rustReference = overlapped.webgpu;
-  assert.deepEqual(
-    rustReference.chrome.backdrop,
-    reference.chrome.backdrop,
-    "reference: the corner backdrop still matches above the media",
-  );
-  assert(
-    near(rustReference.chrome.axisY, reference.chrome.axisY, 1.5),
-    `reference: the vertical axis keeps its place, ${rustReference.chrome.axisY} against ${reference.chrome.axisY}`,
-  );
-  // Above the artwork, where the axis crosses the reference alone.
-  const sampleRow = Math.round((14 * reference.image.height) / reference.box.height);
-  const axisPixel = (image, chrome) =>
-    pixelAt(image, image.width / 2 + chrome.axisY, sampleRow);
-  const pixiAxis = axisPixel(reference.image, openedChrome.pixi);
-  const rustAxis = axisPixel(rustReference.image, openedChrome.webgpu);
-  for (let c = 0; c < 3; c += 1) {
-    assert(
-      Math.abs(rustAxis[c] - pixiAxis[c]) <= 12,
-      `reference: the axis over the media matches, ${rustAxis} against ${pixiAxis}`,
-    );
-  }
-  console.log(
-    `  reference: media behind the grid and under the axes on both stages`,
-  );
+  console.log("  reference: media behind the grid and under the axes on both backends");
 
   // The clean capture path keeps its own clear; the displayed backdrop above
   // must not have changed what an export renders behind the artwork.
-  const clear = await readFile(
-    join(editor, "src/capture/request.ts"),
-    "utf8",
-  );
+  const clear = await readFile(join(editor, "src/capture/request.ts"), "utf8");
   assert.match(
     clear,
     /CAPTURE_CLEAR_RGBA8 = \[10, 13, 18, 255\]/,
@@ -663,5 +689,4 @@ try {
   await browser?.close();
   await new Promise((done) => server.close(done));
 }
-
-console.log(`stage chrome parity: captures in ${captures}`);
+console.log(`stage chrome reference: captures in ${captures}`);

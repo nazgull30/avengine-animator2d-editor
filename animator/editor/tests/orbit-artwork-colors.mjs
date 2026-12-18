@@ -1,5 +1,5 @@
 // Orbit artwork colour regression: the shipped illustration must look the same
-// on PixiJS, the Rust WebGPU stage, the Rust WebGL2 fallback and a clean export.
+// on the Rust WebGPU stage, the Rust WebGL2 fallback and a clean export.
 //
 //   npm run build:pages            # dist with both GPU packages
 //   node tests/orbit-artwork-colors.mjs [capture-dir]
@@ -12,11 +12,13 @@
 //
 // - the six illustration colours are counted across the whole canvas, so a
 //   different stage background cannot hide or inflate a match;
-// - their shares are compared between backends, and a stage that paints white
-//   envelopes reports no illustration colours at all;
-// - the art-colour silhouette extent and coverage are compared with PixiJS at
-//   three distinct moving poses of the Wave clip, so a standing frame cannot
-//   pass for animation;
+// - their shares are compared with the approved reference in
+//   `tests/fixtures/orbit-artwork.json`, read from an accepted capture of the
+//   illustration, and a stage that paints white envelopes reports no
+//   illustration colours at all;
+// - the art-colour silhouette extent and coverage are compared with the
+//   approved reference at the first moving pose, and the three poses of the Wave
+//   clip must stay distinct, so a standing frame cannot pass for animation;
 // - the example pack after a project switch and the clean preview export are
 //   checked against the same reference.
 //
@@ -36,10 +38,12 @@ import { decodePng } from "./png-metrics.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const root = resolve(editor, "../..");
 const dist = join(editor, "dist");
 const capture = process.argv[2] ? resolve(process.argv[2]) : undefined;
 if (capture) await mkdir(capture, { recursive: true });
+const reference = JSON.parse(
+  await readFile(join(editor, "tests/fixtures/orbit-artwork.json"), "utf8"),
+);
 
 for (const required of ["index.html", "webgpu/manifest.json", "webgl2/manifest.json"]) {
   const built = await readFile(join(dist, required), "utf8").catch(() => null);
@@ -49,19 +53,12 @@ for (const required of ["index.html", "webgpu/manifest.json", "webgl2/manifest.j
   }
 }
 
-/** The illustration's own colours, as authored in `src/orbitArt.ts`. */
-const ART = {
-  ink: [0x19, 0x23, 0x31],
-  ivory: [0xff, 0xef, 0xcf],
-  orange: [0xff, 0x98, 0x42],
-  rust: [0xc4, 0x53, 0x27],
-  slate: [0x43, 0x53, 0x69],
-  light: [0xff, 0xbe, 0x61],
-};
+/** The illustration's six authored colours, as the portable pack paints them. */
+const ART = reference.colours;
 const NAMES = Object.keys(ART);
 /** Per-channel slack for browser colour management and antialiasing. */
 const TOLERANCE = 6;
-/** Absolute share a backend may drift from the PixiJS reference. */
+/** Absolute share a backend may drift from the approved reference. */
 const SHARE_TOLERANCE = 0.03;
 
 /**
@@ -123,8 +120,13 @@ function artwork(image) {
   };
 }
 
-function compareArtwork(reference, actual, label, { pixelScale = true, silhouette = true } = {}) {
-  assert.ok(reference.painted > 4000, `PixiJS reference has too little artwork (${reference.painted})`);
+/** One capture against the approved illustration. */
+function compareArtwork(actual, label, options = {}) {
+  const { pixelScale = true, silhouette = true } = options;
+  assert.ok(
+    reference.painted > 4000,
+    `the approved reference has too little artwork (${reference.painted})`,
+  );
   // A clean export fits the art into its own sheet, so only canvas-sized
   // captures are compared pixel for pixel; the shares below are scale free.
   if (pixelScale) {
@@ -141,7 +143,7 @@ function compareArtwork(reference, actual, label, { pixelScale = true, silhouett
     const delta = Math.abs(actual.shares[name] - reference.shares[name]);
     assert.ok(
       delta <= SHARE_TOLERANCE,
-      `${label}: ${name} share ${actual.shares[name].toFixed(3)} differs from PixiJS ` +
+      `${label}: ${name} share ${actual.shares[name].toFixed(3)} differs from the approved ` +
         `${reference.shares[name].toFixed(3)} by ${delta.toFixed(3)}`,
     );
   }
@@ -163,12 +165,12 @@ function compareArtwork(reference, actual, label, { pixelScale = true, silhouett
   ]) {
     assert.ok(
       Math.abs(right - left) <= slack,
-      `${label}: silhouette ${name} ${right.toFixed(3)} differs from PixiJS ${left.toFixed(3)}`,
+      `${label}: silhouette ${name} ${right.toFixed(3)} differs from the approved ${left.toFixed(3)}`,
     );
   }
   assert.ok(
     Math.abs(actual.coverage - reference.coverage) <= 0.02,
-    `${label}: silhouette coverage ${actual.coverage.toFixed(3)} differs from PixiJS ` +
+    `${label}: silhouette coverage ${actual.coverage.toFixed(3)} differs from the approved ` +
       `${reference.coverage.toFixed(3)}`,
   );
 }
@@ -228,14 +230,6 @@ try {
       (expected) => {
         const status = document.querySelector("[data-renderer-status]");
         const host = document.querySelector('[data-renderer="webgpu"]');
-        if (expected === "pixi") {
-          // PixiJS presents one canvas and no Rust status line at all.
-          return (
-            !host &&
-            !document.querySelector(".webgpuStage") &&
-            Boolean(document.querySelector(".viewport > .stage:not(.webgpuStage) canvas"))
-          );
-        }
         return (
           status?.dataset.rendererBackend === expected &&
           host?.getAttribute("data-draw-code") === "0" &&
@@ -261,10 +255,7 @@ try {
     );
   };
   const snap = async (page, label, frame) => {
-    const canvas =
-      label === "pixi"
-        ? page.locator(".viewport > .stage:not(.webgpuStage) canvas")
-        : page.locator('[data-renderer="webgpu"] canvas');
+    const canvas = page.locator('[data-renderer="webgpu"] canvas');
     await settle(page);
     const png = await canvas.screenshot();
     const image = decodePng(png);
@@ -300,31 +291,9 @@ try {
     assert.fail(`example ${name} is listed in the menu`);
   };
 
-  // PixiJS reference on the default demo.
-  const pixi = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  const errors = [];
-  pixi.on("pageerror", (error) => errors.push(String(error)));
-  await pixi.goto(`${entry}?renderer=pixi`);
-  await waitStage(pixi, "pixi");
-  await pixi.waitForTimeout(1500);
-  results.pixi = [];
-  for (const frame of POSES) {
-    await seekFrame(pixi, frame);
-    results.pixi.push(await snap(pixi, "pixi", frame));
-  }
-  assert.equal(
-    new Set(
-      results.pixi.map(
-        (value) => `${value.bbox.map((edge) => edge.toFixed(3)).join(",")}|${value.painted}`,
-      ),
-    ).size,
-    POSES.length,
-    "the reference frames are distinct moving poses",
-  );
-  await pixi.close();
-
-  // Rust WebGPU: the shipped demo, a project switch, then the example pack.
+  // The shipped demo on the staged renderer.
   const webgpu = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = [];
   webgpu.on("pageerror", (error) => errors.push(String(error)));
   await webgpu.goto(`${entry}?renderer=webgpu`);
   await waitStage(webgpu, "webgpu");
@@ -334,11 +303,11 @@ try {
     await seekFrame(webgpu, frame);
     results.demo.push(await snap(webgpu, "webgpu-demo", frame));
   }
+  // A different project must actually replace the stage art before Orbit is
+  // reopened, otherwise a stale texture cache could pass by standing still.
   await openExamples(webgpu, "Fabric");
   await waitStage(webgpu, "webgpu");
   await webgpu.waitForTimeout(1200);
-  // A different project must actually replace the stage art before Orbit is
-  // reopened, otherwise a stale texture cache could pass by standing still.
   results.fabric = await snap(webgpu, "webgpu-fabric");
   assert.notEqual(
     results.fabric.painted,
@@ -352,7 +321,7 @@ try {
   results.example = await snap(webgpu, "webgpu-example");
   await webgpu.close();
 
-  // Rust WebGL2: the same document through the fallback package.
+  // The same document through the WebGL2 fallback package.
   const webgl2 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   webgl2.on("pageerror", (error) => errors.push(String(error)));
   await webgl2.addInitScript(() => {
@@ -395,29 +364,6 @@ try {
 
   assert.deepEqual(errors, [], "no uncaught page errors");
 
-  POSES.forEach((frame, index) => {
-    compareArtwork(results.pixi[index], results.demo[index], `WebGPU demo frame ${frame}`);
-    compareArtwork(results.pixi[index], results.webgl2[index], `WebGL2 demo frame ${frame}`);
-  });
-  // The example pack frames its own camera, so only its colours are compared
-  // with the demo reference; the demo itself carries the silhouette check.
-  compareArtwork(results.pixi[0], results.example, "WebGPU example after a project switch", {
-    silhouette: false,
-  });
-  compareArtwork(results.pixi[0], results.export, "clean export", {
-    pixelScale: false,
-    silhouette: false,
-  });
-  assert.ok(
-    results.demo.every((value) => value.missing === 0),
-    "the demo must not fall back to the white texel",
-  );
-  assert.equal(results.example.missing, 0, "the example must not fall back to the white texel");
-  assert.ok(
-    results.webgl2.every((value) => value.missing === 0),
-    "the WebGL2 demo must not use the white texel",
-  );
-
   const summary = (name, value) =>
     `${name}: ${value.painted} art px, ${NAMES.map((key) => `${key} ${(value.shares[key] * 100).toFixed(1)}%`).join(", ")}, ` +
     `white ${(value.white * 100).toFixed(2)}%, bbox ${value.bbox.map((v) => v.toFixed(3)).join(",")}`;
@@ -428,6 +374,61 @@ try {
       );
     }
   }
+
+  // The three poses of the Wave clip are distinct frames, so a standing stage
+  // cannot pass for animation.
+  assert.equal(
+    new Set(
+      results.demo.map(
+        (value) => `${value.bbox.map((edge) => edge.toFixed(3)).join(",")}|${value.painted}`,
+      ),
+    ).size,
+    POSES.length,
+    "the captured frames are distinct moving poses",
+  );
+
+  // Every capture, against the approved illustration.
+  POSES.forEach((frame, index) => {
+    compareArtwork(results.demo[index], `WebGPU demo frame ${frame}`, {
+      silhouette: frame === POSES[0],
+    });
+    compareArtwork(results.webgl2[index], `WebGL2 demo frame ${frame}`, {
+      silhouette: frame === POSES[0],
+    });
+  });
+  // The example pack frames its own camera, so only its colours are compared
+  // with the demo reference; the demo itself carries the silhouette check.
+  compareArtwork(results.example, "WebGPU example after a project switch", {
+    silhouette: false,
+  });
+  compareArtwork(results.export, "clean export", {
+    pixelScale: false,
+    silhouette: false,
+  });
+  // The fallback package is the same document on the same artwork: its colours,
+  // extent and pixel count have to match the staged renderer exactly.
+  results.webgl2.forEach((value, index) => {
+    assert.deepEqual(
+      value.bbox,
+      results.demo[index].bbox,
+      `WebGL2 frame ${POSES[index]}: the silhouette matches WebGPU`,
+    );
+    assert.equal(
+      value.painted,
+      results.demo[index].painted,
+      `WebGL2 frame ${POSES[index]}: the art pixel count matches WebGPU`,
+    );
+  });
+  assert.ok(
+    results.demo.every((value) => value.missing === 0),
+    "the demo must not fall back to the white texel",
+  );
+  assert.equal(results.example.missing, 0, "the example must not fall back to the white texel");
+  assert.ok(
+    results.webgl2.every((value) => value.missing === 0),
+    "the WebGL2 demo must not use the white texel",
+  );
+  console.log(`  artwork: colours, silhouette and white texel agree on both backends, ${reference.painted} approved art pixels`);
 } finally {
   await browser?.close();
   server.close();

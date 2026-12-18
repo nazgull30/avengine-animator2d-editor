@@ -1,0 +1,22 @@
+{
+  "about": "Approved Orbit illustration for the Rust-only editor. The six colours are the authored palette of the portable example pack. The share, art-pixel count, coverage and silhouette below were read as text metrics from the accepted capture on the staged renderer at the first moving pose of the Wave clip (760 by 397 device pixels); the colour shares also agree with the pre-removal PixiJS capture of the same illustration, so the browser check no longer compares against the removed renderer. `bbox` and `coverage` are canvas-normalised; the other two poses are checked for the same colours and for a distinct silhouette.",
+  "colours": {
+    "ink": [25, 35, 49],
+    "ivory": [255, 239, 207],
+    "orange": [255, 152, 66],
+    "rust": [196, 83, 39],
+    "slate": [67, 83, 105],
+    "light": [255, 190, 97]
+  },
+  "painted": 22336,
+  "coverage": 0.074,
+  "shares": {
+    "ink": 0.458,
+    "ivory": 0.235,
+    "orange": 0.11,
+    "rust": 0.024,
+    "slate": 0.137,
+    "light": 0.036
+  },
+  "bbox": [0.353, 0.136, 0.662, 0.872]
+}

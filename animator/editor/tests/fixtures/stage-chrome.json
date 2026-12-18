@@ -1,0 +1,20 @@
+{
+  "about": "Approved stage chrome for the Rust-only editor. The backdrop colour, the pane box and the opened-state grid cell, grid phase and axis placement were read as text metrics from a stage capture on the accepted stage, after the PixiJS renderer was removed and before this check was retargeted. They are the absolute reference the browser check compares the default stage against; every other scenario additionally proves that the chrome the DOM declares is the chrome the compositor paints, so pan, zoom and device scaling are checked against the shared camera instead of a second renderer. Values are CSS pixels.",
+  "backdrop": [25, 28, 34],
+  "gridLineFull": [35, 38, 44],
+  "box": {
+    "width": 920,
+    "height": 507
+  },
+  "pan": {
+    "dx": 40,
+    "dy": -25
+  },
+  "opened": {
+    "step": 30,
+    "phaseX": -14,
+    "phaseY": 11.5,
+    "axisX": 188.5,
+    "axisY": -18
+  }
+}
