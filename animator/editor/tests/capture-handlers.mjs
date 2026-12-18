@@ -71,6 +71,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/preview.ts",
   "src/capture/bridge.ts",
   "src/renderer/gpuPackage.ts",
+  "src/renderer/backends.ts",
   "src/renderer/textures.ts",
   "src/decodedImage.ts",
   "src/video/render/fit.ts",

@@ -3,8 +3,9 @@
 // Every output frame comes from one offscreen capture session created through
 // `openCapture`: the document is loaded once, textures are uploaded once, and
 // the shared Rust sampler renders the requested clip, skin, pose and time with
-// an explicit camera. No editor stage, canvas snapshot, zoom or selection is
-// read, so the same request renders the same frame in a later run.
+// one camera, either caller-supplied or fitted from the reel's own artwork. No
+// editor stage, canvas snapshot, zoom or selection is read, so the same request
+// renders the same frame in a later run.
 //
 // The encoder owns its canvas, so this module composites each captured frame
 // onto that canvas with Canvas2D: a transparent background keeps the capture's
@@ -54,7 +55,7 @@ export type CaptureVideoOptions = {
   readonly skin: string;
   /** Named pose applied before each clip, or `null`. */
   readonly pose?: string | null;
-  /** Presentation camera in target pixels; omitted fits the captured artwork. */
+  /** Presentation camera in target pixels; omitted fits every reel clip. */
   readonly camera?: CaptureCamera;
   readonly background: CaptureVideoBackground;
   readonly signal: AbortSignal;

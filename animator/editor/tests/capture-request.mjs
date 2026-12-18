@@ -35,6 +35,7 @@ const written = await compileModules(editor, scratch, [
   "src/capture/bridge.ts",
   "src/video/render/fit.ts",
   "src/renderer/gpuPackage.ts",
+  "src/renderer/backends.ts",
   "src/renderer/textures.ts",
   "src/decodedImage.ts",
 ]);

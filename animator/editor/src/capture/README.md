@@ -75,9 +75,9 @@ selection. The video dialog and the `animator_export_video` bridge reach it
 through [`../video/capture/select.ts`](../video/capture/select.ts), which is also
 the single renderer decision.
 
-The PNG preview and screenshot branch should reuse the same two functions when it
-wires its handlers into `Connection.tsx`, instead of rebuilding a host inline.
-That is the only shared entry change it needs on this side.
+The PNG sequence and sprite sheet exports in [`export.ts`](export.ts) build their
+sessions from `editorCaptureSource`, so one seam serves the dialog, the bridge and
+the PNG products instead of a second host.
 
 ## Camera, time and alpha are explicit
 

@@ -79,6 +79,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/video/sheet/plan.ts",
   "src/video/render/plan.ts",
   "src/renderer/gpuPackage.ts",
+  "src/renderer/backends.ts",
   "src/renderer/textures.ts",
   "src/decodedImage.ts",
 ]);

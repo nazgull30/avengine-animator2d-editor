@@ -102,19 +102,20 @@ dialog and the `animator_export_video` bridge share. It keeps the existing
 `VideoOptions` request and `EncodedVideo` result, and only chooses a renderer:
 
 - **Camera fit**: an omitted camera is fitted through [`../../capture/fit.ts`](../../capture/fit.ts)
-  by probing the reel's own artwork. A multi-clip reel still needs an explicit
-  camera, so the selector sends it to the PixiJS adapter.
+  by probing the reel's own artwork. Every clip of a multi-clip reel contributes
+  samples to one probe union, so an all-clips export keeps one camera and never
+  jumps between clips.
 - **Renderer choice**: the capture path is tried only when the browser exposes
-  WebGPU, the request is video (not PNG), the clip is explicit and no matching
-  preview pose exists. A missing package, adapter, device or capture failure
-  falls back to `exportVideo`; an abort is never retried.
+  WebGPU, the request is video (not PNG) and no matching preview pose exists. A
+  missing package, adapter, device or capture failure falls back to
+  `exportVideo`; an abort is never retried.
 - **Preview pose**: a capture reads RON only, so a dialog export whose preview
   pose applies to the exported clip stays on the PixiJS path. That path keeps
   the evaluated pose, mirroring and stage-fitted camera exactly as before.
 - **CLI and MCP**: both now reach the same selector, so their envelopes, caps,
   progress and cancellation shapes are unchanged.
 
-The shared editor-to-capture source lives in [`../../capture/editor.ts`](../../capture/editor.ts).
-After the PNG branch wires its handlers into `Connection.tsx`, its host should
-reuse `editorCaptureSource` and `editorCaptureHost` there instead of building a
-second host; the video selector needs no change for that.
+The shared editor-to-capture source lives in [`../../capture/editor.ts`](../../capture/editor.ts),
+and the PNG sequence and sprite sheet exports in [`../../capture/export.ts`](../../capture/export.ts)
+build their sessions from it too, so the dialog, the bridge and the PNG worker
+read one revision, one asset list and one texture identity.

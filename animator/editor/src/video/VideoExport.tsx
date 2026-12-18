@@ -720,6 +720,13 @@ function VideoDialog({
                 <b>
                   {(result.bytes / 1000).toFixed(3)} KB ·{" "}
                   {result.bytes.toLocaleString()} bytes
+                  {result.png && (
+                    <>
+                      <br />
+                      PNG sequence: {result.png.frames}{" "}
+                      {result.png.frames === 1 ? "frame" : "frames"} in a ZIP
+                    </>
+                  )}
                   {result.gif && (
                     <>
                       <br />
