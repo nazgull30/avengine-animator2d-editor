@@ -1,14 +1,17 @@
 # Native rendering contract
 
-Status: **contract defined, no adapter implemented.** This document maps one
+Status: **contract defined, draw-list crate foundation in place, no adapter
+implemented.** This document maps one
 sampled animator frame to a generic GPU draw list and then to the conventions the
 two local Rust hosts use, the Avengine checkout at
 `/Volumes/T7/Documents/Projects/Sources/avengine` and the VFX host at
-`/Volumes/T7/orca/workspaces/avengine-vfx-editor/player`. It is
-documentation and read-only investigation: no Rust crate, no document field, no
-SDK and no external repository changed. The animator stays independent of a
-particular engine; the host owns the device, the backend, the target and the
-window.
+`/Volumes/T7/orca/workspaces/avengine-vfx-editor/player`. The contract itself is
+documentation and read-only investigation: no document field, SDK or external
+repository changed. Its draw-list half now exists as the optional
+[`avengine-animator-render`](../animator/crates/render/README.md) crate, which
+adds no host dependency and creates no device or pipeline. The animator stays
+independent of a particular engine; the host owns the device, the backend, the
+target and the window.
 
 ## Verified versions
 

@@ -1,0 +1,14 @@
+[package]
+name = "avengine-animator-drawlist-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Standalone native consumer of the animator draw list, built outside the animator Cargo workspace"
+
+# Its own workspace root so it is not a member of `animator/Cargo.toml`.
+[workspace]
+
+[dependencies]
+avengine-animator-render = { path = "../../animator/crates/render", features = ["wgpu"] }
+avengine-animator-schema = { path = "../../animator/crates/schema" }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std"] }

@@ -1,0 +1,17 @@
+[package]
+name = "avengine-animator-render"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Engine-neutral native draw list for animator samples, with an optional host-supplied wgpu adapter"
+
+[features]
+default = []
+# The crate itself never creates a device, backend or pipeline. This feature
+# only maps blend modes, limits and capabilities onto the host's wgpu pin.
+wgpu = ["dep:wgpu"]
+
+[dependencies]
+avengine-animator-runtime = { path = "../runtime" }
+avengine-animator-schema = { path = "../schema" }
+wgpu = { workspace = true, optional = true }
