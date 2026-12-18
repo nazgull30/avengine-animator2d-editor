@@ -59,9 +59,9 @@ function memoryStorage(initial = {}) {
   };
 }
 
-test("the remembered choice defaults to PixiJS", () => {
-  assert.equal(choice.readRendererChoice(memoryStorage()), "pixi");
-  assert.equal(choice.readRendererChoice(undefined), "pixi");
+test("the remembered choice defaults to the Rust renderer", () => {
+  assert.equal(choice.readRendererChoice(memoryStorage()), "webgpu");
+  assert.equal(choice.readRendererChoice(undefined), "webgpu");
   assert.equal(
     choice.readRendererChoice(
       memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "webgpu" }),
@@ -70,12 +70,19 @@ test("the remembered choice defaults to PixiJS", () => {
   );
 });
 
-test("an unknown or unreadable preference never opts into GPU code", () => {
+test("an explicit PixiJS preference is respected", () => {
+  assert.equal(
+    choice.readRendererChoice(
+      memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "pixi" }),
+    ),
+    "pixi",
+  );
+  // An unknown value is not a preference: the default keeps the stage on Rust.
   assert.equal(
     choice.readRendererChoice(
       memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "vulkan" }),
     ),
-    "pixi",
+    "webgpu",
   );
   const blocked = {
     getItem() {
@@ -85,7 +92,7 @@ test("an unknown or unreadable preference never opts into GPU code", () => {
       throw Error("storage blocked");
     },
   };
-  assert.equal(choice.readRendererChoice(blocked), "pixi");
+  assert.equal(choice.readRendererChoice(blocked), "webgpu");
   // Writing to blocked storage keeps the session working.
   choice.writeRendererChoice(blocked, "webgpu");
 });

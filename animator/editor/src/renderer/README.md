@@ -1,9 +1,10 @@
 # Renderer choice
 
-The stage can present with PixiJS, with the optional WebGPU renderer that shares
-the native Rust frame preparation, or with the WebGL2 generation of the same
-host when the browser offers no WebGPU. PixiJS stays the default, and no GPU
-package is downloaded unless the user picks a Rust renderer.
+The stage presents with the Rust renderer by default: WebGPU when the browser
+offers it, and the WebGL2 generation of the same host when it does not. PixiJS
+is the explicit choice the renderer select still offers, and the last resort
+when neither Rust backend starts. GPU code is never bundled: each backend stays
+a lazy package beside the bundle.
 
 | [`backends.ts`](backends.ts) | Independent backend selection: capabilities, the WebGPU-then-WebGL2 order, one fresh canvas per attempt, the lazy WebGL2 package |
 | [`lifecycle.ts`](lifecycle.ts) | Generations: build, rebuild after a restored context, replay the current state, present the editor playhead, release |
@@ -25,6 +26,10 @@ never reloaded for a renderer change.
 `?renderer=webgpu` or `?renderer=pixi` overrides the stored preference for one
 page load and is not written back, which is how automation exercises both paths
 without changing a user's setting.
+
+With nothing stored the stage is the Rust renderer. Only an explicit `pixi`
+value opts it out, and an unknown or unreadable value keeps the default, so a
+preference written before this default still means what it said.
 
 ## Shared camera, drawing and picking
 
@@ -108,20 +113,20 @@ size without a per-frame readback.
 
 | Condition | Response |
 | --- | --- |
-| No `navigator.gpu` | WebGL2 generation in Rust mode, or PixiJS with the localized sentence |
-| No WebGL2 either | Fallback to PixiJS: "This browser exposes no WebGL2" |
+| No `navigator.gpu` | The WebGL2 generation behind the same Rust choice, or PixiJS when WebGL2 is absent too |
+| No WebGL2 either | Fallback to PixiJS with the localized sentence |
 | No build package | Fallback: the manifest is missing from this build |
 | Adapter request fails | Fallback: "No usable WebGPU adapter", then the next generation |
 | Surface lost or outdated | Reconfigured in place; prepared frames and textures are kept |
 | Canvas context lost, then restored | The lost host is discarded and a new generation is built on a fresh canvas with the current document, plan and playhead; the renderer reports the loss for the rest of its life, because a restored context is still the dead device the loss left behind |
 | Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
-| Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try WebGPU** retry |
+| Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try Rust** retry |
 | Import or exception | Fallback with the exception message |
 | A backend that never settles (adapter, device or wasm future) | Abandoned after the 8 s start budget, recorded as a timeout, and the next backend is tried; a host that arrives late is freed instead of mounted |
 
 A fallback ends the current presentation only: the stored preference is left
 alone, so the next compatible project opens on the Rust stage again. The
-banner keeps an explicit **Try WebGPU** button for a retry in place, and
+banner keeps an explicit **Try Rust** button for a retry in place, and
 choosing PixiJS in the select is the explicit way to forget the choice.
 The status line follows the Help language toggle.
 
@@ -214,7 +219,9 @@ mirroring.
 serves `dist` under `/releases/v0.1.0/`, so the lazy package has to resolve
 relatively as it does on Pages, and it runs headed Chromium on the host GPU: a
 headless SwiftShader WebGPU canvas presents nothing readable, which would make a
-blank canvas indistinguishable from a broken renderer.
+blank canvas indistinguishable from a broken renderer. It opens the bundle with
+no query and no stored choice, so the first check is the default Rust stage
+itself, then a remembered PixiJS choice and the switch back.
 
 `tests/renderer-backends.mjs` also needs no browser: canvases, navigators and
 packages are stubs. `tests/webgl2-fallback.mjs` serves `dist` under
@@ -222,7 +229,8 @@ packages are stubs. `tests/webgl2-fallback.mjs` serves `dist` under
 headed Chromium against the **built** `webgl2/` package, compares the served
 bytes with their manifest SHA-256, loses and restores a real canvas context and
 reads the result back as text metrics only.
-`tests/webgl2-stage.mjs` drives the real editor with `navigator.gpu` removed:
+`tests/webgl2-stage.mjs` drives the real editor with `navigator.gpu` removed and
+nothing stored, so it also proves the default stage reaches WebGL2 on its own:
 it covers the fallback selection, playback, a pane resize, an unsaved edit and
 a lost-and-restored canvas context under the nested path.
 `tests/webkit-startup-timeout.mjs` runs the served production bundle in Playwright
@@ -239,15 +247,19 @@ Measured in this worktree on Apple Silicon macOS, Chromium 1260 from Playwright
 
 ```text
 webgpu package: wasm 2520343 B sha256 8312e47a62ad…, 3 files, manifest format 1
-pixi default:   0 requests under /webgpu/, no canvas element
-webgpu switch:  manifest + glue + one wasm request, draw code 0
-webgpu canvas pixels: 760x196, 144 colours, 20.4% non-uniform, 100.0% opaque
-repeat switch:  144 colours, 20.4% non-uniform
+default launch: no query and no stored choice presents the Rust stage,
+                manifest + glue + one wasm request, draw code 0
+webgpu default pixels: 760x391, 1535 colours, 23.0% non-uniform, 100.0% opaque
+stored pixi:    0 requests under /webgpu/ or /webgl2/, no Rust canvas element
+webgpu switch:  the explicit choice returns the Rust stage on the same session
 unsaved edit:   note survived both switches, document name unchanged
-fallback copy:  93 characters with neither backend; WebGL2 takes over when
-                 WebGPU is missing or refused; a lost device rebuilds on one
-                 replacement device with 506 colours presented again; a device
-                 with no replacement keeps the preference and presents PixiJS
+fallback copy:  106 characters with neither backend; WebGL2 takes over when
+                 WebGPU is missing or refused (92 characters each); a lost device
+                 rebuilds on one replacement device with 1535 colours presented
+                 again; a device with no replacement keeps the preference and
+                 presents PixiJS
+export gating:  captureSelected is true for the default, a stored webgpu and a
+                 ?renderer=webgpu override, false for an explicit pixi
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror
@@ -260,8 +272,9 @@ webgl2 select:  webgpu:adapter -> webgl2:ok, one canvas per attempt, draw code 0
 webgl2 restore: generation 2, replayed the unsaved note, document unchanged,
                  paint codes 0,0,0, readbacks 0, texture uploads 1->1
 webgl2 pixels:  320x160, 257 colours, 6% coverage, centroid 80,87.9
-webgl2 stage:   real editor, backend webgl2, playback 0.000->0.083 s,
-                 resize 760x187->580x131, restore generation 2, edit exported
+webgl2 stage:   first launch without WebGPU, backend webgl2, playback
+                 0.000->0.083 s, resize 760x389->580x262, restore generation 2,
+                 edit exported
 ```
 
 ## Clean capture
@@ -271,8 +284,9 @@ path: an offscreen `BrowserRenderer.create` target, an explicit camera, time and
 background alpha, and `read_pixels` instead of a canvas snapshot. It shares the
 Rust frame preparation with this stage but owns no canvas, so it is the contract
 PNG and video workers use for reproducible pixels. With this stage selected, the
-editor's MCP preview and screenshot tools capture through that path; a PixiJS
-default, overlay requests and any capture failure keep the canvas route.
+editor's MCP preview and screenshot tools capture through that path; an
+explicit PixiJS choice, overlay requests and any capture failure keep the canvas
+route.
 
 ### Deliberate gaps
 

@@ -145,11 +145,23 @@ try {
   const status = () => page.locator("[data-renderer-status]");
   const view = async () => JSON.parse(await stage().getAttribute("data-view"));
 
-  await page.goto(`${entry}?renderer=webgpu`);
+  // No query and nothing stored: this is a first launch on a browser without
+  // WebGPU, so the default Rust stage has to reach WebGL2 on its own.
+  await page.goto(entry);
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("avengine.animator.renderer")),
+    null,
+    "a first launch stores no choice",
+  );
 
-  // 1. The studio falls back to WebGL2 on its own and presents real pixels.
+  // 1. The default stage is Rust on WebGL2 and presents real pixels.
   await canvas().waitFor();
   await status().filter({ hasText: "WebGL2" }).waitFor();
+  assert.equal(
+    await page.getByLabel("Renderer").inputValue(),
+    "webgpu",
+    "the default choice is the Rust renderer",
+  );
   assert.equal(
     await status().getAttribute("data-renderer-backend"),
     "webgl2",
@@ -173,7 +185,7 @@ try {
   const first = (await settleFrame(canvas(), page)).metrics;
   assert.equal(await stage().getAttribute("data-renderer-generation"), "1");
 
-  // 2. An unsaved edit made before the fallback survives it untouched.
+  // 2. An unsaved edit made on the fallback survives the rest of the run.
   await page.getByRole("button", { name: "Add note" }).click();
   await page.getByLabel("Note text").fill("webgl2 fallback check");
   await page.getByRole("button", { name: "Save note" }).click();

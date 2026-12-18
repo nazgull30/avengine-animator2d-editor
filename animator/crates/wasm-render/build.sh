@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the opt-in browser WebGPU package for avengine-animator-wasm-render.
+# Build the browser WebGPU package for avengine-animator-wasm-render.
 #
 # This is the same reproducible build as the JSON adapter: it reuses
 # ../wasm/build.sh for the remap flags, the build slot and wasm-bindgen, and
 # only selects the GPU package and its `wgpu` feature. The output directory is
-# not committed: a browser without WebGPU never fetches it, and the editor keeps
-# its existing Pixi path, so the package is built on demand.
+# not committed: it is the studio's default browser renderer when a build has it,
+# and a checkout without it still starts on PixiJS, so it is built on demand.
 #
 #   CARGO_TARGET_DIR="$PWD/runs/animator/target" \
 #   AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \

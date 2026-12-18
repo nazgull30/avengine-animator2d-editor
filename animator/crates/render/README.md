@@ -253,8 +253,8 @@ or a device request in a production build.
 The browser host that does exactly this is
 [`crates/wasm-render`](../wasm-render/README.md). It builds the same published
 WGSL into one device it owns, prepares the same `PreparedFrame`s and reads its
-offscreen target back as pixels; it is a separate opt-in package, so the editor
-and the JSON adapter keep loading no GPU code.
+offscreen target back as pixels; it ships as a separate lazy package, so the
+editor bundle and the JSON adapter carry no GPU code.
 
 `avengine-animator-schema` and `avengine-animator-runtime` do not depend on this
 crate, so they keep building without `wgpu`, without a browser dependency and

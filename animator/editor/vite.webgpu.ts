@@ -1,12 +1,12 @@
 // Lazy WebGPU renderer package for the production bundle.
 //
 // The browser WebGPU renderer is a separate, multi-megabyte WASM package
-// (`animator/crates/wasm-render`). The studio keeps PixiJS as its default
-// renderer and must not download a byte of GPU code unless the user explicitly
-// chooses WebGPU, so the package is never imported statically and is emitted
-// under `webgpu/` beside the bundle. The collection, hashing and dev-server
-// rules live in [`./vite.gpuPackage.ts`](./vite.gpuPackage.ts) and are shared
-// with the WebGL2 fallback in [`./vite.webgl2.ts`](./vite.webgl2.ts).
+// (`animator/crates/wasm-render`). It is the studio's default browser renderer
+// but it is never imported statically: it is emitted under `webgpu/` beside the
+// bundle and loaded lazily, so a build without it still starts on PixiJS. The
+// collection, hashing and dev-server rules live in
+// [`./vite.gpuPackage.ts`](./vite.gpuPackage.ts) and are shared with the WebGL2
+// fallback in [`./vite.webgl2.ts`](./vite.webgl2.ts).
 
 import path from "node:path";
 

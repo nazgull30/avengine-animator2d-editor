@@ -1,10 +1,12 @@
 // Renderer choice for the studio stage.
 //
-// The studio keeps its PixiJS stage as the default renderer. WebGPU is an
-// explicit, remembered choice: it is read once at startup, it never changes the
-// document, and every failure path returns to PixiJS without touching unsaved
-// edits, history or the current selection. This module owns the durable shape
-// and the localized messages; the canvas itself lives in `WebGpuStage.tsx`.
+// The studio presents with the Rust renderer by default: WebGPU first, then the
+// WebGL2 generation of the same host when the browser offers no WebGPU. PixiJS
+// is the explicit fallback the user can still choose, and the last resort when
+// neither Rust backend starts. The choice is read once at startup, it never
+// changes the document, and every failure path keeps unsaved edits, history and
+// the current selection. This module owns the durable shape and the localized
+// messages; the canvas itself lives in `WebGpuStage.tsx`.
 
 /** Renderer the stage presents with. */
 export type RendererChoice = "pixi" | "webgpu";
@@ -50,12 +52,12 @@ export const RENDERER_FAILURES: Record<
   { en: string; ru: string }
 > = {
   unsupported: {
-    en: "This browser exposes no WebGPU. The stage stays on PixiJS and your edits are kept.",
-    ru: "Браузер не предоставляет WebGPU. Сцена остаётся на PixiJS, правки сохранены.",
+    en: "This browser offers neither WebGPU nor WebGL2. The stage stays on PixiJS and your edits are kept.",
+    ru: "Браузер не предоставляет ни WebGPU, ни WebGL2. Сцена остаётся на PixiJS, правки сохранены.",
   },
   package: {
-    en: "The WebGPU renderer package is not part of this build. The stage stays on PixiJS.",
-    ru: "Пакет рендерера WebGPU не входит в эту сборку. Сцена остаётся на PixiJS.",
+    en: "The Rust renderer package is not part of this build. The stage stays on PixiJS.",
+    ru: "Пакет рендерера Rust не входит в эту сборку. Сцена остаётся на PixiJS.",
   },
   adapter: {
     en: "No usable WebGPU adapter was offered. The stage stays on PixiJS.",
@@ -87,14 +89,16 @@ export function failureText(failure: RendererFailure, language: "en" | "ru") {
 /**
  * Read the remembered choice.
  *
- * A missing, unreadable or unknown value is PixiJS: the default never becomes
- * GPU code because of a corrupted preference.
+ * Only an explicit `pixi` opts the stage out of the Rust renderer. A missing,
+ * blocked or unreadable value keeps the default, so a preference written by an
+ * older build still means what it said and a corrupted entry never pins the
+ * stage to the wrong renderer.
  */
 export function readRendererChoice(storage: RendererStorage | undefined): RendererChoice {
   try {
-    return storage?.getItem(RENDERER_STORAGE_KEY) === "webgpu" ? "webgpu" : "pixi";
+    return storage?.getItem(RENDERER_STORAGE_KEY) === "pixi" ? "pixi" : "webgpu";
   } catch {
-    return "pixi";
+    return "webgpu";
   }
 }
 
@@ -106,7 +110,7 @@ export function writeRendererChoice(
   try {
     storage?.setItem(RENDERER_STORAGE_KEY, choice);
   } catch {
-    // Best effort: the next reload falls back to PixiJS.
+    // Best effort: the next reload falls back to the default Rust renderer.
   }
 }
 
@@ -134,9 +138,9 @@ export function browserRendererStorage(): RendererStorage | undefined {
  * The renderer the studio is presenting with, without opening a stage.
  *
  * It resolves the same way startup does: an explicit query wins, then the
- * remembered choice, and an unreadable value stays PixiJS. Export paths use it
- * to pick a renderer-independent capture only when WebGPU was selected, so the
- * PixiJS default never changes.
+ * remembered choice, and a missing or unreadable value is the Rust renderer.
+ * Export paths use it to pick the capture the live stage uses, so a stage the
+ * user deliberately put back on PixiJS also exports through PixiJS.
  */
 export function selectedRendererChoice(
   search: string | undefined = (globalThis as { location?: { search: string } }).location?.search,

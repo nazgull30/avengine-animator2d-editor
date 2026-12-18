@@ -1146,16 +1146,40 @@ try {
     await context.close();
   }
 
-  // 8. The default start downloads neither GPU package and stays on PixiJS.
+  // 8. A first start with nothing stored presents the Rust stage and fetches its
+  // package; a remembered PixiJS choice is the only way to skip it.
   {
     const { context, page } = await open();
     const requests = [];
+    const fetched = () => requests.filter((url) => /\/(webgpu|webgl2)\//.test(url)).length;
     page.on("request", (request) => requests.push(request.url()));
     await page.goto(entry);
+    const status = page.locator("[data-renderer-status]");
+    await status.waitFor();
+    const backend = await status.getAttribute("data-renderer-backend");
+    assert.ok(
+      backend === "webgpu" || backend === "webgl2",
+      `the default stage presents the Rust renderer, got ${backend}`,
+    );
     await page.locator(".stage canvas").first().waitFor();
-    assert.equal(await page.locator("[data-renderer-status]").count(), 0);
-    assert.equal(requests.filter((url) => /\/(webgpu|webgl2)\//.test(url)).length, 0);
-    note("default start: PixiJS, no GPU package fetched");
+    assert.ok(fetched() >= 2, "the default start fetches its GPU package");
+    const afterDefault = fetched();
+    await page.evaluate(() =>
+      localStorage.setItem("avengine.animator.renderer", "pixi"),
+    );
+    await page.reload();
+    await page.locator(".stage canvas").first().waitFor();
+    await page.waitForFunction(
+      () => document.querySelector('[aria-label="Renderer"]')?.value === "pixi",
+    );
+    assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+    await page.waitForTimeout(500);
+    assert.equal(
+      fetched(),
+      afterDefault,
+      "a stored PixiJS choice fetches no GPU package",
+    );
+    note(`default start: Rust ${backend}, package fetched; PixiJS choice respected`);
     await context.close();
   }
 

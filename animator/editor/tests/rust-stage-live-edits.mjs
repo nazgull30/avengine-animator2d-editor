@@ -236,13 +236,13 @@ try {
       { timeout: 20_000 },
     );
 
-  // 0. A PixiJS start, then the first project switch.
+  // 0. Default start: the Rust stage presents, then the first project switch.
   await page.goto(server.resolvedUrls.local[0]);
-  await page.locator(".stage canvas").first().waitFor();
-  assert.equal(
+  await ensureRust();
+  assert.notEqual(
     await page.evaluate(() => document.querySelector('[data-renderer="webgpu"]')),
     null,
-    "the studio starts on PixiJS",
+    "the studio starts on the Rust renderer",
   );
 
   // 1. Path control drag on Ribbon after switching Orbit -> Ribbon.

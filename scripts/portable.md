@@ -57,10 +57,10 @@ a directory copy:
 | `animator/editor/dist/**` | the production editor bundle, including the lazy `webgpu/` and `webgl2/` renderer packages when they were built |
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
 
-`animator/editor/dist/webgpu/` is the opt-in WebGPU renderer and
+`animator/editor/dist/webgpu/` is the WebGPU renderer and
 `animator/editor/dist/webgl2/` the WebGL2 fallback built from the same crate.
-The studio fetches neither while it presents with PixiJS; they ship so a user
-who chooses a Rust renderer does not need a Rust toolchain, and each resolves
+The studio presents with them by default and falls back to PixiJS when neither
+starts. They ship so a user does not need a Rust toolchain, and each resolves
 relatively from the bundle's own directory. Both directories are limited to
 their manifest, glue, wasm module and ESM marker, and a build without the
 prebuilt package simply omits that directory.
