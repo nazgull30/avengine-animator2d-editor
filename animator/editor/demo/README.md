@@ -6,9 +6,22 @@ Orbit opens by default. Play **wave** or drag the timeline ruler. Choose **Dupli
 
 [orbit.json](orbit.json) is a [v1 document](../../README.md). Rest and local are the shell’s Setup drawing. `wave` holds 71 stepped rotation keys at 24 fps over two seconds; frame 48 repeats frame 0. Keep the closing keys for timeline display. Local `(x, y, degrees)` becomes `(x, -y, -degrees × π/180)`; one rig unit is one unzoomed pixel.
 
-## Shell renderer mapping
+The illustrated parts are portable artwork, not a renderer painting: every
+attachment is an `image` kind whose asset id is its own attachment id, and the
+document's `textures` map names `parts/orbit.<id>.png` inside the `orbit` example
+pack. The demo binds that pack on open, so PixiJS, the Rust WebGPU stage, the
+Rust WebGL2 fallback, clean captures and exports all sample the same pixels. The
+textures are generated from [`src/orbitArt.ts`](../src/orbitArt.ts) by
+[`tools/orbit-artwork/generate.mjs`](../tools/orbit-artwork/generate.mjs); keep
+that painter and the PNGs in step rather than editing either by hand.
 
-Use the resolved attachment ID, not array order or display name. Each `orbit.<node ID>` selects the existing `Stage.tsx` drawing below. The v1 rect is a conservative artwork envelope, not a second painted shape. Keep the original fills, strokes and details in the renderer; no custom JSON fields are needed.
+## Legacy shell mapping
+
+An older document without `textures` may still leave `orbit.<id>` attachments as
+rects. Use the resolved attachment ID, not array order or display name; each
+`orbit.<node ID>` selects the drawing in `Stage.tsx` below. The v1 rect is a
+conservative artwork envelope, not a second painted shape. Keep the original
+fills, strokes and details in the renderer; no custom JSON fields are needed.
 
 | Node ID | Shell `art` case | Overlay color |
 | --- | --- | --- |

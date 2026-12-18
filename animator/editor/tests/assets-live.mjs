@@ -89,14 +89,41 @@ try {
   }
   const snapshot = () => tool("inspect", { mode: "snapshot" });
   const doc = (await snapshot()).document;
+  // Orbit ships illustrated image attachments; this fixture needs one image
+  // asset, so every envelope becomes a plain rect before the edited one.
+  for (const skin of doc.skins)
+    for (const slot of skin.slots)
+      for (const entry of slot.attachments)
+        entry.kind = { kind: "rect", size: entry.kind.size };
   const attachment = doc.skins[0].slots[0].attachments[0];
   attachment.kind = { kind: "image", asset, size: attachment.kind.size, region: null };
   doc.textures = { part: "textures/part.png" };
-  await tool("apply", { base_revision: 0, command: { type: "replace_document", document: doc } });
-  const base = await snapshot();
+  doc.name = "Assets fixture";
+  // Open a shape-only copy as its own project first: the default demo already
+  // binds its shipped artwork, and this check owns an empty registry. The later
+  // replace is the undoable step the bridge history below expects.
+  const shapes = JSON.parse(JSON.stringify(doc));
+  delete shapes.textures;
+  for (const skin of shapes.skins)
+    for (const slot of skin.slots)
+      for (const entry of slot.attachments)
+        entry.kind = { kind: "rect", size: entry.kind.size };
+  await page.getByLabel("Project file", { exact: true }).setInputFiles({
+    name: "assets.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(shapes)),
+  });
+  await page.waitForFunction(
+    () => document.querySelector(".documentName")?.textContent?.trim() === "Assets fixture",
+  );
+  await tool("apply", {
+    base_revision: (await list()).revision,
+    command: { type: "replace_document", document: doc },
+  });
   await button("Setup").click();
   const bindings = page.locator(".image-bindings");
   await bindings.getByText("0 / 1 bound").waitFor();
+  const base = await snapshot();
   await call("finish", await upload("bind"));
   await bindings.getByText("1 / 1 bound").waitFor();
   assert.equal((await list()).textures[0].size, png.length);
