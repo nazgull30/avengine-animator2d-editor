@@ -64,7 +64,7 @@ export type StageOverlaysProps = {
   select?(id: string): void;
 };
 
-type Draft = { id: string; point: Vec2 };
+type Draft = { id: string; time_s?: number; point: Vec2 };
 /** One live pose and the draft document the Rust stage renders for it. */
 export type DraftPose = { sample: StageSample; ron: string };
 type Gesture = {
@@ -270,6 +270,21 @@ export function StageOverlays(props: StageOverlaysProps) {
       setHint(handle.blocked);
       return;
     }
+    // A detached path point writes its own key on release, so no live preview
+    // can expose a refused lock: preflight the same command once on a scratch
+    // session and report the refusal on the stage instead of releasing into
+    // the status line.
+    if (props.posing && handle.time_s !== undefined) {
+      const check = previewGesture(props.posing);
+      try {
+        check.preview(handle.command(handle.point));
+      } catch (error) {
+        setRefusal(String(error));
+        return;
+      } finally {
+        check.dispose();
+      }
+    }
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
     const startScreen = overlayWorldToScreen(view, handle.point);
@@ -327,7 +342,7 @@ export function StageOverlays(props: StageOverlaysProps) {
           return;
         }
       }
-      setDraft({ id: drag.handle.id, point });
+      setDraft({ id: drag.handle.id, time_s: drag.handle.time_s, point });
       setHint(
         `${drag.handle.label}   ·   ${point.x.toFixed(2)}, ${point.y.toFixed(2)}`
       );
@@ -343,8 +358,12 @@ export function StageOverlays(props: StageOverlaysProps) {
     >
       <canvas ref={canvas} aria-hidden="true" />
       {grips.map((handle) => {
+        // A detached point shares its id with the joint handle, so the key
+        // time keeps the drag on the one grip the user grabbed.
         const point =
-          draft && draft.id === handle.id ? draft.point : handle.point;
+          draft && draft.id === handle.id && draft.time_s === handle.time_s
+            ? draft.point
+            : handle.point;
         const screen = overlayWorldToScreen(view, point);
         return (
           <button
