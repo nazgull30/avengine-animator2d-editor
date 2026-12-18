@@ -92,7 +92,7 @@ fn validate_reports_multiple_paths_and_per_file_failures() {
     fs::write(
         &invalid,
         r#"(
-    schema_version: 8,
+    schema_version: 9,
     name: "Bad",
     units: (pixels_per_unit: 1.0),
     skeleton: (nodes: []),
@@ -575,7 +575,7 @@ fn invalid_documents_fail_every_command_with_machine_readable_diagnostics() {
     let orbit: Value = serde_json::from_str(&fs::read_to_string(orbit_path()).unwrap()).unwrap();
 
     let mut unsupported = orbit.clone();
-    unsupported["schema_version"] = json!(8);
+    unsupported["schema_version"] = json!(9);
     let unsupported_path = temp.path("unsupported.json");
     fs::write(
         &unsupported_path,

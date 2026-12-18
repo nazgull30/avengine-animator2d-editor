@@ -91,8 +91,9 @@ use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
-    NodeTransformTrack, ObjectRef, Pivot, PoseId, SCHEMA_VERSION, SCHEMA_VERSION_V2,
-    SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, ScalarKey, SkinId,
+    NodeTransformTrack, ObjectRef, PathKeyChannel, PathTrack, Pivot, PoseId, SCHEMA_VERSION,
+    SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
+    SCHEMA_VERSION_V8, ScalarKey, SkinId,
     SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
     ValidationError, Vec2, Vec2Key,
 };
@@ -452,6 +453,35 @@ pub enum Command {
     RemoveInfluenceKey {
         clip: ClipId,
         constraint: ConstraintId,
+        time_s: f64,
+    },
+    /// Upsert one keyed path placement value for a path constraint in a clip,
+    /// creating the clip's path track for that constraint when absent.
+    ///
+    /// `channel` selects the arc length of the first chain joint (`start`) or the
+    /// distance between consecutive joints (`spacing`). `time_s` must lie inside
+    /// the clip's `0..=duration_s` and `value` must be finite; a `spacing` value
+    /// must also be greater than zero, because the schema rejects a keyed joint
+    /// distance that would collapse or reverse the chain. The constraint must
+    /// exist and be a `bone_path` or `weighted_path` entry. An existing key at
+    /// the exact same time is replaced with its new value and interpolation.
+    /// Requires schema v8 and upgrades an older document in the same revision.
+    SetPathKey {
+        clip: ClipId,
+        constraint: ConstraintId,
+        channel: PathKeyChannel,
+        time_s: f64,
+        value: f64,
+        #[serde(default)]
+        interpolation: Interpolation,
+    },
+    /// Remove one keyed path placement value by exact time. The channel list is
+    /// pruned and the track is pruned once both channels are gone, because the
+    /// schema rejects empty tracks.
+    RemovePathKey {
+        clip: ClipId,
+        constraint: ConstraintId,
+        channel: PathKeyChannel,
         time_s: f64,
     },
     /// Replace one clip's transform tracks with ordinary local transform keys
@@ -1877,6 +1907,63 @@ pub(crate) fn apply_command_unlocked(
             }
             Ok(())
         }
+        Command::SetPathKey {
+            clip,
+            constraint,
+            channel,
+            time_s,
+            value,
+            interpolation,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            check_path_constraint(document, &constraint)?;
+            if !value.is_finite() {
+                return Err(CommandError::invalid_argument(
+                    "path key values must be finite",
+                ));
+            }
+            if channel == PathKeyChannel::Spacing && !(value > 0.0) {
+                return Err(CommandError::invalid_argument(
+                    "path spacing keys must be greater than zero",
+                ));
+            }
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_or_create_path_track(clip, &constraint);
+            upsert_scalar_key(
+                channel.keys_mut(track),
+                ScalarKey {
+                    time_s,
+                    value,
+                    interpolation,
+                },
+            );
+            Ok(())
+        }
+        Command::RemovePathKey {
+            clip,
+            constraint,
+            channel,
+            time_s,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let index = clip
+                .path_tracks
+                .iter()
+                .position(|track| track.constraint == constraint)
+                .ok_or_else(|| {
+                    CommandError::unknown_id("path track for constraint", constraint.as_str())
+                })?;
+            remove_scalar_key_labeled(
+                channel.keys_mut(&mut clip.path_tracks[index]),
+                time_s,
+                "path keyframe at time",
+            )?;
+            if clip.path_tracks[index].is_empty() {
+                clip.path_tracks.remove(index);
+            }
+            Ok(())
+        }
         Command::SetMeshVertexWeights {
             slot,
             attachment,
@@ -2582,6 +2669,9 @@ fn command_required_schema_version(command: &Command) -> u32 {
         Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
         // Per-slot RGBA tint and color keys are a v6 clip/slot extension.
         Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V7,
+        // A keyed path start or spacing is a v8 clip extension. Removing one
+        // upgrades nothing: the document keeps the version it already carries.
+        Command::SetPathKey { .. } => SCHEMA_VERSION_V8,
         Command::Batch { commands } => commands
             .iter()
             .map(command_required_schema_version)
@@ -3449,6 +3539,32 @@ fn check_constraint_exists(
     }
 }
 
+/// Require `constraint` to exist and to place a chain along a path.
+///
+/// Only `bone_path` and `weighted_path` own a `start` and a `spacing`, so a
+/// keyed path track for any other kind would be unreachable state the sampler
+/// never reads. The error names the wrong kind so a caller can fix its intent.
+fn check_path_constraint(
+    document: &AnimDocument,
+    constraint: &ConstraintId,
+) -> Result<(), CommandError> {
+    let entry = document
+        .constraints
+        .iter()
+        .find(|entry| &entry.id == constraint)
+        .ok_or_else(|| CommandError::unknown_id("constraint", constraint.as_str()))?;
+    if matches!(
+        entry.kind,
+        ConstraintKind::BonePath { .. } | ConstraintKind::WeightedPath { .. }
+    ) {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_argument(
+            "path keys require a bone_path or weighted_path constraint",
+        ))
+    }
+}
+
 fn find_constraint_index(
     document: &AnimDocument,
     constraint: &ConstraintId,
@@ -3509,6 +3625,27 @@ fn find_or_create_color_track<'a>(
     clip.color_tracks
         .last_mut()
         .expect("color track was just pushed")
+}
+
+fn find_or_create_path_track<'a>(
+    clip: &'a mut Clip,
+    constraint: &ConstraintId,
+) -> &'a mut PathTrack {
+    if let Some(index) = clip
+        .path_tracks
+        .iter()
+        .position(|track| &track.constraint == constraint)
+    {
+        return &mut clip.path_tracks[index];
+    }
+    clip.path_tracks.push(PathTrack {
+        constraint: constraint.clone(),
+        start: Vec::new(),
+        spacing: Vec::new(),
+    });
+    clip.path_tracks
+        .last_mut()
+        .expect("path track was just pushed")
 }
 
 fn upsert_color_key(keys: &mut Vec<SlotColorKey>, key: SlotColorKey) {

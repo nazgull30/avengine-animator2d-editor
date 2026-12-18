@@ -18,7 +18,7 @@ use crate::path::{MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathSpec, Weight
 use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SCHEMA_VERSION_V8,
     SUPPORTED_SCHEMA_VERSIONS,
 };
 
@@ -2182,6 +2182,43 @@ fn validate_influence_keys(
     Ok(())
 }
 
+/// Validate one keyed path `start` channel.
+///
+/// Times, finiteness and interpolation are the ordinary scalar-key rules. The
+/// value is an arc length, so any finite value is accepted: an open path
+/// clamps it to its endpoints and a closed path wraps it into `0..length` at
+/// sampling time, which keeps moving a chain past either end meaningful.
+fn validate_path_start_keys(
+    keys: &[ScalarKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    validate_scalar_keys(keys, path, duration_s)
+}
+
+/// Validate one keyed path `spacing` channel.
+///
+/// The constraint's constant spacing must be greater than zero so the chain
+/// joints are strictly ordered, and a keyed spacing carries the same rule: a
+/// zero or negative key would collapse or reverse the chain, so it is rejected
+/// instead of sampled.
+fn validate_path_spacing_keys(
+    keys: &[ScalarKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    validate_scalar_keys(keys, path, duration_s)?;
+    for (i, key) in keys.iter().enumerate() {
+        if !(key.value > 0.0) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}[{i}].value"),
+                message: "path spacing keys must be greater than zero".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_mesh_deform_keys(
     keys: &[MeshDeformKey],
     path: &str,
@@ -2565,6 +2602,60 @@ source 0..={}",
                 });
             }
             validate_slot_color_keys(&track.keys, &format!("{track_path}.keys"), clip.duration_s)?;
+        }
+
+        let mut path_track_constraints = HashSet::new();
+        for (j, track) in clip.path_tracks.iter().enumerate() {
+            let track_path = format!("{path}.path_tracks[{j}]");
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V8,
+                &track_path,
+                "clip path_tracks",
+            )?;
+            let constraint_path = format!("{track_path}.constraint");
+            check_reference(
+                "constraint",
+                &constraint_path,
+                track.constraint.as_str(),
+                constraint_ids.contains(track.constraint.as_str()),
+            )?;
+            if !path_track_constraints.insert(track.constraint.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "constraint",
+                    path: track_path,
+                    target: track.constraint.0.clone(),
+                });
+            }
+            let is_path = doc.constraints.iter().any(|constraint| {
+                constraint.id == track.constraint
+                    && matches!(
+                        constraint.kind,
+                        ConstraintKind::BonePath { .. } | ConstraintKind::WeightedPath { .. }
+                    )
+            });
+            if !is_path {
+                return Err(ValidationError::InvalidValue {
+                    path: constraint_path,
+                    message: "path tracks require a bone_path or weighted_path constraint"
+                        .to_owned(),
+                });
+            }
+            if track.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.start/spacing"),
+                });
+            }
+            validate_path_start_keys(
+                &track.start,
+                &format!("{track_path}.start"),
+                clip.duration_s,
+            )?;
+            validate_path_spacing_keys(
+                &track.spacing,
+                &format!("{track_path}.spacing"),
+                clip.duration_s,
+            )?;
         }
 
         for (j, event) in clip.events.iter().enumerate() {
@@ -3103,7 +3194,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V7,
+            supported: SCHEMA_VERSION_V8,
         });
     }
     let version = doc.schema_version;

@@ -164,6 +164,7 @@ fn with_switch_clip(document: &AnimDocument) -> AnimDocument {
         mesh_deform_tracks: vec![],
         events: vec![],
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     });
     next.validate().expect("switch clip fixture validates");
     next
@@ -710,6 +711,7 @@ fn v3_documents_keep_running_v2_commands_without_a_version_downgrade() {
         mesh_deform_tracks: vec![],
         events: vec![],
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     });
     with_clip.validate().expect("clip fixture validates");
     store

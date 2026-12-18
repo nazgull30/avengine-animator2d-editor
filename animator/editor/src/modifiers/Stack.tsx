@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { chainError } from "../ConstraintSetup";
-import type { Clip, Constraint, Interpolation, Node, ScalarKey } from "../session/types";
+import type { Clip, Constraint, Interpolation, Node, PathKeyChannel, ScalarKey } from "../session/types";
 import { defaultModifier, modifierLabels } from "./defaults";
 import { Parameters } from "./Parameters";
 import { SecondaryMotion } from "./SecondaryMotion";
@@ -11,6 +11,7 @@ import "./stack.css";
 export type StackEntry = Omit<Constraint, "kind"> & { kind: Constraint["kind"] | ModifierKind };
 export type StackClip = Pick<Clip, "id" | "name" | "duration_s"> & {
   influence_tracks?: readonly { constraint: string; keys: readonly ScalarKey[] }[];
+  path_tracks?: readonly { constraint: string; start: readonly ScalarKey[]; spacing: readonly ScalarKey[] }[];
 };
 export type StackIntent =
   | { type: "matchPose"; to: "ik" | "fk"; id: string; clipId: string; time_s: number }
@@ -21,6 +22,8 @@ export type StackIntent =
   | { type: "delete"; id: string }
   | { type: "setKey"; id: string; clipId: string; key: ScalarKey }
   | { type: "removeKey"; id: string; clipId: string; time_s: number }
+  | { type: "setPathKey"; id: string; clipId: string; channel: PathKeyChannel; key: ScalarKey }
+  | { type: "removePathKey"; id: string; clipId: string; channel: PathKeyChannel; time_s: number }
   | { type: "seek"; clipId: string; time_s: number }
   | { type: "bake"; clipId: string; fps: number }
   | { type: "addIK" }
@@ -40,6 +43,7 @@ export interface StackProps {
 const types = Object.keys(modifierLabels) as ModifierType[];
 const percent = (n: number) => Number((100 * n).toFixed(8));
 const displayTime = (seconds: number) => Number(seconds.toFixed(5));
+const displayNumber = (value: number) => Number(value.toFixed(5));
 function curve(mode: string): Interpolation {
   if (mode === "cubic_bezier") return { mode, control1: { x: 0.42, y: 0 }, control2: { x: 0.58, y: 1 } };
   return { mode: mode === "stepped" ? "stepped" : "linear" };
@@ -120,6 +124,65 @@ function Keys({ entry, clip, playhead, onIntent }: Pick<StackProps, "playhead" |
   </div>;
 }
 
+/// The two scalar channels a path constraint keys: the arc length of the first
+/// joint and the distance between consecutive joints.
+const pathChannels = [
+  { channel: "start" as const, label: "Path position", unit: "u" },
+  { channel: "spacing" as const, label: "Spacing", unit: "u" },
+];
+
+function PathKeys({ entry, clip, playhead, onIntent }: Pick<StackProps, "playhead" | "onIntent"> & {
+  entry: StackEntry; clip: StackClip;
+}) {
+  const id = entry.id, clipId = clip.id;
+  const track = clip.path_tracks?.find(t => t.constraint === id);
+  const valid = playhead >= 0 && playhead <= clip.duration_s;
+  const authored = entry.kind.kind === "bone_path" || entry.kind.kind === "weighted_path"
+    ? { start: entry.kind.start, spacing: entry.kind.spacing }
+    : { start: 0, spacing: 1 };
+  return <div className="ms-keys">
+    <strong>Path keys · {clip.name || clipId}</strong>
+    <small>Position moves the chain along the path; spacing sets the distance between joints.</small>
+    {pathChannels.map(({ channel, label, unit }) => {
+      const keys = track?.[channel] ?? [];
+      const current = keys.find(k => k.time_s === playhead);
+      const initial = current?.value ?? authored[channel];
+      return <div key={channel} className="ms-path-channel">
+        <strong>{label} · {displayTime(playhead)} s</strong>
+        {!keys.length && <small>No keys. Uses {displayNumber(authored[channel])} {unit}.</small>}
+        {keys.map(k => <div className="ms-row" key={k.time_s}>
+          <button type="button" className="ms-grow" aria-current={current === k}
+            title={`${k.time_s} s · ${displayNumber(k.value)} ${unit}`}
+            aria-label={`${label} key at ${k.time_s} s · ${displayNumber(k.value)} ${unit}`}
+            onClick={() => onIntent({ type: "seek", clipId, time_s: k.time_s })}>
+            {displayTime(k.time_s)} s · {displayNumber(k.value)} {unit}
+          </button>
+          <button type="button" aria-label={`Remove ${label} key at ${k.time_s} s`}
+            onClick={() => onIntent({ type: "removePathKey", id, clipId, channel, time_s: k.time_s })}><X size={14} /></button>
+        </div>)}
+        <form key={JSON.stringify([clipId, channel, playhead, current, initial])} onSubmit={event => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const mode = String(data.get("mode"));
+          const interpolation = current?.interpolation.mode === mode ? current.interpolation : curve(mode);
+          const value = Number(data.get("value"));
+          onIntent({ type: "setPathKey", id, clipId, channel, key: { time_s: playhead, interpolation,
+            value: value === initial ? initial : value } });
+        }}>
+          <div className="ms-pair">
+            <label>{label} ({unit})<input type="number" name="value" required step="any"
+              min={channel === "spacing" ? "0.000001" : undefined} defaultValue={displayNumber(initial)} /></label>
+            <label>Interpolation<select aria-label="Interpolation" name="mode" defaultValue={current?.interpolation.mode ?? "linear"}>
+              <option value="stepped">Stepped</option><option value="linear">Linear</option><option value="cubic_bezier">Cubic</option>
+            </select></label>
+          </div>
+          <button disabled={!valid}>{current ? "Update" : "Add"} {label.toLowerCase()} key · {displayTime(playhead)} s</button>
+        </form>
+      </div>;
+    })}
+  </div>;
+}
+
 export function Stack({ constraints, nodes, clips, activeClipId, playhead, selectedNodeId, onIntent, selectPath }: StackProps) {
   const [expanded, expand] = useState<string | null>(null);
   const pathId = constraints.find(c => c.id === expanded && c.kind.kind === "bone_path")?.id;
@@ -178,6 +241,8 @@ export function Stack({ constraints, nodes, clips, activeClipId, playhead, selec
           </> : k.kind === "transform" ? <small>{k.node} → {k.target}</small> :
             <Parameters key={id} nodes={nodes} duration={duration} value={k} onChange={kind => onIntent({ type: "patch", id, changes: { kind } })} />}
           {clip && <Keys {...{ entry, clip, playhead, onIntent }} />}
+          {clip && (k.kind === "bone_path" || k.kind === "weighted_path") &&
+            <PathKeys {...{ entry, clip, playhead, onIntent }} />}
         </div>}
       </article>;
     })}

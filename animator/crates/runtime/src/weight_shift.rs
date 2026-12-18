@@ -286,6 +286,7 @@ pub fn generate_weight_shift_clip(
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)

@@ -454,6 +454,20 @@ export type ClipNote = {
 
 export type InfluenceTrack = { constraint: ConstraintId; keys: ScalarKey[] };
 
+/** One keyable scalar channel of a path constraint's placement. */
+export type PathKeyChannel = "start" | "spacing";
+
+/**
+ * Keyed `start` position and `spacing` of one path constraint in one clip.
+ * Each channel holds before its first key and after its last one, and an
+ * unkeyed channel keeps the constraint's authored constant.
+ */
+export type PathTrack = {
+  constraint: ConstraintId;
+  start: ScalarKey[];
+  spacing: ScalarKey[];
+};
+
 // Deformation data mirrors `MeshDeformTrack` in the schema. A track binds one
 // canonical concrete mesh attachment by id and records the exact ordered rest
 // vertices and triangle triples its offsets were authored against, so the
@@ -491,6 +505,7 @@ export type Clip = {
   mesh_deform_tracks?: MeshDeformTrack[];
   time_map?: ClipTimeMap;
   color_tracks?: SlotColorTrack[];
+  path_tracks?: PathTrack[];
   id: ClipId;
   name: string;
   duration_s: number;

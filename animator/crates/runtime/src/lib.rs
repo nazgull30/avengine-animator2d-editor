@@ -40,7 +40,7 @@ use std::fmt;
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
     ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
-    Pivot, PoseId,
+    PathTrack, Pivot, PoseId,
     ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
@@ -802,6 +802,60 @@ fn keyed_influence_track<'a>(
     .filter(|track| !track.keys.is_empty())
 }
 
+/// The keyed path placement track for `constraint`, if the clip owns one.
+///
+/// A track whose channels are both empty is ignored, so a reader never
+/// reports such an entry as keyed. At most one track exists per constraint,
+/// which validation guarantees.
+fn keyed_path_track<'a>(
+    clip: Option<&'a Clip>,
+    constraint: &ConstraintId,
+) -> Option<&'a PathTrack> {
+    clip.and_then(|clip| {
+        clip.path_tracks
+            .iter()
+            .find(|track| &track.constraint == constraint)
+    })
+    .filter(|track| !track.is_empty())
+}
+
+/// Effective `spacing` and `start` of one path constraint at the clip-local
+/// sample time.
+///
+/// Each channel is resolved independently: a keyed channel replaces the
+/// constraint's authored constant and an unkeyed one keeps it, so a clip can
+/// key only the position or only the spacing. Channel values are interpolated
+/// before the path is solved. A keyed `spacing` never overshoots between two
+/// neighbouring keys, so a cubic ease cannot drive the joint distance to zero
+/// or through it; `start` interpolates like any other scalar channel and is
+/// then clamped by an open path or wrapped by a closed one when the distance
+/// is sampled.
+fn path_placement(
+    context: Option<InfluenceContext<'_>>,
+    constraint: &ConstraintId,
+    spacing: f64,
+    start: f64,
+) -> (f64, f64) {
+    let Some(track) = context
+        .and_then(|context| context.clip)
+        .and_then(|clip| keyed_path_track(Some(clip), constraint))
+    else {
+        return (spacing, start);
+    };
+    let time_s = context.map_or(0.0, |context| context.time_s);
+    let spacing = if track.spacing.is_empty() {
+        spacing
+    } else {
+        sample_bounded_scalar_channel(&track.spacing, time_s)
+    };
+    let start = if track.start.is_empty() {
+        start
+    } else {
+        sample_scalar_channel(&track.start, time_s)
+    };
+    (spacing, start)
+}
+
 /// Effective influence of one modifier-stack entry at a clip-local `time_s`.
 ///
 /// This is the same resolution the sampler applies: `enabled ?
@@ -1233,6 +1287,11 @@ fn apply_constraints(
                 start,
                 mode,
             } => {
+                // Keyed placement is interpolated first, then the evaluated
+                // path is solved with the sampled distance and spacing, so an
+                // open path still clamps and a closed path still wraps.
+                let (spacing, start) =
+                    path_placement(influence, &constraint.id, *spacing, *start);
                 let solved = modifier::solve_bone_path(
                     &solve_context,
                     &constraint.id,
@@ -1240,8 +1299,8 @@ fn apply_constraints(
                     &worlds,
                     chain,
                     path,
-                    *spacing,
-                    *start,
+                    spacing,
+                    start,
                     *mode,
                 )?;
                 for (index, candidate) in solved {
@@ -1255,6 +1314,10 @@ fn apply_constraints(
                 start,
                 mode,
             } => {
+                // The live curve is resolved before this entry solves it; the
+                // keyed placement is interpolated on the same pre-solve step.
+                let (spacing, start) =
+                    path_placement(influence, &constraint.id, *spacing, *start);
                 let solved = modifier::solve_weighted_path(
                     &solve_context,
                     &constraint.id,
@@ -1262,8 +1325,8 @@ fn apply_constraints(
                     &worlds,
                     chain,
                     path,
-                    *spacing,
-                    *start,
+                    spacing,
+                    start,
                     *mode,
                 )?;
                 for (index, candidate) in solved {
@@ -2454,6 +2517,33 @@ pub(crate) fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
     let u = (time_s - left.time_s) / dt;
     let eased = eased_parameter(left.interpolation, u);
     left.value + (right.value - left.value) * eased
+}
+
+/// Sample a scalar channel that must stay between its neighbouring keys.
+///
+/// The sampled value uses the same segment interpolation as
+/// [`sample_scalar_channel`] and is then clamped to the closed interval spanned
+/// by the two keys around the sample time. A cubic ease can overshoot the
+/// values it interpolates, so a positive-only channel such as path spacing
+/// reads the overshoot as the nearer key value instead of crossing zero.
+pub(crate) fn sample_bounded_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
+    if keys.len() == 1 || time_s <= keys[0].time_s {
+        return keys[0].value;
+    }
+    let last = &keys[keys.len() - 1];
+    if time_s >= last.time_s {
+        return last.value;
+    }
+    let index = keys
+        .iter()
+        .position(|key| key.time_s > time_s)
+        .expect("time inside key range");
+    let left = &keys[index - 1];
+    let right = &keys[index];
+    let sampled = sample_scalar_channel(keys, time_s);
+    let low = left.value.min(right.value);
+    let high = left.value.max(right.value);
+    sampled.clamp(low, high)
 }
 
 pub(crate) fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
