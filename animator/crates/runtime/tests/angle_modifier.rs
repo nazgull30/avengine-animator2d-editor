@@ -243,6 +243,7 @@ fn constraints_consume_the_offset_before_they_solve() {
                 translation: Vec2::ZERO,
                 rotation_rad: 0.25,
                 scale: Vec2::ONE,
+                shear: Vec2::ZERO,
             },
         },
     });

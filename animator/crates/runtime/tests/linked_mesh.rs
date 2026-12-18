@@ -607,6 +607,7 @@ fn bend_pose(doc: &mut AnimDocument) {
                 translation: Vec2::new(1.0, 0.0),
                 rotation_rad: std::f64::consts::FRAC_PI_2,
                 scale: Vec2::new(1.0, 1.0),
+                shear: Vec2::ZERO,
             },
         }],
     });

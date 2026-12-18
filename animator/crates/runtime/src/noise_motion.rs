@@ -192,6 +192,7 @@ pub fn generate_noise_motion_clip(
                 translation,
                 rotation,
                 scale: Vec::new(),
+                shear: Vec::new(),
             });
         }
     }

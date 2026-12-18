@@ -294,6 +294,7 @@ fn weighted_fixture(mode: PathMode) -> AnimDocument {
                 translation: Vec2::new(1.5, 2.5),
                 rotation_rad: 0.0,
                 scale: Vec2::ONE,
+                shear: Vec2::ZERO,
             },
         }],
     });

@@ -72,6 +72,7 @@ fn translation_track(node: &str, keys: Vec<Vec2Key>) -> NodeTransformTrack {
         translation: keys,
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 
@@ -223,6 +224,7 @@ fn rotation_wrapping_preserves_full_turn_and_repairs_branch_crossing() {
             translation: vec![],
             rotation: full_turn_keys.clone(),
             scale: vec![],
+            shear: Vec::new(),
         }],
     );
     let full_turn = repair_clip_loop_seam(&full_turn_doc.clips[0]);
@@ -252,6 +254,7 @@ fn rotation_wrapping_preserves_full_turn_and_repairs_branch_crossing() {
             translation: vec![],
             rotation: branch_keys.clone(),
             scale: vec![],
+            shear: Vec::new(),
         }],
     );
     let before_report = diagnose_motion(&before, &request(33)).expect("branch seam diagnoses");
@@ -390,6 +393,7 @@ fn repairs_both_vec2_components_and_scale_channels() {
             translation: keys.clone(),
             rotation: vec![],
             scale: scale_keys.clone(),
+            shear: Vec::new(),
         }],
     );
     let repaired = repair_clip_loop_seam(&clip.clips[0]);

@@ -247,17 +247,22 @@ impl Affine2 {
         ty: 0.0,
     };
 
-    /// Build a matrix from a `T * R * S` local transform. Rotation is
-    /// counter-clockwise around +Z in radians; scale is applied before
-    /// rotation, translation last.
+    /// Build a matrix from a `T * R * Sh * S` local transform. Rotation is
+    /// counter-clockwise around +Z in radians; scale is applied first, then
+    /// the dimensionless shear `[[1, shear.x], [shear.y, 1]]`, then rotation,
+    /// and translation last.
     #[must_use]
     pub fn from_transform(transform: Transform2d) -> Self {
         let (sin, cos) = transform.rotation_rad.sin_cos();
+        let scale_x = transform.scale.x;
+        let scale_y = transform.scale.y;
+        let shear_x = transform.shear.x;
+        let shear_y = transform.shear.y;
         Self {
-            m11: cos * transform.scale.x,
-            m12: -sin * transform.scale.y,
-            m21: sin * transform.scale.x,
-            m22: cos * transform.scale.y,
+            m11: (cos - sin * shear_y) * scale_x,
+            m12: (cos * shear_x - sin) * scale_y,
+            m21: (sin + cos * shear_y) * scale_x,
+            m22: (sin * shear_x + cos) * scale_y,
             tx: transform.translation.x,
             ty: transform.translation.y,
         }
@@ -270,6 +275,7 @@ impl Affine2 {
             translation: pivot.offset,
             rotation_rad: pivot.rotation_rad,
             scale: Vec2::ONE,
+            shear: Vec2::ZERO,
         })
     }
 
@@ -1951,7 +1957,9 @@ fn decompose_world(matrix: Affine2) -> WorldTrs {
 /// Otherwise the parent's linear part is decomposed into a rotation and a signed
 /// scale (`x` is the non-negative column norm, `y` the signed determinant ratio),
 /// the disabled component is replaced by identity, and the rebuilt frame keeps
-/// the parent's world translation.
+/// the parent's world translation. Shear has no inheritance flag of its own: it
+/// is part of the parent's full linear part, so a rebuilt frame carries none and
+/// a child with either flag off does not inherit a sheared parent.
 ///
 /// Constraint solvers, bind and rest hierarchies that need "parent space" must
 /// use this frame instead of the raw parent world, otherwise an independent flag
@@ -1974,6 +1982,9 @@ pub fn inherited_parent_frame(parent_world: Affine2, node: &Node) -> Affine2 {
         } else {
             Vec2::ONE
         },
+        // Inherited shear is part of the parent's shared linear part; a
+        // rebuilt frame without the full parent matrix carries none.
+        shear: Vec2::ZERO,
     })
 }
 
@@ -2011,12 +2022,14 @@ pub fn compose_world(parent_world: Option<Affine2>, node: &Node, local: Transfor
 /// Tolerance, in matrix units scaled by the largest compared entry, accepted
 /// when an affine matrix is decomposed back into a `T * R * S` local.
 ///
-/// A matrix that needs shear cannot be written as [`Transform2d`]; a reparent
-/// that would produce one is rejected rather than approximated.
+/// A matrix that needs shear is not represented by this decomposition: the
+/// result stays the historical `T * R * S` local, so a reparent that would need
+/// shear is still rejected rather than approximated.
 pub const AFFINE_TRS_TOLERANCE: f64 = 1e-9;
 
 /// Decompose a finite affine matrix into the `T * R * S` transform that
-/// reproduces it exactly within [`AFFINE_TRS_TOLERANCE`].
+/// reproduces it exactly within [`AFFINE_TRS_TOLERANCE`]. The returned local
+/// never carries shear, even though [`Transform2d`] can represent it.
 ///
 /// Returns `None` for a non-finite matrix, a matrix containing shear, or one
 /// whose columns cannot be represented by [`Affine2::from_transform`]. The
@@ -2034,6 +2047,7 @@ pub fn affine_to_transform(matrix: Affine2) -> Option<Transform2d> {
             translation: Vec2::new(matrix.tx, matrix.ty),
             rotation_rad: matrix.m21.atan2(matrix.m11),
             scale: Vec2::new(scale_x, determinant / scale_x),
+            shear: Vec2::ZERO,
         }
     } else {
         let scale_y = matrix.m12.hypot(matrix.m22);
@@ -2045,6 +2059,7 @@ pub fn affine_to_transform(matrix: Affine2) -> Option<Transform2d> {
                 0.0
             },
             scale: Vec2::new(0.0, scale_y),
+            shear: Vec2::ZERO,
         }
     };
     if !transform.translation.is_finite()
@@ -2112,6 +2127,10 @@ pub(crate) fn blend_transform(pre: Transform2d, solved: Transform2d, blend: f64)
             mix(pre.scale.x, solved.scale.x),
             mix(pre.scale.y, solved.scale.y),
         ),
+        shear: Vec2::new(
+            mix(pre.shear.x, solved.shear.x),
+            mix(pre.shear.y, solved.shear.y),
+        ),
     }
 }
 
@@ -2167,6 +2186,7 @@ struct ChannelTouch {
     translation: bool,
     rotation: bool,
     scale: bool,
+    shear: bool,
 }
 
 fn apply_transform_tracks(
@@ -2219,6 +2239,12 @@ fn apply_transform_tracks_masked(
             locals[i].scale = sample_vec2_channel(&track.scale, time_s);
             if let Some(touched) = touched.as_deref_mut() {
                 touched[i].scale = true;
+            }
+        }
+        if !track.shear.is_empty() {
+            locals[i].shear = sample_vec2_channel(&track.shear, time_s);
+            if let Some(touched) = touched.as_deref_mut() {
+                touched[i].shear = true;
             }
         }
     }

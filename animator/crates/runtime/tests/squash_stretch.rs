@@ -11,6 +11,7 @@ fn transform(tx: f64, ty: f64, rotation_rad: f64, scale: Vec2) -> Transform2d {
         translation: Vec2::new(tx, ty),
         rotation_rad,
         scale,
+        shear: Vec2::ZERO,
     }
 }
 

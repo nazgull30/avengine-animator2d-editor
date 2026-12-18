@@ -189,7 +189,8 @@ fn check_positive_vec2(path: &str, value: Vec2) -> Result<(), ValidationError> {
 fn check_transform(path: &str, value: Transform2d) -> Result<(), ValidationError> {
     check_vec2(&format!("{path}.translation"), value.translation)?;
     check_finite(&format!("{path}.rotation_rad"), value.rotation_rad)?;
-    check_vec2(&format!("{path}.scale"), value.scale)
+    check_vec2(&format!("{path}.scale"), value.scale)?;
+    check_vec2(&format!("{path}.shear"), value.shear)
 }
 
 fn check_reference(
@@ -2538,6 +2539,11 @@ source 0..={}",
             validate_vec2_keys(
                 &track.scale,
                 &format!("{track_path}.scale"),
+                clip.duration_s,
+            )?;
+            validate_vec2_keys(
+                &track.shear,
+                &format!("{track_path}.shear"),
                 clip.duration_s,
             )?;
         }

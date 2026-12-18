@@ -872,6 +872,36 @@ fn retarget_scale_key(
     })
 }
 
+/// Keyed shear is a dimensionless slant on the already scaled local axes, so
+/// its rest-relative delta transfers additively onto the target rest shear.
+/// A horizontal mirror negates both components, matching the rotation sign
+/// flip a reflection produces.
+fn retarget_shear_key(
+    target_node: &NodeId,
+    source_rest: &Transform2d,
+    target_rest: &Transform2d,
+    options: &MotionOptions,
+    key: &Vec2Key,
+) -> Result<Vec2Key, RetargetError> {
+    let delta_x = options.horizontal((key.value.x - source_rest.shear.x) * options.amplitude);
+    let delta_y = options.horizontal((key.value.y - source_rest.shear.y) * options.amplitude);
+    let value = Vec2 {
+        x: target_rest.shear.x + delta_x,
+        y: target_rest.shear.y + delta_y,
+    };
+    if !value.is_finite() {
+        return Err(RetargetError::NonFiniteResult {
+            node: target_node.clone(),
+            channel: "shear".to_owned(),
+        });
+    }
+    Ok(Vec2Key {
+        time_s: options.scale_time(key.time_s),
+        value,
+        interpolation: key.interpolation,
+    })
+}
+
 fn retarget_track(
     source: &AnimDocument,
     target: &AnimDocument,
@@ -929,12 +959,26 @@ fn retarget_track(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let shear = track
+        .shear
+        .iter()
+        .map(|key| {
+            retarget_shear_key(
+                target_node,
+                &source_node.rest,
+                &target_node_def.rest,
+                options,
+                key,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(NodeTransformTrack {
         node: target_node.clone(),
         translation,
         rotation,
         scale,
+        shear,
     })
 }
 
@@ -956,7 +1000,9 @@ fn retarget_track(
 /// * rotation: `target_rest.rotation_rad + (key - source_rest.rotation_rad) * amplitude`
 ///   in raw radians, negated when `mirror` is set;
 /// * scale: `target_rest.scale * (1 + (key / source_rest.scale - 1) * amplitude)`
-///   componentwise, unaffected by `mirror`.
+///   componentwise, unaffected by `mirror`;
+/// * shear: `target_rest.shear + (key - source_rest.shear) * amplitude`
+///   componentwise, with both components negated when `mirror` is set.
 ///
 /// A zero source rest scale component on a keyed scale channel is rejected
 /// with [`RetargetError::DegenerateSourceScale`]. Events and clip metadata

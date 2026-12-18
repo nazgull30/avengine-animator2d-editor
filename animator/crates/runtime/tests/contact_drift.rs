@@ -47,6 +47,7 @@ fn translation_track(node: &str, keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
             .collect(),
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 

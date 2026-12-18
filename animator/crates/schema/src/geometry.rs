@@ -26,6 +26,13 @@ impl Vec2 {
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
+
+    /// Whether both components are exactly zero, so a serialized identity
+    /// component can be omitted.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.x == 0.0 && self.y == 0.0
+    }
 }
 
 impl Default for Vec2 {
@@ -34,17 +41,31 @@ impl Default for Vec2 {
     }
 }
 
-/// A local 2D transform with a fixed composition order `T * R * S`.
+/// A local 2D transform with the fixed composition order `T * R * Sh * S`.
+///
+/// A point is scaled, then sheared, then rotated, then translated:
+///
+/// ```text
+/// p' = T * R * [[1, shear.x], [shear.y, 1]] * S * p
+/// ```
 ///
 /// `translation` is in rig units relative to the parent (or document space for
 /// a skeleton root), `rotation_rad` is in radians counter-clockwise, and
-/// `scale` is dimensionless.
+/// `scale` is dimensionless. `shear` is dimensionless too and acts on the
+/// already scaled local axes, before the rotation: `shear.x` displaces a point
+/// along scaled local +X by `shear.x` times its scaled local Y, and `shear.y`
+/// displaces it along scaled local +Y by `shear.y` times its scaled local X.
+/// Zero shear (both components) is the identity slant, the composition order
+/// every legacy document already means, and the value omitted from
+/// serialization so such documents keep their exact bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transform2d {
     pub translation: Vec2,
     pub rotation_rad: f64,
     pub scale: Vec2,
+    #[serde(default, skip_serializing_if = "Vec2::is_zero")]
+    pub shear: Vec2,
 }
 
 impl Transform2d {
@@ -52,11 +73,15 @@ impl Transform2d {
         translation: Vec2::ZERO,
         rotation_rad: 0.0,
         scale: Vec2::ONE,
+        shear: Vec2::ZERO,
     };
 
     #[must_use]
     pub fn is_finite(self) -> bool {
-        self.translation.is_finite() && self.rotation_rad.is_finite() && self.scale.is_finite()
+        self.translation.is_finite()
+            && self.rotation_rad.is_finite()
+            && self.scale.is_finite()
+            && self.shear.is_finite()
     }
 }
 

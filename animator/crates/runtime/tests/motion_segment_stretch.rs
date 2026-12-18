@@ -88,6 +88,7 @@ fn linear_track(
                 interpolation: Interpolation::Linear,
             })
             .collect(),
+        shear: Vec::new(),
     }
 }
 

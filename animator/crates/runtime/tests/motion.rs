@@ -52,6 +52,7 @@ fn translation_track(node: &str, keys: Vec<(f64, f64)>) -> NodeTransformTrack {
             .collect(),
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 
@@ -81,6 +82,7 @@ fn doc_with_constant_arm_rotation(value: f64) -> AnimDocument {
             interpolation: Interpolation::Linear,
         }],
         scale: vec![],
+        shear: Vec::new(),
     }];
     doc.validate().expect("constant rotation document validates");
     doc
@@ -124,6 +126,7 @@ fn arm_rotation_track(keys: Vec<(f64, f64)>) -> NodeTransformTrack {
             })
             .collect(),
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 
@@ -149,6 +152,7 @@ fn node_xy_track(node: &str, keys: Vec<(f64, Vec2)>) -> NodeTransformTrack {
             .collect(),
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 
@@ -685,6 +689,7 @@ fn joint_angle_limit_violations_report_node_time_angle_and_deviation() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     doc.validate().unwrap();
 
@@ -1342,6 +1347,7 @@ fn rest_relative_segment_length_reports_joint_break() {
         ],
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }];
     doc.validate().expect("arm slide validates");
 
@@ -1427,6 +1433,7 @@ fn speed_and_rotation_spikes_report_the_measured_peak_time() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     rotating.validate().expect("rotation validates");
 
@@ -1776,6 +1783,7 @@ fn loop_rotation_gap_wraps_by_shortest_arc_and_minimum_grid_is_deterministic() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     full_turn.validate().expect("full turn validates");
     let mut request = base_request(true);
@@ -1816,6 +1824,7 @@ fn loop_rotation_gap_wraps_by_shortest_arc_and_minimum_grid_is_deterministic() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     rotation_jump
         .validate()
@@ -1846,6 +1855,7 @@ fn loop_rotation_gap_wraps_by_shortest_arc_and_minimum_grid_is_deterministic() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     across_branch
         .validate()

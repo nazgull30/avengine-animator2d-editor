@@ -123,6 +123,7 @@ fn add_offset_clip(doc: &mut AnimDocument, id: &str) {
                 interpolation: Interpolation::Linear,
             },
         ],
+        shear: Vec::new(),
     });
     doc.clips.push(clip);
 }

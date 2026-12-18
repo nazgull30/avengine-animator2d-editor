@@ -279,6 +279,7 @@ pub fn generate_weight_shift_clip(
             translation,
             rotation: Vec::new(),
             scale: Vec::new(),
+            shear: Vec::new(),
         }],
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),

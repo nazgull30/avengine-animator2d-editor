@@ -14,6 +14,7 @@ fn transform(tx: f64, ty: f64, rotation_rad: f64) -> Transform2d {
         translation: Vec2::new(tx, ty),
         rotation_rad,
         scale: Vec2::ONE,
+        shear: Vec2::ZERO,
     }
 }
 
@@ -251,6 +252,7 @@ fn breathing_authors_rest_relative_peak_with_smooth_loop_seam() {
             translation: Vec2::new(0.0, 10.0),
             rotation_rad: 0.1,
             scale: Vec2::ONE,
+            shear: Vec2::ZERO,
         }
     );
     assert_eq!(
@@ -259,6 +261,7 @@ fn breathing_authors_rest_relative_peak_with_smooth_loop_seam() {
             translation: Vec2::new(0.0, 10.5),
             rotation_rad: 0.35,
             scale: Vec2::ONE,
+            shear: Vec2::ZERO,
         }
     );
 
@@ -1311,6 +1314,7 @@ fn anticipation_ramps_to_prepared_pose_and_preserves_unaffected_motion() {
             translation: Vec2::new(-3.0, 4.0),
             rotation_rad: 0.1,
             scale: Vec2::ONE,
+            shear: Vec2::ZERO,
         }
     );
     let end = node_local(&at_end, "left_arm");

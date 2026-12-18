@@ -2,7 +2,7 @@
 
 Turn layered artwork into an animated character in your browser. Build a skeleton, attach PNG or WebP parts, then pose the rig and fine-tune the timing of each movement. Preview the result as you work and export an animated GIF or WebP, a video or a PNG sequence to share.
 
-**[Launch Online Editor](https://nazgull30.github.io/avengine-animator2d-editor./)** — no installation needed. Use a desktop browser with WebGL.
+**[Launch Online Editor](https://nazgull30.github.io/avengine-animator2d-editor./)** — no installation needed. Use a desktop browser with WebGPU; the editor falls back to WebGL2 when WebGPU is missing.
 
 | Feature | Online (GitHub Pages) | Local |
 | --- | :---: | :---: |
