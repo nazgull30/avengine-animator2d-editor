@@ -217,8 +217,8 @@ folder.
 
 ## Tank
 
-A tracked vehicle with twenty-three parts: a hull, gun tower, cannon and machine
-gun mounts, twelve tread links, wheels and smoke puffs. It is the repository's
+A tracked vehicle with a hull, gun tower, cannon and machine gun mounts,
+thirty-six tread links, eleven wheels and smoke puffs. It is the repository's
 largest licensed example and its only tracked rig.
 
 Open it with **Examples → Tank**, or use **Project → Open Project folder** and
@@ -227,9 +227,10 @@ choose the `tank` folder containing `animator.ron`.
 - Press **Play** to watch **Drive**. The tread links roll in sequence, the wheels
   turn and the hull rocks slightly; the clip loops. Pause, pick **Shoot** and
   play again for the recoil, the barrel projection and the muzzle smoke.
-- Scrub the **Frame** ruler to see the tread links move one after another: each
-  link is its own attachment on its own bone, so the track reads as a band
-  passing around the wheels.
+- Scrub the **Frame** ruler to follow the links around one closed path. The
+  wheels turn with the band, then stop while the suspension settles. Drive
+  scales each wheel by less than 2% so its rim travels one path length in a
+  whole number of turns.
 - The **Setup** panel lists the pack's images through the document's `textures`
   map; **Replace image** swaps one PNG without touching any bone or key.
 
