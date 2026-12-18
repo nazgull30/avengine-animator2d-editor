@@ -31,7 +31,7 @@ fn sprite_uniform_maps_a_region_and_clamps_to_texel_centres() {
     assert_eq!(SPRITE_UNIFORM_BYTES, 32);
     assert_eq!(
         SPRITE_INSTANCE_ATTRIBUTES,
-        [(1, 0, 2), (2, 8, 2), (3, 16, 4), (4, 32, 4)]
+        [(1, 0, 2), (2, 8, 2), (3, 16, 4), (4, 32, 4), (5, 48, 4)]
     );
     assert!(SPRITE_WGSL.contains("fn region_uv"));
     assert!(SPRITE_WGSL.contains("texel_size * 0.5"));
@@ -241,6 +241,7 @@ fn textured_item(
         draw_order: 0,
         blend: BlendMode::Normal,
         tint,
+        dark_tint: None,
         texture: Some(TextureBinding {
             asset: asset.into(),
             region,
@@ -406,6 +407,7 @@ mod gpu {
             draw_order: 0,
             blend: BlendMode::Normal,
             tint,
+            dark_tint: None,
             texture: Some(TextureBinding {
                 asset: asset.into(),
                 region,

@@ -441,8 +441,27 @@ color *before* premultiplying, so a premultiplied pipeline stays consistent:
 formulas above then compose with the tinted straight source unchanged.
 Tinting never changes visibility, draw order, layer masks or clipping.
 
-`Clip.color_tracks: Vec<SlotColorTrack { slot, keys }>` is continuous, at
-most one track per slot per clip, and skipped when empty. A
+A slot may also carry the optional dark end of a two-color palette map,
+`Slot::dark_tint: Option<SlotColor>`, skipped when absent. Both ends then
+weight one gain per source pixel by the pixel's straight Rec. 709 luminance:
+
+```text
+luma       = 0.2126 * src_r + 0.7152 * src_g + 0.0722 * src_b   // clamped
+gain       = dark + (light - dark) * luma                       // per channel
+src_rgb'   = src_rgb   * gain.rgb
+src_alpha' = src_alpha * gain.a
+```
+
+Both ends use the stored non-premultiplied sRGB-encoded channels and
+interpolate channel-wise, which is a stylized palette map rather than a
+linear-light composite. Equal ends reproduce the single tint exactly, so a
+slot without a dark end draws unchanged. Native sampling carries both ends as
+`SlotSample::tint`/`dark_tint` and `Drawable::tint`/`dark_tint`.
+
+`Clip.color_tracks: Vec<SlotColorTrack { slot, layer, keys }>` is continuous,
+at most one track per slot and tint layer per clip, and skipped when empty.
+`layer` defaults to `light`, the legacy RGBA multiplier, so a track written
+without it keeps its exact bytes; `dark` keys the dark end. A
 `SlotColorKey { time_s, color, interpolation }` uses the same strictly
 increasing `0..=duration_s` times and segment interpolation modes as scalar
 and vector channels. Before the first key the first color holds, after the

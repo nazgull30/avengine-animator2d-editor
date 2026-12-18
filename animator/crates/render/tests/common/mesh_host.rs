@@ -14,7 +14,7 @@
 //!
 //! Vertex slot 0 is the 16-byte [`avengine_animator_render::MeshVertex`] layout:
 //! `Float32x2` position at offset 0 and `Float32x2` region-relative UV at
-//! offset 8. Group 0 is the 48-byte [`avengine_animator_render::MeshUniforms`],
+//! offset 8. Group 0 is the 64-byte [`avengine_animator_render::MeshUniforms`],
 //! bound through the sprite pass's uniform layout, so the region clamp and the
 //! one-time tint are the same CPU-mirrored math the sprite pass uses.
 
@@ -154,12 +154,12 @@ impl MeshPipelines {
         self.sprite.uniform(device, uniforms)
     }
 
-    /// Upload one draw's 48-byte region and tint uniform and return its bind
+    /// Upload one draw's 64-byte region and two tint ends uniform and return its bind
     /// group through the shared sprite uniform layout.
     pub fn mesh_uniform(&self, device: &wgpu::Device, uniforms: MeshUniforms) -> wgpu::BindGroup {
         let bytes = uniforms.to_le_bytes();
         debug_assert_eq!(bytes.len(), MESH_UNIFORM_BYTES);
-        // The sprite uniform layout has one 48-byte-compatible uniform entry.
+        // The sprite uniform layout has one 64-byte-compatible uniform entry.
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("animator mesh test uniform"),
             size: bytes.len() as u64,
@@ -221,11 +221,12 @@ impl HostBatches for MeshHost<'_> {
         key: &BatchKey,
         kind: DrawKind,
         tint: [f32; 4],
+        dark: [f32; 4],
     ) {
         assert_eq!(kind, DrawKind::Triangles, "mesh host draws triangles");
         self.draws.lock().expect("draw log").push(key.clone());
-        let uniforms =
-            MeshUniforms::new(self.target_px, key.region, self.atlas_px, tint).expect("uniform");
+        let uniforms = MeshUniforms::new(self.target_px, key.region, self.atlas_px, tint, dark)
+            .expect("uniform");
         let uniform = self.pipelines.mesh_uniform(self.device, uniforms);
         let texture = self.pipelines.texture(self.device, self.view, self.sampler);
         let pipeline = match self.cull {

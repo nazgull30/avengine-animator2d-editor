@@ -155,6 +155,7 @@ fn published_mesh_pass_draws_through_the_adapter() {
         draw_order: 0,
         blend: BlendMode::Normal,
         tint: SlotColor::WHITE,
+        dark_tint: None,
         texture: Some(TextureBinding {
             asset: "mesh-atlas".into(),
             region: Some([0, 0, 1, 2]),
@@ -248,13 +249,14 @@ impl HostBatches for ExternalMeshHost<'_> {
         key: &BatchKey,
         kind: DrawKind,
         tint: [f32; 4],
+        dark: [f32; 4],
     ) {
         assert_eq!(
             kind,
             DrawKind::Triangles,
             "mesh batches are indexed triangles"
         );
-        let uniforms = MeshUniforms::new(self.target_px, key.region, self.atlas_px, tint)
+        let uniforms = MeshUniforms::new(self.target_px, key.region, self.atlas_px, tint, dark)
             .expect("region uniform");
         let bytes = uniforms.to_le_bytes();
         assert_eq!(bytes.len(), MESH_UNIFORM_BYTES);

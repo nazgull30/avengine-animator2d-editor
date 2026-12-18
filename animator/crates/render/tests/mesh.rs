@@ -291,6 +291,7 @@ fn item_of(geometry: Geometry) -> DrawItem {
         draw_order: 0,
         blend: BlendMode::Normal,
         tint: SlotColor::WHITE,
+        dark_tint: None,
         texture: Some(TextureBinding {
             asset: "atlas".into(),
             region: None,
@@ -887,6 +888,7 @@ mod gpu {
             draw_order: 0,
             blend: BlendMode::Normal,
             tint: SlotColor::WHITE,
+            dark_tint: None,
             texture: Some(TextureBinding {
                 asset: "atlas".into(),
                 region: None,

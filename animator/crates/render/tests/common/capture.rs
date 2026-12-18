@@ -210,14 +210,15 @@ pub mod host {
             key: &BatchKey,
             kind: DrawKind,
             tint: [f32; 4],
+            dark: [f32; 4],
         ) {
             self.draws
                 .lock()
                 .expect("draw log")
                 .push((key.clone(), kind));
             match kind {
-                DrawKind::InstancedQuads => self.sprite.begin_batch(pass, key, kind, tint),
-                DrawKind::Triangles => self.mesh.begin_batch(pass, key, kind, tint),
+                DrawKind::InstancedQuads => self.sprite.begin_batch(pass, key, kind, tint, dark),
+                DrawKind::Triangles => self.mesh.begin_batch(pass, key, kind, tint, dark),
             }
         }
     }

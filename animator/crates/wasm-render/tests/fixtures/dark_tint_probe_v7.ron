@@ -1,0 +1,177 @@
+//! Synthetic schema v7 fixture for two-color dark tint browser probes.
+//!
+//! Three slots on one layer draw at fixed document positions so a probe can
+//! name the exact pixel of each:
+//!
+//! - `mesh_slot` at `(80, 80)`: a four-vertex textured mesh sampling the black
+//!   one-texel `ink` asset, so its source luminance is zero and the dark end is
+//!   the whole gain;
+//! - `light_slot` at `(160, 80)`: a 40x40 image sampling the white `paper`
+//!   asset, so its source luminance is one and the light end is the gain;
+//! - `shade_slot` at `(240, 80)`: a 40x40 image sampling the translucent red
+//!   `rose` asset, so the dark/light blend and the projected alpha are both
+//!   visible over the opaque clear.
+//!
+//! The probe uploads one-texel assets from code, so no PNG is needed. Every
+//! slot carries the same white light end and a blue opaque dark end.
+(
+    schema_version: 7,
+    name: "dark_tint_probe_v7",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: None,
+            ),
+            (
+                id: "mesh_bone",
+                name: "Mesh Bone",
+                parent: Some("root"),
+                rest: (translation: (x: 80.0, y: 80.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 80.0, y: 80.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: None,
+            ),
+            (
+                id: "light_bone",
+                name: "Light Bone",
+                parent: Some("root"),
+                rest: (translation: (x: 160.0, y: 80.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 160.0, y: 80.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: None,
+            ),
+            (
+                id: "shade_bone",
+                name: "Shade Bone",
+                parent: Some("root"),
+                rest: (translation: (x: 240.0, y: 80.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                local: (translation: (x: 240.0, y: 80.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "mesh_slot",
+            name: "Mesh Slot",
+            bone: "mesh_bone",
+            layer: "base",
+            default_attachment: Some("mesh_art"),
+            draw_order: 0,
+            dark_tint: Some((r: 0.0, g: 0.0, b: 1.0, a: 1.0)),
+        ),
+        (
+            id: "light_slot",
+            name: "Light Slot",
+            bone: "light_bone",
+            layer: "base",
+            default_attachment: Some("light_art"),
+            draw_order: 1,
+            dark_tint: Some((r: 0.0, g: 0.0, b: 1.0, a: 1.0)),
+        ),
+        (
+            id: "shade_slot",
+            name: "Shade Slot",
+            bone: "shade_bone",
+            layer: "base",
+            default_attachment: Some("shade_art"),
+            draw_order: 2,
+            dark_tint: Some((r: 0.0, g: 0.0, b: 1.0, a: 1.0)),
+        ),
+    ],
+    skins: [
+        (
+            id: "default",
+            name: "Default",
+            slots: [
+                (
+                    slot: "mesh_slot",
+                    attachments: [
+                        (
+                            id: "mesh_art",
+                            name: "Mesh Art",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (
+                                kind: "mesh",
+                                asset: "ink",
+                                region: Some((0, 0, 1, 1)),
+                                vertices: [
+                                    (x: -20.0, y: -20.0),
+                                    (x: 20.0, y: -20.0),
+                                    (x: -20.0, y: 20.0),
+                                    (x: 20.0, y: 20.0),
+                                ],
+                                uvs: [
+                                    (x: 0.0, y: 1.0),
+                                    (x: 1.0, y: 1.0),
+                                    (x: 0.0, y: 0.0),
+                                    (x: 1.0, y: 0.0),
+                                ],
+                                triangles: [
+                                    (0, 1, 2),
+                                    (1, 3, 2),
+                                ],
+                                bone_influences: [
+                                    (
+                                        bone: "mesh_bone",
+                                        weights: [1.0, 1.0, 1.0, 1.0],
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "light_slot",
+                    attachments: [
+                        (
+                            id: "light_art",
+                            name: "Light Art",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (
+                                kind: "image",
+                                asset: "paper",
+                                region: Some((0, 0, 1, 1)),
+                                size: (x: 40.0, y: 40.0),
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "shade_slot",
+                    attachments: [
+                        (
+                            id: "shade_art",
+                            name: "Shade Art",
+                            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                            kind: (
+                                kind: "image",
+                                asset: "rose",
+                                region: Some((0, 0, 1, 1)),
+                                size: (x: 40.0, y: 40.0),
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    default_skin: "default",
+    constraints: [],
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    masks: [],
+    clips: [],
+    poses: [],
+)

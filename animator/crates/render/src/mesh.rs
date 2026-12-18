@@ -5,8 +5,9 @@
 //! the shared atlas and one per-draw uniform, and keeps its blend state,
 //! target and pass. The per-draw uniform is [`MeshUniforms`]: the same 32-byte
 //! [`crate::SpriteUniforms`] region the sprite pass reads plus the draw's
-//! straight RGBA tint, 48 bytes in total. It binds through the same group 0
-//! uniform layout, so a host can share one layout between both shapes.
+//! straight light and dark tint ends, 64 bytes in total. It binds through the
+//! same group 0 uniform layout, so a host can share one layout between both
+//! shapes. Identical ends reproduce the single-tint result exactly.
 //!
 //! The fragment stage clamps the interpolated atlas UV to the region's outer
 //! texel centres, exactly like the sprite pass: one texture holds every region
@@ -22,16 +23,16 @@ use crate::SpriteUniforms;
 /// The reference indexed-mesh shader source, as WGSL text.
 pub const MESH_WGSL: &str = include_str!("../shaders/mesh.wgsl");
 
-/// Bytes of the per-draw mesh uniform: the 32-byte sprite region plus one
-/// `f32` RGBA tint, no padding.
-pub const MESH_UNIFORM_BYTES: usize = 48;
+/// Bytes of the per-draw mesh uniform: the 32-byte sprite region plus two
+/// `f32` RGBA tint ends, no padding.
+pub const MESH_UNIFORM_BYTES: usize = 64;
 
 /// Per-draw values the reference mesh shader reads.
 ///
 /// The first eight `f32` are exactly a [`SpriteUniforms`] value; `tint` is the
-/// draw's straight RGBA multiplier. The layout matches `MeshFrame` in
-/// [`MESH_WGSL`], and its 48 bytes bind through the sprite pass's group 0
-/// uniform layout.
+/// draw's straight light tint and `dark` its dark end. The layout matches
+/// `MeshFrame` in [`MESH_WGSL`], and its 64 bytes bind through the sprite
+/// pass's group 0 uniform layout.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshUniforms {
@@ -43,8 +44,10 @@ pub struct MeshUniforms {
     pub region_max: [f32; 2],
     /// One atlas texel in normalized atlas coordinates.
     pub texel_size: [f32; 2],
-    /// Straight RGBA multiplier applied once to the sampled texel.
+    /// Straight RGBA light end applied once to the sampled texel.
     pub tint: [f32; 4],
+    /// Straight RGBA dark end; equal to `tint` when the slot has none.
+    pub dark: [f32; 4],
 }
 
 impl MeshUniforms {
@@ -61,9 +64,10 @@ impl MeshUniforms {
         region: Option<[u16; 4]>,
         texture_px: [u32; 2],
         tint: [f32; 4],
+        dark: [f32; 4],
     ) -> Result<Self, crate::SpriteUniformError> {
         let frame = SpriteUniforms::new(target_px, region, texture_px)?;
-        Ok(Self::from_sprite(frame, tint))
+        Ok(Self::from_sprite(frame, tint, dark))
     }
 
     /// Build the uniform for a resolved [`crate::TextureRegion`].
@@ -77,19 +81,21 @@ impl MeshUniforms {
         region: &crate::TextureRegion,
         texture_px: [u32; 2],
         tint: [f32; 4],
+        dark: [f32; 4],
     ) -> Result<Self, crate::SpriteUniformError> {
-        Self::new(target_px, Some(region.rect), texture_px, tint)
+        Self::new(target_px, Some(region.rect), texture_px, tint, dark)
     }
 
-    /// Extend an existing sprite region uniform with a straight RGBA tint.
+    /// Extend an existing sprite region uniform with straight RGBA tint ends.
     #[must_use]
-    pub const fn from_sprite(frame: SpriteUniforms, tint: [f32; 4]) -> Self {
+    pub const fn from_sprite(frame: SpriteUniforms, tint: [f32; 4], dark: [f32; 4]) -> Self {
         Self {
             target_px: frame.target_px,
             region_min: frame.region_min,
             region_max: frame.region_max,
             texel_size: frame.texel_size,
             tint,
+            dark,
         }
     }
 
@@ -110,10 +116,15 @@ impl MeshUniforms {
         self.frame().atlas_uv(region_relative)
     }
 
-    /// Whether every uniform field, including the tint, is finite.
+    /// Whether every uniform field, including both tint ends, is finite.
     #[must_use]
     pub fn is_finite(self) -> bool {
-        self.frame().is_finite() && self.tint.iter().all(|value| value.is_finite())
+        self.frame().is_finite()
+            && self
+                .tint
+                .iter()
+                .chain(self.dark.iter())
+                .all(|value| value.is_finite())
     }
 
     /// Little-endian bytes of the uniform, in field order.
@@ -123,7 +134,7 @@ impl MeshUniforms {
         let frame = self.frame().to_le_bytes();
         bytes[..frame.len()].copy_from_slice(&frame);
         let mut offset = frame.len();
-        for value in self.tint {
+        for value in self.tint.into_iter().chain(self.dark) {
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             offset += 4;
         }
