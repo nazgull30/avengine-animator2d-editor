@@ -4,6 +4,10 @@
 //! texture per stable asset id. It creates no device, queue, pipeline, bind
 //! group or sampler; a host builds its own bind group from [`GpuTexture::view`]
 //! and [`sampler_descriptor`], and may drop the atlas to release every texture.
+//! [`GpuAtlas::replace`] swaps an edited image under its id, [`GpuAtlas::retain`]
+//! evicts ids a project no longer names and [`GpuAtlas::clear`] releases all of
+//! them; [`RenderResources`](crate::RenderResources) bundles those with the
+//! device-generation invalidation a recreated device needs.
 //!
 //! Every upload uses [`UPLOAD_FORMAT`], which is `Rgba8Unorm` for both encoded
 //! sRGB bytes and linear bytes. Upload never decodes or re-encodes a channel,
@@ -14,7 +18,7 @@
 //!
 //! [`TargetFormat`]: crate::TargetFormat
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wgpu::{
     AddressMode, Device, Extent3d, FilterMode, MipmapFilterMode, Queue, Sampler, SamplerDescriptor,
@@ -115,7 +119,7 @@ impl std::fmt::Debug for GpuTexture {
 /// existing entry for a second call, so two attachments that crop different
 /// regions of one image upload one texture. [`GpuAtlas::remove`] drops the
 /// texture and its view.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct GpuAtlas {
     entries: BTreeMap<AssetId, GpuTexture>,
 }
@@ -143,8 +147,8 @@ impl GpuAtlas {
     ///
     /// Returns the entry and whether this call created it. A second image for
     /// an already uploaded asset id is ignored rather than re-uploaded, because
-    /// a frame must sample one stable image per asset; a host that replaces an
-    /// image calls [`GpuAtlas::remove`] first.
+    /// a frame must sample one stable image per asset; call
+    /// [`GpuAtlas::replace`] to upload edited bytes under the same id.
     ///
     /// Only `Device::create_texture` and `Queue::write_texture` are called.
     pub fn ensure(
@@ -155,54 +159,57 @@ impl GpuAtlas {
     ) -> (&GpuTexture, bool) {
         let inserted = !self.entries.contains_key(image.asset());
         if inserted {
-            let texture = device.create_texture(&TextureDescriptor {
-                label: Some("animator texture"),
-                size: Extent3d {
-                    width: image.width(),
-                    height: image.height(),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: upload_format(image.color_space()),
-                usage: UPLOAD_USAGE,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                image.rgba(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(image.width() * super::RGBA8_TEXEL_BYTES as u32),
-                    rows_per_image: Some(image.height()),
-                },
-                Extent3d {
-                    width: image.width(),
-                    height: image.height(),
-                    depth_or_array_layers: 1,
-                },
-            );
-            let view = texture.create_view(&TextureViewDescriptor::default());
-            self.entries.insert(
-                image.asset().clone(),
-                GpuTexture {
-                    color_space: image.color_space(),
-                    texture,
-                    view,
-                },
-            );
+            let entry = upload(device, queue, image);
+            self.entries.insert(image.asset().clone(), entry);
         }
         let entry = self
             .entries
             .get(image.asset())
             .expect("entry was inserted above");
         (entry, inserted)
+    }
+
+    /// Replace the texture of an asset id, keeping one texture per id.
+    ///
+    /// The old texture and its view are dropped before the new ones exist, so
+    /// an edited image leaves no stale GPU bytes resident and the id never holds
+    /// two generations at once. A host that shares the cache between instances
+    /// must replace here rather than [`GpuAtlas::ensure`], which keeps the
+    /// first image it saw.
+    ///
+    /// Only `Device::create_texture` and `Queue::write_texture` are called.
+    pub fn replace(&mut self, device: &Device, queue: &Queue, image: &TextureImage) -> &GpuTexture {
+        self.entries.remove(image.asset());
+        let entry = upload(device, queue, image);
+        self.entries.insert(image.asset().clone(), entry);
+        self.entries
+            .get(image.asset())
+            .expect("entry was inserted above")
+    }
+
+    /// Asset ids currently uploaded, in stable order.
+    pub fn assets(&self) -> impl Iterator<Item = &AssetId> {
+        self.entries.keys()
+    }
+
+    /// Drop every texture whose asset id is not in `live`.
+    ///
+    /// Returns how many textures were released, so a host can prove a project
+    /// reload evicted the previous project's assets instead of accumulating
+    /// them.
+    pub fn retain(&mut self, live: &BTreeSet<AssetId>) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|asset, _| live.contains(asset));
+        before - self.entries.len()
+    }
+
+    /// Drop every uploaded texture, for a project close or a new device.
+    ///
+    /// Returns how many textures were released.
+    pub fn clear(&mut self) -> usize {
+        let released = self.entries.len();
+        self.entries.clear();
+        released
     }
 
     /// The uploaded texture for an asset id, if any.
@@ -233,5 +240,52 @@ impl GpuAtlas {
     #[must_use]
     pub fn sampler(device: &Device) -> Sampler {
         device.create_sampler(&sampler_descriptor())
+    }
+}
+
+/// Create and fill one uploaded texture.
+///
+/// This is the only place an upload happens, so [`GpuAtlas::ensure`] and
+/// [`GpuAtlas::replace`] share one texture descriptor, one row pitch and one
+/// view. It calls only `Device::create_texture` and `Queue::write_texture`.
+fn upload(device: &Device, queue: &Queue, image: &TextureImage) -> GpuTexture {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("animator texture"),
+        size: Extent3d {
+            width: image.width(),
+            height: image.height(),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: upload_format(image.color_space()),
+        usage: UPLOAD_USAGE,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        image.rgba(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width() * super::RGBA8_TEXEL_BYTES as u32),
+            rows_per_image: Some(image.height()),
+        },
+        Extent3d {
+            width: image.width(),
+            height: image.height(),
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&TextureViewDescriptor::default());
+    GpuTexture {
+        color_space: image.color_space(),
+        texture,
+        view,
     }
 }

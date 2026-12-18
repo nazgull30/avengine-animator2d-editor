@@ -40,7 +40,9 @@
 //!   target format and pass to prepare one frame and record its draws without
 //!   creating, clearing or submitting anything;
 //! - the optional [`GpuAtlas`], which uploads each validated RGBA8 image
-//!   once per asset id to a host-owned device.
+//!   once per asset id to a host-owned device, and [`RenderResources`], which
+//!   replaces an edited texture, evicts assets a project no longer names and
+//!   drops every texture when the host recreates its device.
 //!
 //! The `wgpu` feature is off by default. `avengine-animator-schema` and
 //! `avengine-animator-runtime` do not depend on this crate, so they keep
@@ -98,6 +100,12 @@ pub use mesh::{
 pub use gpu_atlas::{
     GpuAtlas, GpuTexture, UPLOAD_FORMAT, UPLOAD_USAGE, sampler_descriptor, upload_format,
 };
+
+#[cfg(feature = "wgpu")]
+mod resources;
+
+#[cfg(feature = "wgpu")]
+pub use resources::{RenderResources, ResourceStats};
 
 #[cfg(feature = "wgpu")]
 mod wgpu_bridge;
