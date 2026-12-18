@@ -44,6 +44,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/request.ts",
   "src/capture/alpha.ts",
   "src/capture/frame.ts",
+  "src/decodedImage.ts",
   "src/capture/fit.ts",
   "src/capture/png.ts",
   "src/capture/sheet.ts",

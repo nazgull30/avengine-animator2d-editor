@@ -27,6 +27,7 @@ const written = await compileModules(editor, scratch, [
   "src/video/codec/names.ts",
   "src/video/codec/errors.ts",
   "src/capture/frame.ts",
+  "src/decodedImage.ts",
   "src/capture/fit.ts",
   "src/capture/handler.ts",
   "src/capture/preview.ts",

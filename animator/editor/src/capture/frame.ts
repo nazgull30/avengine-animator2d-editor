@@ -146,14 +146,14 @@ export async function openCapture(
       if (uploaded.has(id)) continue;
       const file = current.assets.file(id);
       if (!file) continue;
-      const decoded = await decodeImage(file);
+      const image = await decodeImage(file);
       try {
-        const image = await decoded.rgba8();
-        renderer.upload_texture(id, image.width, image.height, image.data);
+        const rgba = await image.rgba8();
+        renderer.upload_texture(id, rgba.width, rgba.height, rgba.data);
+        uploaded.add(id);
       } finally {
-        decoded.dispose();
+        image.dispose();
       }
-      uploaded.add(id);
     }
   };
 
