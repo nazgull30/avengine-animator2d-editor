@@ -246,6 +246,51 @@ export async function test() {
     check(draw().length === 3, "disposed fallback");
     capture();
     pixel(220, 270, flat);
+    const neutral = new ImageAssets();
+    const alphaCanvas = document.createElement("canvas");
+    alphaCanvas.width = 4;
+    alphaCanvas.height = 2;
+    const alphaContext = alphaCanvas.getContext("2d");
+    alphaContext.fillStyle = "rgba(255, 0, 0, 0.5)";
+    alphaContext.fillRect(0, 0, 4, 2);
+    alphaContext.clearRect(0, 0, 1, 1);
+    const alphaBlob = await new Promise((resolve) =>
+      alphaCanvas.toBlob(resolve, "image/png"),
+    );
+    try {
+      await neutral.load(
+        "alpha",
+        new File([alphaBlob], "alpha.png", { type: "image/png" }),
+      );
+      const decoded = neutral.decoded("alpha");
+      check(decoded.width === 4 && decoded.height === 2, "decode dimensions");
+      check(decoded.alpha === "premultiplied", "decoder alpha layout");
+      const rgba = await decoded.rgba8();
+      check((await decoded.rgba8()) === rgba, "rgba8 cached");
+      check(
+        Math.abs(rgba.data[4] - 255) <= 2 && Math.abs(rgba.data[7] - 128) <= 3,
+        "straight alpha half red",
+      );
+      check(rgba.data[3] === 0, "transparent pixel keeps zero alpha");
+      const adapter = neutral.resolve("alpha");
+      check(adapter.source.resource === decoded.bitmap, "adapter shares decode");
+      await neutral.load("alpha", await fixture("image/png"));
+      check(decoded.disposed, "replacement releases the decode");
+      let stale = false;
+      try {
+        await decoded.rgba8();
+      } catch {
+        stale = true;
+      }
+      check(stale, "released decode serves no bytes");
+      check(
+        neutral.decoded("alpha")?.bitmap ===
+          neutral.resolve("alpha").source.resource,
+        "replacement still shares one bitmap",
+      );
+    } finally {
+      neutral.dispose();
+    }
     return captures;
   } finally {
     assets.dispose();

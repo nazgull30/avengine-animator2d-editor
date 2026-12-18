@@ -1,37 +1,16 @@
-// Decode one project image into straight-alpha RGBA8 for the GPU upload.
+// Browser GPU upload of one decoded project image.
 //
-// The native host decodes the same PNG bytes with the `png` crate; the browser
-// decodes through `createImageBitmap` and a 2D canvas. Both hand the renderer
-// straight RGBA8 texels, uploaded once per asset, never per frame.
+// ImageAssets decodes each asset once into a renderer-neutral `DecodedImage`;
+// this module only supplies the straight-alpha RGBA8 payload `upload_texture`
+// consumes. It never decodes anything itself, so the GPU upload and the
+// temporary PixiJS adapter share one bitmap and one raster per asset.
 
-export type RgbaImage = {
-  width: number;
-  height: number;
-  /** `width * height * 4` bytes, top-down. */
-  data: Uint8Array;
-};
+import type { DecodedImage, DecodedRgba } from "../decodedImage";
 
-/** Decode a project image file to RGBA8; rejects rather than uploading garbage. */
-export async function decodeRgba8(blob: Blob): Promise<RgbaImage> {
-  const bitmap = await createImageBitmap(blob);
-  try {
-    const canvas =
-      typeof OffscreenCanvas === "function"
-        ? new OffscreenCanvas(bitmap.width, bitmap.height)
-        : Object.assign(document.createElement("canvas"), {
-            width: bitmap.width,
-            height: bitmap.height,
-          });
-    const context = canvas.getContext("2d");
-    if (!context) throw Error("no 2D context to decode a project image");
-    context.drawImage(bitmap as unknown as CanvasImageSource, 0, 0);
-    const data = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-    return {
-      width: bitmap.width,
-      height: bitmap.height,
-      data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-    };
-  } finally {
-    bitmap.close();
-  }
+/** Straight-alpha RGBA8 texels, `width * height * 4` bytes, top-down. */
+export type RgbaImage = DecodedRgba;
+
+/** Upload bytes for `image`; rasterised once and cached in the decoded image. */
+export function uploadBytes(image: DecodedImage): Promise<RgbaImage> {
+  return image.rgba8();
 }
