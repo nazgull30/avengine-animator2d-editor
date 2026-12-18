@@ -56,6 +56,7 @@ import {
   isVideoBatchRequest,
   previewTextItem,
   previewTimesIfValid,
+  screenshotOptionsIfValid,
   validAssetsToolResult,
   validCheckpointToolResult,
   validEnvelopeToolResult,
@@ -200,7 +201,10 @@ class BridgeRuntime {
       }
       kind = { kind: "video_export", call: parsed === null ? null : parsed.call };
     } else if (name === SCREENSHOT_TOOL_NAME) {
-      kind = { kind: "screenshot", empty_arguments: emptyArguments(arguments_) };
+      // A validated shape carries the overlay request the editor may render on
+      // the Rust stage; an invalid one is still sent so the peer reports the
+      // exact failure instead of the bridge inventing a result.
+      kind = { kind: "screenshot", options: screenshotOptionsIfValid(arguments_) };
     } else if (name === ASSETS_TOOL_NAME) {
       kind = { kind: "assets" };
     } else if (name === LIBRARY_TOOL_NAME) {
@@ -491,10 +495,9 @@ class BridgeRuntime {
       return validPreviewToolResult(kind.times === null ? null : kind.times.times_s, result);
     }
     if (kind.kind === "screenshot") {
-      // A success image is only accepted for an empty argument object; the
-      // editor restricts the tool to `{}` and reports every other shape as an
-      // error result.
-      if (isObject(result) && result.isError === false && !kind.empty_arguments) return false;
+      // A success image is only accepted for a validated argument object; the
+      // editor reports every other shape as an error result.
+      if (isObject(result) && result.isError === false && kind.options === null) return false;
       return validScreenshotToolResult(result);
     }
     if (kind.kind === "assets") return validAssetsToolResult(result);
@@ -692,12 +695,6 @@ class BridgeRuntime {
     this.video.splice(index, 1);
     return true;
   }
-}
-
-/** `animator_screenshot` accepts only an absent or empty argument object. */
-function emptyArguments(arguments_) {
-  if (arguments_ === undefined) return true;
-  return isObject(arguments_) && Object.keys(arguments_).length === 0;
 }
 
 function encodeClosePayload(code, reason) {

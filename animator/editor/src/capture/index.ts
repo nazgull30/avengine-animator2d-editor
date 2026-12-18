@@ -79,6 +79,12 @@ export {
   centeredCamera,
 } from "./bridge";
 export {
+  captureOverlayDraws,
+  paintCaptureOverlay,
+  type CaptureOverlay,
+  type CaptureOverlayHost,
+} from "./overlay";
+export {
   captureSelected,
   captureUnavailable,
   exportCapturePngZip,

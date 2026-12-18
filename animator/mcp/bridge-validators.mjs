@@ -42,6 +42,21 @@ const PREVIEW_OVERLAYS = new Set([
   "balance",
 ]);
 /**
+ * Overlay names one stage screenshot can render on the Rust stage.
+ *
+ * Bones and the sampled motion guide have renderer-independent draw
+ * descriptions, so the clean capture path can paint them over its own pixels.
+ * The balance and silhouette markers have no such description and stay on the
+ * canvas route, so the screenshot schema advertises only these four names and
+ * the bridge refuses the rest instead of returning different pixels.
+ */
+export const SCREENSHOT_OVERLAYS = Object.freeze([
+  "bones",
+  "motion_path",
+  "speed_path",
+  "speed",
+]);
+/**
  * Validated `animator_preview` call facts.
  * @param {unknown} arguments_
  * @returns {{times_s: number[]}|null}
@@ -109,6 +124,48 @@ export function previewTimesIfValid(arguments_) {
   }
   if (arguments_.bones !== undefined && typeof arguments_.bones !== "boolean") return null;
   return { times_s: parsed };
+}
+
+/**
+ * Validated `animator_screenshot` call facts.
+ *
+ * An absent or empty object is the clean capture: no arguments, no overlays.
+ * `bones` and the four supported `overlays` names ask the Rust stage for its own
+ * overlay drawing, and `node` names the joint a motion path follows. Any other
+ * key, an unknown or repeated overlay name and a non-boolean `bones` are refused,
+ * so a caller never receives pixels for a request the editor did not honour.
+ *
+ * @param {unknown} arguments_
+ * @returns {{bones: boolean, overlays: string[], node?: string}|null}
+ */
+export function screenshotOptionsIfValid(arguments_) {
+  if (arguments_ === undefined) return { bones: false, overlays: [] };
+  if (!isObject(arguments_)) return null;
+  const allowed = new Set(["bones", "overlays", "node"]);
+  for (const key of Object.keys(arguments_)) {
+    if (!allowed.has(key)) return null;
+  }
+  if (arguments_.bones !== undefined && typeof arguments_.bones !== "boolean") return null;
+  const overlays = [];
+  if (arguments_.overlays !== undefined) {
+    const requested = arguments_.overlays;
+    if (!Array.isArray(requested) || requested.length === 0 || requested.length > 4) {
+      return null;
+    }
+    const seen = new Set();
+    for (const name of requested) {
+      if (typeof name !== "string" || !SCREENSHOT_OVERLAYS.includes(name)) return null;
+      if (seen.has(name)) return null;
+      seen.add(name);
+      overlays.push(name);
+    }
+  }
+  if (arguments_.node !== undefined) {
+    const node = arguments_.node;
+    if (typeof node !== "string" || node.length < 1 || node.length > 128) return null;
+  }
+  const options = { bones: arguments_.bones === true, overlays };
+  return arguments_.node === undefined ? options : { ...options, node: arguments_.node };
 }
 
 /**
