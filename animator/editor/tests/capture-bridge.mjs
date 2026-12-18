@@ -252,13 +252,26 @@ function changedPixels(before, after) {
  * legend, the pose gizmo and the event panel. A clean capture paints none of
  * those, so measuring them as artwork would compare the screenshot with the
  * editor's own chrome. Hide every element that overlaps the canvas box and is
- * neither the canvas nor one of its ancestors for the duration of the shot.
+ * neither the canvas nor one of its ancestors for the duration of the shot,
+ * and drop the ancestor backgrounds that paint the stage backdrop and grid
+ * behind the transparent canvas, so the shot holds the artwork alone.
  */
 async function presentedCanvasPng(page, canvas) {
   const box = await canvas.boundingBox();
   assert(box, "the stage canvas has no presentable box");
   await page.evaluate((rect) => {
     const target = document.querySelector('[data-renderer="webgpu"] canvas');
+    // The stage paints its backdrop, grid and axes as DOM chrome behind a
+    // transparent canvas, and a clean capture paints none of it. Neutralise the
+    // ancestors that paint that chrome so the shot holds the artwork alone.
+    for (let element = target?.parentElement; element; element = element.parentElement) {
+      const style = getComputedStyle(element);
+      if (style.backgroundImage === "none" && style.backgroundColor === "rgba(0, 0, 0, 0)")
+        continue;
+      element.dataset.captureBackground = "1";
+      element.style.backgroundImage = "none";
+      element.style.backgroundColor = "transparent";
+    }
     for (const element of document.body.querySelectorAll("*")) {
       if (element === target || target.contains(element) || element.contains(target)) continue;
       if (getComputedStyle(element).visibility === "hidden") continue;
@@ -281,6 +294,11 @@ async function presentedCanvasPng(page, canvas) {
       for (const element of document.querySelectorAll("[data-capture-hidden]")) {
         element.style.visibility = "";
         delete element.dataset.captureHidden;
+      }
+      for (const element of document.querySelectorAll("[data-capture-background]")) {
+        element.style.backgroundImage = "";
+        element.style.backgroundColor = "";
+        delete element.dataset.captureBackground;
       }
     });
   }
