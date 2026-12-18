@@ -144,6 +144,9 @@ export async function compare(authored) {
       session.loadJson(JSON.stringify(fixture(mode)));
       const request = { skin: "default", clip: "hold" };
       const preview = previewOf(0);
+      // The sheet is the offscreen render of the same request, so the probes
+      // below compare the painter surface with the encoded frame source.
+      const sheet = await sheetOf(request);
       // Probe both sides of both sloping edges and both untagged slots, on the
       // painter surface and on the PNG sheet.
       for (const [x, y, color] of [[45, 130, 3], [340, 140, 0], [100, 130, 1], [260, 130, 2],

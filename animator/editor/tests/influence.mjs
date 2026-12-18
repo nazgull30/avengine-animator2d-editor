@@ -47,7 +47,22 @@ try {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const button = name => page.getByRole("button", { name, exact: true });
-  const canvas = page.locator(".stage canvas");
+  // The influence markers live on the mesh overlay canvas above the Rust
+  // stage, so the driver reads that layer instead of the presented frame.
+  const canvas = page.locator(".meshOverlays canvas");
+  // The overlay repaints in an effect after the edit and after the stage hand
+  // over its next sample, so read it only once two frames agree.
+  const stableImage = () => canvas.evaluate(async element => {
+    const snapshot = () => element.toDataURL();
+    let previous = snapshot();
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await new Promise(done => requestAnimationFrame(done));
+      const next = snapshot();
+      if (next === previous) return next;
+      previous = next;
+    }
+    return previous;
+  });
   const toggle = button("Bone influence");
   const save = async () => {
     const pending = page.waitForEvent("download");
@@ -78,7 +93,10 @@ try {
   const baseline = await save();
   await button("Show skeleton").click();
   const yellowVertices = async locked => {
-    const png = await canvas.screenshot();
+    // Read the overlay canvas itself: its own pixels are the influence layer,
+    // while a composited screenshot also carries the presented frame and the
+    // skeleton handles under its transparent areas.
+    const png = await stableImage();
     const { xs, square } = await page.evaluate(async data => {
       const image = await createImageBitmap(await (await fetch(data)).blob());
       const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
@@ -100,7 +118,7 @@ try {
           return { xs, square: i / 4 % image.width };
       }
       return { xs, square: null };
-    }, `data:image/png;base64,${png.toString("base64")}`);
+    }, png);
     if (locked) assert(square !== null && Math.abs(square + 7 - xs[0]) <= 5, "white lock around vertex");
     else assert.equal(square, null, "no lock outline");
     return xs;
@@ -165,7 +183,10 @@ try {
   await page.mouse.move(box.x + 95, box.y + 210);
   await page.mouse.up({ button: "middle" });
   // Locate the sampled dots independently of the editor's camera math.
-  const locateDots = async () => page.evaluate(async data => {
+  // The overlay canvas keeps its own backing store, so dot positions are
+  // converted back to the CSS pixels the pointer uses.
+  const ratio = await canvas.evaluate(element => element.width / (element.clientWidth || 1));
+  const locateDots = async () => page.evaluate(async ({ data, ratio }) => {
     const image = await createImageBitmap(new Blob([data], { type: "image/png" }));
     const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
     ctx.drawImage(image, 0, 0);
@@ -176,9 +197,9 @@ try {
         if ((pixels[i] << 16 | pixels[i + 1] << 8 | pixels[i + 2]) === rgb)
           points.push([i / 4 % image.width, Math.floor(i / 4 / image.width)]);
       }
-      return points[Math.floor(points.length / 2)];
+      return points[Math.floor(points.length / 2)].map(value => value / ratio);
     });
-  }, new Uint8Array(await canvas.screenshot()));
+  }, { data: await stableImage(), ratio });
   const originalDots = await locateDots();
   let dots = originalDots;
   assert(dots.every(Boolean), "all three vertices in view");
