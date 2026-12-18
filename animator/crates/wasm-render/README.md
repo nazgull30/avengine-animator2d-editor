@@ -1,0 +1,171 @@
+# avengine-animator-wasm-render
+
+Optional browser WebGPU host and narrow WebAssembly bindings over the shared
+Rust renderer. It is the browser twin of
+[`consumers/native-render-host`](../../../consumers/native-render-host): one host
+owns the instance, adapter, device, colour target, pipelines, pass, submission
+and readback, while the renderer only publishes the draw list, the two WGSL
+sources and the adapter that records geometry into the caller's pass.
+
+The package is deliberately separate from
+[`crates/wasm`](../wasm/README.md). A browser without WebGPU never fetches,
+compiles or instantiates it, so the JSON adapter, the editor and the Pixi preview
+keep loading no GPU code on that path. Nothing is enabled by default: the
+workspace test suite builds no GPU code, and the editor does not import this
+crate.
+
+## What it reuses
+
+- `avengine-animator-render::Frame::from_document` builds the frame from a
+  validated document with the same runtime sampler and mesh resolver the native
+  host and the reference-pose tests use.
+- `PreparedFrame::prepare` and `PreparedFrame::draw` prepare one frame and record
+  it into the host's pass. The crate never creates a device, pipeline or pass.
+- `SPRITE_WGSL`, `MESH_WGSL`, `blend_state`, `SpriteUniforms` and
+  `MeshUniforms` are the published shader text and uniform layouts; the binding
+  builds the four sprite and four mesh blend pipelines from them.
+- `RenderResources` and `GpuAtlas` upload each asset id once and keep the host's
+  sampler and texture lifecycle.
+- `FramePlan` supplies the planned draw ranges, so the receipt counts what will
+  be recorded before the pass opens.
+
+The recipe in [`src/recipe.rs`](src/recipe.rs) is shared with
+[`tests/recipe.rs`](tests/recipe.rs): the same `examples/fabric` project,
+`breeze` and `gust` at `0.5 s`, scale `0.4`, origins `(80, 100)` and `(240, 100)`
+in a `320x160` `Rgba8Unorm` target, and the clear colour `[10, 13, 18, 255]` the
+native host uses. The browser harness therefore renders the same frame the
+native receipt renders and reports the same invariants from real pixels.
+
+## Narrow bindings
+
+JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
+
+| Binding | Direction |
+| --- | --- |
+| `webgpu_available()` | one boolean, `false` in Node |
+| `BrowserRenderer.create(width, height)` | async; resolves the device or rejects with a message |
+| `adapter_name`, `adapter_backend`, `adapter_driver`, `max_texture_dimension` | host identity, read once |
+| `load_ron(source)` | the project text, once per open |
+| `upload_texture(asset, width, height, rgba8)` | decoded straight-alpha RGBA8 texels, once per asset |
+| `encode_frame(clip, time_s, scale, origin_x, origin_y)` | five primitives in, `FrameReceipt` counts out |
+| `draw()` | records every prepared frame into one host pass and submits |
+| `read_pixels()` | async; `width * height * 4` top-down RGBA8 bytes, row padding removed |
+| `prepared_frames`, `last_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters |
+
+`FrameReceipt` exposes `items`, `quads`, `meshes`, `mesh_vertices`,
+`mesh_indices` and `planned_draws`. A frame request is a clip id, a time and
+presentation numbers; the binding samples, builds and uploads geometry inside
+WASM. No mesh JSON crosses the boundary per frame.
+
+## Build (opt-in package)
+
+The build reuses [`crates/wasm/build.sh`](../wasm/build.sh) for the remap flags,
+the build slot, the timeout and `wasm-bindgen`, selecting only this package and
+its `wgpu` feature:
+
+```sh
+CARGO_TARGET_DIR="$PWD/runs/animator/target" \
+AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+  animator/crates/wasm-render/build.sh "$PWD/animator/crates/wasm-render/pkg"
+```
+
+The generic script reads `AVENGINE_BUILD_PACKAGE` (default
+`avengine-animator-wasm`) and `AVENGINE_BUILD_FEATURES` (default empty), derives
+the artifact name from the package name, and applies the same host-path remap to
+every package. With neither variable set it builds the JSON adapter exactly as
+before: rebuilding `crates/wasm/pkg` into a scratch directory reproduces the four
+committed files byte for byte.
+
+The GPU package is **not committed**. It is opt-in, unpublished and never shipped
+with the editor, so [`pkg/`](.gitignore) is entirely ignored and a checkout
+carries no multi-megabyte GPU module. Regenerating it is a local build step.
+
+## Verification
+
+Run from the repository root. The browser receipt needs Playwright and a
+Chromium that exposes WebGPU; the package receipt needs only Node.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+cargo test --locked --manifest-path animator/Cargo.toml -p avengine-animator-wasm-render
+cargo build --locked --manifest-path animator/Cargo.toml \
+  -p avengine-animator-wasm-render --features wgpu --target wasm32-unknown-unknown
+
+AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
+  node animator/crates/wasm-render/tests/package.mjs
+
+npm install --prefix runs playwright@1.66.0   # verification-only, gitignored
+NODE_PATH="$PWD/runs/node_modules" CHROMIUM_PATH="<chromium>" \
+AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
+  node animator/crates/wasm-render/tests/browser_readback.mjs
+```
+
+`tests/package.mjs` stages each package next to a `{"type":"module"}`
+`package.json`, instantiates it three times with `WebAssembly.instantiate`,
+measures the median startup and gzip sizes, asserts that both packages load, that
+`webgpu_available()` is `false` in Node, that `BrowserRenderer.create` rejects
+with `navigator.gpu is unavailable` instead of trapping, and that the generated
+typings take only primitives per frame. `tests/browser_readback.mjs` serves this
+crate's `web/` harness with `examples/fabric` and the built package, renders the
+two recipe instances into one pass and reads the target back. It also loads the
+same page with `navigator.gpu` removed and asserts that zero package requests are
+made.
+
+### Measured result
+
+Measured in this worktree on Apple Silicon macOS, Rust 1.99.1, `wgpu 30.0.1` with
+the `webgpu` and `wgsl` features, Chromium from Playwright 1.66.0 headless with
+`--enable-unsafe-webgpu`:
+
+```text
+wasm package receipt (Node, no device)
+json-adapter: wasm 6442673 B (gzip 1322467 B), glue 40004 B, types 21000 B, instantiate 10.7 ms
+webgpu-renderer: wasm 2354649 B (gzip 557245 B), glue 77277 B, types 10268 B, instantiate 4.6 ms
+webgpu-renderer vs json-adapter: wasm 37% raw, 42% gzip, instantiate 43%
+node WebGPU available: reported false
+
+browser WebGPU renderer receipt
+adapter: (BrowserWebGpu, driver none; the browser masks the adapter name)
+target: 320x160  max texture: 8192
+prepared 2 frames, 4 batches, 1 upload, 1 resident
+receipts: breeze items=2 quads=1 meshes=1 vertices=20 indices=72 draws=2;
+          gust   items=2 quads=1 meshes=1 vertices=20 indices=72 draws=2
+coverage: 3031 / 3042 of 51200 pixels, bright 1702 / 1698, dark 1053 / 1008, differing 1768
+timings ms: create 18.6, encode two frames 3.0, draw 1.5, readback 113.5
+pixel checksum: 1673744684, repeat identical: true
+fallback: unavailable (navigator.gpu is undefined) with 0 package requests
+```
+
+The coverage is the native host's own figure for the same frame (`3031 / 3042`),
+which is the pixel-level parity claim of this receipt: the same Rust frame and
+shaders rendered by the browser backend cover the same pixels as the Metal host.
+Two consecutive runs produced the same pixel checksum; instantiate timings vary by
+a few milliseconds between runs, while sizes and pixel metrics did not. The
+113 ms readback is dominated by a synchronous `copy_texture_to_buffer` staging
+read on the browser backend, measured once per frame; it is a verification path,
+not a presentation path.
+
+## Deliberate gaps
+
+- No canvas or surface presentation. The host renders to an offscreen
+  `Rgba8Unorm` texture so readback is exact; a viewer that presents on a
+  `<canvas>` would add a surface, resize handling and a configured swap chain.
+- The first skin in the document is used, exactly like the native host recipe.
+  Multi-skin or per-instance skin selection is not exposed.
+- One device and one target per `BrowserRenderer`. Two instances in one frame share
+  the device and pass, as the native host proves, but nothing here creates a
+  second device.
+- WebGL and native fallbacks are out of scope: the package builds with
+  `--features wgpu` for `wasm32-unknown-unknown` only, and it reports unavailable
+  rather than degrading when `navigator.gpu` is absent.
+- The harness decodes the project PNG with `createImageBitmap` and
+  `getImageData`, which may apply the browser's colour management; the native
+  host decodes the same file with the `png` crate. Both upload straight-alpha
+  RGBA8 and the measured palette invariants agree, but byte-for-byte parity with
+  the native decode is not asserted.
+- The browser masks the adapter name and driver (`""` and `"none"`), so the
+  receipt identifies the backend, not the GPU.
+- The committed JSON adapter is unchanged by this crate; only the shared
+  `build.sh` gained the optional package and feature variables, and its default
+  output was re-verified to match `crates/wasm/pkg` byte for byte.

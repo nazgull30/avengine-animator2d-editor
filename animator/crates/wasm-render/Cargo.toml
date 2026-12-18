@@ -1,0 +1,30 @@
+[package]
+name = "avengine-animator-wasm-render"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Optional browser WebGPU host and narrow WASM bindings for the animator draw list"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# The browser host borrows the render crate's host-owned wgpu adapter. Nothing
+# is enabled by default, so a plain workspace test builds no GPU code.
+wgpu = ["avengine-animator-render/wgpu"]
+
+[dependencies]
+avengine-animator-render = { path = "../render" }
+avengine-animator-runtime = { path = "../runtime" }
+avengine-animator-schema = { path = "../schema" }
+
+# The bindings themselves. `wasm-bindgen` is already a workspace dependency of
+# the JSON adapter; the browser host adds no common-crate dependency.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+# The host picks the browser backend; the render crate only maps types onto the
+# pinned wgpu. This target never names a native backend.
+wgpu = { workspace = true, features = ["webgpu", "wgsl"] }
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"

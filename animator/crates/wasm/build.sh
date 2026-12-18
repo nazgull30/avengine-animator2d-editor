@@ -16,6 +16,12 @@
 set -euo pipefail
 
 OUT_DIR="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pkg}"
+# Reused by every browser package in the workspace. The default builds the JSON
+# adapter; an opt-in GPU package sets its own name and features, so both plans
+# stay reproducible through one set of remap flags.
+PKG="${AVENGINE_BUILD_PACKAGE:-avengine-animator-wasm}"
+FEATURES="${AVENGINE_BUILD_FEATURES:-}"
+ARTIFACT="${PKG//-/_}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 : "${CARGO_TARGET_DIR:?set to the assigned external target directory}"
 : "${AVENGINE_BUILD_SLOTS:?set to the assigned shared build-slot directory}"
@@ -63,7 +69,7 @@ perl -e 'alarm shift; exec @ARGV' 600 \
   "$ROOT/scripts/with-build-slot.sh" --slots "$AVENGINE_BUILD_SLOTS" \
   --target-dir "$CARGO_TARGET_DIR" -- \
   cargo build --manifest-path "$ROOT/animator/Cargo.toml" \
-  -p avengine-animator-wasm --target wasm32-unknown-unknown --release
+  -p "$PKG" ${FEATURES:+--features "$FEATURES"} --target wasm32-unknown-unknown --release
 
 wasm-bindgen --target web --out-dir "$OUT_DIR" \
-  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/avengine_animator_wasm.wasm"
+  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/$ARTIFACT.wasm"

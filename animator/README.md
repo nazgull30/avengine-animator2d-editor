@@ -229,6 +229,10 @@ suites live in `animator/mcp/tests` and are listed in the
   subscriptions and the JSON wire envelopes.
 - [`crates/wasm/`](crates/wasm/README.md) — `avengine-animator-wasm`. Browser ES
   module over the store and sampler, with one Rust store per JS `Animator`.
+- [`crates/wasm-render/`](crates/wasm-render/README.md) —
+  `avengine-animator-wasm-render`. Opt-in browser WebGPU host over the draw list
+  and its `wgpu` adapter, built as a separate package so a browser without
+  WebGPU loads no GPU code.
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
   standalone WebAssembly store and an optional loopback browser bridge, plus its
   test suites and the twenty `tools/list` definitions.
