@@ -1,0 +1,26 @@
+[package]
+name = "avengine-animator-android-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Isolated armv7 Android host that renders a real animator clip through wgpu on a physical device and verifies the readback pixels without a window"
+
+# Its own workspace root so it is not a member of `animator/Cargo.toml`. The
+# only avengine crates it names are the ones a native host needs.
+[workspace]
+
+[dependencies]
+avengine-animator-render = { path = "../../animator/crates/render", features = ["wgpu"] }
+avengine-animator-runtime = { path = "../../animator/crates/runtime" }
+avengine-animator-schema = { path = "../../animator/crates/schema" }
+# Host-side image decoding only. The render crate itself never decodes a file.
+png = "=0.18.1"
+# The host chooses the backend. It builds the GLES and Vulkan backends because
+# those are the two an Android device can offer; there is no Metal or DX12
+# target here.
+wgpu = { version = "=30.0.1", default-features = false, features = [
+    "std",
+    "gles",
+    "vulkan",
+    "wgsl",
+] }
