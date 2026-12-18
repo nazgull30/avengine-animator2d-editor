@@ -221,5 +221,5 @@ try {
     start: start.target, wrapped: wrapped.target, presented: wrapped.shown }));
 } finally {
   await browser?.close();
-  await new Promise(resolve => server.httpServer.close(resolve));
+  await server.close();
 }
