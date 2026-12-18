@@ -71,11 +71,24 @@ ones were not run.
 
 ## 3. Build both artifacts
 
-The two packers read different builds of the same commit, so build and pack the
-portable folder first, then replace its bundle with the Pages build:
+Both renderer packages are rebuilt from the tagged commit first, then the two
+bundles. The Pages build emits whichever `crates/wasm-render/pkg` and
+`pkg-webgl` directories exist, so a stale or absent one would ship a stage that
+cannot start or a wasm module older than the source beside it. Both mistakes
+are silent in a bundle, so the web packer refuses them: each package must be
+complete, consistent with the `manifest.json` emitted beside it, and equal to
+the directory this checkout built. The two packers read different builds of
+the same commit, so pack the portable folder next, then replace its bundle
+with the Pages build:
 
 ```sh
-mkdir -p runs/release
+mkdir -p runs/release runs/build-slots
+
+# Renderer packages: the WebGPU host and the WebGL2 fallback, from this commit.
+for script in build.sh build-webgl.sh; do
+  CARGO_TARGET_DIR="$PWD/runs/target" AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+    "animator/crates/wasm-render/$script"
+done
 
 # Offline portable folder: the normal production bundle.
 npm --prefix animator/editor run build
@@ -93,10 +106,11 @@ node scripts/release-sums.mjs \
 Substitute the release version everywhere, including the ZIP names. The web
 packer refuses a file name that does not carry the packed version and defaults
 to `runs/release/avengine-animator-web-v<version>.zip` when no output is given.
-It also refuses a launcher build (no `.nojekyll`), a root-absolute `index.html`
-and any source file, so a mistyped build cannot ship a bundle that only works at
-the HTTP root. Each packer prints the shipped file count and the archive
-SHA-256; the two values must match the shared `SHA256SUMS`.
+It also refuses a launcher build (no `.nojekyll`), a root-absolute `index.html`,
+any source file, or a static bundle whose `webgpu/` or `webgl2/` package is
+missing, incomplete, inconsistent with its emitted `manifest.json`, or different
+from the package this checkout built. Each packer prints the shipped file count
+and the archive SHA-256; the two values must match the shared `SHA256SUMS`.
 
 The static web archive is reproducible too: entries are sorted, every entry
 carries the fixed 1980-01-01 timestamp, and the archive is written by
@@ -121,10 +135,14 @@ node scripts/release-sums.mjs --dir "$PWD/runs/release" --version 0.1.0 --check
 
 The web entry list must contain exactly one `avengine-animator-web/` root, one
 `index.html`, one `.nojekyll`, `THIRD_PARTY_NOTICES.md`, `WEB-MANIFEST.json`,
-the built `assets/` and `help/` trees, and one `examples/<pack>/license.txt` for
-every licensed example pack the checkout carries. It must contain no editor or
-Rust source, no source map, no `.env`, no `node_modules`, no `runs/`, no `.git`
-and no absolute path. The packer refuses all of those.
+one `webgpu/` and one `webgl2/` package of four files each (`manifest.json`,
+`avengine_animator_wasm_render.js`, `avengine_animator_wasm_render_bg.wasm`,
+`package.json`),
+the built `assets/` and `help/` trees, one `examples/<pack>/license.txt` for
+every licensed example pack the checkout carries, and both package modules
+byte-identical to `crates/wasm-render/pkg` and `pkg-webgl`. It must contain no
+editor or Rust source, no source map, no `.env`, no `node_modules`, no `runs/`,
+no `.git` and no absolute path. The packer refuses all of those.
 
 Confirm the embedded third-party terms independently. `THIRD_PARTY_NOTICES.md`
 must be byte-identical to the checkout, and each licensed pack's `license.txt`

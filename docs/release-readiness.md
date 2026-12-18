@@ -77,30 +77,41 @@ Run from the repository root unless a step changes directory.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Rust workspace (isolated) | `CARGO_TARGET_DIR=$PWD/runs/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --manifest-path animator/Cargo.toml` | exit 0: 1206 passed, 0 failed, 0 ignored |
-| Editor dependencies and build | `npm --prefix animator/editor ci` then `npm --prefix animator/editor run build` | `ci` exit 0; build exit 0 (`tsc --noEmit` plus Vite, 3.62 s, one chunk-size warning above 500 kB) |
-| Launcher | `npm run test:launcher` | exit 0: 135 passed, 0 failed, 0 skipped |
-| MCP documented suites | `node --test animator/mcp/tests/protocol.test.mjs animator/mcp/tests/standalone.mjs animator/mcp/tests/standalone-checkpoint.mjs animator/mcp/tests/standalone-variants.mjs animator/mcp/tests/bridge-simulated-peer.mjs animator/mcp/tests/targets.test.mjs animator/mcp/tests/targets-tools.test.mjs` | exit 0: 177 passed, 0 failed, 0 skipped |
-| MCP protocol files | `node --test animator/mcp/tests/*.test.mjs` | exit 0: 104 passed, 0 failed, 0 skipped (80 overlap the row above, so 201 distinct MCP tests) |
+| Rust workspace (isolated) | `CARGO_TARGET_DIR=$PWD/runs/target CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --manifest-path animator/Cargo.toml` | exit 0: 1289 passed, 0 failed, 0 ignored across 157 test binaries |
+| Editor dependencies and build | `npm --prefix animator/editor ci` then `npm --prefix animator/editor run build` | `ci` exit 0; build exit 0 (`tsc --noEmit` plus Vite, 7.5 s cold and 3.8 s warm, one chunk-size warning above 500 kB) |
+| Launcher | `npm run test:launcher` | exit 0: 136 passed, 0 failed, 0 skipped |
+| MCP documented suites | `node --test animator/mcp/tests/protocol.test.mjs animator/mcp/tests/standalone.mjs animator/mcp/tests/standalone-checkpoint.mjs animator/mcp/tests/standalone-variants.mjs animator/mcp/tests/bridge-simulated-peer.mjs animator/mcp/tests/targets.test.mjs animator/mcp/tests/targets-tools.test.mjs` | exit 0: 179 passed, 0 failed, 0 skipped |
+| MCP protocol files | `node --test animator/mcp/tests/*.test.mjs` | exit 0: 104 passed, 0 failed, 0 skipped (the protocol-file set, overlapping the row above) |
 | MCP differential parity | `node --test animator/mcp/tests/standalone.parity.mjs` | skipped (no `ANIMATOR_MCP_ORACLE`): 2 skipped, 0 failed |
 | Reference fixtures | `node --test reference/projects.test.mjs` | exit 0: 33 passed, 0 failed |
-| Benchmark unit checks | `npm run test:animator-bench` | exit 0: 13 passed, 0 failed |
+| Benchmark unit checks | `npm run test:animator-bench` | exit 0: 23 passed, 0 failed |
+| Independent host crates | `cargo test --offline --manifest-path consumers/native-preview/Cargo.toml` and `consumers/native-frame-parity/Cargo.toml` | exit 0: preview 6 passed (Metal sidecar), frame parity 14 passed (device-free rules) |
+| Native preview through MCP | `AVENGINE_ANIMATOR_NATIVE_PREVIEW=runs/target/debug/avengine-animator-native-preview AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT=examples node --test animator/mcp/tests/standalone-native-preview.mjs` | exit 0: 9 passed, 0 failed |
 | Reference pixels | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/reference-pixels.mjs ../../runs/reference-pixels` | exit 0: `gate`, `chain` and `fabric`; 33 frames inside tolerance, neighbouring frames rejected, 9 PNG/WebM pairs agree |
 | WebM export | from `animator/editor`: `node tests/video-webm.mjs ../../runs/video-webm dist` | exit 0: compact 360×360/48 frames, standard 512×512/60, high 720×720/120, three repeats 144 frames/6 s, transparent 48 frames with `alphaMode=1` and decoded clear/opaque counts 87275/38145 |
 | Export profiles | from `animator/editor`: `node tests/export-profiles.mjs ../../runs/export-profiles` | exit 0: validation, sprite-sheet profile reload and WebP profile verified |
 | Agent workflow | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/aiflow.mjs ../../runs/aiflow-rerun` | exit 0: 14 assertions including the 20-tool `tools/list`, two authored clips, previews, analysis, RON export, two undos and a rejected stale edit |
 | Example menu | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/example-picker.mjs ../../runs/example-picker-rerun dist packs` | exit 0: `Fabric`, `Orbit` and `Ribbon` listed and opened, last-item focus verified |
 | Bridge tools | from `animator/editor`: `NODE_PATH=../../runs/node_modules CHROMIUM_PATH=<chrome-headless-shell> node tests/bridge.mjs ../../runs/bridge-rerun` | exit 0: 22 assertions; 20-tool `tools/list`, authenticated browser peer, clean disconnect and no console errors |
-| Packaging and archives | `node --test scripts/portable.test.mjs scripts/pack-web.test.mjs scripts/release-sums.test.mjs scripts/verify-web.test.mjs scripts/example-licenses.test.mjs`, then `node scripts/pack-editor.mjs` and `node scripts/pack-web.mjs` into `runs/release-verified` | exit 0: 33 passed, 1 skipped; both v0.1.0 ZIPs rebuilt from clean HEAD, seven `examples/<pack>/license.txt` byte-identical in each archive, manifests and `SHA256SUMS` verified |
+| Packaging and archives | `node --test scripts/portable.test.mjs scripts/pack-web.test.mjs scripts/release-sums.test.mjs scripts/verify-web.test.mjs scripts/example-licenses.test.mjs`, then `node scripts/pack-editor.mjs` and `node scripts/pack-web.mjs` into `runs/release` | exit 0: 36 passed, 1 skipped; both v0.1.0 ZIPs rebuilt from this checkout (portable 12,313,755 B sha256 `06ce56f4…`, web 10,787,827 B sha256 `aa3f80e5…`), seven `examples/<pack>/license.txt` byte-identical in each archive |
 | Extracted archives | `node tests/example-picker.mjs <captures> <extracted bundle> packs` on both extracts, `node scripts/verify-web.mjs <extracted web folder> <captures>` | exit 0: all ten packs open from **Examples** in both archives; Orbit and Tank play under the nested `/releases/v0.1.0/` prefix |
+| Renderer packages | `CARGO_TARGET_DIR=$PWD/runs/target AVENGINE_BUILD_SLOTS=$PWD/runs/build-slots animator/crates/wasm-render/build.sh`, `build-webgl.sh`, then `animator/crates/wasm/build.sh $PWD/runs/wasm-json` | exit 0: WebGPU module 2,548,363 B sha256 `5d0d9722…`, WebGL2 6,416,845 B sha256 `77ac4b0c…`, JSON adapter identical to the committed `crates/wasm/pkg` (sha256 `695b2bb3…`), so the remapped builds reproduce across machines |
+| Renderer packaging gate | `node scripts/pack-web.mjs …` with `crates/wasm-render/pkg-webgl` moved away, and `node --test scripts/pack-web.test.mjs` | exit 0: the packer refuses a bundle whose `webgpu/` or `webgl2/` package is absent, incomplete, inconsistent with its emitted manifest or different from the prebuilt directory; 9 packer tests pass |
+| Browser renderer matrix | from `animator/editor`: `NODE_PATH=<playwright> CHROMIUM_PATH=<chromium> node tests/browser-renderer-compatibility.mjs ../../runs/browser-compatibility` | exit 0 on Chromium 141: WebGPU `metal-3` adapter (2545 colours, frames p50 16.7 ms p95 18.1 ms), WebGL2 via ANGLE over Metal (2545 colours, p50 16.7 ms p95 18 ms), stalled adapter, neither backend with retry, lost and restored device, six project switches per backend (+0.3/+0.4 MiB heap), no uncaught page error |
+| Stage chrome and production pixels | from `animator/editor`: `node tests/rust-stage-grid.mjs ../../runs/rust-stage-grid` and `node tests/webgpu-stage.mjs` | exit 0: backdrop, grid phase and axes follow pan, zoom and device scaling on both backends; the shipped WebGPU canvas presents 760×397, 2545 colours, 18.2% non-uniform and 100% opaque, with the fallback copy present on WebGL2 |
+| Renderer unit suites | from `animator/editor`: `node --test tests/renderer-choice.mjs tests/mesh-stage.mjs tests/video-render.mjs tests/preview-pose-plan.mjs` | exit 0: 15 passed, 0 failed |
+| Extracted portable folder | `unzip -q runs/release/avengine-animator-portable-v0.1.0.zip` then `node start.mjs --no-build --no-open --port 4317` | exit 0: 227 files, 12,313,755 B, sha256 `06ce56f4…`; the launcher serves `index.html`, `webgpu/manifest.json` and the 6,416,845 B `webgl2` module from the folder |
 
 Skipped or not run, stated plainly: the differential parity suite (2 skipped for want of
-an oracle build) and the editor browser suites outside the ones re-run above. The browser
-evidence is targeted, not full coverage: it covers the agent workflow,
-the bridge transport, the example menu, reference pixels, export profiles and WebM export,
-and it does not exercise every editor workflow. Results quoted from committed documents
-rather than re-measured here: the large-project benchmark tables, the reference snapshot
-tolerances, and the sample-isolation figures.
+an oracle build), WebKit (the local Playwright cache holds no WebKit build, so
+only Chromium 141 was measured), and the editor browser suites outside the ones
+re-run above. The browser evidence is targeted, not full coverage: it covers the
+renderer matrix, production stage pixels and chrome on both backends, the
+published web bundle under a nested prefix, the agent and bridge transports, the
+example menu, reference pixels, export profiles and WebM export, and it does not
+exercise every editor workflow. Results quoted from committed documents rather
+than re-measured here: the large-project benchmark tables, the reference
+snapshot tolerances, and the sample-isolation figures.
 
 ## Benchmark caveats
 
