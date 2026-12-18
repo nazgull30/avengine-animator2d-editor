@@ -187,6 +187,7 @@ fn transformed_pose_moves_mass_and_support_through_the_same_world_evaluation() {
         translation: Vec2::new(5.0, 2.0),
         rotation_rad: std::f64::consts::FRAC_PI_2,
         scale: Vec2::new(2.0, 3.0),
+        shear: Vec2::ZERO,
     };
     document.validate().expect("posed fixture validates");
 

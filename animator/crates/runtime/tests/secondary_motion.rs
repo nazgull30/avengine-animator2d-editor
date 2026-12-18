@@ -12,6 +12,7 @@ fn transform(tx: f64, ty: f64, rotation_rad: f64) -> Transform2d {
         translation: Vec2::new(tx, ty),
         rotation_rad,
         scale: Vec2::ONE,
+        shear: Vec2::ZERO,
     }
 }
 
@@ -62,6 +63,7 @@ fn source_clip() -> Clip {
                     scalar_key(0.8, 0.4),
                 ],
                 scale: Vec::new(),
+                shear: Vec::new(),
             },
             NodeTransformTrack {
                 node: "other".into(),
@@ -72,6 +74,7 @@ fn source_clip() -> Clip {
                 ],
                 rotation: Vec::new(),
                 scale: Vec::new(),
+                shear: Vec::new(),
             },
         ],
         attachment_tracks: Vec::new(),
@@ -525,6 +528,7 @@ fn secondary_motion_preserves_existing_follower_channel_and_rejects_conflicts() 
         translation: vec![vec2_key(0.0, 2.0, 3.0), vec2_key(0.8, 2.5, 3.5)],
         rotation: Vec::new(),
         scale: Vec::new(),
+        shear: Vec::new(),
     });
     doc.validate()
         .expect("follower translation fixture validates");

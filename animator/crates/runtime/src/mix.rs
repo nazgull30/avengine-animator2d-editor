@@ -345,6 +345,10 @@ pub fn mix_with_mesh_deform(
                         locals[index].scale =
                             mix_vec2(current.scale, sampled.scale, layer.request.weight);
                     }
+                    if touch.shear {
+                        locals[index].shear =
+                            mix_vec2(current.shear, sampled.shear, layer.request.weight);
+                    }
                 }
                 MixLayerMode::Additive => {
                     if touch.translation {
@@ -368,6 +372,14 @@ pub fn mix_with_mesh_deform(
                             current.scale,
                             sampled.scale,
                             base.scale,
+                            layer.request.weight,
+                        );
+                    }
+                    if touch.shear {
+                        locals[index].shear = add_delta_vec2(
+                            current.shear,
+                            sampled.shear,
+                            base.shear,
                             layer.request.weight,
                         );
                     }

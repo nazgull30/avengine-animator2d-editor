@@ -2984,6 +2984,7 @@ fn bake_transform_tracks(
             translation: Vec::with_capacity(solved.len()),
             rotation: Vec::with_capacity(solved.len()),
             scale: Vec::with_capacity(solved.len()),
+            shear: Vec::new(),
         };
         for (time_s, locals) in solved {
             let local = locals[node_index];
@@ -3697,6 +3698,7 @@ fn find_or_create_track<'a>(
         translation: Vec::new(),
         rotation: Vec::new(),
         scale: Vec::new(),
+        shear: Vec::new(),
     });
     clip.transform_tracks
         .last_mut()

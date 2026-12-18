@@ -50,6 +50,7 @@ fn translation_track(node: &str, keys: Vec<Vec2Key>) -> NodeTransformTrack {
         translation: keys,
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 
@@ -258,6 +259,7 @@ fn filters_all_transform_channels_without_changing_timing() {
                 interpolation: Interpolation::Linear,
             })
             .collect(),
+        shear: Vec::new(),
     };
     let expected_times = times.clone();
     let clip = Clip {

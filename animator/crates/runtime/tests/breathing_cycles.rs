@@ -48,11 +48,13 @@ fn make_doc() -> AnimDocument {
                         translation: Vec2::ZERO,
                         rotation_rad: 0.0,
                         scale: Vec2::ONE,
+                        shear: Vec2::ZERO,
                     },
                     Transform2d {
                         translation: Vec2::ZERO,
                         rotation_rad: 0.0,
                         scale: Vec2::ONE,
+                        shear: Vec2::ZERO,
                     },
                 ),
                 node(
@@ -62,11 +64,13 @@ fn make_doc() -> AnimDocument {
                         translation: Vec2::new(1.25, -2.5),
                         rotation_rad: 0.3,
                         scale: Vec2::new(1.4, 0.7),
+                        shear: Vec2::ZERO,
                     },
                     Transform2d {
                         translation: Vec2::new(1.25, -2.5),
                         rotation_rad: 0.3,
                         scale: Vec2::new(1.4, 0.7),
+                        shear: Vec2::ZERO,
                     },
                 ),
                 node(
@@ -76,11 +80,13 @@ fn make_doc() -> AnimDocument {
                         translation: Vec2::new(0.0, 4.0),
                         rotation_rad: -0.2,
                         scale: Vec2::ONE,
+                        shear: Vec2::ZERO,
                     },
                     Transform2d {
                         translation: Vec2::new(0.0, 4.0),
                         rotation_rad: -0.2,
                         scale: Vec2::ONE,
+                        shear: Vec2::ZERO,
                     },
                 ),
             ],
@@ -239,6 +245,7 @@ fn authors_only_requested_channels_over_local_baseline_with_exact_amplitude() {
             translation: baseline,
             rotation_rad: 0.3,
             scale: Vec2::new(1.4, 0.7),
+            shear: Vec2::ZERO,
         }
     );
     assert_eq!(
@@ -247,6 +254,7 @@ fn authors_only_requested_channels_over_local_baseline_with_exact_amplitude() {
             translation: peak,
             rotation_rad: peak_rotation,
             scale: Vec2::new(1.4, 0.7),
+            shear: Vec2::ZERO,
         }
     );
 }

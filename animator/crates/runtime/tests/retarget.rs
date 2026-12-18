@@ -75,6 +75,17 @@ fn clip_mut<'a>(doc: &'a mut AnimDocument, id: &str) -> &'a mut avengine_animato
         .expect("clip exists")
 }
 
+fn track_mut<'a>(
+    doc: &'a mut AnimDocument,
+    node: &str,
+) -> &'a mut avengine_animator_schema::NodeTransformTrack {
+    clip_mut(doc, "idle")
+        .transform_tracks
+        .iter_mut()
+        .find(|track| track.node.as_str() == node)
+        .expect("track exists")
+}
+
 fn insert_and_validate(target: &mut AnimDocument, clip: avengine_animator_schema::Clip) {
     target.clips.push(clip);
     target
@@ -272,6 +283,7 @@ fn source_mask_is_mapped_and_keeps_masked_tracks_inactive() {
             }],
             rotation: vec![],
             scale: vec![],
+            shear: Vec::new(),
         },
     );
     source.validate().unwrap();
@@ -819,6 +831,130 @@ fn mirror_flips_horizontal_translation_and_rotation_without_side_remap() {
 }
 
 #[test]
+fn keyed_shear_transfers_rest_relative_and_keeps_keys_and_interpolation() {
+    let mut source = fixture_without_constraints();
+    let mut target = fixture_without_constraints();
+    let source_rest_shear = Vec2::new(0.1, -0.2);
+    let target_rest_shear = Vec2::new(0.2, 0.1);
+    node_mut(&mut source, "arm").rest.shear = source_rest_shear;
+    node_mut(&mut source, "arm").local.shear = source_rest_shear;
+    node_mut(&mut target, "arm").rest.shear = target_rest_shear;
+    node_mut(&mut target, "arm").local.shear = target_rest_shear;
+    source.validate().unwrap();
+    target.validate().unwrap();
+
+    let keys = vec![
+        Vec2Key {
+            time_s: 0.0,
+            value: Vec2::new(0.3, -0.1),
+            interpolation: Interpolation::Linear,
+        },
+        Vec2Key {
+            time_s: 0.5,
+            value: Vec2::new(0.5, 0.0),
+            interpolation: Interpolation::Stepped,
+        },
+        Vec2Key {
+            time_s: 1.0,
+            value: Vec2::new(-0.1, 0.2),
+            interpolation: Interpolation::Linear,
+        },
+    ];
+    track_mut(&mut source, "arm").shear = keys.clone();
+
+    let mut request = base_request();
+    request.amplitude = 0.5;
+    request.speed = 2.0;
+    let clip = retarget_clip(&source, &target, &request).unwrap();
+    let arm = track_for(&clip, "arm");
+    assert_eq!(arm.shear.len(), keys.len());
+    let expected = [
+        Vec2::new(0.3, 0.15),
+        Vec2::new(0.4, 0.2),
+        Vec2::new(0.1, 0.3),
+    ];
+    for ((key, source_key), expected) in arm.shear.iter().zip(&keys).zip(expected) {
+        assert!((key.time_s - source_key.time_s / 2.0).abs() < 1e-12);
+        assert_eq!(key.interpolation, source_key.interpolation);
+        assert!((key.value.x - expected.x).abs() < 1e-12);
+        assert!((key.value.y - expected.y).abs() < 1e-12);
+    }
+
+    insert_and_validate(&mut target, clip);
+    // Sampling the retargeted clip interpolates the transferred shear channel.
+    let sampled = sample(
+        &target,
+        &SampleRequest {
+            clip: Some("idle_copy".into()),
+            pose: None,
+            skin: "default".into(),
+            time_s: 0.125,
+        },
+    )
+    .unwrap();
+    let arm_sample = sampled
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "arm")
+        .unwrap();
+    assert!((arm_sample.local.shear.x - 0.35).abs() < 1e-12);
+    assert!((arm_sample.local.shear.y - 0.175).abs() < 1e-12);
+
+    // A horizontal mirror negates both rest-relative shear deltas.
+    let mut mirrored_request = base_request();
+    mirrored_request.target_clip = ClipId::from("idle_mirror");
+    mirrored_request.mirror = true;
+    let mirrored = retarget_clip(&source, &target, &mirrored_request).unwrap();
+    let mirrored_arm = track_for(&mirrored, "arm");
+    assert_eq!(mirrored_arm.node.as_str(), "arm");
+    let mirrored_expected = [
+        Vec2::new(0.0, 0.0),
+        Vec2::new(-0.2, -0.1),
+        Vec2::new(0.4, -0.3),
+    ];
+    for (key, expected) in mirrored_arm.shear.iter().zip(mirrored_expected) {
+        assert!((key.value.x - expected.x).abs() < 1e-12);
+        assert!((key.value.y - expected.y).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_clip_without_shear_keys_keeps_the_legacy_empty_channel() {
+    let source = fixture_without_constraints();
+    let mut target = fixture_without_constraints();
+    let target_rest_shear = Vec2::new(0.2, 0.1);
+    node_mut(&mut target, "arm").rest.shear = target_rest_shear;
+    node_mut(&mut target, "arm").local.shear = target_rest_shear;
+    target.validate().unwrap();
+
+    let clip = retarget_clip(&source, &target, &base_request()).unwrap();
+    assert!(
+        clip.transform_tracks
+            .iter()
+            .all(|track| track.shear.is_empty()),
+        "absent shear keys must not gain a channel"
+    );
+
+    insert_and_validate(&mut target, clip);
+    let sampled = sample(
+        &target,
+        &SampleRequest {
+            clip: Some("idle_copy".into()),
+            pose: None,
+            skin: "default".into(),
+            time_s: 0.4,
+        },
+    )
+    .unwrap();
+    let arm = sampled
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "arm")
+        .unwrap();
+    assert_eq!(arm.local.shear, target_rest_shear);
+}
+
+#[test]
 fn included_nodes_transfer_selected_tracks_only_and_allow_unrelated_limbs() {
     let mut source = source_without_mask();
     // An unrelated source limb with its own track that the request never maps.
@@ -847,6 +983,7 @@ fn included_nodes_transfer_selected_tracks_only_and_allow_unrelated_limbs() {
                 interpolation: Interpolation::Linear,
             }],
             scale: vec![],
+            shear: Vec::new(),
         },
     );
     source.validate().unwrap();

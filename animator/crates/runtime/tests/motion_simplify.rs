@@ -75,6 +75,7 @@ fn translation_track(keys: Vec<Vec2Key>) -> NodeTransformTrack {
         translation: keys,
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     }
 }
 
@@ -167,6 +168,7 @@ fn linear_motion_reduces_keys_and_preserves_endpoints() {
             .iter()
             .map(|&time_s| linear_vec2_key(time_s, 1.0 + 0.1 * time_s, 2.0 - 0.2 * time_s))
             .collect(),
+        shear: Vec::new(),
     };
     let original = track.clone();
     let clip = Clip {
@@ -393,6 +395,7 @@ fn rotation_error_wraps_to_the_shortest_angle() {
                 scalar_key(1.0, 0.0, Interpolation::Stepped),
             ],
             scale: vec![],
+            shear: Vec::new(),
         }],
         ..base_clip()
     };

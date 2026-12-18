@@ -223,6 +223,7 @@ fn track(
             })
             .unwrap_or_default(),
         scale: vec2_keys(scale),
+        shear: Vec::new(),
     }
 }
 

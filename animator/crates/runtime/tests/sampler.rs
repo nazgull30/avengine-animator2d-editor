@@ -281,6 +281,7 @@ fn raw_rotation_angles_do_not_wrap_and_before_first_key_holds_first() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     doc.validate().unwrap();
 
@@ -335,6 +336,7 @@ fn clip_mask_and_invert_restrict_transform_attachment_and_draw_order_tracks() {
         }],
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     });
     doc.validate().unwrap();
 
@@ -503,11 +505,13 @@ fn arbitrary_node_order_forward_kinematics_and_nonuniform_transforms() {
         translation: Vec2::new(10.0, -4.0),
         rotation_rad: 0.0,
         scale: Vec2::new(1.0, 1.0),
+        shear: Vec2::ZERO,
     };
     doc.skeleton.nodes[1].local = Transform2d {
         translation: Vec2::new(1.0, 2.0),
         rotation_rad: std::f64::consts::FRAC_PI_2,
         scale: Vec2::new(2.0, 3.0),
+        shear: Vec2::ZERO,
     };
     doc.validate().unwrap();
     let base = SampleRequest {
@@ -543,6 +547,7 @@ fn arbitrary_node_order_forward_kinematics_and_nonuniform_transforms() {
         translation: Vec2::new(1.0, 2.0),
         rotation_rad: 0.0,
         scale: Vec2::new(1.0, 1.0),
+        shear: Vec2::ZERO,
     };
     doc.validate().unwrap();
     let sampled = sample(&doc, &base).unwrap();
