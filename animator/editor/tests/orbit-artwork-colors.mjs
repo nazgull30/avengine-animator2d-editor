@@ -14,7 +14,9 @@
 //   different stage background cannot hide or inflate a match;
 // - their shares are compared between backends, and a stage that paints white
 //   envelopes reports no illustration colours at all;
-// - the art-colour silhouette extent and coverage are compared with PixiJS;
+// - the art-colour silhouette extent and coverage are compared with PixiJS at
+//   three distinct moving poses of the Wave clip, so a standing frame cannot
+//   pass for animation;
 // - the example pack after a project switch and the clean preview export are
 //   checked against the same reference.
 //
@@ -243,7 +245,22 @@ try {
       backend,
       { timeout: 90_000 },
     );
-  const snap = async (page, label) => {
+  const POSES = [0, 12, 36];
+  const seekFrame = async (page, frame) => {
+    const ruler = page.getByRole("slider", { name: "Frame", exact: true });
+    const max = Number(await ruler.getAttribute("aria-valuemax"));
+    assert.ok(max > 0, "the transport reports a clip length");
+    const box = await ruler.boundingBox();
+    assert(box && box.width > 0, "the frame ruler is visible");
+    await page.mouse.click(box.x + (box.width * frame) / max, box.y + box.height / 2);
+    await settle(page);
+    assert.equal(
+      Number(await ruler.getAttribute("aria-valuenow")),
+      frame,
+      `the ruler landed on frame ${frame}`,
+    );
+  };
+  const snap = async (page, label, frame) => {
     const canvas =
       label === "pixi"
         ? page.locator(".viewport > .stage:not(.webgpuStage) canvas")
@@ -251,7 +268,10 @@ try {
     await settle(page);
     const png = await canvas.screenshot();
     const image = decodePng(png);
-    if (capture) await writeFile(join(capture, `${label}.png`), png);
+    if (capture) {
+      const suffix = frame === undefined ? "" : `-f${frame}`;
+      await writeFile(join(capture, `${label}${suffix}.png`), png);
+    }
     const missing = await page.evaluate(
       () => document.querySelector('[data-renderer="webgpu"]')?.getAttribute("data-missing-textures") ?? "0",
     );
@@ -287,7 +307,20 @@ try {
   await pixi.goto(`${entry}?renderer=pixi`);
   await waitStage(pixi, "pixi");
   await pixi.waitForTimeout(1500);
-  results.pixi = await snap(pixi, "pixi");
+  results.pixi = [];
+  for (const frame of POSES) {
+    await seekFrame(pixi, frame);
+    results.pixi.push(await snap(pixi, "pixi", frame));
+  }
+  assert.equal(
+    new Set(
+      results.pixi.map(
+        (value) => `${value.bbox.map((edge) => edge.toFixed(3)).join(",")}|${value.painted}`,
+      ),
+    ).size,
+    POSES.length,
+    "the reference frames are distinct moving poses",
+  );
   await pixi.close();
 
   // Rust WebGPU: the shipped demo, a project switch, then the example pack.
@@ -296,7 +329,11 @@ try {
   await webgpu.goto(`${entry}?renderer=webgpu`);
   await waitStage(webgpu, "webgpu");
   await webgpu.waitForTimeout(1500);
-  results.demo = await snap(webgpu, "webgpu-demo");
+  results.demo = [];
+  for (const frame of POSES) {
+    await seekFrame(webgpu, frame);
+    results.demo.push(await snap(webgpu, "webgpu-demo", frame));
+  }
   await openExamples(webgpu, "Fabric");
   await waitStage(webgpu, "webgpu");
   await webgpu.waitForTimeout(1200);
@@ -305,12 +342,13 @@ try {
   results.fabric = await snap(webgpu, "webgpu-fabric");
   assert.notEqual(
     results.fabric.painted,
-    results.demo.painted,
+    results.demo[0].painted,
     "opening Fabric replaced the Orbit artwork",
   );
   await openExamples(webgpu, "Orbit");
   await waitStage(webgpu, "webgpu");
   await webgpu.waitForTimeout(1500);
+  await seekFrame(webgpu, 0);
   results.example = await snap(webgpu, "webgpu-example");
   await webgpu.close();
 
@@ -324,7 +362,11 @@ try {
   await webgl2.goto(`${entry}?renderer=webgpu`);
   await waitStage(webgl2, "webgl2");
   await webgl2.waitForTimeout(1500);
-  results.webgl2 = await snap(webgl2, "webgl2-demo");
+  results.webgl2 = [];
+  for (const frame of POSES) {
+    await seekFrame(webgl2, frame);
+    results.webgl2.push(await snap(webgl2, "webgl2-demo", frame));
+  }
   await webgl2.close();
 
   // Clean export through the shared Rust preview path, with the demo's own
@@ -353,25 +395,39 @@ try {
 
   assert.deepEqual(errors, [], "no uncaught page errors");
 
-  compareArtwork(results.pixi, results.demo, "WebGPU demo");
-  compareArtwork(results.pixi, results.webgl2, "WebGL2 demo");
+  POSES.forEach((frame, index) => {
+    compareArtwork(results.pixi[index], results.demo[index], `WebGPU demo frame ${frame}`);
+    compareArtwork(results.pixi[index], results.webgl2[index], `WebGL2 demo frame ${frame}`);
+  });
   // The example pack frames its own camera, so only its colours are compared
   // with the demo reference; the demo itself carries the silhouette check.
-  compareArtwork(results.pixi, results.example, "WebGPU example after a project switch", {
+  compareArtwork(results.pixi[0], results.example, "WebGPU example after a project switch", {
     silhouette: false,
   });
-  compareArtwork(results.pixi, results.export, "clean export", {
+  compareArtwork(results.pixi[0], results.export, "clean export", {
     pixelScale: false,
     silhouette: false,
   });
-  assert.equal(results.demo.missing, 0, "the demo must not fall back to the white texel");
+  assert.ok(
+    results.demo.every((value) => value.missing === 0),
+    "the demo must not fall back to the white texel",
+  );
   assert.equal(results.example.missing, 0, "the example must not fall back to the white texel");
-  assert.equal(results.webgl2.missing, 0, "the WebGL2 demo must not use the white texel");
+  assert.ok(
+    results.webgl2.every((value) => value.missing === 0),
+    "the WebGL2 demo must not use the white texel",
+  );
 
   const summary = (name, value) =>
     `${name}: ${value.painted} art px, ${NAMES.map((key) => `${key} ${(value.shares[key] * 100).toFixed(1)}%`).join(", ")}, ` +
     `white ${(value.white * 100).toFixed(2)}%, bbox ${value.bbox.map((v) => v.toFixed(3)).join(",")}`;
-  for (const [name, value] of Object.entries(results)) console.log(summary(name, value));
+  for (const [name, value] of Object.entries(results)) {
+    for (const [index, item] of (Array.isArray(value) ? value : [value]).entries()) {
+      console.log(
+        summary(Array.isArray(value) ? `${name}@frame${POSES[index]}` : name, item),
+      );
+    }
+  }
 } finally {
   await browser?.close();
   server.close();

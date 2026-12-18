@@ -27,6 +27,8 @@ the ignored `runs/native-parity/` directory of the worktree that runs them.
 | Native comparison | `src/lib.rs` | Replays the same project, clip, times and camera on Metal, computes both metric sets, compares and reports |
 | Frame benchmark | `src/bench.rs`, `src/bin/native-frame-bench.rs` | Measures sample, plan, prepare, upload, record, submit, readback and GPU pass time with draw and memory counts |
 | Tests | `src/lib.rs` (`mod tests`), `tests/frames.rs` | Metric and tolerance rules without a device; the end-to-end receipt when a capture exists |
+| Browser baseline | `src/browser.rs`, `src/bin/browser-frame-parity.rs` | Compares the WebGPU and WebGL2 packages against a committed native metric fixture, without Pixi |
+| Browser manifest | [`reference/browser-parity/`](../../reference/browser-parity/README.md) | Committed cases, fitted cameras and the native metric baseline the browser runs are compared against |
 
 The comparison tool is deliberately separate from the Android and render-host
 consumers: it shares no source, no report and no build with either.
@@ -217,3 +219,33 @@ and the cold frame. Nothing under `runs/` is committed.
 - `sprites` and `tint` record no instanced quads at this camera and pose: a
   rotated attachment is published as a triangle mesh, so their draw count is
   the mesh path. `mesh` and `mask` cover quads.
+
+## Browser renderer baseline
+
+`src/browser.rs` reuses the metric, tolerance and rejection rules above for the
+renderers the editor keeps after the PixiJS stage: the WebGPU package and its
+WebGL2 fallback. It does not need Pixi, a Pixi capture or an editor build. The
+committed manifest in [`reference/browser-parity/`](../../reference/browser-parity/README.md)
+names the cases, one fitted camera each and the browser presentation that camera
+resolves to; `baseline` renders the native side and writes the committed
+fixture, and `compare` reads a browser capture directory and a device-free
+fixture.
+
+```sh
+# Fit cameras (a reviewable step, rewrites reference/browser-parity/cases.json).
+cargo run --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- fit
+
+# Native baseline and the browser presentation it resolves to.
+cargo run --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- baseline runs/browser-frame-parity
+
+# One comparison per browser backend, after the browser harness captured it.
+cargo run --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- compare webgpu runs/browser-frame-parity
+```
+
+The baseline uses the browser host's own opaque backdrop, so both products share
+one clear colour and one alpha channel; the Pixi comparison keeps its transparent
+one. `tests/browser_baseline.rs` checks the manifest, the camera-to-presentation
+math and the fixture shape without a device.
