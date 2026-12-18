@@ -86,7 +86,7 @@ pub fn host_device_info() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInf
     let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("animator sprite test device"),
         required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::downlevel_defaults(),
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
         ..Default::default()
     }))
     .ok()?;

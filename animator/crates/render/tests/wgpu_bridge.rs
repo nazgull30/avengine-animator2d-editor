@@ -3,8 +3,8 @@
 #![cfg(feature = "wgpu")]
 
 use avengine_animator_render::{
-    BlendSupport, Capabilities, REQUIRED_FEATURES, blend_state, capabilities_from_limits,
-    downlevel_limits,
+    BASELINE_LIMITS, BlendSupport, Capabilities, REQUIRED_FEATURES, blend_state,
+    capabilities_from_limits, downlevel_limits,
 };
 use avengine_animator_schema::BlendMode;
 
@@ -54,8 +54,12 @@ fn requested_limits_and_features_are_conservative() {
         ..wgpu::Limits::downlevel_defaults()
     };
     let requested = downlevel_limits(&adapter);
-    let expected = wgpu::Limits::downlevel_defaults().using_resolution(adapter);
+    let expected = BASELINE_LIMITS.using_resolution(adapter.clone());
     assert_eq!(requested, expected);
+    assert_eq!(
+        requested.max_texture_dimension_2d,
+        adapter.max_texture_dimension_2d
+    );
     assert_eq!(
         capabilities_from_limits(&requested),
         Capabilities {
