@@ -34,6 +34,16 @@ cd - && node animator/bench/browser-metrics.mjs      # both launch modes
 node animator/bench/browser-metrics.mjs --modes gpu --frames 300 --json
 node animator/bench/browser-metrics.mjs --mesh-loads   # mesh-load sweep, hardware
 node animator/bench/browser-metrics.mjs --mesh-loads default,max --modes swiftshader --json
+node animator/bench/browser-metrics.mjs --renderers webgpu,webgl2 --frames 60 --modes gpu
+node animator/bench/browser-metrics.mjs --renderers webgpu --fixture examples/orbit/animator.ron --frames 20 --modes gpu
+```
+
+The app half defaults to whatever renderer the studio chooses (PixiJS) and
+reports the backend that actually presented. `--renderers webgpu` asks for the
+Rust WebGPU stage; `--renderers webgl2` asks for the same Rust renderer on a page
+without `navigator.gpu`, so its WebGL2 fallback presents. Either Rust run needs
+the opt-in packages built into `animator/editor/dist` (`webgpu/` and `webgl2/`);
+without them the report says PixiJS presented instead of failing.
 ```
 
 The frame-cost split needs no browser or build output; it runs the committed
@@ -67,7 +77,10 @@ per track; the document is about 3.1 MiB of JSON. Use `--params
 the project opens in the real store, that every clip repeats the same geometry
 binding, that the default workload stays deterministic and bounded, and that a
 heavier mesh load leaves the skeleton pose, the base-rig drawables and the
-shared mesh's deformed vertices byte-identical. No timing is asserted.
+shared mesh's deformed vertices byte-identical. `node --test
+animator/bench/tests/stage-report.test.mjs` checks the backend mapping, the stage
+receipts and the explicit unavailable GPU timing without a browser. No timing is
+asserted.
 
 ## What is measured
 
@@ -78,9 +91,9 @@ shared mesh's deformed vertices byte-identical. No timing is asserted.
 | `edit` | 32 mesh deformation key edits, 32 transform key edits, 32 undo and 32 redo operations, snapshot cost after the edits |
 | `scaling` | the same open measurement at 1, 8 and 32 clips, to price per-clip geometry duplication |
 | `history` | edits at history depths 1, 8, 16, 32 and 64, with exact WebAssembly heap growth per retained history state |
-| `browser-metrics.mjs` app | open to first stage paint, presented `requestAnimationFrame` intervals over three playback runs, rotation edit to store commit and to painted frames, JS heap used and reserved, RSS of the whole Chromium process tree, canvas renderer string |
+| `browser-metrics.mjs` app | open to first stage paint, presented `requestAnimationFrame` intervals over three playback runs, rotation edit to store commit and to painted frames, JS heap used and reserved, RSS of the whole Chromium process tree, the backend that presented (`webgpu`, `webgl2` or `pixi`), its adapter and the stage's paint receipts; GPU execution time is reported as unavailable, never as zero |
 | `browser-metrics.mjs` wasm | in-Chromium load time, frame sampling, store edits, snapshot serialization, exact reserved capacity before and after load and edits, capacity and per-state cost at history depths 8 and 64, memory still held after undoing every state |
-| `browser-metrics.mjs --mesh-loads` | one row per representative mesh load: Rust sampling cost from `run.mjs`, presented intervals without tracing, then the same playback under a DevTools trace split into renderer-main and GPU-process task time per frame, plus whether `EXT_disjoint_timer_query_webgl2` ever returned a value |
+| `browser-metrics.mjs --mesh-loads` | one row per representative mesh load: Rust sampling cost from `run.mjs`, presented intervals without tracing, then the same playback under a DevTools trace split into renderer-main and GPU-process task time per frame, the presenting backend and its paint count, and GPU execution time stated as unavailable because the probe asks for no context and no timestamp query |
 | `skinning-match.mjs` | the same two-bone skinning workload on a CPU reference loop and a WebGL2 transform-feedback pass: microseconds per vertex from a two-size fit, fixed submission and readback cost, timer-query availability, and a vertex-by-vertex difference between the GPU buffer and the CPU reference |
 | `sample-isolation.mjs` | the same frame grid in Node: `sample_json` and `JSON.parse` separately, `mesh_json`, deformation-track, pose-track and weighted-blending controls, envelope composition (deformed positions against UVs, triangles and the duplicated slot geometry), `diagnose` as a pose-plus-skinning upper bound, and the document serializer's byte rate |
 
@@ -297,6 +310,42 @@ resolved, in the app or in an isolated 64-draw probe, and SwiftShader does not
 advertise it at all. The sweep therefore reports GPU-process task time and
 counts resolved timer queries instead of reporting a GPU duration it does not
 have.
+
+### Stage backend and GPU timing in the Chromium probe
+
+The app probe no longer assumes the PixiJS stage. It reads the stage the editor
+presents: the Rust container's `data-renderer-backend`, the canvas backing store
+and the status line, whose trailing segment names the adapter (for example
+`WebGL2 stage · ANGLE (Apple, M3)`). No check calls `getContext` and none mutates
+a canvas: asking a presented WebGPU canvas for a WebGL2 context would create a
+second context, and beginning a timer query on the stage's own context would
+mutate its state mid-playback.
+
+Frame timing is therefore the presented `requestAnimationFrame` cadence, plus
+the stage's own paint counter bracketed around the same window, which separates
+"the compositor offered a frame" from "the stage painted one". GPU execution time
+stays an explicit `unavailable` with a reason: the Rust renderer exposes no
+timestamp query, and the probe invents neither a context nor a duration. The
+`renderer` object in the JSON became `stage`, with `backend`,
+`backend_source`, `adapter_or_format` and `gpu_timing`; the timing and memory
+numbers keep their earlier field names and meaning, so a PixiJS run remains
+comparable with the recorded tables above.
+
+Both Rust backends are reproducible on the same command: `--renderers webgpu`
+requests the WebGPU package and `--renderers webgl2` shadows `navigator.gpu`
+before navigation, so the studio's own backend order reaches the WebGL2 package.
+The `Renderer` setting is untouched: the probe never changes a stored renderer
+choice, and `--renderers auto` keeps the default run byte-for-byte equivalent to
+the earlier pipeline.
+
+The generated large fixture currently traps inside the Rust renderer on open, so
+the studio falls back and the report says `pixi` with `backend_matches: false`
+and the localized fallback sentence in `status`. `--fixture <project file>` points
+the app measurement at a project the stage presents, for example
+`examples/orbit/animator.ron`, and the edit step then falls back from the
+fixture's generated bone to the first tree node with a rotation field. The probe
+reports what it observed either way; it never rewrites the editor state to make a
+backend appear.
 
 ### What one sampled frame contains
 

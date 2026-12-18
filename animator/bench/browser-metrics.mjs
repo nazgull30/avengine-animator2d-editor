@@ -26,17 +26,35 @@
 //!
 //! Usage:
 //!   node animator/bench/browser-metrics.mjs [--json] [--frames 180] [--modes swiftshader,gpu]
+//!     [--renderers auto|pixi|webgpu|webgl2] [--fixture <project file>]
+//!
+//! The app measurement reports the stage the editor actually presents, not an
+//! assumed one. By default that is the studio's own choice (PixiJS);
+//! `--renderers webgpu` asks for the Rust WebGPU stage and `--renderers webgl2`
+//! shadows `navigator.gpu` so the Rust WebGL2 fallback presents instead. The
+//! record names the backend that presented, its adapter or surface format when the
+//! status line prints one and the stage's own paint receipts. GPU execution time stays
+//! explicitly unavailable: the probe creates and mutates no canvas context, and
+//! the Rust stage exposes no timestamp query to read.
 
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { cpus, loadavg, totalmem } from "node:os";
-import { dirname, extname, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { buildLargeProject } from "./project.mjs";
+import {
+  formatStageLine,
+  gpuTimingReport,
+  paintDelta,
+  stageReport,
+  stageRequest,
+  stageUrl,
+} from "./stage.mjs";
 
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -177,23 +195,72 @@ async function jsHeap(cdp) {
   };
 }
 
-/// Renderer string and API of the stage canvas, for hardware vs software.
-async function rendererInfo(page) {
-  return page.evaluate(() => {
-    const canvas = document.querySelector(".stage canvas");
-    if (!canvas) return { canvas: false };
-    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
-    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+/// The live stage, read from the DOM only.
+///
+/// The probe never calls `getContext` and never mutates a canvas: asking a
+/// presented WebGPU canvas for a WebGL2 context would create a second context,
+/// or report a false negative on a browser that has both. The container's
+/// `data-renderer-backend`, the paint receipts, the canvas backing store and the
+/// status line are enough to name the real backend.
+async function stageInfo(page, requested = "auto") {
+  const facts = await page.evaluate(() => {
+    const host = document.querySelector('[data-renderer="webgpu"]');
+    const canvas =
+      host?.querySelector("canvas") ??
+      [...document.querySelectorAll(".stage canvas")].find((candidate) => candidate.getBoundingClientRect().width > 0) ??
+      null;
+    const status = document.querySelector("[data-renderer-status]");
     return {
-      canvas: true,
-      width: canvas.width,
-      height: canvas.height,
-      renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null,
-      vendor: info ? gl.getParameter(info.UNMASKED_VENDOR_WEBGL) : null,
-      version: gl ? gl.getParameter(gl.VERSION) : null,
-      webgpu: typeof navigator.gpu,
+      host: host
+        ? {
+            backend: host.dataset.rendererBackend ?? null,
+            generation: host.dataset.rendererGeneration ?? null,
+            paints: host.dataset.paints ?? null,
+            draws: host.dataset.drawCode ?? null,
+            meshes: host.dataset.meshes ?? null,
+            frame_time_s: host.dataset.frameTime ?? null,
+          }
+        : null,
+      canvas: canvas ? { width: canvas.width, height: canvas.height } : null,
+      status: status
+        ? {
+            backend: status.dataset.rendererBackend ?? null,
+            // The status element also holds the retry button and a decorative
+            // dot; the label is the one span with text.
+            text:
+              [...status.querySelectorAll("span")]
+                .map((span) => span.textContent.trim())
+                .filter(Boolean)
+                .at(-1) ?? null,
+          }
+        : null,
+      webgpu: typeof navigator.gpu === "object",
     };
   });
+  return stageReport({ requested, ...facts });
+}
+
+/// Open the editor on one requested stage and wait for a canvas to present.
+async function openStage(page, previewUrl, renderer = "auto") {
+  const request = stageRequest(renderer);
+  if (request.shadow_webgpu) {
+    // A browser without `navigator.gpu`, which is the fallback's own audience.
+    await page.addInitScript(() => {
+      Object.defineProperty(window.navigator, "gpu", { value: undefined, configurable: true });
+    });
+  }
+  await page.goto(stageUrl(previewUrl, renderer));
+  // A Rust page can keep the hidden PixiJS canvas mounted beside its own, so the
+  // wait names the visible canvas rather than accepting the first match.
+  await page.waitForFunction(() => {
+    const host = document.querySelector('[data-renderer="webgpu"]');
+    if (host) {
+      return Boolean(host.querySelector("canvas")) && host.dataset.rendererBackend !== undefined;
+    }
+    const canvas = document.querySelector(".stage canvas");
+    return Boolean(canvas) && canvas.getBoundingClientRect().width > 0;
+  });
+  return request;
 }
 
 const launchModes = {
@@ -208,8 +275,10 @@ const launchModes = {
 };
 
 /// Production bundle: playback intervals, UI edit latency and memory.
-async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
+async function measureApp({ chromium, previewUrl, mode, renderer = "auto", frames, marker, projectPath = fixturePath }) {
   const args = [...launchModes[mode].args, `--benchmark-run=${marker}`, "--enable-precise-memory-info", "--disable-dev-shm-usage"];
+  const request = stageRequest(renderer);
+  if (request.query === "webgpu" && !request.shadow_webgpu) args.push("--enable-unsafe-webgpu");
   const browser = await chromium.launch({ args });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
@@ -220,25 +289,26 @@ async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
     await cdp.send("Performance.enable");
 
     const beforePage = await processTreeMemory(marker);
-    await page.goto(previewUrl);
-    await page.locator(".stage canvas").waitFor();
+    await openStage(page, previewUrl, renderer);
     const afterPage = await processTreeMemory(marker);
     const baseHeap = await jsHeap(cdp);
 
     const picker = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Open", exact: true }).click();
     const loadStarted = now();
-    await (await picker).setFiles(fixturePath);
+    await (await picker).setFiles(projectPath);
+    // The title is the opened file name, so the load is complete even when the
+    // document's own name matches the project already in memory.
     await page.waitForFunction(
-      () => (document.querySelector(".documentName")?.textContent ?? "").startsWith("Large Project"),
-      null,
+      (name) => document.querySelector(".documentName")?.getAttribute("title") === name,
+      basename(projectPath),
       { timeout: 180000 },
     );
     const loadMs = now() - loadStarted;
     const documentName = await page.locator(".documentName").innerText();
     const afterLoad = await processTreeMemory(marker);
     const loadHeap = await jsHeap(cdp);
-    const renderer = await rendererInfo(page);
+    const stageAtLoad = await stageInfo(page, renderer);
 
     // Playback: play the active clip and record presented frame intervals over
     // three runs, so one slow frame of this shared host cannot set the result.
@@ -250,6 +320,8 @@ async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
         await page.evaluate(async (count) => {
           const stamps = [];
           const ruler = document.querySelector(".ruler");
+          const host = document.querySelector('[data-renderer="webgpu"]');
+          const paintsBefore = host?.dataset.paints ?? null;
           const startFrame = ruler?.getAttribute("aria-valuenow");
           await new Promise((resolveFrames) => {
             const tick = (stamp) => {
@@ -259,7 +331,13 @@ async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
             };
             requestAnimationFrame(tick);
           });
-          return { stamps, startFrame, endFrame: ruler?.getAttribute("aria-valuenow") };
+          return {
+            stamps,
+            startFrame,
+            endFrame: ruler?.getAttribute("aria-valuenow"),
+            paintsBefore,
+            paintsAfter: host?.dataset.paints ?? null,
+          };
         }, frames),
       );
       await page.getByRole("button", { name: "Pause", exact: true }).click();
@@ -274,12 +352,30 @@ async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
     const longFrames = intervals.filter((interval) => interval > 25).length;
     const afterPlayback = await processTreeMemory(marker);
     const playbackHeap = await jsHeap(cdp);
+    // Read the stage once playback has settled: a fallback is a state change,
+    // not an event, so only the later read names the backend still presenting.
+    const stage = await stageInfo(page, renderer);
 
     // UI edit latency: the same rotation edit a user makes, timed twice. The
     // synchronous number is the store apply plus the React commit; the painted
     // number is dominated by the display cadence of the next two frames.
-    await page.locator(".tree").getByText("Gen Bone 0", { exact: true }).click();
+    // The fixture's generated bone is the preferred edit target, so a recorded
+    // number stays comparable; another project falls back to the first tree node
+    // that edits a rotation at all.
+    const generatedBone = page.locator(".tree").getByText("Gen Bone 0", { exact: true });
     const rotate = page.getByRole("spinbutton", { name: "Rotation" });
+    if ((await generatedBone.count()) > 0) {
+      await generatedBone.click();
+    } else {
+      const rows = page.locator(".tree .row");
+      const candidates = Math.min(await rows.count(), 8);
+      let picked = false;
+      for (let index = 0; index < candidates && !picked; index += 1) {
+        await rows.nth(index).click();
+        picked = (await rotate.count()) > 0;
+      }
+      if (!picked) throw new Error("no tree node exposes a rotation field");
+    }
     const startValue = Number(await rotate.inputValue());
     const syncEdits = [];
     const paintedEdits = [];
@@ -332,12 +428,15 @@ async function measureApp({ chromium, previewUrl, mode, frames, marker }) {
     return {
       mode,
       label: launchModes[mode].label,
+      requested_renderer: renderer,
+      stage,
+      stage_at_load: stageAtLoad,
       document_name: documentName,
       load_ms: round(loadMs),
-      renderer,
       playback: {
         frames: intervals.length + 1,
         runs: playbackRuns.length,
+        stage_paints: paintDelta(playbackRuns.at(-1)?.paintsBefore, playbackRuns.at(-1)?.paintsAfter),
         intervals: summarize(intervals),
         frames_per_second_at_median: round(1000 / Math.max(percentile([...intervals].sort((a, b) => a - b), 0.5), 0.001), 1),
         long_frames: longFrames,
@@ -418,54 +517,29 @@ const MESH_LOADS = [
 /// One playback window measured inside the page.
 ///
 /// The presented stamps are `requestAnimationFrame` arrivals, which is the
-/// cadence the browser offered. `timing` additionally brackets each frame with a
-/// `TIME_ELAPSED_EXT` query on the stage's own WebGL2 context; whether those
-/// queries resolve is reported rather than assumed, because a driver can
-/// advertise the extension and never return a timestamp.
-async function playbackWindow(page, frames, timing) {
-  return page.evaluate(
-    async ({ count, timing }) => {
-      const canvas = document.querySelector(".stage canvas");
-      const gl = canvas?.getContext("webgl2");
-      const extension = gl?.getExtension("EXT_disjoint_timer_query_webgl2") ?? null;
-      const pending = [];
-      const resolved = [];
-      let active = null;
-      const collect = () => {
-        for (let index = pending.length - 1; index >= 0; index -= 1) {
-          const query = pending[index];
-          if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) continue;
-          const ns = gl.getQueryParameter(query, gl.QUERY_RESULT);
-          resolved.push(ns);
-          gl.deleteQuery(query);
-          pending.splice(index, 1);
-        }
-      };
-      const stamps = [];
-      performance.mark("bench-window-start");
-      for (let index = 0; index < count; index += 1) {
-        await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
-        stamps.push(performance.now());
-        performance.mark(`bench-frame-${index}`);
-        if (!timing || !gl || !extension) continue;
-        if (active) gl.endQuery(gl.TIME_ELAPSED_EXT);
-        collect();
-        active = gl.createQuery();
-        gl.beginQuery(gl.TIME_ELAPSED_EXT, active);
-        pending.push(active);
-      }
-      performance.mark("bench-window-end");
-      if (gl && extension) collect();
-      return {
-        stamps,
-        timer_extension: Boolean(extension),
-        timer_queries: resolved.length,
-        timer_positive: resolved.filter((value) => value > 0).length,
-        gpu_ms: resolved.filter((value) => value > 0).map((value) => value / 1e6),
-      };
-    },
-    { count: frames, timing },
-  );
+/// cadence the browser offered. The window also brackets the Rust stage's own
+/// paint counter, so a presented interval can be read beside the number of
+/// frames the stage actually painted. GPU execution time is not measured here:
+/// the Rust stage exposes no timestamp query, and the probe creates no context
+/// and touches no existing one, so a missing GPU number stays missing.
+async function playbackWindow(page, frames) {
+  return page.evaluate(async (count) => {
+    const host = document.querySelector('[data-renderer="webgpu"]');
+    const paintsBefore = host?.dataset.paints ?? null;
+    const stamps = [];
+    performance.mark("bench-window-start");
+    for (let index = 0; index < count; index += 1) {
+      await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+      stamps.push(performance.now());
+      performance.mark(`bench-frame-${index}`);
+    }
+    performance.mark("bench-window-end");
+    return {
+      stamps,
+      paints_before: paintsBefore,
+      paints_after: host?.dataset.paints ?? null,
+    };
+  }, frames);
 }
 
 /// Split one traced window into renderer-main, GPU-process and present time.
@@ -516,8 +590,10 @@ function attributeTrace(chunks, frames) {
 }
 
 /// Production bundle at one mesh load: pacing, then traced attribution.
-async function measureMeshLoad({ chromium, previewUrl, mode, frames, marker, fixturePath, label }) {
+async function measureMeshLoad({ chromium, previewUrl, mode, renderer = "auto", frames, marker, fixturePath, label }) {
   const args = [...launchModes[mode].args, `--benchmark-run=${marker}`, "--disable-dev-shm-usage"];
+  const request = stageRequest(renderer);
+  if (request.query === "webgpu" && !request.shadow_webgpu) args.push("--enable-unsafe-webgpu");
   const browser = await chromium.launch({ args });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
@@ -525,25 +601,24 @@ async function measureMeshLoad({ chromium, previewUrl, mode, frames, marker, fix
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const cdp = await page.context().newCDPSession(page);
-    await page.goto(previewUrl);
-    await page.locator(".stage canvas").waitFor();
+    await openStage(page, previewUrl, renderer);
     const picker = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Open", exact: true }).click();
     const loadStarted = now();
     await (await picker).setFiles(fixturePath);
     await page.waitForFunction(
-      () => (document.querySelector(".documentName")?.textContent ?? "").startsWith("Large Project"),
-      null,
+      (name) => document.querySelector(".documentName")?.getAttribute("title") === name,
+      basename(fixturePath),
       { timeout: 180000 },
     );
     const loadMs = now() - loadStarted;
-    const renderer = await rendererInfo(page);
+    const stageAtLoad = await stageInfo(page, renderer);
     await page.getByRole("button", { name: "Animate", exact: true }).click();
 
     // Phase A: presented cadence, no tracing, so the pacing number is the one a
     // user sees rather than a trace-perturbed estimate.
     await page.getByRole("button", { name: "Play", exact: true }).click();
-    const paced = await playbackWindow(page, frames, false);
+    const paced = await playbackWindow(page, frames);
     await page.getByRole("button", { name: "Pause", exact: true }).click();
     await page.getByRole("button", { name: "First frame", exact: true }).click();
     const intervals = [];
@@ -558,30 +633,28 @@ async function measureMeshLoad({ chromium, previewUrl, mode, frames, marker, fix
       transferMode: "ReportEvents",
     });
     await page.getByRole("button", { name: "Play", exact: true }).click();
-    const window = await playbackWindow(page, frames, true);
+    const window = await playbackWindow(page, frames);
     await page.getByRole("button", { name: "Pause", exact: true }).click();
     await cdp.send("Tracing.end");
     await traced;
     const trace = attributeTrace(chunks, frames);
-    const gpuMs = [...window.gpu_ms].sort((left, right) => left - right);
+    const stage = await stageInfo(page, renderer);
 
     return {
       mode,
       label,
-      renderer,
+      requested_renderer: renderer,
+      stage,
+      stage_at_load: stageAtLoad,
       load_ms: round(loadMs),
       pacing: {
         frames: intervals.length + 1,
         intervals: summarize(intervals),
         long_frames: intervals.filter((interval) => interval > 25).length,
         advanced: paced.stamps[paced.stamps.length - 1] > paced.stamps[0],
+        stage_paints: paintDelta(window.paints_before, window.paints_after),
       },
-      gpu_timer_query: {
-        extension_advertised: window.timer_extension,
-        queries_resolved: window.timer_queries,
-        positive_ms: gpuMs.length,
-        median_ms: gpuMs.length > 0 ? round(gpuMs[Math.floor(gpuMs.length / 2)]) : null,
-      },
+      gpu_timer_query: gpuTimingReport(),
       trace,
       page_errors: errors.slice(0, 5),
     };
@@ -606,13 +679,13 @@ async function cpuSampleCost(params) {
 function formatMeshTable(report) {
   const lines = [];
   lines.push(`node ${report.environment.node} ${report.environment.platform}/${report.environment.arch}, load ${report.environment.load_average_1m}`);
-  lines.push("| Load | Meshes | Vertices | CPU sample median | CPU sample p95 | Paced interval median | p95 | Long frames | Renderer main thread | GPU process | Timer queries |");
+  lines.push("| Load | Meshes | Vertices | CPU sample median | CPU sample p95 | Paced interval median | p95 | Long frames | Renderer main thread | GPU process | GPU timing |");
   lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const entry of report.loads) {
     for (const app of entry.apps) {
       const trace = app.trace ?? {};
       lines.push(
-        `| ${entry.name} (${app.mode}) | ${entry.summary.workload.meshes} | ${entry.summary.meshVertices} | ${entry.cpu.core.median_ms} ms | ${entry.cpu.core.p95_ms} ms | ${app.pacing.intervals.median_ms} ms | ${app.pacing.intervals.p95_ms} ms | ${app.pacing.long_frames} | ${trace.renderer_main_thread_tasks_ms_per_frame ?? "n/a"} ms/frame | ${trace.gpu_process_tasks_ms_per_frame ?? "n/a"} ms/frame | ${app.gpu_timer_query.positive_ms}/${app.gpu_timer_query.queries_resolved} |`,
+        `| ${entry.name} (${app.mode}/${app.stage.backend}) | ${entry.summary.workload.meshes} | ${entry.summary.meshVertices} | ${entry.cpu.core.median_ms} ms | ${entry.cpu.core.p95_ms} ms | ${app.pacing.intervals.median_ms} ms | ${app.pacing.intervals.p95_ms} ms | ${app.pacing.long_frames} | ${trace.renderer_main_thread_tasks_ms_per_frame ?? "n/a"} ms/frame | ${trace.gpu_process_tasks_ms_per_frame ?? "n/a"} ms/frame | ${app.gpu_timer_query.available ? `${app.gpu_timer_query.median_ms} ms` : "unavailable"} (${app.pacing.stage_paints ?? "n/a"} stage paints) |`,
       );
     }
   }
@@ -639,7 +712,7 @@ function formatTable(report) {
   for (const app of report.apps) {
     lines.push("");
     lines.push(`## ${app.label}`);
-    lines.push(`renderer ${app.renderer.renderer ?? "unknown"} (WebGL ${app.renderer.webgpu === "object" ? "and WebGPU available" : "only"})`);
+    lines.push(formatStageLine(app.stage));
     lines.push(`open to first stage paint ${app.load_ms} ms`);
     lines.push("");
     lines.push("| Cost | Median | p95 | Max |");
@@ -684,7 +757,10 @@ async function main() {
     return index === -1 ? undefined : argv[index + 1];
   };
   const frames = Number(valueOf("--frames") ?? 180);
+  const projectPath = resolve(valueOf("--fixture") ?? fixturePath);
   const modes = (valueOf("--modes") ?? "swiftshader,gpu").split(",").filter((mode) => mode in launchModes);
+  const renderers = (valueOf("--renderers") ?? "auto").split(",").filter(Boolean);
+  for (const renderer of renderers) stageRequest(renderer);
   await mkdir(runDir, { recursive: true });
   if (!(await existing(distRoot))) throw new Error("editor dist is missing; run npm --prefix animator/editor run build");
   if (!(await existing(fixturePath))) {
@@ -726,18 +802,23 @@ async function main() {
         await writeFile(path, built.content);
         const cpu = await cpuSampleCost(load.params);
         const apps = [];
+        // The sweep follows the same renderer selection as the app run.
+        const loadRenderers = valueOf("--renderers") ? renderers : ["auto"];
         for (const mode of meshModes) {
-          apps.push(
-            await measureMeshLoad({
-              chromium,
-              previewUrl: previewServer.resolvedUrls.local[0],
-              mode,
-              frames,
-              marker: `bench-${load.name}-${mode}-${Date.now()}`,
-              fixturePath: path,
-              label: `${load.name} ${launchModes[mode].label}`,
-            }),
-          );
+          for (const renderer of loadRenderers) {
+            apps.push(
+              await measureMeshLoad({
+                chromium,
+                previewUrl: previewServer.resolvedUrls.local[0],
+                mode,
+                renderer,
+                frames,
+                marker: `bench-${load.name}-${mode}-${renderer}-${Date.now()}`,
+                fixturePath: path,
+                label: `${load.name} ${launchModes[mode].label} ${stageRequest(renderer).label}`,
+              }),
+            );
+          }
         }
         report.loads.push({ name: load.name, params: load.params, summary: built.summary, cpu, apps });
       }
@@ -759,15 +840,19 @@ async function main() {
       wasm: null,
     };
     for (const mode of modes) {
-      report.apps.push(
-        await measureApp({
-          chromium,
-          previewUrl: previewServer.resolvedUrls.local[0],
-          mode,
-          frames,
-          marker: `bench-${mode}-${Date.now()}`,
-        }),
-      );
+      for (const renderer of renderers) {
+        report.apps.push(
+          await measureApp({
+            chromium,
+            previewUrl: previewServer.resolvedUrls.local[0],
+            mode,
+            renderer,
+            projectPath,
+            frames,
+            marker: `bench-${mode}-${renderer}-${Date.now()}`,
+          }),
+        );
+      }
     }
     report.wasm = await measureWasm({
       chromium,
