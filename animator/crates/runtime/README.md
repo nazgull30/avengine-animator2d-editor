@@ -71,8 +71,8 @@ Implemented in this slice:
   collapsed and inverted triangles in the evaluated mesh draws of one clip with
   bounded findings (see below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
-  paths and the `bone_path` constraint that places a bone chain along one (see
-  below);
+  paths, the `bone_path` and `weighted_path` constraints that place a bone
+  chain along one, and their keyed `start`/`spacing` placement (see below);
 - dependency-ordered `parameter_driver` mapping of one sampled local channel
   onto another, with one writer per parameter and an acyclic writer graph (see
   the constraint conventions below).
@@ -1067,6 +1067,25 @@ All constraint math is deterministic and platform independent.
   curve would otherwise depend on the pose this constraint writes. The same
   opt-in `mode` field selects tangent (the default) or `chain_scale`
   placement, with the identical span, terminal and fallback rules.
+- **Keyed path placement (schema v8).** `Clip.path_tracks` keys one path
+  constraint's `start` and `spacing` on the clip clock. Each channel is an
+  ordinary continuous scalar channel, so it holds before its first key and
+  after its last one; a channel without keys keeps the constraint's authored
+  constant, and a constraint without a track samples exactly as before. Both
+  values are resolved **before** the path is sampled: `spacing` first, then
+  `start`, and the solved distances are the ones the constraint pass uses, so
+  an open path still clamps a keyed distance and a closed path still wraps it
+  with `rem_euclid`. The temporal driver is the sampled clip and its
+  clip-local time, which is the source time after any clip time map, so
+  direct seeking, looping and retiming all read the same keys. A keyed
+  `spacing` is sampled with the segment interpolation clamped into the closed
+  interval its two neighbouring keys span, so a cubic ease cannot overshoot a
+  positive spacing to zero or below and a validated document always samples.
+  `start` interpolates like any other scalar and may be any finite value.
+  Layered `mix` and `crossfade` resolve the track from the highest-order
+  active layer's clip and local time — the same temporal driver the
+  `foot_lock` windows and the `spring_bone` replay use — and the constraint
+  pass still runs once over the composite influence table.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's
