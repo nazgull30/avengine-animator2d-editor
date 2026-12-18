@@ -87,6 +87,16 @@ pixel = (p_rig * pixels_per_unit) * scale + (offset_x, offset_y)
 pixel.y = frame_height - pixel.y        # one flip, once, at the end
 ```
 
+The optional `avengine-animator-render` crate also carries the CPU
+[`Camera`](../animator/crates/render/README.md#camera) that fixes these
+conventions: world origin in rig units with `+X` right and `+Y` up, viewport
+physical framebuffer pixels with `+X` right and `+Y` down, a normalized pivot,
+`zoom` in logical pixels per rig unit, a `pixel_ratio`, and independent
+per-axis mirroring. It applies the same single flip, exposes `project`,
+`unproject`, `framed`, `zoom_about` and `panned`, resolves attachment axes
+before projection, and hands the unmirrored case to `Presentation`. No device,
+adapter or backend is involved.
+
 ## Draw list contract
 
 A host receives, per frame, an ordered list of items and an ordered list of clip

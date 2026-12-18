@@ -17,6 +17,13 @@ The host owns the device and the backend. The animator publishes what to draw.
   the single `pixel.y = frame_height - pixel.y` flip. It is the only Y flip in
   the pipeline. `to_document` is its exact inverse and the builder rejects a
   non-finite or zero-scale presentation instead of emitting `NaN`.
+- `Camera` and `Viewport` are the CPU camera: world `+X` right and `+Y` up in
+  rig units, viewport `+X` right and `+Y` down in physical pixels, a normalized
+  pivot, `zoom` in logical pixels per rig unit, a `pixel_ratio` and independent
+  per-axis mirroring. `world_to_viewport` applies the same single Y flip as
+  `Presentation`; `project`, `unproject`, `framed`, `zoomed`, `zoom_about`,
+  `panned` and `project_attachment` are pure `f64` math. `presentation()`
+  returns the matching `Presentation` for an unmirrored camera.
 - `Frame::from_document(document, request, presentation)` runs the shared
   sampler, the shared mesh resolver and the conversion in one call, so a host
   builds pixels directly from the Rust sample with no JSON round trip. The
@@ -45,6 +52,48 @@ The host owns the device and the backend. The animator publishes what to draw.
 - `Geometry::is_finite`, `Geometry::is_degenerate` and
   `Geometry::bounds_px` let a host reject invalid geometry before upload and
   compute a cull or scissor rectangle without re-triangulating.
+
+### Camera
+
+`Camera` fixes the axes, origin, pivot, viewport scale, mirroring and pixel
+ratio in one place:
+
+- World/document space is rig units, `+X` right and `+Y` up, with the world
+  origin at the rig origin. An attachment adds
+  `bone_world * T(pivot.offset) * R(pivot.rotation_rad)` before projection;
+  `AttachmentAxes` exposes that origin and its normalized axes.
+- Viewport space is physical framebuffer pixels, `+X` right and `+Y` down, with
+  a top-left origin. `zoom` is logical pixels per rig unit, so a non-unit
+  `pixel_ratio` scales the whole framebuffer without changing the logical fit.
+- `framed(min, max, viewport)` is the contract's padding-free `contain` fit:
+  the tighter axis sets the zoom, the bound centre is the origin and the pivot
+  is `(0.5, 0.5)`. `framed_with` also chooses mirroring.
+- `zoom_about(anchor_px, factor)` keeps the world point under the pointer fixed
+  and `panned(delta_px)` moves the content by that many physical pixels.
+- `project` and `unproject` round-trip for every finite viewport, ratio and
+  mirror combination; non-finite points return `None`, and constructors reject
+  non-finite, empty or out-of-range inputs with `CameraError`.
+
+The module uses `f64` and pulls no `wgpu` type, with or without the feature.
+
+### Camera verification
+
+The camera checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
+`CARGO_TARGET_DIR=$PWD/runs/target`, `CARGO_BUILD_JOBS=2`,
+`CARGO_INCREMENTAL=0` and `CARGO_PROFILE_TEST_DEBUG=0`:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p avengine-animator-render` | 39 passed in 8 suites |
+| `cargo test --offline -p avengine-animator-render --features wgpu` | 50 passed in 8 suites |
+| `cargo test --locked` (workspace) | 1245 passed in 142 suites |
+| `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
+
+The camera is not yet wired into `Frame::from_document`: a host still passes
+its `Presentation` to the builder and uses the camera for input, overlays and
+custom draw lists until that integration has its own test. Mirroring cannot be
+expressed through `Presentation`, so a mirrored frame needs the
+`world_to_viewport` matrix. No pixel or GPU result is claimed for the camera.
 
 ### Rejected frames
 
@@ -173,6 +222,7 @@ and straight-alpha compositing in encoded space rather than wrapping.
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render
+cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test camera
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
@@ -194,6 +244,10 @@ the geometry; `serde_json` is a test-only dependency used to read the snapshot.
 `tests/frame_validation.rs` covers hidden layers, mirrored rects, non-finite
 presentation, tints and shapes, degenerate shapes, invalid mesh topology,
 invalid clip outlines, surface sampling errors and the inverse presentation.
+`tests/camera.rs` covers the declared axes, fixed contain framing on square and
+non-square viewports, project/unproject round trips across pixel ratios and
+mirror combinations, zoom about an anchor, panning, attachment axes, the
+`Presentation` bridge and every rejected input.
 
 The `wgpu` tests stand in for a real host: a test-only `wgpu` dev-dependency
 with one backend and WGSL builds a trivial pipeline, requests a device, fills a
