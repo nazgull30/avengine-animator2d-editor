@@ -104,6 +104,43 @@ test("collects the built bundle, the notices and every licensed pack", async () 
   }
 });
 
+test("ships the lazy WebGPU package and refuses anything else beside it", async () => {
+  const root = await makeFixture();
+  try {
+    const gpu = [
+      ["manifest.json", '{ "format": 1 }\n'],
+      ["avengine_animator_wasm_render.js", "export default async () => {};\n"],
+      ["avengine_animator_wasm_render_bg.wasm", "\0asm"],
+      ["package.json", '{ "type": "module" }\n'],
+    ];
+    for (const [name, data] of gpu) {
+      await writeAt(root, `animator/editor/dist/webgpu/${name}`, data);
+    }
+    const { files } = await collectStaticWeb({ root });
+    const shipped = paths(files);
+    for (const [name] of gpu) {
+      assert.ok(shipped.includes(`webgpu/${name}`), `missing webgpu/${name}`);
+    }
+    assert.ok(
+      shipped.some((name) => name.endsWith("webgpu/manifest.json")),
+      "the package manifest ships beside its module",
+    );
+    assert.ok(
+      !shipped.some((name) => name.endsWith(".d.ts")),
+      "package typings never ship",
+    );
+
+    // A file the studio would not fetch is refused instead of shipped.
+    await writeAt(root, "animator/editor/dist/webgpu/notes.md", "extra\n");
+    await assert.rejects(
+      () => collectStaticWeb({ root }),
+      /the lazy WebGPU package ships only its manifest, glue, wasm module and package marker/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("refuses a bundle that is not the Pages build", async () => {
   const root = await makeFixture();
   try {

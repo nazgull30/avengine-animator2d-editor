@@ -6,6 +6,7 @@
 //! come from the shared Rust crates, and the bindings only translate numbers.
 
 use std::cell::Cell;
+use std::sync::{Arc, Mutex};
 
 use avengine_animator_render::{
     BatchKey, DrawKind, FramePlan, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
@@ -111,8 +112,17 @@ pub struct BrowserRenderer {
     info: wgpu::AdapterInfo,
     width: u32,
     height: u32,
-    target: wgpu::Texture,
-    target_view: wgpu::TextureView,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    /// Offscreen colour target, or `None` when this generation presents to a canvas.
+    target: Option<wgpu::Texture>,
+    target_view: Option<wgpu::TextureView>,
+    /// Canvas surface, or `None` when this generation renders offscreen for readback.
+    surface: Option<wgpu::Surface<'static>>,
+    canvas: Option<web_sys::HtmlCanvasElement>,
+    surface_format: wgpu::TextureFormat,
+    /// Reason the browser reported the device lost, set once by the host callback.
+    device_lost: Arc<Mutex<Option<String>>>,
     sampler: wgpu::Sampler,
     pipelines: HostPipelines,
     resources: RenderResources,
@@ -132,35 +142,11 @@ impl BrowserRenderer {
     /// device request fails, so a caller can fall back explicitly instead of
     /// catching a panic.
     pub async fn create(width: u32, height: u32) -> Result<BrowserRenderer, JsError> {
-        if !webgpu_available() {
-            return Err(JsError::new("navigator.gpu is unavailable"));
-        }
+        let host = request_host().await?;
         if width == 0 || height == 0 {
             return Err(JsError::new("target dimensions must be non-zero"));
         }
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: None,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| JsError::new(&format!("no WebGPU adapter: {error}")))?;
-        let info = adapter.get_info();
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("animator browser host device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| JsError::new(&format!("device request failed: {error}")))?;
-        let target = device.create_texture(&wgpu::TextureDescriptor {
+        let target = host.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("animator browser host target"),
             size: wgpu::Extent3d {
                 width,
@@ -177,16 +163,85 @@ impl BrowserRenderer {
             view_formats: &[],
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = GpuAtlas::sampler(&device);
-        let pipelines = HostPipelines::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-        Ok(Self {
-            device,
-            queue,
-            info,
+        Ok(Self::from_host(
+            host,
             width,
             height,
+            Some(target),
+            Some(target_view),
+            None,
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+    }
+
+    /// Create a host that presents every frame to an isolated `<canvas>`.
+    ///
+    /// The surface is created from the canvas first, so the pipelines are built
+    /// for the format the browser actually offers and a canvas that cannot be
+    /// configured reports a message instead of presenting nothing. No frame is
+    /// read back: [`Self::draw`] records into the surface texture and presents
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the browser exposes no WebGPU adapter, the device
+    /// request fails or the canvas reports no usable surface format.
+    pub async fn create_for_canvas(
+        canvas: web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+    ) -> Result<BrowserRenderer, JsError> {
+        let host = request_host().await?;
+        if width == 0 || height == 0 {
+            return Err(JsError::new("canvas dimensions must be non-zero"));
+        }
+        let (surface, surface_format) = configure_surface(
+            &host.instance,
+            &host.device,
+            &host.adapter,
+            canvas.clone(),
+            width,
+            height,
+        )?;
+        Ok(Self::from_host(
+            host,
+            width,
+            height,
+            None,
+            None,
+            Some(surface),
+            Some(canvas),
+            surface_format,
+        ))
+    }
+
+    fn from_host(
+        host: HostDevice,
+        width: u32,
+        height: u32,
+        target: Option<wgpu::Texture>,
+        target_view: Option<wgpu::TextureView>,
+        surface: Option<wgpu::Surface<'static>>,
+        canvas: Option<web_sys::HtmlCanvasElement>,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
+        let sampler = GpuAtlas::sampler(&host.device);
+        let pipelines = HostPipelines::new(&host.device, &host.queue, surface_format);
+        Self {
+            device: host.device,
+            queue: host.queue,
+            info: host.info,
+            width,
+            height,
+            instance: host.instance,
+            adapter: host.adapter,
             target,
             target_view,
+            surface,
+            canvas,
+            surface_format,
+            device_lost: host.lost,
             sampler,
             pipelines,
             resources: RenderResources::new(0),
@@ -194,7 +249,7 @@ impl BrowserRenderer {
             document: None,
             frames: Vec::new(),
             batches: Cell::new(0),
-        })
+        }
     }
 
     /// Adapter name the host received, for the receipt.
@@ -377,7 +432,42 @@ impl BrowserRenderer {
     ///
     /// The host keeps the load operation, the viewport and the submission; the
     /// shared adapter only records geometry, pipelines and bind groups per batch.
-    pub fn draw(&mut self) {
+    /// A canvas generation presents the submitted frame straight to the surface,
+    /// so no pixel is copied back; an offscreen generation leaves the frame in
+    /// the colour target for [`Self::read_pixels`].
+    ///
+    /// Returns `0` when the pass was submitted, `1` when the browser reported a
+    /// lost or outdated surface, `2` on a present timeout, `3` when no canvas
+    /// texture could be acquired, and `4` when the device itself was lost. The
+    /// caller can reconfigure the surface with [`Self::recover_surface`] or fall
+    /// back explicitly.
+    pub fn draw(&mut self) -> u32 {
+        if self.device_is_lost() {
+            return 4;
+        }
+        let mut presented = None;
+        let view = if let Some(surface) = self.surface.as_ref() {
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    let view = frame
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default());
+                    presented = Some(frame);
+                    view
+                }
+                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                    return 1;
+                }
+                wgpu::CurrentSurfaceTexture::Timeout => return 2,
+                wgpu::CurrentSurfaceTexture::Occluded
+                | wgpu::CurrentSurfaceTexture::Validation => return 3,
+            }
+        } else if let Some(view) = self.target_view.as_ref() {
+            view.clone()
+        } else {
+            return 3;
+        };
         self.batches.set(0);
         let target_px = [self.width as f32, self.height as f32];
         let host = BatchHost {
@@ -398,7 +488,7 @@ impl BrowserRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("animator browser host pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.target_view,
+                    view: &view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -421,6 +511,132 @@ impl BrowserRenderer {
             }
         }
         self.queue.submit([encoder.finish()]);
+        if let Some(frame) = presented {
+            self.queue.present(frame);
+        }
+        0
+    }
+
+    /// Whether this generation presents to a canvas rather than an offscreen target.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn presents_to_canvas(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    /// Surface format the canvas was configured with, for the receipt.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn surface_format(&self) -> String {
+        format!("{:?}", self.surface_format)
+    }
+
+    /// Whether the browser reported the device lost; set once by the host callback.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn device_is_lost(&self) -> bool {
+        self.lost_message().is_some()
+    }
+
+    /// Reason the device was lost, or an empty string while it is alive.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn device_lost_message(&self) -> String {
+        self.lost_message().unwrap_or_default()
+    }
+
+    fn lost_message(&self) -> Option<String> {
+        self.device_lost
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    /// Recreate the canvas surface after a lost or outdated one.
+    ///
+    /// Prepared frames, resident textures and the document are kept, so a lost
+    /// swap chain does not cost an upload or a document reload. A generation
+    /// without a canvas keeps its offscreen target and reports `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the stored canvas is gone or the new surface
+    /// cannot be configured.
+    pub fn recover_surface(&mut self) -> Result<bool, JsError> {
+        if self.device_is_lost() {
+            return Err(JsError::new("the device is lost; create a new renderer"));
+        }
+        let Some(canvas) = self.canvas.clone() else {
+            return Ok(false);
+        };
+        self.surface = None;
+        let (surface, format) = configure_surface(
+            &self.instance,
+            &self.device,
+            &self.adapter,
+            canvas,
+            self.width,
+            self.height,
+        )?;
+        if format != self.surface_format {
+            self.surface_format = format;
+            self.pipelines = HostPipelines::new(&self.device, &self.queue, format);
+        }
+        self.surface = Some(surface);
+        Ok(true)
+    }
+
+    /// Resize the presentation target without touching the document or frames.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a canvas surface cannot be reconfigured after the
+    /// canvas changed size.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsError> {
+        if width == 0 || height == 0 {
+            return Err(JsError::new("target dimensions must be non-zero"));
+        }
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+        self.width = width;
+        self.height = height;
+        if let Some(canvas) = self.canvas.clone() {
+            self.surface = None;
+            let (surface, format) = configure_surface(
+                &self.instance,
+                &self.device,
+                &self.adapter,
+                canvas,
+                width,
+                height,
+            )?;
+            self.surface = Some(surface);
+            if format != self.surface_format {
+                self.surface_format = format;
+                self.pipelines = HostPipelines::new(&self.device, &self.queue, format);
+            }
+        } else {
+            let target = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("animator browser host target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.target_view = Some(target.create_view(&wgpu::TextureViewDescriptor::default()));
+            self.target = Some(target);
+        }
+        Ok(())
     }
 
     /// Drop every prepared frame, keeping the document and resident textures.
@@ -438,6 +654,11 @@ impl BrowserRenderer {
     ///
     /// Returns a message when the staging buffer cannot be mapped.
     pub async fn read_pixels(&self) -> Result<Vec<u8>, JsError> {
+        let Some(target) = self.target.as_ref() else {
+            return Err(JsError::new(
+                "this renderer presents to a canvas; read_pixels needs an offscreen target",
+            ));
+        };
         let unpadded = (self.width as usize) * 4;
         let bytes_per_row = unpadded.div_ceil(256) * 256;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -453,7 +674,7 @@ impl BrowserRenderer {
             });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.target,
+                texture: target,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -510,6 +731,91 @@ impl BrowserRenderer {
         staging.unmap();
         Ok(pixels)
     }
+}
+
+/// One requested device generation and the loss sink its callback writes to.
+struct HostDevice {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    info: wgpu::AdapterInfo,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lost: Arc<Mutex<Option<String>>>,
+}
+
+/// Request the browser adapter and device, reporting a loss through the sink.
+async fn request_host() -> Result<HostDevice, JsError> {
+    if !webgpu_available() {
+        return Err(JsError::new("navigator.gpu is unavailable"));
+    }
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| JsError::new(&format!("no WebGPU adapter: {error}")))?;
+    let info = adapter.get_info();
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("animator browser host device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| JsError::new(&format!("device request failed: {error}")))?;
+    let lost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let sink = Arc::clone(&lost);
+    device.set_device_lost_callback(move |reason, message| {
+        if let Ok(mut slot) = sink.lock() {
+            *slot = Some(format!("{message} ({reason:?})"));
+        }
+    });
+    Ok(HostDevice {
+        instance,
+        adapter,
+        info,
+        device,
+        queue,
+        lost,
+    })
+}
+
+/// Build and configure a canvas surface, choosing a format the browser offers.
+fn configure_surface(
+    instance: &wgpu::Instance,
+    device: &wgpu::Device,
+    adapter: &wgpu::Adapter,
+    canvas: web_sys::HtmlCanvasElement,
+    width: u32,
+    height: u32,
+) -> Result<(wgpu::Surface<'static>, wgpu::TextureFormat), JsError> {
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(|error| JsError::new(&format!("no canvas surface: {error}")))?;
+    let capabilities = surface.get_capabilities(adapter);
+    // Prefer a non-srgb format the canvas offers, so the shader output is
+    // presented without an extra conversion the shared pipelines do not model.
+    let format = capabilities
+        .formats
+        .iter()
+        .copied()
+        .find(|format| !format.is_srgb())
+        .or_else(|| capabilities.formats.first().copied())
+        .ok_or_else(|| JsError::new("canvas reports no surface format"))?;
+    let mut config = surface
+        .get_default_config(adapter, width, height)
+        .ok_or_else(|| JsError::new("canvas reports no default surface configuration"))?;
+    config.format = format;
+    config.present_mode = wgpu::PresentMode::Fifo;
+    surface.configure(device, &config);
+    Ok((surface, format))
 }
 
 /// Host-owned pipelines built from the renderer's published shader text.

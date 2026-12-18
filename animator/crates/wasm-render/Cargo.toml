@@ -28,3 +28,6 @@ wasm-bindgen.workspace = true
 wgpu = { workspace = true, features = ["webgpu", "wgsl"] }
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
+# The canvas surface target is a `web_sys` element handle; the pin follows the
+# `wasm-bindgen` and `js-sys` generation the JSON adapter already uses.
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }

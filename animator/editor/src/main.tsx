@@ -47,6 +47,19 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Stage, zoomBy, type Camera } from "./Stage";
+import {
+  RendererChoiceSelect,
+  RendererStatusLine,
+} from "./renderer/Status";
+import { WebGpuStage } from "./renderer/WebGpuStage";
+import {
+  browserRendererStorage,
+  queryRendererChoice,
+  readRendererChoice,
+  writeRendererChoice,
+  type RendererChoice,
+  type RendererStatus,
+} from "./renderer/choice";
 import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
 import { AudioReferenceControls, useReferenceAudio } from "./audio";
 import { fps, modes, type Mode } from "./model";
@@ -269,6 +282,33 @@ function AnimatorEditor({
   );
   const [savedImages, markImagesSaved] = useState<number | null>(imageGeneration);
   const dirty = saved !== content || savedImages !== imageGeneration;
+  // Renderer choice. PixiJS is the default; WebGPU is an explicit, remembered
+  // opt-in that mounts its own isolated canvas. Switching or falling back only
+  // swaps the presentation, so the session, its revision and unsaved edits stay
+  // exactly as they were.
+  const [rendererChoice, setRendererChoice] = React.useState<RendererChoice>(
+    () =>
+      queryRendererChoice(window.location.search) ??
+      readRendererChoice(browserRendererStorage()),
+  );
+  const [rendererStatus, setRendererStatus] = React.useState<RendererStatus>(
+    rendererChoice === "webgpu" ? { kind: "loading" } : { kind: "pixi" },
+  );
+  const gpuStage =
+    rendererChoice === "webgpu" && rendererStatus.kind !== "fallback";
+  const chooseRenderer = (choice: RendererChoice) => {
+    setRendererChoice(choice);
+    writeRendererChoice(browserRendererStorage(), choice);
+    setRendererStatus(choice === "webgpu" ? { kind: "loading" } : { kind: "pixi" });
+  };
+  const gpuRon = React.useMemo(() => {
+    if (!gpuStage) return "";
+    try {
+      return session.exportRon().document;
+    } catch {
+      return "";
+    }
+  }, [gpuStage, revision]);
   const [skinId, setSkin] = useState(doc.default_skin);
   // Undo can remove a duplicated skin. Never sample a missing ID.
   const skin = doc.skins.some(s => s.id === skinId) ? skinId : doc.default_skin;
@@ -997,7 +1037,7 @@ function AnimatorEditor({
             />
           </>
         )}
-        <section className="viewport">
+        <section className={"viewport" + (gpuStage ? " webgpu" : "")}>
           <div className="toolbar">
             {!preview && (
               <>
@@ -1109,6 +1149,10 @@ function AnimatorEditor({
                 </option>
               ))}
             </select>
+            <RendererChoiceSelect
+              value={rendererChoice}
+              onChange={chooseRenderer}
+            />
             <em />
             <Tool
               icon={Minus}
@@ -1128,6 +1172,28 @@ function AnimatorEditor({
               onClick={() => setCamera({ ...camera, fit: "request" })}
             />
           </div>
+          <RendererStatusLine
+            status={rendererStatus}
+            onPixi={() => chooseRenderer("pixi")}
+            onRetry={() => chooseRenderer("webgpu")}
+          />
+          {gpuStage && (
+            <WebGpuStage
+              ron={gpuRon}
+              clip={setup ? undefined : clip?.id}
+              time_s={setup ? 0 : time_s}
+              pixelsPerUnit={doc.units.pixels_per_unit}
+              assets={images}
+              onStatus={setRendererStatus}
+              onFallback={(failure) => {
+                // A failed preference is not remembered: the next session opens
+                // on PixiJS, and the banner keeps the explicit retry.
+                setRendererStatus({ kind: "fallback", failure, detail: "" });
+                setRendererChoice("pixi");
+                writeRendererChoice(browserRendererStorage(), "pixi");
+              }}
+            />
+          )}
           {influenceMesh && (
             <div className="influenceLegend">
               <select aria-label="Influence mesh" value={influenceMesh.id} onChange={e => setMeshId(e.target.value)}>

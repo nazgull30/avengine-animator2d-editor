@@ -457,6 +457,23 @@ With `--linked`, the active skin borrows a mesh and its deformation keys from an
 
 The test creates a two-bone swatch through the standalone MCP server, converts its image to a mesh and adds weights and deformation keys. Chromium paints one corner with the weight brush, exports a ZIP and opens it in a fresh browser context. With skeleton overlays off and both cameras fitted, three stage PNGs must match byte for byte. The test also checks the painted weights, mesh, clip, re-exported document and original texture bytes. Both ZIPs and the paired frames remain in the capture directory.
 
+## Renderer choice
+
+The stage toolbar offers **PixiJS** (default) and **WebGPU (preview)**. The
+choice is remembered per browser, never enters the document, and never reloads
+the project, so switching or falling back keeps unsaved edits, history and the
+selection. A WebGPU start lazily loads the optional package that emits beside the
+bundle; a PixiJS start downloads no GPU code at all. See
+[`src/renderer/README.md`](src/renderer/README.md) for the module map,
+presentation, fallback and recovery rules, and the scope left to the playback
+task.
+
+```sh
+node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
+npm run build:pages                     # emits dist/webgpu/ when the package exists
+node tests/webgpu-stage.mjs             # production pixels, both switches, failures
+```
+
 ## Sampled stage
 
 The shell supplies a [runtime Sample](../crates/runtime/README.md) as `sample`, a node ID as `selected` and `select(id: string)`. The older fixture props remain for comparison tests. Camera, grid, bones, pan and preview are shared. `src/sampleStage.ts` uses the supplied world matrices and drawable order directly. [Orbit](demo/README.md) IDs select the illustrated parts; other attachments draw centered rectangles, circles or closed polygons. Non-Orbit joints have point markers because samples omit bone lengths.

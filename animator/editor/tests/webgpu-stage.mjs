@@ -1,0 +1,289 @@
+// Production WebGPU renderer choice: real canvas pixels, both switches, an
+// unsupported adapter, an adapter failure, a lost device and a nested path.
+//
+//   npm run build:pages
+//   node tests/webgpu-stage.mjs
+//
+// The page is served from `animator/editor/dist` under a nested HTTP path, so
+// the lazy `webgpu/` package has to resolve relatively exactly as it does on a
+// Pages release. Every check is a text metric captured from the page; the
+// canvas is copied into a 2D canvas in the page, never attached here.
+//
+// Requires Playwright's Chromium with WebGPU. Without a built package the run
+// reports that gap and exits zero: the studio is still correct with PixiJS only.
+
+import assert from "node:assert/strict";
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { captureMetrics, decodePng } from "./png-metrics.mjs";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const dist = join(editor, "dist");
+const nested = "/releases/v0.1.0/";
+
+const MANIFEST = join(dist, "webgpu", "manifest.json");
+const built = await readFile(MANIFEST, "utf8").catch(() => null);
+if (!built) {
+  console.log(
+    "skip: no dist/webgpu/manifest.json; run npm run build:pages with a built animator/crates/wasm-render/pkg",
+  );
+  process.exit(0);
+}
+const manifest = JSON.parse(built);
+assert.equal(manifest.format, 1, "the package manifest is understood");
+for (const file of manifest.files) {
+  const info = await stat(join(dist, "webgpu", file.name));
+  assert.equal(info.size, file.bytes, `${file.name} ships its manifest size`);
+}
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".png": "image/png",
+  ".ron": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+
+/** Static server mounting the bundle under `/releases/v0.1.0/`. */
+const server = createServer((request, response) => {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  if (!url.pathname.startsWith(nested)) {
+    response.statusCode = 404;
+    response.end();
+    return;
+  }
+  const relative = decodeURIComponent(url.pathname.slice(nested.length)) || "index.html";
+  const file = normalize(join(dist, relative));
+  if (!file.startsWith(dist + sep)) {
+    response.statusCode = 403;
+    response.end();
+    return;
+  }
+  const stream = createReadStream(file);
+  stream.on("error", () => {
+    response.statusCode = 404;
+    response.end();
+  });
+  response.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
+  stream.pipe(response);
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const { port } = server.address();
+const origin = `http://127.0.0.1:${port}`;
+const entry = `${origin}${nested}`;
+
+/**
+ * Screenshot the isolated canvas and require a real drawing.
+ *
+ * The capture is retaken for a few frames because a headed compositor presents
+ * one frame behind; the returned metrics are text only.
+ */
+async function waitForPixels(canvas, page) {
+  let metrics;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    metrics = captureMetrics(decodePng(await canvas.screenshot()));
+    if (metrics.opaque > 0.95 && metrics.nonUniform > 0.02) return metrics;
+    await page.waitForTimeout(100);
+  }
+  assert.fail(
+    `the WebGPU canvas stayed blank: ${JSON.stringify(metrics)}`,
+  );
+}
+
+let browser;
+const requests = [];
+
+/** Each failure mode runs with the GPU path broken on purpose. */
+async function failurePage(init, expected, query = "") {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  if (init) await page.addInitScript(init);
+  await page.goto(`${entry}?renderer=webgpu${query}`);
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-renderer-status]")?.dataset.rendererStatus ===
+      "fallback",
+    undefined,
+    { timeout: 40_000 },
+  );
+  const status = await page.locator("[data-renderer-status]").innerText();
+  assert.match(status, expected, `fallback copy: ${status}`);
+  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+  await page.locator(".stage canvas").first().waitFor();
+  assert.deepEqual(errors, [], "a fallback raises no page error");
+  await context.close();
+  return status;
+}
+
+try {
+  // A real GPU compositor is required: a headless SwiftShader WebGPU canvas
+  // presents nothing readable, which would make a blank canvas indistinguishable
+  // from a broken renderer. Headed Chromium on the host GPU exposes the pixels.
+  browser = await chromium.launch({
+    headless: process.env.AVENGINE_WEBGPU_HEADLESS === "1" ? false : false,
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--enable-unsafe-webgpu"],
+  });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => requests.push(request.url()));
+
+  const gpuRequests = () => requests.filter((url) => url.includes("/webgpu/"));
+  const status = () => page.locator("[data-renderer-status]");
+  const stage = () => page.locator(".stage canvas").first();
+
+  // 1. Default start: PixiJS, no GPU download at all.
+  await page.goto(entry);
+  await stage().waitFor();
+  assert.equal(gpuRequests().length, 0, "a PixiJS start downloads no GPU package");
+  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+  const documentName = await page.locator(".documentName").innerText();
+
+  // 2. An unsaved edit that must survive every switch.
+  await page.getByRole("button", { name: "Add note" }).click();
+  await page.getByLabel("Note text").fill("webgpu migration check");
+  await page.getByRole("button", { name: "Save note" }).click();
+  await page.waitForFunction(
+    () => document.body.innerText.includes("Unsaved changes"),
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // 3. Choose WebGPU: the package loads lazily and presents on its own canvas.
+  await page.getByLabel("Renderer").selectOption("webgpu");
+  const gpuCanvas = page.locator('[data-renderer="webgpu"] canvas');
+  await gpuCanvas.waitFor();
+  await status().filter({ hasText: "WebGPU" }).waitFor();
+  const first = await waitForPixels(gpuCanvas, page);
+  assert.equal(
+    await page.locator('[data-renderer="webgpu"]').getAttribute("data-draw-code"),
+    "0",
+    "the surface presented",
+  );
+  assert.ok(gpuRequests().length >= 2, "the manifest and the module were fetched lazily");
+  assert.equal(
+    gpuRequests().filter((url) => url.endsWith("_bg.wasm")).length,
+    1,
+    "the wasm module is fetched once",
+  );
+
+  // 4. Switch back explicitly: PixiJS returns and the edit is still unsaved.
+  await page.getByRole("button", { name: "Use PixiJS" }).click();
+  await page.locator('[data-renderer="webgpu"]').waitFor({ state: "detached" });
+  await stage().waitFor();
+  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+  assert.equal(await page.locator(".documentName").innerText(), documentName);
+  assert.match(await page.locator(".documentName").locator("..").innerText(), /Unsaved changes/);
+
+  // The export proves the edit itself survived the switch.
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save JSON", exact: true }).click();
+  const saved = JSON.parse(await readFile(await (await download).path(), "utf8"));
+  assert.match(JSON.stringify(saved), /webgpu migration check/);
+
+  // 5. Switch back to WebGPU in the same session.
+  await page.getByLabel("Renderer").selectOption("webgpu");
+  await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+  const second = await waitForPixels(
+    page.locator('[data-renderer="webgpu"] canvas'),
+    page,
+  );
+  assert.deepEqual(errors, [], "no page errors during both switches");
+  console.log(
+    `webgpu canvas pixels: ${first.width}x${first.height} ${first.colours} colours, ${(first.nonUniform * 100).toFixed(1)}% non-uniform, ${(first.opaque * 100).toFixed(1)}% opaque; repeat ${second.colours} colours ${(second.nonUniform * 100).toFixed(1)}%`,
+  );
+  await context.close();
+
+  // 6. The browser exposes no WebGPU at all.
+  const unsupported = await failurePage(
+    () => {
+      // Shadow the instance, never the native accessor: patching the prototype
+      // breaks every other reader of `navigator.gpu` in the page.
+      Object.defineProperty(window.navigator, "gpu", {
+        value: undefined,
+        configurable: true,
+      });
+    },
+    /exposes no WebGPU/,
+  );
+
+  // 7. An adapter request that fails.
+  const noAdapter = await failurePage(
+    () => {
+      Object.defineProperty(window.navigator, "gpu", {
+        value: {
+          requestAdapter: async () => null,
+          getPreferredCanvasFormat: () => "bgra8unorm",
+          wgslLanguageFeatures: new Set(),
+        },
+        configurable: true,
+      });
+    },
+    /No usable WebGPU adapter/,
+  );
+
+  // 8. A lost device: present once, destroy the device, keep the document.
+  const lostDevice = await (async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      const gpu = navigator.gpu;
+      if (!gpu) return;
+      const requestAdapter = gpu.requestAdapter.bind(gpu);
+      gpu.requestAdapter = async (...args) => {
+        const adapter = await requestAdapter(...args);
+        if (!adapter) return adapter;
+        const requestDevice = adapter.requestDevice.bind(adapter);
+        adapter.requestDevice = async (...deviceArgs) => {
+          const device = await requestDevice(...deviceArgs);
+          window.__webgpuDevice = device;
+          return device;
+        };
+        return adapter;
+      };
+    });
+    await page.goto(`${entry}?renderer=webgpu`);
+    await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+    await waitForPixels(page.locator('[data-renderer="webgpu"] canvas'), page);
+    await page.evaluate(() => window.__webgpuDevice?.destroy());
+    await page.waitForFunction(
+      () =>
+        document.querySelector("[data-renderer-status]")?.dataset.rendererStatus ===
+        "fallback",
+      undefined,
+      { timeout: 40_000 },
+    );
+    const status = await page.locator("[data-renderer-status]").innerText();
+    assert.match(status, /device was lost/);
+    assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+    await page.locator(".stage canvas").first().waitFor();
+    assert.deepEqual(errors, [], "a lost device raises no page error");
+    await context.close();
+    return status;
+  })();
+
+  console.log(
+    `fallback copy: ${unsupported.length}/${noAdapter.length}/${lostDevice.length} characters, localized and explicit`,
+  );
+} finally {
+  await browser?.close();
+  server.close();
+}

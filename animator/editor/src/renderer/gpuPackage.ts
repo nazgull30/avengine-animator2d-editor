@@ -1,0 +1,173 @@
+// Lazy loader for the optional browser WebGPU renderer package.
+//
+// Nothing here runs unless the user chose WebGPU: the manifest is the first
+// request, and the multi-megabyte wasm module is imported only after it lists a
+// real package. A build without the package, a browser without WebGPU and a
+// fetch failure all raise the same typed error so the caller can fall back to
+// PixiJS with one localized message.
+//
+// The URLs are resolved against `document.baseURI`, so the studio works at the
+// site root, under a nested Pages path and from an unpacked ZIP alike.
+
+import type { RendererFailure } from "./choice";
+
+/** Directory the Vite plugin emits into, beside the built bundle. */
+export const WEBGPU_PACKAGE_URL = "webgpu/";
+
+/** Manifest name inside that directory. */
+export const WEBGPU_MANIFEST = "manifest.json";
+
+/** Format version this build understands. */
+const WEBGPU_MANIFEST_VERSION = 1;
+
+type ManifestFile = { name: string; bytes: number; sha256: string };
+
+/** Manifest the build writes beside the package. */
+export type WebgpuManifest = {
+  format: number;
+  entry: string;
+  wasm: string;
+  files: ManifestFile[];
+};
+
+/** Integer receipt for one encoded frame, straight from the shared Rust frame. */
+export type GpuFrameReceipt = {
+  items: number;
+  quads: number;
+  meshes: number;
+  mesh_vertices: number;
+  mesh_indices: number;
+  planned_draws: number;
+};
+
+/** Narrow renderer surface the studio uses. Nothing per-frame is JSON. */
+export type GpuRenderer = {
+  adapter_name: string;
+  adapter_backend: string;
+  surface_format: string;
+  presents_to_canvas: boolean;
+  device_is_lost: boolean;
+  device_lost_message: string;
+  load_ron(source: string): void;
+  upload_texture(
+    asset: string,
+    width: number,
+    height: number,
+    rgba8: Uint8Array,
+  ): void;
+  encode_frame(
+    clip: string,
+    time_s: number,
+    scale: number,
+    origin_x: number,
+    origin_y: number,
+  ): GpuFrameReceipt;
+  /** `0` presented, `1` lost surface, `2` timeout, `3` no canvas texture, `4` device lost. */
+  draw(): number;
+  resize(width: number, height: number): void;
+  recover_surface(): boolean;
+  clear_frames(): void;
+  free(): void;
+};
+
+/** The wasm-bindgen package as this build expects it. */
+export type GpuModule = {
+  default(): Promise<unknown>;
+  webgpu_available(): boolean;
+  BrowserRenderer: {
+    create_for_canvas(
+      canvas: HTMLCanvasElement,
+      width: number,
+      height: number,
+    ): Promise<GpuRenderer>;
+  };
+};
+
+/** Typed loader failure; `failure` selects the localized fallback sentence. */
+export class GpuPackageError extends Error {
+  constructor(
+    readonly failure: RendererFailure,
+    message: string,
+  ) {
+    super(message);
+    this.name = "GpuPackageError";
+  }
+}
+
+/** Whether this browser exposes the WebGPU entry point at all. */
+export function webgpuSupported(
+  navigatorLike: object | undefined = globalThis.navigator,
+): boolean {
+  return Boolean(navigatorLike && "gpu" in navigatorLike);
+}
+
+function packageBase(): URL {
+  return new URL(WEBGPU_PACKAGE_URL, document.baseURI);
+}
+
+/** Read and validate the manifest; a missing one means "not in this build". */
+export async function readWebgpuManifest(
+  base: URL = packageBase(),
+  fetchLike: typeof fetch = fetch,
+): Promise<WebgpuManifest> {
+  const response = await fetchLike(new URL(WEBGPU_MANIFEST, base), {
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new GpuPackageError(
+      "package",
+      `webgpu manifest: HTTP ${response.status}`,
+    );
+  }
+  const manifest = (await response.json()) as WebgpuManifest;
+  if (
+    manifest.format !== WEBGPU_MANIFEST_VERSION ||
+    typeof manifest.entry !== "string" ||
+    !Array.isArray(manifest.files)
+  ) {
+    throw new GpuPackageError("package", "webgpu manifest is not understood");
+  }
+  return manifest;
+}
+
+let pending: Promise<GpuModule> | undefined;
+
+/**
+ * Import the package behind the manifest, once per page.
+ *
+ * The import specifier is a runtime URL, so no bundler can pull GPU code into
+ * the default path; a failure is cached too, so a broken build reports one
+ * message instead of retrying on every render.
+ */
+export function loadGpuPackage(): Promise<GpuModule> {
+  pending ??= (async () => {
+    if (!webgpuSupported()) {
+      throw new GpuPackageError("unsupported", "navigator.gpu is unavailable");
+    }
+    const base = packageBase();
+    const manifest = await readWebgpuManifest(base);
+    const entry = new URL(manifest.entry, base).href;
+    let module: GpuModule;
+    try {
+      module = (await import(/* @vite-ignore */ entry)) as GpuModule;
+    } catch (error) {
+      throw new GpuPackageError("package", `webgpu import failed: ${error}`);
+    }
+    try {
+      await module.default();
+    } catch (error) {
+      throw new GpuPackageError("package", `webgpu init failed: ${error}`);
+    }
+    if (!module.webgpu_available()) {
+      throw new GpuPackageError(
+        "unsupported",
+        "webgpu_available() returned false",
+      );
+    }
+    return module;
+  })().catch((error) => {
+    // Keep the rejection cached so repeated renders do not refetch the package.
+    throw error;
+  });
+  return pending;
+}

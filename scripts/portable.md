@@ -54,8 +54,14 @@ a directory copy:
 | `animator/launcher/*.mjs` | `start`, `server`, `build`, `ipc`, `call`, `export` |
 | `animator/mcp/*` | stdio server, protocol, tools list, standalone store, browser bridge |
 | `animator/mcp/node_modules/<dep>` | only dependencies `animator/mcp/package.json` declares |
-| `animator/editor/dist/**` | the production editor bundle |
+| `animator/editor/dist/**` | the production editor bundle, including the lazy `webgpu/` renderer package when it was built |
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
+
+`animator/editor/dist/webgpu/` is the opt-in WebGPU renderer and its manifest.
+The studio fetches none of it while it presents with PixiJS; it ships so a user
+who chooses the preview renderer does not need a Rust toolchain, and it resolves
+relatively from the bundle's own directory. A build without the prebuilt package
+simply omits the directory.
 
 Everything else stays out: the source tree, the Cargo workspace and lockfiles,
 tests and fixtures, the documentation tree, the `examples/` directory itself,

@@ -11,8 +11,9 @@ The package is deliberately separate from
 [`crates/wasm`](../wasm/README.md). A browser without WebGPU never fetches,
 compiles or instantiates it, so the JSON adapter, the editor and the Pixi preview
 keep loading no GPU code on that path. Nothing is enabled by default: the
-workspace test suite builds no GPU code, and the editor does not import this
-crate.
+workspace test suite builds no GPU code, and the editor reaches this package only
+through its lazy `webgpu/` URL after the user chooses WebGPU (see
+[`animator/editor/src/renderer`](../../editor/src/renderer/README.md)).
 
 ## What it reuses
 
@@ -43,12 +44,16 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | Binding | Direction |
 | --- | --- |
 | `webgpu_available()` | one boolean, `false` in Node |
-| `BrowserRenderer.create(width, height)` | async; resolves the device or rejects with a message |
+| `BrowserRenderer.create(width, height)` | async; offscreen target for readback, or rejects with a message |
+| `BrowserRenderer.create_for_canvas(canvas, width, height)` | async; presents to the caller's `<canvas>` surface |
 | `adapter_name`, `adapter_backend`, `adapter_driver`, `max_texture_dimension` | host identity, read once |
 | `load_ron(source)` | the project text, once per open |
 | `upload_texture(asset, width, height, rgba8)` | decoded straight-alpha RGBA8 texels, once per asset |
 | `encode_frame(clip, time_s, scale, origin_x, origin_y)` | five primitives in, `FrameReceipt` counts out |
-| `draw()` | records every prepared frame into one host pass and submits |
+| `draw()` | records every prepared frame into one host pass, submits and presents; returns a surface status code |
+| `recover_surface()` | rebuilds a lost canvas surface, keeping prepared frames and textures |
+| `resize(width, height)` | follows the canvas backing store without a document reload |
+| `presents_to_canvas`, `surface_format`, `device_is_lost`, `device_lost_message` | read-only presentation and loss state |
 | `read_pixels()` | async; `width * height * 4` top-down RGBA8 bytes, row padding removed |
 | `prepared_frames`, `last_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters |
 
@@ -120,9 +125,9 @@ the `webgpu` and `wgsl` features, Chromium from Playwright 1.66.0 headless with
 
 ```text
 wasm package receipt (Node, no device)
-json-adapter: wasm 6442673 B (gzip 1322467 B), glue 40004 B, types 21000 B, instantiate 10.7 ms
-webgpu-renderer: wasm 2354649 B (gzip 557245 B), glue 77277 B, types 10268 B, instantiate 4.6 ms
-webgpu-renderer vs json-adapter: wasm 37% raw, 42% gzip, instantiate 43%
+json-adapter: wasm 6442673 B (gzip 1322467 B), glue 40004 B, types 21000 B, instantiate 6.9 ms
+webgpu-renderer: wasm 2409179 B (gzip 570628 B), glue 86289 B, types 13639 B, instantiate 4.2 ms
+webgpu-renderer vs json-adapter: wasm 37% raw, 43% gzip, instantiate 61%
 node WebGPU available: reported false
 
 browser WebGPU renderer receipt
@@ -131,9 +136,9 @@ target: 320x160  max texture: 8192
 prepared 2 frames, 4 batches, 1 upload, 1 resident
 receipts: breeze items=2 quads=1 meshes=1 vertices=20 indices=72 draws=2;
           gust   items=2 quads=1 meshes=1 vertices=20 indices=72 draws=2
-coverage: 3031 / 3042 of 51200 pixels, bright 1702 / 1698, dark 1053 / 1008, differing 1768
-timings ms: create 18.6, encode two frames 3.0, draw 1.5, readback 113.5
-pixel checksum: 1673744684, repeat identical: true
+coverage: 3031 / 3042 of 51200 pixels, bright 1704 / 1698, dark 1053 / 992, differing 1767
+timings ms: create 235.6, encode two frames 3.1, draw 1.7, readback 269.7
+pixel checksum: 339229845, repeat identical: true
 fallback: unavailable (navigator.gpu is undefined) with 0 package requests
 ```
 
@@ -142,15 +147,20 @@ which is the pixel-level parity claim of this receipt: the same Rust frame and
 shaders rendered by the browser backend cover the same pixels as the Metal host.
 Two consecutive runs produced the same pixel checksum; instantiate timings vary by
 a few milliseconds between runs, while sizes and pixel metrics did not. The
-113 ms readback is dominated by a synchronous `copy_texture_to_buffer` staging
-read on the browser backend, measured once per frame; it is a verification path,
-not a presentation path.
+270 ms readback is dominated by a synchronous `copy_texture_to_buffer` staging
+read on the browser backend, measured once per frame; it is a verification path
+only. A `create_for_canvas` generation presents through the surface instead and
+never copies a pixel back, which is what the editor's renderer choice uses.
 
 ## Deliberate gaps
 
-- No canvas or surface presentation. The host renders to an offscreen
-  `Rgba8Unorm` texture so readback is exact; a viewer that presents on a
-  `<canvas>` would add a surface, resize handling and a configured swap chain.
+- Presentation is either offscreen or a canvas, one per renderer. A canvas
+  generation presents without any readback and `read_pixels()` refuses instead of
+  copying; the offscreen generation keeps the exact readback receipt.
+- A lost device is reported, not rebuilt here: the host owner creates a new
+  renderer, which is what the editor does before falling back.
+- The browser canvas is configured with a non-srgb format the adapter offers, so
+  the shared pipelines keep their blend state without an sRGB conversion step.
 - The first skin in the document is used, exactly like the native host recipe.
   Multi-skin or per-instance skin selection is not exposed.
 - One device and one target per `BrowserRenderer`. Two instances in one frame share

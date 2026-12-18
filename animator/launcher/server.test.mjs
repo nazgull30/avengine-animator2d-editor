@@ -233,6 +233,32 @@ test("serves built dist with the launcher marker injected in memory", async (t) 
   assert.equal(head.body.length, 0);
 });
 
+test("serves the lazy WebGPU package beside the bundle", async (t) => {
+  const workspace = await makeWorkspace(t);
+  const gpu = path.join(workspace.dist, "webgpu");
+  await fsp.mkdir(gpu, { recursive: true });
+  await fsp.writeFile(
+    path.join(gpu, "manifest.json"),
+    JSON.stringify({ format: 1, entry: "avengine_animator_wasm_render.js", wasm: "avengine_animator_wasm_render_bg.wasm", files: [] }),
+  );
+  await fsp.writeFile(path.join(gpu, "avengine_animator_wasm_render.js"), "export default async () => {};\n");
+  await fsp.writeFile(path.join(gpu, "avengine_animator_wasm_render_bg.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+  const launcher = await startLauncher(t, workspace);
+
+  const manifest = await httpRequest(`${launcher.url}webgpu/manifest.json`);
+  assert.equal(manifest.status, 200);
+  assert.match(manifest.headers["content-type"], /^application\/json/);
+  assert.equal(JSON.parse(manifest.body.toString("utf8")).format, 1);
+
+  const module = await httpRequest(`${launcher.url}webgpu/avengine_animator_wasm_render.js`);
+  assert.equal(module.status, 200);
+  assert.match(module.headers["content-type"], /^text\/javascript/);
+
+  const wasm = await httpRequest(`${launcher.url}webgpu/avengine_animator_wasm_render_bg.wasm`);
+  assert.equal(wasm.status, 200);
+  assert.equal(wasm.headers["content-type"], "application/wasm");
+});
+
 test("refuses traversal, unlisted files, dotfiles and bad hosts", async (t) => {
   const workspace = await makeWorkspace(t);
   const launcher = await startLauncher(t, workspace);
