@@ -2814,6 +2814,7 @@ node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shap
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers and chain-scale placement over real WASM
+node --test animator/mcp/tests/standalone-shear-path-tint.mjs # combined shear, path deformation and two-color tint over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
@@ -2886,6 +2887,12 @@ export is byte-identical, that omitted defaults stay omitted and that the
 exported text is still a closed schema: an appended unknown member is refused
 as `parse_error` with the loaded document and revision unchanged, while unknown
 export argument fields and formats stay refused as before.
+
+`standalone-shear-path-tint.mjs` authors shear, keyed path deformation and both
+tint ends in one `animator_apply` batch on an in-memory v8 fixture: one revision
+and one measured reply, one undo and redo step, a save and reopen with the same
+document and pose, a legacy v1 document that keeps its bytes and rises to v7 and
+then v8 one feature at a time, and a v7 document refused for its v8 path tracks.
 
 Parity with the removed Rust implementation is checked differentially against
 an externally built binary. The Rust binary is a read-only oracle: it is spawned

@@ -45,6 +45,30 @@ A `stale_revision` error carries `expected` and `actual` and leaves the store un
 A patch needs `base_revision`; a mismatch is `revision_conflict` with `expected` and `actual` and writes nothing. A refused operation returns error codes only and leaves the document and revision as they were, so a failed patch needs no compensation. Ids are stable: there is no rename, and `duplicate` is how a second clip appears. Operation keys, flat field sets, defaults, refusal rules and the full error list are in [the targeted editing guide](../../../animator/mcp/tests/targets.md). Use it instead of hand-writing a `replace_document` for ordinary structural edits.
 To construct skeleton branches from explicit coordinates, pass one `build_skeleton` operation with rest-space `anchors` (`id`, `x`, `y`) and `links` (`parent`, `child`); it compiles to existing node creates, supports branching, rejects invalid links, cycles and duplicate ids atomically, and needs no image recognition. The full shape and placement rules are in the [targeted editing guide](../../../animator/mcp/tests/targets.md#skeleton-construction-from-anchors-and-links).
 
+## Animate shear, path deformation and two-color tint
+
+Shear is the fourth transform channel: `set_keyframe` takes `channel: "shear"` with a dimensionless `{x, y}` value. Path deformation needs a `bone_path` constraint first, then `set_path_key` for its start and spacing and `set_path_deform_key` for sparse knot and handle offsets. The two-color tint keys a `light` and a `dark` layer through `set_slot_color_key`; a layer with one key holds that color for the whole clip, so key both ends to animate it. Send all of it in one `animator_apply` batch, which is one revision and one undo step.
+
+The payload below is the verified one from [the combined acceptance test](../../../animator/mcp/tests/standalone-shear-path-tint.mjs); it replies `{ok:true, revision}` in 24 bytes, undo the same, and the one-time reads stay at 310 B for a summary, 601 B for a clip page, 2.4 KB for one sample and 3.1 KB for a snapshot.
+
+```sh
+echo '{"base_revision":0,"command":{"type":"batch","commands":[
+  {"type":"add_constraint","id":"path_pin","enabled":true,"kind":{"kind":"bone_path","chain":["root","mid","tip"],"path":{"start":{"x":0,"y":0},"segments":[{"kind":"cubic","control1":{"x":1,"y":1},"control2":{"x":2,"y":-1},"to":{"x":4,"y":0}}]},"spacing":1,"start":0}},
+  {"type":"set_path_key","clip":"wave","constraint":"path_pin","channel":"start","time_s":0,"value":0},
+  {"type":"set_path_key","clip":"wave","constraint":"path_pin","channel":"start","time_s":1.5,"value":3},
+  {"type":"set_path_deform_key","clip":"wave","constraint":"path_pin","time_s":1,"offsets":[{"point":1,"offset":{"x":0,"y":1}}]},
+  {"type":"set_keyframe","clip":"wave","node":"flap","channel":"shear","time_s":0,"value":{"x":0,"y":0},"interpolation":{"mode":"linear"}},
+  {"type":"set_keyframe","clip":"wave","node":"flap","channel":"shear","time_s":1.5,"value":{"x":0.4,"y":-0.2},"interpolation":{"mode":"linear"}},
+  {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"light","time_s":0,"color":{"r":0.2,"g":0.4,"b":1,"a":1}},
+  {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"light","time_s":1.5,"color":{"r":1,"g":0.25,"b":0.25,"a":1}},
+  {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"dark","time_s":0,"color":{"r":0,"g":0,"b":0.1,"a":1}},
+  {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"dark","time_s":1.5,"color":{"r":0.05,"g":0,"b":0.2,"a":1}}
+]}}' | node animator/launcher/call.mjs animator_apply -
+```
+
+- `bone_path` writes each chain joint's world origin and rotation from the path tangent, so a shear key on a chain joint is replaced by that solve. Author shear on bones outside the chain.
+- The schema version rises only as far as a feature needs: shear needs none, `slot.tint` raises a v1 document to v7, and path keys with their deformation to v8. Earlier documents keep their bytes until then, and a v7 document carrying path tracks is refused on open.
+
 ## Do not undo other people's work
 
 - Touch only the clips, nodes, constraints or keys the request names. A whole-document replacement is a last resort for an empty or explicitly replaced project.
