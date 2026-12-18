@@ -184,6 +184,9 @@ and choose the `spineboy` folder containing `animator.ron`.
   board with the feet instead of leaving it behind.
 - Scrub **run** and watch the front and back feet: the planted foot stays put
   while the free leg swings, so the walk reads as stepping rather than sliding.
+- Scrub **shoot** to see the muzzle flash and four fading rings. In **portal**,
+  staggered attachment reveals approximate the animated clipping edge. The mouth
+  switches at 0.9 s but stays transparent until the head appears at 1.292 s.
 - The **Setup** panel lists the pack's image through the document's `textures`
   map (`spineboy` → `parts/spineboy.png`); **Replace image** swaps the bytes
   without touching the rig.
