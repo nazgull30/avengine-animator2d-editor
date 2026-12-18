@@ -13,8 +13,9 @@
 // rig, and the raptor's jump is sampled across its arc because the reviewed rig
 // was re-authored upright. Vine is the exception among the rest captures: it
 // opens on its seed frame of the growth clip, so its seed is checked for a
-// visible, unclipped subject and its grown shape is framed once the clip has
-// settled.
+// visible, unclipped subject. Opening or fitting a clip frames its whole
+// extent, so Vine's grown shape and both sway extremes stay padded without
+// a Fit press, and the explicit Fit checks are retained.
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -126,7 +127,30 @@ function assertSeed(subject, what) {
     `${what}: ${subject.count} of ${subject.area} stage pixels is not a seed`
   );
 }
+
+/**
+ * A whole-clip fit keeps the painted subject off every stage edge. The
+ * margin is in captured stage pixels, which is what the viewer sees.
+ */
+function assertPadded(subject, what, margin = 12) {
+  const [left, right, top, bottom] = subject.bounds;
+  assert.ok(subject.count > 0, `${what}: nothing visible`);
+  assert.ok(left >= margin, `${what}: ${left}px left margin`);
+  assert.ok(
+    subject.width - 1 - right >= margin,
+    `${what}: ${subject.width - 1 - right}px right margin`,
+  );
+  assert.ok(top >= margin, `${what}: ${top}px top margin`);
+  assert.ok(
+    subject.height - 1 - bottom >= margin,
+    `${what}: ${subject.height - 1 - bottom}px bottom margin`,
+  );
+}
 const [dir, dist = "dist", mode = "packs", looseFile = fixtures] = process.argv.slice(2);
+// The same picker and framing checks run at a smaller viewport when asked.
+const viewport = process.env.VIEWPORT === "small"
+  ? { width: 1280, height: 800 }
+  : { width: 1440, height: 900 };
 assert(dir && ["packs", "empty"].includes(mode),
   "Usage: node tests/example-picker.mjs <capture-dir> [dist-dir] [packs|empty] [rig.json]");
 await mkdir(dir, { recursive: true });
@@ -140,7 +164,7 @@ try {
     executablePath: process.env.CHROMIUM_PATH,
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
   });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -376,22 +400,46 @@ try {
         await clip.selectOption(pack.opens);
         await settle();
       }
+      if (pack.id === "stretchyman") {
+        // A stride travels much farther than the clip's first pose. Fit frames
+        // the whole live clip, so one press keeps every sampled stride frame
+        // on stage instead of leaving a foot at the edge.
+        const fit = button("Fit");
+        await clip.selectOption("sneak");
+        await settle();
+        const end = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(end >= 44, `the sneak clip spans ${end} frames`);
+        await fit.click();
+        await settle();
+        for (const frame of [0, 11, 22, 33, 44]) {
+          await seek(frame);
+          assertPadded(
+            await stageSubject(page, canvas, `${dir}/stretchyman-sneak-${frame}.png`),
+            `Stretchyman sneak frame ${frame}`,
+          );
+        }
+        await clip.selectOption(pack.opens);
+        await settle();
+      }
       if (pack.id === "vine") {
-        // `Grow` extends the stem along its path, from a collapsed seed to the
-        // settled shape. The open camera frames the rest geometry and the chain
-        // bones along the whole path, so the grown tip reaches the top row of
-        // the stage late in the clip while the rest of the stem stays inside.
-        // Both halves are asserted: under the open camera the grown stem must
-        // fill the stage without leaving it on the sides or the ground, and the
-        // editor's own **Fit** must frame it completely, then frame every
-        // sample of the looped sway clip.
+        // `Grow` extends the stem from a collapsed seed and `Sway` loops the
+        // settled stem. Opening the pack and choosing either clip fits the
+        // whole live clip, so all of Grow and Sway stay inside the stage with
+        // padding without pressing Fit. The explicit Fit checks still run.
+        const fit = button("Fit");
         await clip.selectOption("grow");
         await settle();
         const end = Number(await ruler.getAttribute("aria-valuemax"));
         assert(end > 24, `the grow clip spans ${end} frames`);
-        await seek(end);
-        const grown = await stageSubject(page, canvas, `${dir}/vine-grow-${end}.png`);
-        const [left, right, , bottom] = grown.bounds;
+        let grown;
+        for (const frame of [0, Math.round(end / 2), end]) {
+          await seek(frame);
+          const open = await stageSubject(
+            page, canvas, `${dir}/vine-grow-${frame}-open.png`
+          );
+          assertPadded(open, `Vine grow frame ${frame} before Fit`);
+          if (frame === end) grown = open;
+        }
         assert.ok(
           grown.count > grown.area * 0.01,
           `Vine grown shape: ${grown.count} visible pixels of ${grown.area}`
@@ -400,11 +448,21 @@ try {
           grown.count > rest.count * 20,
           `Vine grew from ${rest.count} to ${grown.count} pixels`
         );
-        assert.ok(
-          left > 1 && right < grown.width - 2 && bottom < grown.height - 2,
-          `Vine grown shape left the stage (${grown.bounds})`
-        );
-        const fit = button("Fit");
+        await clip.selectOption("sway");
+        await settle();
+        const swayEnd = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(swayEnd > 24, `the sway clip spans ${swayEnd} frames`);
+        const swayFrames = [0, Math.round(swayEnd / 2), swayEnd];
+        for (const frame of swayFrames) {
+          await seek(frame);
+          assertPadded(
+            await stageSubject(page, canvas, `${dir}/vine-sway-${frame}-open.png`),
+            `Vine sway frame ${frame} before Fit`,
+          );
+        }
+        await clip.selectOption("grow");
+        await settle();
+        await seek(end);
         await fit.click();
         await settle();
         assertFramed(
@@ -413,9 +471,7 @@ try {
         );
         await clip.selectOption("sway");
         await settle();
-        const swayEnd = Number(await ruler.getAttribute("aria-valuemax"));
-        assert(swayEnd > 24, `the sway clip spans ${swayEnd} frames`);
-        for (const frame of [0, Math.round(swayEnd / 2), swayEnd]) {
+        for (const frame of swayFrames) {
           await seek(frame);
           await fit.click();
           await settle();
