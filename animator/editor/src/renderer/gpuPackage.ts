@@ -100,6 +100,22 @@ export type GpuRenderer = {
   /** Load the plan once per skin, pose, clip or mix edit; validated in Rust. */
   set_plan(plan: string): void;
   clear_plan(): void;
+  /**
+   * Set the pane presentation a plan frame is built with.
+   *
+   * `scale` is the camera zoom times the device ratio; the renderer multiplies
+   * the document's own `pixels_per_unit` in. The offset and the frame height are
+   * device pixels, so the single Y flip lands on the drawn pixels, and the two
+   * mirror signs carry the shared camera transform instead of a second copy.
+   */
+  set_presentation(
+    scale: number,
+    origin_x: number,
+    origin_y: number,
+    frame_height: number,
+    mirror_x: boolean,
+    mirror_y: boolean,
+  ): void;
   /** Sample the loaded plan at one playhead time; primitives only. */
   encode_plan_frame(
     time_s: number,

@@ -1220,6 +1220,14 @@ function AnimatorEditor({
               plan={gpuPlan}
               time_s={setup ? 0 : time_s}
               assets={images}
+              camera={camera}
+              setCamera={setCamera}
+              pixels_per_unit={doc.units.pixels_per_unit}
+              mirrored={angle.active && angle.view.mirrored}
+              pan={pan || preview}
+              preview={preview}
+              sample={meshPreview ?? sample}
+              select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
                 // A failed preference is not remembered: the next session opens

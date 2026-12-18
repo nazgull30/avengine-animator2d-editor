@@ -115,6 +115,20 @@ impl FrameReceipt {
     }
 }
 
+/// Presentation numbers a host sets once per pane resize or camera change.
+///
+/// The document's `pixels_per_unit` is applied by [`BrowserRenderer::encode_plan_frame`];
+/// `scale` here is the camera zoom times the device ratio, and the offset, the
+/// frame height and the two mirror signs are presentation pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PaneView {
+    scale: f64,
+    offset_px: [f64; 2],
+    frame_height: f64,
+    mirror_x: bool,
+    mirror_y: bool,
+}
+
 /// One browser host generation: device, target, pipelines and prepared frames.
 #[wasm_bindgen]
 pub struct BrowserRenderer {
@@ -141,6 +155,8 @@ pub struct BrowserRenderer {
     document: Option<AnimDocument>,
     /// Active evaluation plan: skin, pose, primary clip and optional mix.
     plan: Option<Evaluation>,
+    /// Host presentation for the next plan frame, or `None` for the recipe default.
+    view: Option<PaneView>,
     frames: Vec<PreparedFrame>,
     batches: Cell<u32>,
 }
@@ -261,6 +277,7 @@ impl BrowserRenderer {
             images: Vec::new(),
             document: None,
             plan: None,
+            view: None,
             frames: Vec::new(),
             batches: Cell::new(0),
         }
@@ -458,6 +475,47 @@ impl BrowserRenderer {
         self.plan = None;
     }
 
+    /// Set the pane presentation a plan frame is built with.
+    ///
+    /// `scale` is the camera zoom times the device ratio; the document's own
+    /// `pixels_per_unit` is multiplied in by [`Self::encode_plan_frame`].
+    /// `frame_height` is the canvas backing height, so the single Y flip lands
+    /// on the same pixels the host draws into. The offset and mirror signs
+    /// are device pixels, already derived from the shared camera transform, so a
+    /// pointer picker that inverts the same numbers cannot drift from the frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for a non-finite or non-positive scale, a non-finite
+    /// offset or a negative frame height.
+    pub fn set_presentation(
+        &mut self,
+        scale: f64,
+        origin_x: f64,
+        origin_y: f64,
+        frame_height: f64,
+        mirror_x: bool,
+        mirror_y: bool,
+    ) -> Result<(), JsError> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(JsError::new("presentation scale must be positive"));
+        }
+        if !origin_x.is_finite() || !origin_y.is_finite() {
+            return Err(JsError::new("presentation offset must be finite"));
+        }
+        if !frame_height.is_finite() || frame_height < 0.0 {
+            return Err(JsError::new("presentation frame height must be non-negative"));
+        }
+        self.view = Some(PaneView {
+            scale,
+            offset_px: [origin_x, origin_y],
+            frame_height,
+            mirror_x,
+            mirror_y,
+        });
+        Ok(())
+    }
+
     /// Sample the loaded plan at one playhead time and prepare its buffers.
     ///
     /// This is the per-frame call the studio makes: only the time and the
@@ -484,12 +542,21 @@ impl BrowserRenderer {
             .plan
             .as_ref()
             .ok_or_else(|| JsError::new("no evaluation plan is loaded"))?;
-        let presentation = Presentation::new(
-            document.units.pixels_per_unit,
-            scale,
-            [origin_x, origin_y],
-            f64::from(recipe::TARGET_HEIGHT),
-        );
+        let presentation = match self.view {
+            Some(view) => Presentation::new(
+                document.units.pixels_per_unit,
+                view.scale,
+                view.offset_px,
+                view.frame_height,
+            )
+            .with_mirroring(view.mirror_x, view.mirror_y),
+            None => Presentation::new(
+                document.units.pixels_per_unit,
+                scale,
+                [origin_x, origin_y],
+                f64::from(recipe::TARGET_HEIGHT),
+            ),
+        };
         let frame = recipe::frame_at(document, evaluation, time_s, presentation)
             .map_err(|error| JsError::new(&error))?;
         self.prepare_frame(frame)

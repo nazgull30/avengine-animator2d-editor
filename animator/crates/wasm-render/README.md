@@ -55,6 +55,7 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `set_plan(plan)` | one validated evaluation plan per skin, pose, clip or mix edit |
 | `clear_plan()` | forget the plan; the next plan frame reports an error |
 | `encode_frame(clip, time_s, scale, origin_x, origin_y)` | the single-clip recipe path, five primitives in |
+| `set_presentation(scale, origin_x, origin_y, frame_height, mirror_x, mirror_y)` | one pane presentation per resize, zoom, pan or mirror change |
 | `encode_plan_frame(time_s, scale, origin_x, origin_y)` | the playback path: only time and presentation cross per frame |
 | `draw()` | records every prepared frame into one host pass, submits and presents; returns a surface status code |
 | `recover_surface()` | rebuilds a lost canvas surface, keeping prepared frames and textures |
@@ -62,6 +63,15 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `presents_to_canvas`, `surface_format`, `device_is_lost`, `device_lost_message` | read-only presentation and loss state |
 | `read_pixels()` | async; `width * height * 4` top-down RGBA8 bytes, row padding removed |
 | `prepared_frames`, `last_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters |
+
+`set_presentation` stores the presentation numbers a host derives from its own
+camera: the camera zoom times the device ratio, the world origin in device
+pixels before the single Y flip, the canvas backing height and the mirror signs.
+The document's `pixels_per_unit` is still multiplied in Rust, so the host and the
+renderer cannot disagree about the frame it draws. Without a call the plan frame
+keeps the recipe default (`TARGET_HEIGHT`, caller origin), as the pixel receipt
+expects. `encode_plan_frame` keeps its four arguments for compatibility; with a
+presentation set they are unused.
 
 `FrameReceipt` exposes `items`, `quads`, `meshes`, `mesh_vertices`,
 `mesh_indices`, `planned_draws` and `time_s`. A plan is a small JSON with the
@@ -211,3 +221,7 @@ never copies a pixel back, which is what the editor's renderer choice uses.
 - The editor stage's presenting canvas is not pixel-diffed across plans in
   Chromium: a canvas snapshot can lag the latest present. Plan pixels are
   measured through the same package's offscreen readback instead.
+- A frame prepared before its textures are resident must not be drawn: the
+  browser host asks for every textured batch's asset and a missing one traps the
+  WASM instance. The editor now marks a generation ready only after its uploads,
+  which is also why the first present is never a blank or partial frame.
