@@ -72,7 +72,8 @@ Implemented in this slice:
   bounded findings (see below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
   paths, the `bone_path` and `weighted_path` constraints that place a bone
-  chain along one, and their keyed `start`/`spacing` placement (see below);
+  chain along one, their keyed `start`/`spacing` placement and their sparse
+  keyed knot/handle deformation (see below);
 - dependency-ordered `parameter_driver` mapping of one sampled local channel
   onto another, with one writer per parameter and an acyclic writer graph (see
   the constraint conventions below).
@@ -1086,6 +1087,24 @@ All constraint math is deterministic and platform independent.
   active layer's clip and local time — the same temporal driver the
   `foot_lock` windows and the `spring_bone` replay use — and the constraint
   pass still runs once over the composite influence table.
+- **Keyed path deformation.** A path track may also carry a sparse `deform`
+  block whose keys displace individual authored points of the curve itself: the
+  start, every Bezier control point and every end point, in that authored order.
+  `PathDeformKey::offsets` lists only the moving points, so a key costs one entry
+  per moving knot or handle and an absent point has a zero offset there. The
+  offset is a document-space displacement in rig units and is added to the
+  **live** point: for `bone_path` that is the authored point, and for
+  `weighted_path` it is the point after its normalized influence average, so a
+  deformation is independent of which bones drive the curve. Keys are ordinary
+  continuous channels that hold before the first and after the last key and ease
+  per segment, and they are resolved on the same clip-local source time as the
+  keyed placement. Because the offset is applied to the live curve before arc
+  length resolution, a moved knot or handle changes both the sampled position
+  and the curve's total length, and `start`, `spacing` and `chain_scale` then
+  apply to the deformed curve. `clip_path_deform_offsets` and
+  `sample_path_deform_offsets` expose the interpolated offsets to consumers that
+  need them without sampling a chain; a track without a `deform` block behaves
+  exactly like the v8 placement track and keeps the authored rest curve.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's
@@ -1236,6 +1255,15 @@ Previews and video export consume this one sampled result, so both must apply
 separate sampling or export-only clipping path is needed. Slot range masks are
 independent of the node/slot selection `Mask` used by clips and layers.
 
+Schema v9 documents may additionally key a mask per clip in `clip_tracks`:
+the last key at or before the sample time supplies a stepped `active` flag and
+per-vertex `offsets` that interpolate linearly on top of the static polygon.
+An inactive key contributes no clip for this sample, a track without a key at
+or before the time holds its first key, and an outline that becomes empty,
+non-finite or area-less falls back to the static polygon. Mask activation is
+sampled fresh on every evaluation, so seeking or switching clips never reuses a
+previous activation.
+
 ## Layered mixing
 
 `mix` composes ordered clip layers over a base pose (node defaults plus an
@@ -1325,6 +1353,14 @@ let result = mix(&document, &request)?;
   participate, and either the topmost (`TopmostActiveLayer`) or bottommost
   (`BottommostActiveLayer`) participating layer wins. A selected attachment
   `None` hides the slot. Slots with no participating track keep their default.
+- Slot range mask tracks follow the same policy: only an enabled layer with
+  `weight > 0` whose clip keys that mask participates, and the topmost or
+  bottommost participant supplies both activation and outline at its own
+  normalized time. A mix or crossfade therefore never blends two clips' mask
+  outlines or activation. A layer whose clip keys no track for the mask
+  contributes nothing, so a static mask stays static and no earlier evaluation
+  leaves state behind. A full-weight single layer reproduces the ordinary
+  sample exactly, and the crossfade endpoints select one clip's mask.
 - `crossfade(&document, &CrossfadeRequest)` is the deterministic two-clip
   helper: it expands to two additive layers with weights `1 - blend` and
   `blend`, so keyed mask-allowed channels are linearly interpolated between

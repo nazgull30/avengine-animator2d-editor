@@ -14,7 +14,10 @@ use crate::document::{
 use crate::color::{SlotColor, SlotColorKey};
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
-use crate::path::{MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathSpec, WeightedPathSpec};
+use crate::path::{
+    MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathDeformKey, PathSpec, PathTopologyBinding,
+    WeightedPathSpec,
+};
 use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
@@ -678,7 +681,17 @@ fn validate_slot_shape<'a>(
     if !slot.tint.is_white() {
         require_version_at(version, SCHEMA_VERSION_V7, &format!("{path}.tint"), "slot tint")?;
     }
-    validate_slot_color(&format!("{path}.tint"), slot.tint)
+    validate_slot_color(&format!("{path}.tint"), slot.tint)?;
+    if let Some(dark) = slot.dark_tint {
+        require_version_at(
+            version,
+            SCHEMA_VERSION_V7,
+            &format!("{path}.dark_tint"),
+            "slot dark tint",
+        )?;
+        validate_slot_color(&format!("{path}.dark_tint"), dark)?;
+    }
+    Ok(())
 }
 
 /// Check one RGBA tint: every channel is finite and within `0..=1`.
@@ -2286,6 +2299,122 @@ fn validate_path_spacing_keys(
     Ok(())
 }
 
+/// Rest points and wrap flag of a path constraint, in the order a path
+/// deformation track indexes them. Non-path constraints report `None`.
+fn constraint_path_points(kind: &ConstraintKind) -> Option<(Vec<Vec2>, bool)> {
+    match kind {
+        ConstraintKind::BonePath { path, .. } => Some((path.points().collect(), path.closed)),
+        ConstraintKind::WeightedPath { path, .. } => Some((
+            path.points().map(|point| point.rest()).collect(),
+            path.closed,
+        )),
+        _ => None,
+    }
+}
+
+/// Validate one deformation track's topology binding against its live path.
+///
+/// The authored points must still be exactly the points the sparse indices were
+/// authored against, in the same order and with the same wrap flag, so a track
+/// never silently deforms a reordered or edited curve.
+fn validate_path_topology_binding(
+    binding: &PathTopologyBinding,
+    points: &[Vec2],
+    closed: bool,
+    path: &str,
+) -> Result<(), ValidationError> {
+    if binding.closed != closed {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.closed"),
+            message: "the path's closed flag changed since the deformation track was authored"
+                .to_owned(),
+        });
+    }
+    if binding.points.len() != points.len() {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.points"),
+            message: format!(
+                "binds {} points but the path has {}",
+                binding.points.len(),
+                points.len()
+            ),
+        });
+    }
+    for (i, (bound, authored)) in binding.points.iter().zip(points).enumerate() {
+        check_vec2(&format!("{path}.points[{i}]"), *bound)?;
+        if bound != authored {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.points[{i}]"),
+                message:
+                    "the path point moved or was reordered since the deformation track was authored"
+                        .to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate one keyed sparse path deformation channel.
+///
+/// Times, finiteness and interpolation are the ordinary key rules. Each key's
+/// `offsets` are a canonical sparse list: strictly increasing, unique point
+/// indices that address an existing authored point, with finite document-space
+/// displacements.
+fn validate_path_deform_keys(
+    keys: &[PathDeformKey],
+    path: &str,
+    duration_s: f64,
+    point_count: usize,
+) -> Result<(), ValidationError> {
+    let mut previous_time: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(previous) = previous_time {
+            if key.time_s <= previous {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous_time = Some(key.time_s);
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+        let mut previous_point: Option<u16> = None;
+        for (k, entry) in key.offsets.iter().enumerate() {
+            let offset_path = format!("{key_path}.offsets[{k}]");
+            let point = usize::from(entry.point);
+            if point >= point_count {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{offset_path}.point"),
+                    message: format!(
+                        "point index {point} is outside the path's {point_count} points"
+                    ),
+                });
+            }
+            match previous_point {
+                Some(previous) if entry.point == previous => {
+                    return Err(ValidationError::InvalidKeys {
+                        path: format!("{offset_path}.point"),
+                        message: "duplicate point index".to_owned(),
+                    });
+                }
+                Some(previous) if entry.point < previous => {
+                    return Err(ValidationError::InvalidKeys {
+                        path: format!("{offset_path}.point"),
+                        message: "point indices must be strictly increasing".to_owned(),
+                    });
+                }
+                Some(_) => {}
+                None => {}
+            }
+            previous_point = Some(entry.point);
+            check_vec2(&format!("{offset_path}.offset"), entry.offset)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_mesh_deform_keys(
     keys: &[MeshDeformKey],
     path: &str,
@@ -2646,7 +2775,7 @@ source 0..={}",
             )?;
         }
 
-        let mut color_slots = HashSet::new();
+        let mut color_tracks_seen = HashSet::new();
         for (j, track) in clip.color_tracks.iter().enumerate() {
             let track_path = format!("{path}.color_tracks[{j}]");
             require_version_at(
@@ -2661,7 +2790,7 @@ source 0..={}",
                 track.slot.as_str(),
                 slot_ids.contains(track.slot.as_str()),
             )?;
-            if !color_slots.insert(track.slot.as_str()) {
+            if !color_tracks_seen.insert((track.slot.as_str(), track.layer)) {
                 return Err(ValidationError::DuplicateReference {
                     kind: "slot",
                     path: track_path,
@@ -2728,6 +2857,38 @@ source 0..={}",
                 &format!("{track_path}.spacing"),
                 clip.duration_s,
             )?;
+            if let Some(deform) = &track.deform {
+                let deform_path = format!("{track_path}.deform");
+                let authored = doc
+                    .constraints
+                    .iter()
+                    .find(|constraint| constraint.id == track.constraint)
+                    .and_then(|constraint| constraint_path_points(&constraint.kind));
+                let Some((points, closed)) = authored else {
+                    return Err(ValidationError::InvalidValue {
+                        path: deform_path,
+                        message: "path deformation requires a bone_path or weighted_path constraint"
+                            .to_owned(),
+                    });
+                };
+                validate_path_topology_binding(
+                    &deform.topology,
+                    &points,
+                    closed,
+                    &format!("{deform_path}.topology"),
+                )?;
+                if deform.is_empty() {
+                    return Err(ValidationError::EmptyCollection {
+                        path: format!("{deform_path}.keys"),
+                    });
+                }
+                validate_path_deform_keys(
+                    &deform.keys,
+                    &format!("{deform_path}.keys"),
+                    clip.duration_s,
+                    points.len(),
+                )?;
+            }
         }
 
         for (j, event) in clip.events.iter().enumerate() {

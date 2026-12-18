@@ -11,7 +11,8 @@
 //! may additionally use linked mesh attachments and the `parameter_driver`
 //! constraint kind; a document declaring [`SCHEMA_VERSION_V4`] may additionally
 //! carry slot range clipping masks, v5 a clip time map, v6 a `weighted_path`
-//! constraint, v7 a per-slot RGBA tint and its color tracks, v8 keyed path
+//! constraint, v7 a per-slot RGBA tint with an optional two-color dark end and
+//! its color tracks, v8 keyed path
 //! `start` and `spacing` tracks, and v9 per-clip animated slot range masks. A
 //! document declaring an older version that carries a newer construct fails
 //! validation.
@@ -32,7 +33,10 @@ pub use annotation::{
     MAX_ANNOTATION_LABEL_LEN, MIN_ANNOTATION_LABEL_LEN, ObjectAnnotation, ObjectKind, ObjectRef,
     is_valid_annotation_label,
 };
-pub use color::{SlotColor, SlotColorKey, SlotColorTrack};
+pub use color::{
+    SlotColor, SlotColorKey, SlotColorTrack, SlotTintLayer, TINT_LUMINANCE_B, TINT_LUMINANCE_G,
+    TINT_LUMINANCE_R,
+};
 pub use document::{
     AnimDocument, Attachment, AttachmentKey, AttachmentKind, AttachmentTrack, BlendMode, Clip,
     ClipNote, ClipTimeMap, ClipTimePoint, Constraint, ConstraintKind, CopyCoefficients,
@@ -59,8 +63,9 @@ pub use id::{
 pub use kinematic_chain::{KinematicChain, KinematicChainError, enumerate_kinematic_chains};
 pub use mass::SegmentMass;
 pub use path::{
-    MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathKeyChannel, PathMode, PathPointInfluence,
-    PathSegment, PathSpec, PathTrack, WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
+    MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathDeform, PathDeformKey, PathKeyChannel,
+    PathMode, PathPointInfluence, PathPointOffset, PathSegment, PathSpec, PathTopologyBinding,
+    PathTrack, WeightedPathPoint, WeightedPathSegment, WeightedPathSpec,
 };
 pub use point::{ContactPoint, ContactPointKind};
 pub use symmetry::{

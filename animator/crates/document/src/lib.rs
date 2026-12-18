@@ -94,7 +94,8 @@ use avengine_animator_schema::{
     NodeTransformTrack, ObjectRef, PathKeyChannel, PathTrack, Pivot, PoseId, SCHEMA_VERSION,
     SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
     SCHEMA_VERSION_V8, ScalarKey, SkinId,
-    SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
+    SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin,
+    SlotTintLayer, Transform2d,
     ValidationError, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
@@ -1854,7 +1855,7 @@ pub(crate) fn apply_command_unlocked(
             let index = clip
                 .color_tracks
                 .iter()
-                .position(|track| track.slot == slot)
+                .position(|track| track.slot == slot && track.layer == SlotTintLayer::Light)
                 .ok_or_else(|| {
                     CommandError::unknown_id("color track for slot", slot.as_str())
                 })?;
@@ -3622,12 +3623,13 @@ fn find_or_create_color_track<'a>(
     if let Some(index) = clip
         .color_tracks
         .iter()
-        .position(|track| &track.slot == slot)
+        .position(|track| &track.slot == slot && track.layer == SlotTintLayer::Light)
     {
         return &mut clip.color_tracks[index];
     }
     clip.color_tracks.push(SlotColorTrack {
         slot: slot.clone(),
+        layer: SlotTintLayer::Light,
         keys: Vec::new(),
     });
     clip.color_tracks
@@ -3650,6 +3652,7 @@ fn find_or_create_path_track<'a>(
         constraint: constraint.clone(),
         start: Vec::new(),
         spacing: Vec::new(),
+        deform: None,
     });
     clip.path_tracks
         .last_mut()

@@ -30,19 +30,19 @@
 //! **Enablement rule.** A [`MixLayer`] carries an `enabled` flag that defaults
 //! to `true`, so requests saved before the flag existed keep mixing all their
 //! layers. A disabled layer is skipped by every stage at once — pose channels,
-//! constraint influence, discrete attachment and draw-order selection, mesh
-//! deformation and the temporal driver — and its authored `weight` is left
-//! untouched, so a request with only that layer disabled evaluates exactly as
-//! if the layer had never been listed. Enablement is a pure input: it is never
-//! normalized into the weight, so re-enabling a layer restores the exact
-//! previous result.
+//! constraint influence, discrete attachment and draw-order selection, mask
+//! activation, mesh deformation and the temporal driver — and its authored
+//! `weight` is left untouched, so a request with only that layer disabled
+//! evaluates exactly as if the layer had never been listed. Enablement is a
+//! pure input: it is never normalized into the weight, so re-enabling a layer
+//! restores the exact previous result.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, Clip, ClipId, ConstraintId, Mask, MaskId, PoseId, SkinId,
-    SlotColor, SlotId, Transform2d, Vec2,
+    SlotColor, SlotId, SlotTintLayer, Transform2d, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,8 +50,8 @@ use super::mesh::{MeshDeformOverride, canonical_mesh_geometry};
 use super::{
     ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, SlotSample,
     apply_constraints, apply_transform_tracks_masked, forward_kinematics, last_key_at_or_before,
-    mask_allows_slot, resolve_slots, sample_scalar_channel, sample_slot_color_channel,
-    source_time, spring_drive_enabled,
+    mask_allows_slot, resolve_slots, sample_mask_track, sample_scalar_channel,
+    sample_slot_color_channel, source_time, spring_drive_enabled,
 };
 use super::mesh::clip_mesh_deform_offsets_at_source_time;
 
@@ -128,13 +128,13 @@ pub struct MixRequest {
     pub discrete_policy: DiscreteTrackPolicy,
 }
 
-/// Explicit selection policy for discrete attachment and draw-order tracks.
-///
-/// Attachment and draw-order tracks are selected independently per slot. Only
-/// enabled layers with `weight > 0` that actually contain a key at or before
-/// their normalized layer time, allowed by both the clip mask and the layer
-/// mask, participate. If no layer supplies a track for a slot, the slot
-/// default is kept.
+/// Attachment, draw-order and slot range mask activation tracks are selected
+/// independently per slot. Only enabled layers with `weight > 0` that actually
+/// contain a key at or before their normalized layer time, allowed by both the
+/// clip mask and the layer mask, participate. If no layer supplies a track for
+/// a slot, the slot default is kept. A mask track follows the same rule, so its
+/// activation and outline come from one layer's clip time instead of blending
+/// between clips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscreteTrackPolicy {
@@ -637,31 +637,56 @@ fn mixed_discrete_tracks(
                     .draw_orders
                     .insert(track.slot.clone(), key.draw_order);
             }
-        for track in &layer.clip.color_tracks {
-            if track.keys.is_empty()
-                || !mask_allows_slot(layer.clip_mask, &track.slot)
-                || !mask_allows_slot(layer.layer_mask, &track.slot)
-            {
-                continue;
-            }
-            // A keyed color is relative to the slot's static tint, so an
-            // additive layer contributes only its difference from that base
-            // and an override layer fades toward the sampled color.
-            let base = document
-                .slots
-                .iter()
-                .find(|slot| slot.id == track.slot)
-                .map_or(SlotColor::WHITE, |slot| slot.tint);
-            let sampled = sample_slot_color_channel(&track.keys, layer.time_s);
-            let current = tracks.colors.get(&track.slot).copied().unwrap_or(base);
-            let next = match layer.request.mode {
-                MixLayerMode::Override => current.lerp(sampled, layer.request.weight),
-                MixLayerMode::Additive => {
-                    current.add_delta_from(sampled, base, layer.request.weight)
+            for track in &layer.clip.color_tracks {
+                if track.keys.is_empty()
+                    || !mask_allows_slot(layer.clip_mask, &track.slot)
+                    || !mask_allows_slot(layer.layer_mask, &track.slot)
+                {
+                    continue;
                 }
-            };
-            tracks.colors.insert(track.slot.clone(), next);
+                // A keyed color is relative to the matching static tint end, so an
+                // additive layer contributes only its difference from that base
+                // and an override layer fades toward the sampled color.
+                let slot = document.slots.iter().find(|slot| slot.id == track.slot);
+                let (base, colors) = match track.layer {
+                    SlotTintLayer::Light => (
+                        slot.map_or(SlotColor::WHITE, |slot| slot.tint),
+                        &mut tracks.colors,
+                    ),
+                    SlotTintLayer::Dark => (
+                        slot.and_then(|slot| slot.dark_tint)
+                            .unwrap_or(SlotColor::WHITE),
+                        &mut tracks.dark_colors,
+                    ),
+                };
+                let sampled = sample_slot_color_channel(&track.keys, layer.time_s);
+                let current = colors.get(&track.slot).copied().unwrap_or(base);
+                let next = match layer.request.mode {
+                    MixLayerMode::Override => current.lerp(sampled, layer.request.weight),
+                    MixLayerMode::Additive => {
+                        current.add_delta_from(sampled, base, layer.request.weight)
+                    }
+                };
+                colors.insert(track.slot.clone(), next);
+            }
         }
+        for mask in &document.slot_range_masks {
+            for layer in layers {
+                if !layer.request.is_active() {
+                    continue;
+                }
+                let Some(track) = mask
+                    .clip_tracks
+                    .iter()
+                    .find(|track| track.clip == layer.clip.id)
+                else {
+                    continue;
+                };
+                if topmost || !tracks.masks.contains_key(&mask.id) {
+                    let resolved = sample_mask_track(mask, &track.keys, layer.time_s);
+                    tracks.masks.insert(mask.id.clone(), resolved);
+                }
+            }
         }
     }
     tracks

@@ -294,10 +294,13 @@ suites live in `animator/mcp/tests` and are listed in the
   described under
   [Keyed path position and spacing](#keyed-path-position-and-spacing-v8). It is
   skipped when empty, and an older document that carries a track is rejected
-  with `VersionRestricted { minimum_version: 8, .. }`.
+  with `VersionRestricted { minimum_version: 8, .. }`. A track may also carry
+  the optional sparse `deform` block from
+  [Keyed path knot and handle deformation](#keyed-path-knot-and-handle-deformation),
+  which is skipped when absent.
 - v9 is strictly additive over v1 to v8 and adds `SlotRangeMask::clip_tracks`,
   described under
-  [Slot range clipping masks](#slot-range-clipping-masks). It is skipped when
+  [Layers and masks](#layers-and-masks). It is skipped when
   empty, and an older document that keys a mask is rejected with
   `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
@@ -504,6 +507,35 @@ channel and then the track once both channels are gone. Layered `mix` and
 `crossfade` resolve a path track from the highest-order active layer's clip
 and local time, the same temporal driver the `foot_lock` windows and the
 `spring_bone` replay use, and the constraint pass then runs once.
+
+#### Keyed path knot and handle deformation
+
+The same path track may carry `deform: PathDeform { topology, keys }`. A key
+displaces individual authored points of the curve itself — the start, every
+Bezier control point and every end point, in that authored order — instead of
+moving the chain along it. `PathDeformKey::offsets: Vec<PathPointOffset {
+point, offset }>` is sparse: a point absent from a key has a zero offset there,
+so a key costs one entry per moving knot or handle, and the list must be ordered
+by strictly increasing `point` with no repeats. An `offset` is a document-space
+displacement in rig units (+X right, +Y up).
+
+Offsets are added to the **live** points. For `bone_path` that is the authored
+point; for `weighted_path` it is the point after its normalized driver-bone
+average, so a deformation moves a knot or handle in document space regardless of
+which bones drive it. The deformed curve is resolved **before** arc length,
+`start`, `spacing` and `chain_scale`, so a moved knot changes both the sampled
+position and the curve's total length. Keys follow the ordinary continuous
+channel rules: strictly increasing `time_s` in `0..=duration_s`, the usual
+`interpolation` per segment, and a hold before the first and after the last key.
+A track without `deform` keeps the authored rest curve and its exact bytes, so
+documents that only key placement are unchanged.
+
+`topology: PathTopologyBinding { points, closed }` records the exact authored
+points and wrap flag the sparse indices were authored against. Validation
+compares it with the addressed constraint's path, so a track whose path was
+reordered, moved, retopologized or closed differently is rejected instead of
+silently deforming a different point. A path track naming a non-path constraint
+is rejected as before.
 
 ### Mesh attachments
 
@@ -1223,6 +1255,9 @@ Per-clip influence (v2):
   no clip association for that sample, and an animated outline that becomes
   empty or area-less falls back to the static polygon, so seeking never emits
   an unusable clip.
+  A layered `mix` or `crossfade` selects the whole sample from one layer's
+  clip under its `discrete_policy` instead of blending between clips, and a
+  clip without a track for the mask keeps the static outline.
 
 ### Clips, keys, events and discrete tracks
 
@@ -1230,8 +1265,9 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 `transform_tracks`, `attachment_tracks`, `draw_order_tracks`,
 `color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks)),
 `path_tracks` (v8, see
-[Keyed path position and spacing](#keyed-path-position-and-spacing-v8)) and
-`events`.
+[Keyed path position and spacing](#keyed-path-position-and-spacing-v8) and
+[Keyed path knot and handle deformation](#keyed-path-knot-and-handle-deformation))
+and `events`.
 
 - `NodeTransformTrack` targets one node (at most one track per node per clip)
   with independent `translation: Vec<Vec2Key>`, `rotation: Vec<ScalarKey>` and
@@ -1433,6 +1469,10 @@ MCP surface reads them only through one bounded
   attachment, a geometry binding exactly matching the attachment's ordered
   vertices and triangles, non-empty strictly increasing keys inside the clip
   range, strictly increasing unique in-range vertex indices and finite offsets;
+- the sparse path deformation rules above: a non-empty strictly increasing key
+  list inside the clip range, a topology binding exactly matching the addressed
+  path's ordered points and `closed` flag, and strictly increasing unique
+  in-range point indices with finite document-space offsets;
 - the pose corrective rules above: existing driver nodes, finite in-turn degree
   bounds that differ, unique valid shape ids and the same sparse offset rules;
 - the v3 parameter-driver rules above: version gating, existing driver and

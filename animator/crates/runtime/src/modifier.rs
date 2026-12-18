@@ -41,6 +41,7 @@ use avengine_animator_schema::{
     WeightedPathSpec,
 };
 
+use super::path_deform::offset_point;
 use super::{
     affine_inverse, apply_transform_tracks, copy_ratio, decompose_world, forward_worlds,
     inherited_parent_frame, normalize_time, world_origin, wrap_angle, Affine2, PathGeometry,
@@ -755,9 +756,12 @@ fn spanning_local(
 /// and averaged by its normalized influence, so the bind pose reproduces the
 /// authored shape exactly. A singular or non-finite influence is skipped and
 /// the remaining weights renormalize; a point with no usable influence keeps
-/// its authored rest position. The live curve is resolved before the chain is
-/// placed, and validation rejects a driver that is a chain member or a
-/// descendant of one so the live curve never depends on the written pose.
+/// its authored rest position. A keyed deformation of the curve is applied to
+/// the live points after the influence average, so an offset moves a knot or
+/// handle in document space regardless of which bones drive it. The live curve
+/// is resolved before the chain is placed, and validation rejects a driver that
+/// is a chain member or a descendant of one so the live curve never depends on
+/// the written pose.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_weighted_path(
     context: &SolveContext<'_>,
@@ -766,30 +770,60 @@ pub(crate) fn solve_weighted_path(
     worlds: &[Affine2],
     chain: &[NodeId],
     spec: &WeightedPathSpec,
+    deformation: &[Vec2],
     spacing: f64,
     start: f64,
     mode: PathMode,
 ) -> Result<Vec<(usize, Transform2d)>, SampleError> {
     let indices = chain_indices(context, constraint, chain, spacing, start, "weighted_path")?;
     let rest = crate::mesh::rest_worlds(context.document);
+    let mut cursor = 1usize;
     let mut segments = Vec::with_capacity(spec.segments.len());
     for segment in &spec.segments {
         segments.push(match segment {
-            WeightedPathSegment::Line { to } => PathSegment::Line {
-                to: live_weighted_point(to, context, worlds, &rest),
-            },
+            WeightedPathSegment::Line { to } => {
+                let live = offset_point(
+                    live_weighted_point(to, context, worlds, &rest),
+                    deformation,
+                    cursor,
+                );
+                cursor += 1;
+                PathSegment::Line { to: live }
+            }
             WeightedPathSegment::Cubic {
                 control1,
                 control2,
                 to,
-            } => PathSegment::Cubic {
-                control1: live_weighted_point(control1, context, worlds, &rest),
-                control2: live_weighted_point(control2, context, worlds, &rest),
-                to: live_weighted_point(to, context, worlds, &rest),
-            },
+            } => {
+                let live1 = offset_point(
+                    live_weighted_point(control1, context, worlds, &rest),
+                    deformation,
+                    cursor,
+                );
+                let live2 = offset_point(
+                    live_weighted_point(control2, context, worlds, &rest),
+                    deformation,
+                    cursor + 1,
+                );
+                let live_to = offset_point(
+                    live_weighted_point(to, context, worlds, &rest),
+                    deformation,
+                    cursor + 2,
+                );
+                cursor += 3;
+                PathSegment::Cubic {
+                    control1: live1,
+                    control2: live2,
+                    to: live_to,
+                }
+            }
         });
     }
-    let live_start = live_weighted_point(&spec.start, context, worlds, &rest);
+    let live_start = offset_point(
+        live_weighted_point(&spec.start, context, worlds, &rest),
+        deformation,
+        0,
+    );
     let path = PathGeometry::new(live_start, &segments, spec.closed).map_err(|error| {
         SampleError::InvalidConstraint {
             constraint: constraint.clone(),
