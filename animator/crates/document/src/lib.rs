@@ -91,7 +91,8 @@ use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
-    NodeTransformTrack, ObjectRef, PathKeyChannel, PathTrack, Pivot, PoseId, SCHEMA_VERSION,
+    NodeTransformTrack, ObjectRef, PathDeform, PathDeformKey, PathKeyChannel, PathPointOffset,
+    PathTopologyBinding, PathTrack, Pivot, PoseId, SCHEMA_VERSION,
     SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
     SCHEMA_VERSION_V8, ScalarKey, SkinId,
     SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin, Transform2d,
@@ -482,6 +483,46 @@ pub enum Command {
         clip: ClipId,
         constraint: ConstraintId,
         channel: PathKeyChannel,
+        time_s: f64,
+    },
+    /// Upsert one keyed sparse deformation of a path's authored knots and
+    /// handles, creating the clip's path track and its `deform` block when
+    /// absent.
+    ///
+    /// `offsets` displaces authored points of the curve itself: `point` indexes
+    /// the path points in start, control and end order, exactly the order
+    /// `PathSpec::points` and `WeightedPathSpec::points` report, and `offset` is
+    /// a finite document-space displacement in rig units. The list is sparse, so
+    /// a point absent from the key keeps a zero offset there. Entries are sorted
+    /// by `point` because their order carries no meaning, while a repeated
+    /// `point` is refused instead of silently collapsed. An empty `offsets` list
+    /// is a keyed rest state that removes the deformation at that time.
+    ///
+    /// The first key of a track binds the path's exact authored points and wrap
+    /// flag as its topology, and every later edit must match them, because the
+    /// schema rejects a deformation authored against a different curve. When the
+    /// live path no longer matches the binding the command refuses instead of
+    /// rebinding, so a re-authored curve never inherits stale sparse indices;
+    /// removing every deformation key drops the block and lets the next edit
+    /// bind the new topology. An existing key at the exact same time is
+    /// replaced with its new offsets and interpolation. Requires schema v8 and
+    /// upgrades an older document in the same revision.
+    SetPathDeformKey {
+        clip: ClipId,
+        constraint: ConstraintId,
+        time_s: f64,
+        offsets: Vec<PathPointOffset>,
+        #[serde(default)]
+        interpolation: Interpolation,
+    },
+    /// Remove one keyed path deformation state by exact time. The `deform`
+    /// block is pruned once its last key is gone and the track is pruned once
+    /// its channels and deformation are all gone, because the schema rejects
+    /// empty blocks and empty tracks. The `start` and `spacing` channels of the
+    /// same track are untouched, so keyed placement survives a deformation edit.
+    RemovePathDeformKey {
+        clip: ClipId,
+        constraint: ConstraintId,
         time_s: f64,
     },
     /// Replace one clip's transform tracks with ordinary local transform keys
@@ -1964,6 +2005,74 @@ pub(crate) fn apply_command_unlocked(
             }
             Ok(())
         }
+        Command::SetPathDeformKey {
+            clip,
+            constraint,
+            time_s,
+            offsets,
+            interpolation,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            check_path_constraint(document, &constraint)?;
+            let (points, closed) = path_topology_of(document, &constraint)?;
+            let offsets = canonical_deform_offsets(offsets, points.len())?;
+            let clip = find_clip_mut(document, &clip)?;
+            let track = find_or_create_path_track(clip, &constraint);
+            if track.deform.is_none() {
+                track.deform = Some(PathDeform {
+                    topology: PathTopologyBinding { points, closed },
+                    keys: Vec::new(),
+                });
+            } else if let Some(deform) = track.deform.as_ref() {
+                check_deform_topology(&deform.topology, &points, closed)?;
+            }
+            let deform = track
+                .deform
+                .as_mut()
+                .expect("a path deformation block was just ensured");
+            upsert_path_deform_key(
+                &mut deform.keys,
+                PathDeformKey {
+                    time_s,
+                    offsets,
+                    interpolation,
+                },
+            );
+            Ok(())
+        }
+        Command::RemovePathDeformKey {
+            clip,
+            constraint,
+            time_s,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            let clip = find_clip_mut(document, &clip)?;
+            let index = clip
+                .path_tracks
+                .iter()
+                .position(|track| track.constraint == constraint)
+                .ok_or_else(|| {
+                    CommandError::unknown_id("path track for constraint", constraint.as_str())
+                })?;
+            let deform = clip.path_tracks[index].deform.as_mut().ok_or_else(|| {
+                CommandError::unknown_id(
+                    "path deformation track for constraint",
+                    constraint.as_str(),
+                )
+            })?;
+            remove_path_deform_key(&mut deform.keys, time_s)?;
+            if clip.path_tracks[index]
+                .deform
+                .as_ref()
+                .is_some_and(|deform| deform.is_empty())
+            {
+                clip.path_tracks[index].deform = None;
+            }
+            if clip.path_tracks[index].is_empty() {
+                clip.path_tracks.remove(index);
+            }
+            Ok(())
+        }
         Command::SetMeshVertexWeights {
             slot,
             attachment,
@@ -2669,9 +2778,10 @@ fn command_required_schema_version(command: &Command) -> u32 {
         Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
         // Per-slot RGBA tint and color keys are a v6 clip/slot extension.
         Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V7,
-        // A keyed path start or spacing is a v8 clip extension. Removing one
-        // upgrades nothing: the document keeps the version it already carries.
-        Command::SetPathKey { .. } => SCHEMA_VERSION_V8,
+        // A keyed path start, spacing or sparse deformation is a v8 clip
+        // extension. Removing one upgrades nothing: the document keeps the
+        // version it already carries.
+        Command::SetPathKey { .. } | Command::SetPathDeformKey { .. } => SCHEMA_VERSION_V8,
         Command::Batch { commands } => commands
             .iter()
             .map(command_required_schema_version)
@@ -3648,6 +3758,97 @@ fn find_or_create_path_track<'a>(
     clip.path_tracks
         .last_mut()
         .expect("path track was just pushed")
+}
+
+/// Rest points and wrap flag of one path constraint.
+///
+/// [`check_path_constraint`] runs first, so a non-path constraint is refused
+/// before this helper is reached and the reported kind is the deformation one.
+fn path_topology_of(
+    document: &AnimDocument,
+    constraint: &ConstraintId,
+) -> Result<(Vec<Vec2>, bool), CommandError> {
+    document
+        .constraints
+        .iter()
+        .find(|entry| &entry.id == constraint)
+        .and_then(|entry| entry.kind.path_topology())
+        .ok_or_else(|| {
+            CommandError::invalid_argument(
+                "path deformation requires a bone_path or weighted_path constraint",
+            )
+        })
+}
+
+/// Canonicalise one key's sparse offsets.
+///
+/// The order of the entries carries no meaning, so they are sorted by `point`
+/// instead of rejected as unsorted, and a repeated index is refused because the
+/// schema stores one sparse entry per point and silently keeping the last one
+/// would hide a caller mistake.
+fn canonical_deform_offsets(
+    offsets: Vec<PathPointOffset>,
+    point_count: usize,
+) -> Result<Vec<PathPointOffset>, CommandError> {
+    for entry in &offsets {
+        if !entry.offset.is_finite() {
+            return Err(CommandError::invalid_argument(
+                "path deformation offsets must be finite",
+            ));
+        }
+        if usize::from(entry.point) >= point_count {
+            return Err(CommandError::invalid_argument(format!(
+                "path deformation point {} is outside the path's {point_count} points",
+                entry.point
+            )));
+        }
+    }
+    let mut offsets = offsets;
+    offsets.sort_by_key(|entry| entry.point);
+    if offsets.windows(2).any(|pair| pair[0].point == pair[1].point) {
+        return Err(CommandError::invalid_argument(
+            "path deformation point indices must be unique",
+        ));
+    }
+    Ok(offsets)
+}
+
+/// Require a track's captured topology to match the live path.
+///
+/// The schema rejects a deformation authored against a different curve, so the
+/// command refuses instead of rebinding: a re-authored path must drop its
+/// deformation keys first rather than inherit stale sparse indices.
+fn check_deform_topology(
+    binding: &PathTopologyBinding,
+    points: &[Vec2],
+    closed: bool,
+) -> Result<(), CommandError> {
+    if binding.closed != closed || binding.points != points {
+        return Err(CommandError::invalid_argument(
+            "the path changed since its deformation track was authored; remove its keys before re-authoring",
+        ));
+    }
+    Ok(())
+}
+
+fn upsert_path_deform_key(keys: &mut Vec<PathDeformKey>, key: PathDeformKey) {
+    if let Some(existing) = keys.iter_mut().find(|entry| entry.time_s == key.time_s) {
+        *existing = key;
+    } else {
+        keys.push(key);
+        keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
+}
+
+fn remove_path_deform_key(keys: &mut Vec<PathDeformKey>, time_s: f64) -> Result<(), CommandError> {
+    let index = keys
+        .iter()
+        .position(|key| key.time_s == time_s)
+        .ok_or_else(|| {
+            CommandError::unknown_id("path deformation keyframe at time", frame_time(time_s))
+        })?;
+    keys.remove(index);
+    Ok(())
 }
 
 fn upsert_color_key(keys: &mut Vec<SlotColorKey>, key: SlotColorKey) {
