@@ -24,6 +24,43 @@ never reloaded for a renderer change.
 page load and is not written back, which is how automation exercises both paths
 without changing a user's setting.
 
+## Shared camera, drawing and picking
+
+The editor camera has one home, `src/editorCamera.ts`. It returns the CSS
+placement the PixiJS stage uses and the device-pixel presentation the WebGPU
+frame takes: camera zoom times `pixels_per_unit` times the capped device ratio,
+the world origin's pixel offset before the single Y flip, the canvas backing
+height and the mirror sign. The WebGPU stage calls `set_presentation` before
+every plan frame, so zoom, pan, resize, a device pixel ratio change and the
+preview mirror all reach the pixels through the same numbers.
+
+`screenToWorld` is the exact inverse of that presentation. A pointer on the
+WebGPU canvas is converted to a world point and `pickBone` walks the runtime
+sample's drawables front to back, testing rects, images, circles, polygons and
+mesh triangles and honouring slot visibility. The picked slot's bone is the
+selection identity the PixiJS stage uses, so both renderers select the same
+joint. Mouse wheel zoom, Alt or hand pan and drag panning run on the WebGPU
+canvas with the same camera rules as the PixiJS stage.
+
+An overlay renderer that takes the shared `ViewTransform` from
+`renderer/overlays/transform.ts` can build it from `overlayTransform(view)`:
+the CSS position of the world origin, CSS pixels per rig unit and the mirror
+flag. A mirrored stage reflects about the pan position, which that origin
+already encodes, so overlay builders never recompute the camera. The same
+transform is the intended hook for a future WebGPU bone or gizmo encoder;
+none is drawn here yet.
+
+The stage writes receipt attributes a browser check can read without pixels:
+`data-view` (presentation numbers), `data-paints` (paint counter), `data-frame-time`
+(the shared clock's sampled time) and `data-pick` (the last picked bone, slot,
+attachment, kind and world point). `data-plan`, `data-items` and
+`data-draw-code` remain as before.
+
+A generation presents only after its textures are resident. Drawing a plan frame
+whose textured batch has no resident asset traps the WASM host, which looked
+like a stage failure and produced an early partial frame; the readiness flag
+removes both.
+
 ## Presentation without per-frame readback
 
 `BrowserRenderer.create_for_canvas` creates a surface from the caller's
@@ -71,10 +108,20 @@ so pause, seek and loop cannot advance twice. `data-plan`, `data-frame-time`,
 
 ```sh
 node --test tests/renderer-choice.mjs                       # choice, copy, packaging
+node --test tests/editor-camera.mjs                         # camera, picking, DPR, mirror
 npm run build:pages                                          # needs the Rust package
 node tests/webgpu-stage.mjs                                  # production pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plan and one clock
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
+
+`tests/editor-camera.mjs` needs no browser and no GPU: it checks CSS and device
+positions, zoom, pan, resize, four device pixel ratios, mirroring, the pixi
+placement and analytic picking against a synthetic sample. `tests/webgpu-viewport.mjs`
+serves the Pages bundle, opens the default project in Animate at device pixel
+ratio 1 and 2, and compares each presented frame with the pointer picks on an
+8x8 grid of painted pixels, after seeking, zooming, drag-panning, resizing and
+mirroring.
 
 `tests/renderer-choice.mjs` needs no browser and no GPU. `tests/webgpu-stage.mjs`
 serves `dist` under `/releases/v0.1.0/`, so the lazy package has to resolve
@@ -97,13 +144,25 @@ unsaved edit:   note survived both switches, document name unchanged
 fallback copy:  93 / 75 / 90 characters (unsupported / adapter / device lost)
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
+camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror
+viewport DPR 1:  backing 760x196, wheel zoom 2.117x, drag pan 60,-40 px,
+                 painted blocks 22/59 classified picks, stable in 2 captures
+viewport DPR 2:  backing 1520x392, CSS coverage 29514 vs 29508 at DPR 1,
+                 painted blocks 22/47 classified picks, stable in 2 captures
 ```
 
 ### Deliberate gaps
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
-  colours, but bones, gizmos, overlays, weight painting and hit testing remain
-  PixiJS features for dedicated editing-overlay tasks.
+  colours; pointer selection, wheel zoom, pan and drag panning now run on its
+  canvas. Bones, gizmos, editing overlays and weight painting remain PixiJS
+  features for dedicated editing-overlay tasks.
+- The picker is geometric: clip masks, blend modes and transparency do not make
+  a shape unhittable, and a mesh with folded or self-overlapping triangles uses
+  the same triangulation the frame draws.
+- The frame presentation follows the editor camera, so the fitted character on
+  the WebGPU canvas now has the same size and place as on PixiJS; checks that
+  measured full-pane coverage were relaxed to the fitted share.
 - The angle preset and ghost layers stay editor-side; the WebGPU plan evaluates
   the clip and mix exactly as the PixiJS sampler does without them.
 - The PixiJS stage stays mounted behind the WebGPU canvas, hidden by CSS, so a
@@ -111,8 +170,14 @@ webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
   the retained memory, not a second frame loop.
 - Presentation requires a real GPU compositor. A headless SwiftShader WebGPU
   canvas is not readable, so the browser receipt runs headed and the test skips
-  with a diagnostic when the package was never built. A Chromium snapshot of a
-  presenting canvas can lag the latest present, so plan pixels are compared in
-  the package readback harness rather than from the stage canvas.
+  with a diagnostic when the package was never built.
+- A Chromium compositor screenshot of a presenting canvas can lag the latest
+  present. The viewport check therefore snapshots with the canvas's own
+  `toDataURL`, which reads the presented image in the page, and it first waits
+  on `data-plan`, `data-frame-time` and a paint counter so an earlier setup-pose
+  plan is not mistaken for the authored clip frame. It takes frames until two
+  agree, reports whether an earlier capture differed, and never sleeps for
+  alignment. A painted-but-unpicked block is retried once after a fresh paint;
+  only a stable mismatch fails.
 - One device and one surface per stage. A lost device falls back rather than
   rebuilding in place; a surface loss is recovered in place.

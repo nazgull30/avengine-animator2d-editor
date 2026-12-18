@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Application, Bounds, Circle, Container, Graphics, Rectangle } from "pixi.js";
 import { destroyApp } from "./pixiApp";
+import { cameraProjection as projection, zoomBy, type Camera } from "./editorCamera";
 import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
 import { MeshSetup, type MeshEditing } from "./MeshSetup";
@@ -101,31 +102,8 @@ function art(i: number) {
   }
   return g;
 }
-export type Camera = {
-  x: number;
-  y: number; // Pan in CSS pixels.
-  zoom: number;
-  center?: { x: number; y: number }; // Y-down stage units.
-  fit?: "open" | "request";
-  // Automatic framing: a clip change refits the view until a manual zoom or pan.
-  follow?: boolean;
-};
-
-export function zoomBy(camera: Camera, factor: number): Camera {
-  const zoom = camera.zoom * factor;
-  if (!Number.isFinite(zoom) || zoom <= 0) return camera;
-  return { ...camera, zoom, x: camera.x * factor, y: camera.y * factor };
-}
-
-function projection(camera: Camera, pixelsPerUnit = 1) {
-  const scale = camera.zoom * pixelsPerUnit;
-  const center = camera.center ?? { x: 0, y: -145 };
-  return {
-    scale,
-    x: camera.x - center.x * scale,
-    y: camera.y - center.y * scale,
-  };
-}
+export { zoomBy } from "./editorCamera";
+export type { Camera } from "./editorCamera";
 
 function fitCamera(
   body: Container,
