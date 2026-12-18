@@ -32,6 +32,7 @@ the switching and recovery rows come from one full run.
 | --- | --- | --- |
 | WebGPU available, Rust mode | WebGPU, `Bgra8Unorm` | 60 colours, 3.7 % non-uniform, 120 frames p50 16.7 ms / p95 18.4 ms, wasm fetched once |
 | `requestAdapter` throws | WebGL2 | 60 colours, 3.7 % non-uniform |
+| `requestAdapter` stalls past the start budget, then answers `null` | WebGL2 | fallback presents inside 25 s, one stage canvas, the late answer adds no canvas, no page error |
 | `navigator.gpu` deleted (as a real browser without WebGPU) | WebGL2 | 60 colours, resize 75 colours, context restore generation 2 with 75 colours, 120 frames p50 16.7 ms / p95 18.5 ms, no `webgpu/` request |
 | WebGPU and WebGL2 both unavailable | PixiJS | localized sentence, 506 colours |
 | WebGPU device destroyed | WebGPU | one replacement device, generation 2, 506 colours, unsaved edit exported |
@@ -60,6 +61,43 @@ measured a committed tangent delta of +22.77 / −15.18 rig units at a stage
 scale of 1.58, 12 stage paints during the uncommitted preview, one revision
 per commit, no revision from Escape, and no page error on any backend
 switch.
+
+## Safari and WebKit evidence
+
+The reported Safari 18.1 hang was reproduced on this machine with Playwright
+WebKit 27.2, which is a different engine build from the user's Safari but the
+same WebKit family. Against the review server's production bundle at
+`?renderer=webgpu`, WebKit reported no `navigator.gpu`, requested
+`webgl2/manifest.json`, `webgl2/avengine_animator_wasm_render.js` and its wasm
+with HTTP 200, then raised one uncaught page error,
+`Unreachable code should not be executed (evaluating
+'wasm.wasm_bindgen_…_convert__closures…')`, and left the status line on
+"Starting the WebGPU renderer…" for at least 17 s with no canvas. That is the
+reported startup: the WebGL2 wasm host panicked inside a future the page never
+settled, and the stage had no startup budget to leave it. Safari 18.1 exposes no
+`navigator.gpu` on its own, so the stall was on the fallback path, not on a
+WebGPU adapter.
+
+The cause is the Rust surface configuration, not a WebGPU adapter. The WebGL2
+host asked for `CompositeAlphaMode::PreMultiplied` unconditionally, while the
+GL backend advertises only `Opaque`; `surface.configure` rejects the mode and
+the wasm host traps inside the future, so the JS promise never settles. The
+host now chooses from the reported capabilities, with premultiplied alpha when
+offered and the first reported mode otherwise. The WebGL2 context keeps its
+alpha channel (`getContext` is made with default `alpha: true` and
+`premultipliedAlpha: true`; only `antialias: false` is set), so the page still
+composites the cleared pixels and the reference guides remain visible behind
+the artwork.
+
+After both fixes - the Rust alpha choice and the JS startup budget - WebKit
+27.2 with a package built from this checkout presents WebGL2 in 0.3 s with 11
+items and no page error, a WebGPU stub is abandoned at 8.2 s and WebGL2
+presents, and an unavailable or hanging package falls back to PixiJS with the
+localized timeout sentence at 8.3 s. These runs are
+`tests/webkit-startup-timeout.mjs`; only the routed responses in the first and
+third runs are simulated. The Chromium matrix rows are separate evidence and
+are not a substitute for a Safari run: no Safari session or Remote Automation
+setting was touched.
 
 ## Findings
 
@@ -107,9 +145,26 @@ switch.
   that only sets `navigator.gpu = undefined` still makes the studio fetch the
   WebGPU package before falling back; a real browser without WebGPU has no such
   property, so this harness deletes it.
+- **The WebKit WebGL2 startup panic was an unsupported alpha mode.** The GL
+  surface reports only `Opaque`, and configuring it with `PreMultiplied` traps
+  the wasm host before the JS promise settles. The host now chooses a reported
+  mode, preferring premultiplied alpha when the surface offers it. `webgl2-stage`
+  in Chromium and the WebKit 27.2 run now present, and the WebGL2 context still
+  keeps its alpha channel for the guide layer.
+- **Startup is bounded.** Each backend attempt has an 8 s budget. A pending
+  `requestAdapter`, `requestDevice` or wasm future is recorded as a `timeout`
+  attempt and the next backend is tried, so a browser that exposes a broken
+  WebGPU or a panicking wasm host reaches WebGL2 or PixiJS with a localized
+  sentence instead of an endless "Starting" line. The abandoned call cannot be
+  cancelled; a host that arrives late is freed and never mounted, which the unit
+  test pins and WebKit shows as one stage canvas with no page error.
 
 ## Limitations
 
+- WebKit coverage is the startup and WebGL2 presentation path on WebKit 27.2;
+  Safari 18.1 itself was not automated because that needs Remote Automation, a
+  system setting. The real WebGL2 run read draw code 0, item count and canvas
+  count as text receipts, not pixels or guide transparency.
 - One engine: Chromium 161 with Metal 3 on an Apple M1. Firefox and Safari
   WebGPU, and any Windows/Linux adapter, are not covered here.
 - Headed Chromium on the host GPU is required for readable GPU pixels; a

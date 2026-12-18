@@ -119,6 +119,54 @@ test("capabilities come from navigator.gpu and one throwaway canvas", () => {
   assert.equal(backends.webgl2Supported(documentStub()), true);
 });
 
+test("a stalled backend is abandoned for the next one and its late host is freed", async () => {
+  let settle;
+  const late = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const released = [];
+  const selection = await backends.selectBackend({
+    capabilities: { webgpu: true, webgl2: true },
+    documentLike: documentStub(),
+    timeoutMs: 10,
+    release: (renderer) => released.push(renderer),
+    open: async (backend) => (backend === "webgpu" ? late : { backend }),
+  });
+  assert.equal(selection.kind, "webgl2");
+  assert.deepEqual(
+    selection.attempts.map((attempt) => [attempt.backend, attempt.ok, attempt.failure]),
+    [
+      ["webgpu", false, "timeout"],
+      ["webgl2", true, undefined],
+    ],
+  );
+  assert.match(selection.attempts[0].detail, /webgpu did not start within 10 ms/);
+  assert.deepEqual(released, [], "nothing is released before the late call settles");
+  settle({ backend: "webgpu", late: true });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(
+    released.map((renderer) => renderer.late),
+    [true],
+    "the abandoned host is freed rather than kept behind the fallback",
+  );
+});
+
+test("a stalled last backend reports an actionable timeout fallback", async () => {
+  const released = [];
+  const selection = await backends.selectBackend({
+    capabilities: { webgpu: false, webgl2: true },
+    documentLike: documentStub(),
+    timeoutMs: 10,
+    release: (renderer) => released.push(renderer),
+    open: async () => new Promise(() => {}),
+  });
+  assert.equal(selection.kind, "pixi");
+  assert.equal(selection.failure, "timeout");
+  assert.equal(selection.attempts.length, 1);
+  assert.match(selection.detail, /webgl2 did not start within 10 ms/);
+  assert.deepEqual(released, [], "a hung call never produces a host to release");
+});
+
 test("the fallback opens its own fresh canvas, never the WebGPU one", async () => {
   const documentLike = documentStub();
   const seen = [];

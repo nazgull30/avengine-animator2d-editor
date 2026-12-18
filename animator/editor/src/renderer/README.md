@@ -92,6 +92,7 @@ size without a per-frame readback.
 | Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
 | Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try WebGPU** retry |
 | Import or exception | Fallback with the exception message |
+| A backend that never settles (adapter, device or wasm future) | Abandoned after the 8 s start budget, recorded as a timeout, and the next backend is tried; a host that arrives late is freed instead of mounted |
 
 A fallback ends the current presentation only: the stored preference is left
 alone, so the next compatible project opens on the Rust stage again. The
@@ -111,6 +112,13 @@ becomes a typed attempt record, and the last failure is the localized sentence
 the status line shows when PixiJS presents instead. `loadFallbackPackage()`
 reads the `webgl2/` manifest, imports the glue by URL and caches one rejection,
 exactly like `gpuPackage.ts` does for `webgpu/`.
+Each attempt has a start budget (`BACKEND_START_TIMEOUT_MS`, 8 s). A browser
+can expose `navigator.gpu` and still leave `requestAdapter`, `requestDevice` or a
+wasm future pending forever: without the budget the stage would stay on
+"starting" with no way to reach WebGL2 or PixiJS. A timeout is an attempt
+record like a rejection, so the order continues. The abandoned call is not
+cancelled - a browser call that never settles cannot be - so the late host is
+handed to the stage's `release` and freed; it never attaches its canvas.
 
 [`lifecycle.ts`](lifecycle.ts) owns generations. `start()` builds one and
 applies the editor's snapshot; `rebuild()` releases it, builds a new one and
@@ -166,6 +174,7 @@ node tests/webgl2-fallback.mjs                               # built fallback un
 node tests/webgl2-stage.mjs                                   # real editor on the fallback backend
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plan and one clock
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webkit-startup-timeout.mjs  # WebKit stalled package and WebGPU budget
 ```
 
 `tests/editor-camera.mjs` needs no browser and no GPU: it checks CSS and device
@@ -191,6 +200,12 @@ reads the result back as text metrics only.
 `tests/webgl2-stage.mjs` drives the real editor with `navigator.gpu` removed:
 it covers the fallback selection, playback, a pane resize, an unsaved edit and
 a lost-and-restored canvas context under the nested path.
+`tests/webkit-startup-timeout.mjs` runs the served production bundle in Playwright
+WebKit, which needs no system setting and no Safari session. It replaces only the
+GPU package response with a module whose init never settles: WebKit 27.2 then
+reports the localized timeout sentence after the 8 s budget and PixiJS presents,
+and with a WebGPU stub the run shows WebGL2 attempted after the stalled WebGPU
+attempt. It skips with a printed gap when `dist` or Playwright WebKit is absent.
 
 ### Measured result
 

@@ -109,7 +109,15 @@ test("every failure carries localized, distinct copy", () => {
   const failures = Object.keys(choice.RENDERER_FAILURES);
   assert.deepEqual(
     failures.sort(),
-    ["adapter", "device-lost", "exception", "package", "surface-lost", "unsupported"],
+    [
+      "adapter",
+      "device-lost",
+      "exception",
+      "package",
+      "surface-lost",
+      "timeout",
+      "unsupported",
+    ],
   );
   const english = new Set();
   for (const failure of failures) {

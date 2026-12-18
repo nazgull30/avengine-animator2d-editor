@@ -323,8 +323,11 @@ again without reloading the document or the page.
   renderer, which is what the editor does before falling back.
 - The browser canvas is configured with a non-srgb format the adapter offers, so
   the shared pipelines keep their blend state without an sRGB conversion step,
-  and with an opaque alpha mode when the canvas offers one, so the presented
-  pixels are comparable to the offscreen receipt.
+  and with premultiplied alpha when the surface reports it, otherwise the first
+  reported mode. The GL backend reports only `Opaque`; asking it for
+  `PreMultiplied` used to trap the wasm host, so the choice is capability-led.
+  The WebGL2 context still keeps its alpha channel, so the page composites the
+  cleared pixels over the guides behind the canvas.
 - The canvas receipt reads the composited element through a screenshot, so it
   asserts the pixels the browser shows at device scale 1; a rotated, scaled or
   filtered canvas element is outside it.

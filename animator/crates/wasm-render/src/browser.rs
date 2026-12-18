@@ -1425,6 +1425,19 @@ fn configure_surface(
     Ok((surface, format, alpha))
 }
 
+/// Alpha mode to configure a canvas surface with, from what it offers.
+///
+/// Premultiplied alpha is the WebGPU canvas default and keeps the guide layer
+/// visible behind the artwork. The GL backend reports only `Opaque`, and asking
+/// it for an unsupported mode traps instead of returning an error, so the first
+/// reported mode is the fallback; `None` means the surface offered none.
+fn surface_alpha_mode(modes: &[CompositeAlphaMode]) -> Option<CompositeAlphaMode> {
+    if modes.contains(&CompositeAlphaMode::PreMultiplied) {
+        return Some(CompositeAlphaMode::PreMultiplied);
+    }
+    modes.first().copied()
+}
+
 /// Configure a surface that already exists and report what it presents with.
 ///
 /// The format and alpha mode are chosen from the capabilities the browser
@@ -1453,12 +1466,15 @@ fn configure_existing_surface(
     config.format = format;
     config.present_mode = wgpu::PresentMode::Fifo;
     // A transparent canvas lets the editor draw reference guides behind the
-    // artwork: the page composites the cleared alpha. A canvas context presents
-    // premultiplied alpha by default in the WebGPU spec even when the adapter
-    // does not advertise it, so the surface asks for it directly instead of
-    // trusting the capability list; an offscreen target is unaffected.
-    config.alpha_mode = CompositeAlphaMode::PreMultiplied;
-    let alpha = config.alpha_mode;
+    // artwork: the page composites the cleared alpha. The WebGPU canvas wants
+    // premultiplied alpha, but the GL backend advertises only the modes it can
+    // configure, and asking for an unsupported one traps the wasm host instead
+    // of returning an error. Pick from the reported capabilities; a WebGL2
+    // canvas still keeps its alpha channel, so the page composites the cleared
+    // pixels with a supported mode.
+    let alpha = surface_alpha_mode(&capabilities.alpha_modes)
+        .ok_or_else(|| JsError::new("canvas reports no surface alpha mode"))?;
+    config.alpha_mode = alpha;
     surface.configure(device, &config);
     Ok((format, alpha))
 }
