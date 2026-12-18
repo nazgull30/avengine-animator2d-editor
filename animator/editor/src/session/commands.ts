@@ -145,6 +145,18 @@ export type RangeMaskCommand =
   | ({ type: "set_slot_range_mask" } & Omit<SlotRangeMask, "range"> & SlotRange)
   | { type: "remove_slot_range_mask"; id: ClipMaskId };
 
+/** One animated key of a slot range clipping mask inside one clip. */
+export type MaskKeyCommand =
+  | {
+      type: "set_mask_key";
+      mask: ClipMaskId;
+      clip: ClipId;
+      time_s: number;
+      active: boolean;
+      offsets: Vec2[];
+    }
+  | { type: "remove_mask_key"; mask: ClipMaskId; clip: ClipId; time_s: number };
+
 export type AnnotationCommand =
   | ({ type: "set_object_annotation" } & ObjectAnnotation)
   | { type: "remove_object_annotation"; target: ObjectRef };
@@ -208,6 +220,7 @@ export type Command =
   | BakeMotionVariantCommand
   | LockCommand
   | RangeMaskCommand
+  | MaskKeyCommand
   | MeshCorrectiveCommand
   | MeshKeyCommand
   | MeshVertexCommand

@@ -64,6 +64,8 @@ type Props = {
   skinId: string;
   commit: Commit;
   applyMask: (command: RangeMaskCommand) => void;
+  mask: string | undefined;
+  selectMask: (id?: string) => void;
   children: ReactNode;
 };
 
@@ -76,6 +78,8 @@ export function SlotSetup({
   images,
   imageIds,
   applyMask,
+  mask,
+  selectMask,
   commit,
 }: Props) {
   const [editing, edit] = useState(false);
@@ -187,7 +191,8 @@ export function SlotSetup({
         <section className="properties slotSetup">
           <details>
             <summary>Range masks · {doc.slot_range_masks?.length ?? 0}</summary>
-            <RangeMasks key={revision} doc={doc} bone={bone} apply={applyMask} />
+            <RangeMasks key={revision} doc={doc} bone={bone} selected={mask}
+              select={selectMask} apply={applyMask} />
           </details>
           <SkinSetup
             key={JSON.stringify([revision, skinId])}

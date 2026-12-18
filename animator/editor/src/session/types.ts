@@ -22,7 +22,16 @@ export type SlotRangeMask = {
   range: SlotRange;
   invert: boolean;
   polygon: Vec2[];
+  /** Per-clip animation, at most one track per clip; omitted while empty. */
+  clip_tracks?: MaskClipTrack[];
 };
+/** One mask key: stepped `active` plus linear polygon vertex offsets. */
+export type MaskClipKey = {
+  time_s: number;
+  active?: boolean;
+  offsets?: Vec2[];
+};
+export type MaskClipTrack = { clip: ClipId; keys: MaskClipKey[] };
 /** Unlike the bone-local document polygon, this outline is in world space. */
 export type SlotClip = Omit<SlotRangeMask, "name">;
 export type ConstraintId = string;

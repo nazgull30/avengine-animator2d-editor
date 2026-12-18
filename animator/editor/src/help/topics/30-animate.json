@@ -78,6 +78,20 @@
           "Use the inspector to change an existing key's value. Use the timeline to add, move and delete keys. **Preview** hides the editing overlays, so do not look for diamonds there.",
           "Every accepted key action is one undo step, which makes a mistaken drag cheap to reverse."
         ]
+      },
+      {
+        "title": "Animate a range mask",
+        "steps": [
+          "Open **Setup**, expand **Range masks** and choose a mask, or pick one in the **Animate mask** list on the timeline.",
+          "Drag a circle handle in the stage to move one polygon vertex. Setup edits the static outline; Animate edits the key at the playhead.",
+          "Press **Key mask** in the mask lane to author a key at the playhead, then **Active** to switch the mask off for a stretch.",
+          "Press the trash button to remove the key at the playhead."
+        ],
+        "paragraphs": [
+          "Activation is stepped: the last key at or before the playhead holds until the next key, so an off key shades every frame up to the following one and seeking cannot leak the state of another clip.",
+          "Offsets between keys are interpolated linearly, so a key inserted at the playhead starts from the outline already on screen. Each clip keeps its own track, and undoing a key edit restores the previous track.",
+          "A key inside a locked time range is refused with a message and leaves the document unchanged."
+        ]
       }
     ]
   },
