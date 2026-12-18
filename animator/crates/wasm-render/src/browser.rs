@@ -1,0 +1,809 @@
+//! The browser host and its narrow bindings.
+//!
+//! One [`BrowserRenderer`] owns one device, one colour target, the host
+//! pipelines built from the renderer's published WGSL, the texture cache and the
+//! prepared frames. It never owns the document format or the draw list: both
+//! come from the shared Rust crates, and the bindings only translate numbers.
+
+use std::cell::Cell;
+
+use avengine_animator_render::{
+    BatchKey, DrawKind, FramePlan, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
+    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, RenderResources, SPRITE_WGSL,
+    SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
+};
+use avengine_animator_schema::{AnimDocument, BlendMode};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+use wgpu::{
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState, BufferBindingType,
+    SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
+};
+
+use crate::recipe::{self, Instance};
+
+/// Whether the browser exposes WebGPU to this module.
+///
+/// A browser without `navigator.gpu` never needs to fetch the module; the
+/// harness asks this only after it has imported it, and Node returns `false`
+/// instead of throwing.
+#[wasm_bindgen]
+pub fn webgpu_available() -> bool {
+    let global = js_sys::global();
+    let Ok(navigator) = js_sys::Reflect::get(&global, &JsValue::from_str("navigator")) else {
+        return false;
+    };
+    if !navigator.is_object() {
+        return false;
+    }
+    match js_sys::Reflect::get(&navigator, &JsValue::from_str("gpu")) {
+        Ok(gpu) => !gpu.is_undefined() && !gpu.is_null(),
+        Err(_) => false,
+    }
+}
+
+/// Integer receipt for one encoded frame.
+///
+/// Every value comes from the shared Rust draw list and frame plan. No mesh,
+/// UV, index or tint data is part of the receipt, so the per-frame cost of the
+/// binding is a handful of numbers in both directions.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameReceipt {
+    items: u32,
+    quads: u32,
+    meshes: u32,
+    mesh_vertices: u32,
+    mesh_indices: u32,
+    planned_draws: u32,
+}
+
+#[wasm_bindgen]
+impl FrameReceipt {
+    /// Draw-list items in back-to-front order.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn items(&self) -> u32 {
+        self.items
+    }
+
+    /// Items drawn as an axis-aligned quad.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn quads(&self) -> u32 {
+        self.quads
+    }
+
+    /// Items drawn as a triangle mesh.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn meshes(&self) -> u32 {
+        self.meshes
+    }
+
+    /// Triangle vertices across every mesh item.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn mesh_vertices(&self) -> u32 {
+        self.mesh_vertices
+    }
+
+    /// Triangle indices across every mesh item.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn mesh_indices(&self) -> u32 {
+        self.mesh_indices
+    }
+
+    /// Contiguous draws the host adapter will record for this frame.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn planned_draws(&self) -> u32 {
+        self.planned_draws
+    }
+}
+
+/// One browser host generation: device, target, pipelines and prepared frames.
+#[wasm_bindgen]
+pub struct BrowserRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    info: wgpu::AdapterInfo,
+    width: u32,
+    height: u32,
+    target: wgpu::Texture,
+    target_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    pipelines: HostPipelines,
+    resources: RenderResources,
+    images: Vec<TextureImage>,
+    document: Option<AnimDocument>,
+    frames: Vec<PreparedFrame>,
+    batches: Cell<u32>,
+}
+
+#[wasm_bindgen]
+impl BrowserRenderer {
+    /// Create the host device and colour target on the browser's WebGPU backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the browser exposes no WebGPU adapter or the
+    /// device request fails, so a caller can fall back explicitly instead of
+    /// catching a panic.
+    pub async fn create(width: u32, height: u32) -> Result<BrowserRenderer, JsError> {
+        if !webgpu_available() {
+            return Err(JsError::new("navigator.gpu is unavailable"));
+        }
+        if width == 0 || height == 0 {
+            return Err(JsError::new("target dimensions must be non-zero"));
+        }
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| JsError::new(&format!("no WebGPU adapter: {error}")))?;
+        let info = adapter.get_info();
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("animator browser host device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| JsError::new(&format!("device request failed: {error}")))?;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("animator browser host target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = GpuAtlas::sampler(&device);
+        let pipelines = HostPipelines::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+        Ok(Self {
+            device,
+            queue,
+            info,
+            width,
+            height,
+            target,
+            target_view,
+            sampler,
+            pipelines,
+            resources: RenderResources::new(0),
+            images: Vec::new(),
+            document: None,
+            frames: Vec::new(),
+            batches: Cell::new(0),
+        })
+    }
+
+    /// Adapter name the host received, for the receipt.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn adapter_name(&self) -> String {
+        self.info.name.clone()
+    }
+
+    /// Backend the host selected, for the receipt.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn adapter_backend(&self) -> String {
+        format!("{:?}", self.info.backend)
+    }
+
+    /// Adapter driver description, for the receipt.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn adapter_driver(&self) -> String {
+        self.info.driver.clone()
+    }
+
+    /// Colour-target width in pixels.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Colour-target height in pixels.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The device's texture dimension limit, which bounds uploaded assets.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn max_texture_dimension(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Parse and validate a project once; replaces the document and cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns the schema parse or validation message at the unchanged state.
+    pub fn load_ron(&mut self, source: &str) -> Result<(), JsError> {
+        let document =
+            AnimDocument::from_ron(source).map_err(|error| JsError::new(&error.to_string()))?;
+        document
+            .validate()
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        self.frames.clear();
+        self.images.clear();
+        self.resources.clear();
+        self.document = Some(document);
+        Ok(())
+    }
+
+    /// Upload one decoded asset as straight-alpha RGBA8 bytes.
+    ///
+    /// The host decodes the image; the render crate never opens a file. Images
+    /// are cached by asset id, so calling this twice replaces the id instead of
+    /// uploading a second texture.
+    ///
+    /// # Errors
+    ///
+    /// Returns the renderer's texture validation message for an empty, oversized
+    /// or wrong-length image.
+    pub fn upload_texture(
+        &mut self,
+        asset: &str,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> Result<(), JsError> {
+        let image = TextureImage::from_rgba8(
+            asset,
+            width,
+            height,
+            TextureColorSpace::Srgb,
+            rgba8.to_vec(),
+        )
+        .map_err(|error| JsError::new(&format!("{error:?}")))?;
+        match self
+            .images
+            .iter()
+            .position(|existing| existing.asset() == image.asset())
+        {
+            Some(index) => self.images[index] = image,
+            None => self.images.push(image),
+        }
+        self.resources
+            .load(&self.device, &self.queue, self.images.iter());
+        Ok(())
+    }
+
+    /// Textures resident for the loaded project.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn resident_textures(&self) -> u32 {
+        self.resources.len() as u32
+    }
+
+    /// Textures the cache created for this project.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn texture_uploads(&self) -> u32 {
+        self.resources.stats().uploads as u32
+    }
+
+    /// Prepared frames waiting for the next [`BrowserRenderer::draw`].
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn prepared_frames(&self) -> u32 {
+        self.frames.len() as u32
+    }
+
+    /// Batches the last [`BrowserRenderer::draw`] recorded.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn last_batches(&self) -> u32 {
+        self.batches.get()
+    }
+
+    /// Sample one clip, build its shared Rust frame and prepare its buffers.
+    ///
+    /// The document is sampled with the shared runtime and the draw list is
+    /// built by the shared renderer; only integer counts come back to
+    /// JavaScript. `scale` and the origin are presentation numbers in pixels,
+    /// exactly like the native host recipe.
+    ///
+    /// # Errors
+    ///
+    /// Returns the renderer's build or prepare message for a bad clip, time,
+    /// presentation, mask or device.
+    pub fn encode_frame(
+        &mut self,
+        clip: &str,
+        time_s: f64,
+        scale: f64,
+        origin_x: f64,
+        origin_y: f64,
+    ) -> Result<FrameReceipt, JsError> {
+        let document = self
+            .document
+            .as_ref()
+            .ok_or_else(|| JsError::new("no document is loaded"))?;
+        let instance = Instance {
+            clip,
+            time_s,
+            origin_px: [origin_x, origin_y],
+        };
+        let frame = recipe::frame_with_presentation(document, instance, scale)
+            .map_err(|error| JsError::new(&error))?;
+        // The adapter recomputes this plan while preparing; the extra CPU pass is
+        // what lets the receipt report the planned draws before the pass opens.
+        let plan = FramePlan::from_draw_list(&frame.list)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        let format = TargetFormat::new(wgpu::TextureFormat::Rgba8Unorm)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        let prepared = PreparedFrame::prepare(&self.device, &self.queue, format, &frame.list)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        let counts = recipe::geometry_counts(&frame.list);
+        self.frames.push(prepared);
+        Ok(FrameReceipt {
+            items: counts.items,
+            quads: counts.quads,
+            meshes: counts.meshes,
+            mesh_vertices: counts.mesh_vertices,
+            mesh_indices: counts.mesh_indices,
+            planned_draws: plan.draws.len() as u32,
+        })
+    }
+
+    /// Record every prepared frame into one host-owned pass, then submit it.
+    ///
+    /// The host keeps the load operation, the viewport and the submission; the
+    /// shared adapter only records geometry, pipelines and bind groups per batch.
+    pub fn draw(&mut self) {
+        self.batches.set(0);
+        let target_px = [self.width as f32, self.height as f32];
+        let host = BatchHost {
+            device: &self.device,
+            queue: &self.queue,
+            pipelines: &self.pipelines,
+            sampler: &self.sampler,
+            resources: &self.resources,
+            target_px,
+            batches: &self.batches,
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("animator browser host encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("animator browser host pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.target_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: recipe::CLEAR[0],
+                            g: recipe::CLEAR[1],
+                            b: recipe::CLEAR[2],
+                            a: recipe::CLEAR[3],
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            for frame in &self.frames {
+                frame.draw(&mut pass, &host);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Drop every prepared frame, keeping the document and resident textures.
+    pub fn clear_frames(&mut self) {
+        self.frames.clear();
+        self.batches.set(0);
+    }
+
+    /// Copy the host target back and return top-down RGBA8 bytes.
+    ///
+    /// The row padding the copy needs is removed, so the buffer is exactly
+    /// `width * height * 4` bytes and a caller can index it without a stride.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the staging buffer cannot be mapped.
+    pub async fn read_pixels(&self) -> Result<Vec<u8>, JsError> {
+        let unpadded = (self.width as usize) * 4;
+        let bytes_per_row = unpadded.div_ceil(256) * 256;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("animator browser host readback"),
+            size: (bytes_per_row * self.height as usize) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("animator browser host readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row as u32),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            let resolve = resolve.clone();
+            let reject = reject.clone();
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| match result {
+                    Ok(()) => {
+                        let _ = resolve.call0(&JsValue::NULL);
+                    }
+                    Err(error) => {
+                        let _ = reject.call1(
+                            &JsValue::NULL,
+                            &JsValue::from_str(&format!("map readback: {error}")),
+                        );
+                    }
+                });
+        });
+        JsFuture::from(promise).await.map_err(|error| {
+            JsError::new(&format!(
+                "readback failed: {}",
+                error.as_string().unwrap_or_else(|| "unknown".to_owned())
+            ))
+        })?;
+
+        let mapped = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| JsError::new(&format!("mapped range: {error}")))?;
+        let mut pixels = Vec::with_capacity(unpadded * self.height as usize);
+        for row in mapped.chunks_exact(bytes_per_row) {
+            pixels.extend_from_slice(&row[..unpadded]);
+        }
+        drop(mapped);
+        staging.unmap();
+        Ok(pixels)
+    }
+}
+
+/// Host-owned pipelines built from the renderer's published shader text.
+struct HostPipelines {
+    uniform_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
+    sprite: [wgpu::RenderPipeline; 4],
+    mesh: [wgpu::RenderPipeline; 4],
+    white: wgpu::TextureView,
+}
+
+impl HostPipelines {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let uniform_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("animator browser host uniform layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let texture_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("animator browser host texture layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("animator browser host pipeline layout"),
+            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
+            immediate_size: 0,
+        });
+        let sprite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("animator browser host sprite shader"),
+            source: wgpu::ShaderSource::Wgsl(SPRITE_WGSL.into()),
+        });
+        let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("animator browser host mesh shader"),
+            source: wgpu::ShaderSource::Wgsl(MESH_WGSL.into()),
+        });
+        const CORNERS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
+        const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4
+        ];
+        let mesh_attributes: [wgpu::VertexAttribute; 2] =
+            MESH_VERTEX_ATTRIBUTES.map(|(shader_location, offset, components)| {
+                debug_assert_eq!(components, 2, "mesh vertex components");
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset,
+                    shader_location,
+                }
+            });
+        let build = |label: &'static str,
+                     shader: &wgpu::ShaderModule,
+                     vertex_entry: &'static str,
+                     fragment_entry: &'static str,
+                     buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                     blend: Option<BlendState>|
+         -> wgpu::RenderPipeline {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(vertex_entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let sprite: [wgpu::RenderPipeline; 4] = std::array::from_fn(|index| {
+            build(
+                "animator browser host sprite pipeline",
+                &sprite_shader,
+                "vs_sprite",
+                "fs_sprite",
+                &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &CORNERS,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 48,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &INSTANCE,
+                    }),
+                ],
+                blend_state(blend_mode(index)),
+            )
+        });
+        let mesh: [wgpu::RenderPipeline; 4] = std::array::from_fn(|index| {
+            build(
+                "animator browser host mesh pipeline",
+                &mesh_shader,
+                "vs_mesh",
+                "fs_mesh",
+                &[Some(wgpu::VertexBufferLayout {
+                    array_stride: MESH_VERTEX_BYTES as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &mesh_attributes,
+                })],
+                blend_state(blend_mode(index)),
+            )
+        });
+        let white = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("animator browser host white texel"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &white,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let white = white.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            uniform_layout,
+            texture_layout,
+            sprite,
+            mesh,
+            white,
+        }
+    }
+
+    /// Upload one uniform and bind it, independent of `mapped_at_creation`
+    /// support in the browser backend.
+    fn uniform(&self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> wgpu::BindGroup {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("animator browser host uniform"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytes);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("animator browser host uniform group"),
+            layout: &self.uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
+    }
+
+    /// Bind one texture and the host sampler.
+    fn texture(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("animator browser host texture group"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+}
+
+/// The host's answer to the adapter's per-batch request.
+struct BatchHost<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    pipelines: &'a HostPipelines,
+    sampler: &'a wgpu::Sampler,
+    resources: &'a RenderResources,
+    target_px: [f32; 2],
+    batches: &'a Cell<u32>,
+}
+
+impl HostBatches for BatchHost<'_> {
+    fn begin_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        key: &BatchKey,
+        kind: DrawKind,
+        tint: [f32; 4],
+    ) {
+        self.batches.set(self.batches.get() + 1);
+        let (view, texture_px) = match &key.texture {
+            Some(asset) => {
+                let texture = self
+                    .resources
+                    .require(asset)
+                    .expect("every textured batch has a resident asset");
+                (texture.view(), texture.size())
+            }
+            None => (&self.pipelines.white, [1, 1]),
+        };
+        let uniforms = match kind {
+            DrawKind::InstancedQuads => SpriteUniforms::new(self.target_px, key.region, texture_px)
+                .expect("valid sprite uniform")
+                .to_le_bytes()
+                .to_vec(),
+            DrawKind::Triangles => MeshUniforms::new(self.target_px, key.region, texture_px, tint)
+                .expect("valid mesh uniform")
+                .to_le_bytes()
+                .to_vec(),
+        };
+        let pipeline = match kind {
+            DrawKind::InstancedQuads => &self.pipelines.sprite[blend_index(key.blend)],
+            DrawKind::Triangles => &self.pipelines.mesh[blend_index(key.blend)],
+        };
+        let uniform = self.pipelines.uniform(self.device, self.queue, &uniforms);
+        let texture = self.pipelines.texture(self.device, view, self.sampler);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &uniform, &[]);
+        pass.set_bind_group(1, &texture, &[]);
+    }
+}
+
+fn blend_index(mode: BlendMode) -> usize {
+    match mode {
+        BlendMode::Normal => 0,
+        BlendMode::Additive => 1,
+        BlendMode::Multiply => 2,
+        BlendMode::Screen => 3,
+    }
+}
+
+fn blend_mode(index: usize) -> BlendMode {
+    match index {
+        0 => BlendMode::Normal,
+        1 => BlendMode::Additive,
+        2 => BlendMode::Multiply,
+        _ => BlendMode::Screen,
+    }
+}

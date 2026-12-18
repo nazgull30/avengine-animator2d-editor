@@ -1,0 +1,4 @@
+# `wasm-bindgen` output of the opt-in WebGPU package. Unlike the JSON adapter,
+# this package is never shipped: it only loads when a browser exposes WebGPU and
+# the caller opts in, so a checkout keeps no multi-megabyte GPU module.
+/pkg/*
