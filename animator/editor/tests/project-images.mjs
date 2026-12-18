@@ -83,7 +83,7 @@ const outDir = await mkdtemp(join(tmpdir(), "project-images-"));
 await mkdir(outDir, { recursive: true });
 await writeFile(join(outDir, "pixi-stub.mjs"), PIXI_STUB, "utf8");
 const pixiUrl = pathToFileURL(join(outDir, "pixi-stub.mjs")).href;
-for (const name of ["imageAssets", "projectImages", "imageHeader"]) {
+for (const name of ["decodedImage", "imageAssets", "projectImages", "imageHeader"]) {
   const source = await readFile(join(editorRoot, "src", `${name}.ts`), "utf8");
   await writeFile(
     join(outDir, `${name}.mjs`),
@@ -111,6 +111,28 @@ globalThis.createImageBitmap = async (file, options) => {
   const bitmap = await decode(file, options);
   bitmaps.push(bitmap);
   return bitmap;
+};
+
+// Minimal OffscreenCanvas for the straight-alpha raster path: synthetic texels
+// only, so this test opens no image and makes no colour claim.
+globalThis.OffscreenCanvas = class {
+  constructor(width, height) {
+    this.width = width;
+    this.height = height;
+  }
+  getContext() {
+    const canvas = this;
+    return {
+      drawImage(bitmap) {
+        canvas.source = bitmap;
+      },
+      getImageData(x, y, width, height) {
+        const data = new Uint8ClampedArray(width * height * 4);
+        data.fill(9);
+        return { data };
+      },
+    };
+  }
 };
 
 const failures = [];
@@ -217,6 +239,70 @@ await test("dispose releases every entry and bumps the generation", async () => 
   assert.equal(held.every((bitmap) => bitmap.closed), true);
   assert.equal(registry.generation, 3);
   assert.deepEqual(registry.ids(), []);
+});
+
+await test("one decode serves the GPU bytes and the Pixi adapter", async () => {
+  const registry = new ImageAssets();
+  await registry.load("body", fileOf(PNG_A));
+  const decoded = registry.decoded("body");
+  assert.equal(decoded.width, 8);
+  assert.equal(decoded.height, 4);
+  assert.equal(decoded.alpha, "premultiplied");
+  assert.equal(decoded.bitmap, bitmaps.at(-1));
+  const before = bitmaps.length;
+  const first = await decoded.rgba8();
+  const again = await decoded.rgba8();
+  assert.equal(first, again);
+  assert.equal(first.data.length, 8 * 4 * 4);
+  assert.equal(bitmaps.length, before);
+  const texture = registry.resolve("body");
+  assert.equal(texture.source.resource, decoded.bitmap);
+  assert.equal(registry.resolve("body"), texture);
+  registry.dispose();
+});
+
+await test("replacement, clear and disposal release the decoded image once", async () => {
+  const registry = new ImageAssets();
+  await registry.load("body", fileOf(PNG_A));
+  const first = registry.decoded("body");
+  await registry.load("body", fileOf(WEBP_A));
+  assert.equal(first.disposed, true);
+  assert.equal(first.bitmap.closed, true);
+  assert.equal(registry.decoded("body").bitmap, bitmaps.at(-1));
+  const current = registry.decoded("body");
+  registry.clear("body");
+  assert.equal(current.disposed, true);
+  assert.equal(registry.decoded("body"), undefined);
+  registry.dispose();
+  assert.equal(current.bitmap.closed, true);
+});
+
+await test("a superseded decode releases its image without publishing", async () => {
+  const registry = new ImageAssets();
+  let releaseFirst;
+  const gate = new Promise((resolveGate) => {
+    releaseFirst = resolveGate;
+  });
+  decode = async (file) => {
+    if (file.name === "slow.png") await gate;
+    return { width: 2, height: 1, file, closed: false, close() { this.closed = true; } };
+  };
+  const slow = registry.load("body", fileOf(PNG_A, "slow.png"));
+  const fast = registry.load("body", fileOf(WEBP_A, "fast.png"));
+  releaseFirst();
+  assert.equal(await slow, false);
+  assert.equal(await fast, true);
+  const recent = bitmaps.slice(-2);
+  const stale = recent.find((bitmap) => bitmap.file.name === "slow.png");
+  const current = recent.find((bitmap) => bitmap.file.name === "fast.png");
+  assert.equal(stale.closed, true);
+  assert.equal(current.closed, false);
+  assert.equal(registry.decoded("body").bitmap, current);
+  registry.dispose();
+  decode = async (file) => ({
+    width: 8, height: 4, file, closed: false,
+    close() { this.closed = true; },
+  });
 });
 
 // ---------------------------------------------------------------------------
