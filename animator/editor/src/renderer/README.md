@@ -206,6 +206,14 @@ webgl2 stage:   real editor, backend webgl2, playback 0.000->0.083 s,
                  resize 760x187->580x131, restore generation 2, edit exported
 ```
 
+## Clean capture
+
+[`../capture/README.md`](../capture/README.md) describes the independent capture
+path: an offscreen `BrowserRenderer.create` target, an explicit camera, time and
+background alpha, and `read_pixels` instead of a canvas snapshot. It shares the
+Rust frame preparation with this stage but owns no canvas, so it is the contract
+PNG and video workers use for reproducible pixels.
+
 ### Deliberate gaps
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
