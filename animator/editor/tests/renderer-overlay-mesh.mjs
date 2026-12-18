@@ -8,6 +8,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   BRUSH_WIDTH,
+  CORRECTIVE_DASH,
+  CORRECTIVE_GUIDE_WIDTH,
+  CORRECTIVE_INK,
+  CORRECTIVE_RADIUS,
+  DEFORM_INK,
+  DEFORM_RADIUS,
   LOCK_SIZE,
   SELECTED_RADIUS,
   VERTEX_RADIUS,
@@ -240,4 +246,95 @@ test("hit testing keeps the nearest vertex and rejects unusable input", () => {
   assert.equal(meshVertexAt(near, camera, { x: 5000, y: 5000 }), undefined);
   assert.equal(meshVertexAt(near, { ...camera, scale: 0 }, pointer), undefined);
   assert.equal(meshVertexAt(near, camera, pointer, -1), undefined);
+});
+
+const corrective = [
+  { vertex: 1, offset: { x: 0.4, y: -0.2 } },
+  { vertex: 3, offset: { x: 0, y: 0 } },
+];
+
+test("the corrective preview is independent of the weight rows", () => {
+  for (const camera of cameras) {
+    const scene = meshOverlay({ positions, triangles, view: camera, corrective });
+    assert.equal(scene.markers.length, 0, "no weight row is required");
+    assert.equal(scene.corrective.length, 2);
+    const spokes = lines(scene).filter((p) => p.stroke.color === CORRECTIVE_INK);
+    assert.equal(spokes.length, 2);
+    assert.deepEqual(spokes[0].stroke.dash, CORRECTIVE_DASH);
+    assert.equal(spokes[0].stroke.width, CORRECTIVE_GUIDE_WIDTH);
+    const first = scene.corrective[0];
+    assert.deepEqual(first.point, worldToScreen(camera, positions[1]));
+    assert.deepEqual(
+      first.displaced,
+      worldToScreen(camera, { x: 2.4, y: -0.2 }),
+      `displaced point under ${JSON.stringify(camera)}`,
+    );
+    const ghost = circles(scene).filter((p) => p.stroke?.color === CORRECTIVE_INK);
+    assert.equal(ghost.length, 2);
+    assert.equal(ghost[0].r, CORRECTIVE_RADIUS, "the ghost keeps its screen radius");
+    assert.equal(ghost[0].fill, undefined);
+    assert.equal(meshVertexAt(positions, camera, first.point), 1);
+  }
+  assert.equal(meshOverlay({ positions, triangles, view, wireframe: false, corrective }).corrective.length, 2);
+});
+
+test("the deform accent marks keyed vertices without touching the palette", () => {
+  const plain = meshOverlay({ positions, triangles, view, weights, bone: "root" });
+  const scene = meshOverlay({ positions, triangles, view, weights, bone: "root", deform: [0, 2, 9] });
+  assert.deepEqual(scene.deform.map((m) => m.index), [0, 2], "out-of-range indices are skipped");
+  assert.deepEqual(
+    scene.markers.map((m) => m.point),
+    plain.markers.map((m) => m.point),
+    "weight markers do not move",
+  );
+  assert.deepEqual(
+    circles(scene).map((p) => p.fill?.color ?? null),
+    circles(plain).map((p) => p.fill?.color ?? null),
+    "no weight fill is recoloured",
+  );
+  const diamonds = scene.primitives.filter((p) => p.kind === "polygon");
+  assert.equal(diamonds.length, 2);
+  assert.equal(diamonds[0].stroke.color, DEFORM_INK);
+  assert.equal(diamonds[0].points.length, 4);
+  const centre = worldToScreen(view, positions[0]);
+  assert.deepEqual(diamonds[0].points[0], { x: centre.x, y: centre.y - DEFORM_RADIUS });
+  assert.deepEqual(diamonds[0].points[2], { x: centre.x, y: centre.y + DEFORM_RADIUS });
+  assert.equal(diamonds[0].fill, undefined);
+});
+
+test("corrective and deform accents draw together, after the weight markers", () => {
+  const scene = meshOverlay({
+    positions,
+    triangles,
+    view: { ...view, mirror: true },
+    weights,
+    bone: "root",
+    selected: 1,
+    brush: { center: { x: 1, y: 1 }, radius: 12 },
+    corrective,
+    deform: [0],
+  });
+  const order = scene.primitives.map((p) =>
+    p.stroke?.color === CORRECTIVE_INK
+      ? "corrective"
+      : p.kind === "polygon"
+        ? "deform"
+        : p.kind === "rect"
+          ? "lock"
+          : p.kind === "line"
+            ? "edge"
+            : p.fill
+              ? "weight"
+              : "other",
+  );
+  assert.deepEqual(order.slice(0, 5), ["edge", "edge", "edge", "edge", "edge"]);
+  assert.equal(order.filter((kind) => kind === "weight").length, 4);
+  assert.ok(order.lastIndexOf("weight") < order.indexOf("corrective"), "accents draw over the fills");
+  assert.ok(order.indexOf("corrective") < order.indexOf("deform"));
+  assert.equal(scene.corrective[0].point.x, 2 * view.x - worldToScreen(view, positions[1]).x);
+  assert.equal(meshOverlay({ positions, triangles, view, corrective: [{ vertex: 9, offset: { x: 1, y: 1 } }] }).corrective.length, 0);
+  assert.equal(
+    meshOverlay({ positions, triangles, view, corrective: [{ vertex: 0, offset: { x: Number.NaN, y: 0 } }] }).corrective.length,
+    0,
+  );
 });

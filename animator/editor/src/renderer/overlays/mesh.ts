@@ -10,7 +10,9 @@ import type { Vec2 } from "../../session/types";
 import {
   circle,
   line,
+  polygon,
   rect,
+  screenLine,
   type OverlayPrimitive,
 } from "./primitives.ts";
 import {
@@ -33,6 +35,15 @@ export const LOCK_LIGHT_WIDTH = 2;
 export const WIREFRAME_WIDTH = 1;
 export const WIREFRAME_ALPHA = 0.75;
 export const BRUSH_WIDTH = 1.5;
+/** Corrective preview accent, deliberately outside the influence palette. */
+export const CORRECTIVE_INK = 0xff5ad1;
+/** Keyed deformation accent, distinct from the palette and the corrective one. */
+export const DEFORM_INK = 0x9ae66e;
+export const CORRECTIVE_RADIUS = VERTEX_RADIUS + 3;
+export const DEFORM_RADIUS = VERTEX_RADIUS + 2;
+export const CORRECTIVE_GUIDE_WIDTH = 1.5;
+/** Dash pattern in screen pixels for the corrective spoke and ghost ring. */
+export const CORRECTIVE_DASH: readonly number[] = [3, 2];
 
 /** The weight cells of one mesh, as stored on a concrete mesh attachment. */
 export type MeshWeights = {
@@ -56,6 +67,15 @@ export type MeshOverlayInput = {
   selected?: number;
   /** Brush centre in world units, radius in screen pixels. */
   brush?: { center: Vec2; radius: number };
+  /**
+   * The corrective offsets the current pose blends, one entry per moved
+   * vertex, expressed in the same document space as `positions` (the caller
+   * applies the attachment transform). Drawn independently of the active bone
+   * and of `painting`, so a corrective preview and a weight edit share a frame.
+   */
+  corrective?: readonly { vertex: number; offset: Vec2 }[];
+  /** Vertices the sampled keyed deformation track moves, by index. */
+  deform?: readonly number[];
   wireframe?: boolean;
 };
 
@@ -66,17 +86,44 @@ export type MeshVertexMarker = {
   selected: boolean;
 };
 
+export type MeshCorrectiveMarker = {
+  index: number;
+  /** Where the sampled position draws the vertex. */
+  point: ScreenPoint;
+  /** Where the blended corrective offset moves it. */
+  displaced: ScreenPoint;
+};
+
+export type MeshDeformMarker = { index: number; point: ScreenPoint };
+
 export type MeshOverlay = {
-  /** Draw in order: wireframe, each vertex fill and its lock outline, selection, brush. */
+  /**
+   * Draw in order: wireframe, each vertex fill and its lock outline, the
+   * corrective and deform accents, selection, brush.
+   */
   primitives: OverlayPrimitive[];
   /** One entry per influence-coloured vertex, for hit alignment checks. */
   markers: MeshVertexMarker[];
+  /** One entry per blended corrective vertex, independent of the weight rows. */
+  corrective: MeshCorrectiveMarker[];
+  /** One entry per keyed deformation vertex. */
+  deform: MeshDeformMarker[];
   selection?: { index: number; point: ScreenPoint };
   brush?: { x: number; y: number; radius: number };
 };
 
 function usable(view: ViewTransform) {
   return Number.isFinite(view.scale) && view.scale > 0;
+}
+
+/** Four screen points of a screen-pixel diamond, used for deform markers. */
+function diamond(point: ScreenPoint, radius: number): ScreenPoint[] {
+  return [
+    { x: point.x, y: point.y - radius },
+    { x: point.x + radius, y: point.y },
+    { x: point.x, y: point.y + radius },
+    { x: point.x - radius, y: point.y },
+  ];
 }
 
 /** Unique triangle edges, each pair once, in first-seen order. */
@@ -109,7 +156,7 @@ export function meshEdges(
 export function meshOverlay(input: MeshOverlayInput): MeshOverlay {
   const primitives: OverlayPrimitive[] = [];
   const markers: MeshVertexMarker[] = [];
-  const overlay: MeshOverlay = { primitives, markers };
+  const overlay: MeshOverlay = { primitives, markers, corrective: [], deform: [] };
   const { positions, view } = input;
   if (!usable(view)) return overlay;
 
@@ -165,6 +212,43 @@ export function meshOverlay(input: MeshOverlayInput): MeshOverlay {
       }
       markers.push({ index, point, locked: isLocked, selected: isSelected });
     }
+  }
+
+  // Corrective and deform accents are independent of the weight painting
+  // state: they style geometry a pose drives rather than the active influence,
+  // so both can share one frame and neither recolours a weight marker.
+  for (const entry of input.corrective ?? []) {
+    const base = positions[entry.vertex];
+    const offset = entry.offset;
+    if (!base || !Number.isFinite(offset?.x) || !Number.isFinite(offset?.y)) continue;
+    const displaced = { x: base.x + offset.x, y: base.y + offset.y };
+    const from = worldToScreen(view, base);
+    const to = worldToScreen(view, displaced);
+    // A dashed spoke shows the applied offset; the ghost ring marks where the
+    // shape lands, so the authored position stays visible underneath.
+    primitives.push(
+      screenLine(from, to, {
+        color: CORRECTIVE_INK,
+        width: CORRECTIVE_GUIDE_WIDTH,
+        dash: CORRECTIVE_DASH,
+      }),
+    );
+    primitives.push(
+      circle(view, displaced, CORRECTIVE_RADIUS, {
+        stroke: { color: CORRECTIVE_INK, width: 2, dash: CORRECTIVE_DASH },
+      }),
+    );
+    overlay.corrective.push({ index: entry.vertex, point: from, displaced: to });
+  }
+
+  for (const index of input.deform ?? []) {
+    const position = positions[index];
+    if (!position) continue;
+    const point = worldToScreen(view, position);
+    primitives.push(
+      polygon(diamond(point, DEFORM_RADIUS), undefined, { color: DEFORM_INK, width: 2 }),
+    );
+    overlay.deform.push({ index, point });
   }
 
   const selected = input.selected;

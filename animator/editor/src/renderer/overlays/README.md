@@ -11,7 +11,7 @@ overlay encoder can draw the same data without a second projection path.
 | [`primitives.ts`](primitives.ts) | Line, polyline, polygon, circle and rect primitives with resolved stroke/fill defaults and bounds |
 | [`skeletal.ts`](skeletal.ts) | Bones, joints, world axes and every editor handle kind |
 | [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles and the sampled motion guide |
-| [`mesh.ts`](mesh.ts) | Triangle wireframe, influence-coloured vertices, weight locks, the selected vertex, brush feedback and vertex hit testing |
+| [`mesh.ts`](mesh.ts) | Triangle wireframe, influence-coloured vertices, weight locks, the selected vertex, brush feedback, corrective and deform accents and vertex hit testing |
 | [`weightColors.ts`](weightColors.ts) | The five-stop influence palette shared with the PixiJS weight overlay |
 
 ## Camera contract
@@ -57,6 +57,17 @@ stroke paints the same screen area at any zoom. `meshVertexAt` picks the nearest
 vertex within a screen-pixel radius through `screenToWorld`, which keeps drawing
 and pointer hits aligned under pan, zoom, mirror and a device-pixel camera.
 
+Two further accents describe geometry rather than weights, and neither needs an
+active bone or a `painting` flag. `corrective` takes the offsets the current pose
+blends as `{ vertex, offset }` pairs in the same document space as `positions`: a
+dashed `CORRECTIVE_INK` spoke shows the applied offset and a dashed ghost ring of
+`CORRECTIVE_RADIUS` marks where the shape lands, so a corrective preview and a
+weight edit share one frame. `deform` takes the vertex indices a sampled keyed
+deformation track moves and rings each in a `DEFORM_INK` diamond of
+`DEFORM_RADIUS`. Both accents draw over the weight fills and leave every weight
+colour, lock, selection and brush primitive untouched; `MeshOverlay.corrective`
+and `MeshOverlay.deform` expose the drawn points for text-only pixel checks.
+
 ## Verification
 
 ```sh
@@ -66,6 +77,8 @@ node --experimental-strip-types --test tests/renderer-overlay-skeletal.mjs
 node --experimental-strip-types --test tests/renderer-overlay-path.mjs
 node --experimental-strip-types --test tests/renderer-overlay-mesh.mjs
 ./node_modules/.bin/tsc --noEmit
+node tests/renderer-overlay-mesh-browser.mjs
+node tests/renderer-overlay-canvas-browser.mjs
 ```
 
 The tests need no browser and no GPU. They compare projected primitives against
@@ -75,7 +88,14 @@ midpoint, verify every handle kind has a shape and that the draw description is
 plain serializable data. The mesh suite additionally checks edge deduplication,
 influence colours and locks per bone, screen-constant brush and marker radii,
 vertex hit rounding at five cameras, mirror symmetry, device-pixel double
-projection and stateless undo/redo/cancellation descriptions. Fixtures live in
+projection and stateless undo/redo/cancellation descriptions. The two
+`*-browser.mjs` fixtures need Playwright, Chromium and esbuild instead: they
+bundle the modules in memory, paint the descriptions with the shared Canvas2D
+painter at device-pixel ratios 1 and 2, and assert on numeric `getImageData`
+pixels. The mesh fixture covers the influence palette, per-bone locks, selection
+and brush rings and the corrective and deform accents, and it checks that the
+pixel under every drawn vertex is the vertex `meshVertexAt` picks under five
+cameras. Fixtures live in
 [`tests/fixtures/webgpu-overlays.mjs`](../../../tests/fixtures/webgpu-overlays.mjs).
 
 ## Deliberate gaps
@@ -87,7 +107,7 @@ projection and stateless undo/redo/cancellation descriptions. Fixtures live in
 - Labels carry position and text only; the renderer supplies the font metrics.
 - Bone input is explicit `from`/`to` world points, so the caller derives the
   bone segment from the sampled node frame and its authored length.
-- The mesh builder describes corrective and deform states through the resolved
-  `positions` only; distinct corrective preview styling is deferred with the
-  live edit checks. Vertex picking is implemented, triangle and edge picking are
-  not, and undo/redo remain document history rather than overlay state.
+- The mesh builder draws the authored, corrective and deform positions it is
+  given; it does not re-triangulate a corrected mesh. Vertex picking is
+  implemented, triangle and edge picking are not, and undo/redo remain document
+  history rather than overlay state.
