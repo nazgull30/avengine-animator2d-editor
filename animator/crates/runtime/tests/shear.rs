@@ -10,8 +10,8 @@ use avengine_animator_runtime::{
     compose_world, inherited_parent_frame, sample,
 };
 use avengine_animator_schema::{
-    AnimDocument, Constraint, ConstraintKind, Interpolation, SCHEMA_VERSION_V2, Transform2d, Vec2,
-    Vec2Key,
+    AnimDocument, Constraint, ConstraintKind, Interpolation, PathMode, PathSegment, PathSpec,
+    SCHEMA_VERSION_V2, Transform2d, Vec2, Vec2Key,
 };
 
 const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -441,6 +441,100 @@ fn constraints_keep_the_sampled_shear() {
         node(&sampled, "body").world.mul(Affine2::from_transform(arm.local)),
         "arm world after the limit",
     );
+}
+
+/// Straight path along `+X`, long enough for the two-joint chain below.
+fn chain_path() -> PathSpec {
+    PathSpec::new(
+        Vec2::ZERO,
+        vec![PathSegment::Line {
+            to: Vec2::new(4.0, 0.0),
+        }],
+        false,
+    )
+}
+
+fn push_chain_path(document: &mut AnimDocument, mode: PathMode, blend: f64) {
+    document.constraints.push(Constraint {
+        id: "chain_on_path".into(),
+        name: String::new(),
+        enabled: true,
+        blend,
+        kind: ConstraintKind::BonePath {
+            chain: vec!["body".into(), "arm".into()],
+            path: chain_path(),
+            spacing: 1.0,
+            start: 0.5,
+            mode,
+        },
+    });
+    document.validate().expect("bone_path rig validates");
+}
+
+fn world_origin(sample: &Sample, id: &str) -> Vec2 {
+    let world = node(sample, id).world;
+    Vec2::new(world.tx, world.ty)
+}
+
+#[test]
+fn bone_path_keeps_keyed_shear_and_the_tangent() {
+    let mut document = keyed_document();
+    document.schema_version = SCHEMA_VERSION_V2;
+    push_chain_path(&mut document, PathMode::Tangent, 1.0);
+
+    let sampled = sample(&document, &request(Some("idle"), 0.6)).expect("path samples");
+    let body = node(&sampled, "body");
+    approx(body.local.shear.x, 0.3, "keyed shear x survives placement");
+    approx(body.local.shear.y, 0.1, "keyed shear y survives placement");
+    let origin = world_origin(&sampled, "body");
+    approx(origin.x, 0.5, "body x at the first sample");
+    approx(origin.y, 0.0, "body y at the first sample");
+    approx(body.world.m21.atan2(body.world.m11), 0.0, "x axis follows the tangent");
+    let arm_origin = world_origin(&sampled, "arm");
+    approx(arm_origin.x, 1.5, "arm x at the next sample");
+    approx(arm_origin.y, 0.0, "arm y at the next sample");
+
+    let mut half = document.clone();
+    half.constraints[0].blend = 0.5;
+    let half_sampled = sample(&half, &request(Some("idle"), 0.6)).expect("half blend samples");
+    let half_body = node(&half_sampled, "body");
+    approx(half_body.local.shear.x, 0.3, "half blend keeps shear x");
+    approx(half_body.local.shear.y, 0.1, "half blend keeps shear y");
+}
+
+#[test]
+fn bone_path_chain_scale_spans_with_shear() {
+    let mut document = keyed_document();
+    document.schema_version = SCHEMA_VERSION_V2;
+    push_chain_path(&mut document, PathMode::ChainScale, 1.0);
+
+    let sampled = sample(&document, &request(Some("idle"), 0.6)).expect("spanning path samples");
+    let body = node(&sampled, "body");
+    approx(body.local.shear.x, 0.3, "spanning keeps shear x");
+    approx(body.local.shear.y, 0.1, "spanning keeps shear y");
+    let origin = world_origin(&sampled, "body");
+    approx(origin.x, 0.5, "spanning body x at the first sample");
+    approx(origin.y, 0.0, "spanning body y at the first sample");
+    let arm_origin = world_origin(&sampled, "arm");
+    approx(arm_origin.x, 1.5, "spanning arm x at the next sample");
+    approx(arm_origin.y, 0.0, "spanning arm y at the next sample");
+}
+
+#[test]
+fn bone_path_chain_scale_keeps_a_mirrored_scale_with_shear() {
+    let mut document = fixture();
+    document.schema_version = SCHEMA_VERSION_V2;
+    document.skeleton.nodes[1].local = sheared(trs(0.0, 1.5, 0.0, -1.0, 1.0), 0.3, 0.1);
+    push_chain_path(&mut document, PathMode::ChainScale, 1.0);
+
+    let sampled = sample(&document, &request(None, 0.0)).expect("mirrored spanning samples");
+    let body = node(&sampled, "body");
+    approx(body.local.shear.x, 0.3, "mirrored joint keeps shear x");
+    approx(body.local.shear.y, 0.1, "mirrored joint keeps shear y");
+    assert!(body.local.scale.x < 0.0, "mirrored x scale keeps its sign");
+    let arm_origin = world_origin(&sampled, "arm");
+    approx(arm_origin.x, 1.5, "mirrored chain reaches the next sample x");
+    approx(arm_origin.y, 0.0, "mirrored chain reaches the next sample y");
 }
 
 #[test]
