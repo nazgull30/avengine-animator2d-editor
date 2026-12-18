@@ -85,6 +85,8 @@ export type GpuRenderer = {
   presents_to_canvas: boolean;
   device_is_lost: boolean;
   device_lost_message: string;
+  /** WebGL2 canvas context lost; the generation has to be rebuilt. */
+  context_lost: boolean;
   load_ron(source: string): void;
   /** Present a draft document from a live gizmo drag, without committing. */
   preview_ron(source: string): void;

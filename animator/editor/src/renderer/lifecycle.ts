@@ -41,7 +41,12 @@ export type StageSnapshot = {
 export type StageState = "idle" | "building" | "ready" | "failed" | "disposed";
 
 /** Why a generation was rebuilt; a restore is the case this module exists for. */
-export type RebuildReason = "start" | "context-restored" | "surface-lost" | "resize";
+export type RebuildReason =
+  | "start"
+  | "context-restored"
+  | "device-lost"
+  | "surface-lost"
+  | "resize";
 
 export type StageLifecycleOptions<TRenderer> = {
   /** Build one generation. A rejection is a fallback, not a crash. */

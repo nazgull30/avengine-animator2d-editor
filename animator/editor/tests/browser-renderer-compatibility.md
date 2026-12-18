@@ -18,8 +18,8 @@ and exits zero, because the PixiJS stage is still a correct studio.
 
 ## Measured coverage
 
-Four runs on the host, Chromium 160.0.8195.19 (Playwright 1.66.0, headed, Metal);
-the switching rows repeat in every run and the rest come from the first:
+Measured on the host, Chromium 161.0.8219.4 (Playwright 1.66.1, headed, Metal);
+the switching and recovery rows come from one full run.
 
 | Browser surface | Value |
 | --- | --- |
@@ -34,12 +34,14 @@ the switching rows repeat in every run and the rest come from the first:
 | `requestAdapter` throws | WebGL2 | 60 colours, 3.7 % non-uniform |
 | `navigator.gpu` deleted (as a real browser without WebGPU) | WebGL2 | 60 colours, resize 75 colours, context restore generation 2 with 75 colours, 120 frames p50 16.7 ms / p95 18.5 ms, no `webgpu/` request |
 | WebGPU and WebGL2 both unavailable | PixiJS | localized sentence, 506 colours |
-| WebGPU device destroyed | PixiJS | localized "device was lost" sentence, unsaved edit exported |
-| Repeated project opens (Orbit, Fabric, Ribbon ×2) on forced WebGL2 | WebGL2 | six opens, one wasm fetch, 5 to 6 fresh host nodes, 6 WebGL2 devices, +3.7 to +8.4 MiB JS heap, no page error |
-| Repeated project opens on WebGPU | WebGPU | six opens, one wasm fetch, 5 to 6 fresh host nodes, 6 WebGPU devices, +3.9 to +10.0 MiB JS heap, no page error |
-| Three opens in one burst on WebGL2 (superseded builds) | WebGL2 | 3 devices requested, one canvas, a presented frame, no page error |
+| WebGPU device destroyed | WebGPU | one replacement device, generation 2, 506 colours, unsaved edit exported |
+| Repeated project opens (Orbit, Fabric, Ribbon ×2) on forced WebGL2 | WebGL2 | six opens, one wasm fetch, 0 fresh canvases, 0 new WebGL2 devices, 18.2 → 25.1 MiB JS heap (+6.6), no page error |
+| Repeated project opens on WebGPU | WebGPU | six opens, one wasm fetch, 0 fresh canvases, 0 new WebGPU devices, 18.3 → 17.4 MiB JS heap (−0.9), no page error |
+| A device destroyed after six WebGPU opens | WebGPU | one replacement device, generation 2, 506 colours, the same artwork replayed, stored preference untouched |
+| Three opens in one burst on WebGL2 (superseded builds) | WebGL2 | 0 devices requested, one canvas, a presented frame, no page error |
 | A lost context and a project open racing the restore | WebGL2 | the new stage presents on WebGL2, no fallback, no page error |
 | Stored `webgpu` choice, no query override, then a project open | WebGL2 | backend unchanged, storage still `webgpu` |
+| Temporary fallback with `webgpu` stored, then the environment recovers | WebGPU | PixiJS during the fallback, storage still `webgpu`, the next project retries the Rust stage on one fresh device |
 | Default start | PixiJS | no GPU package requested |
 
 The `webgpu/` package is fetched once on the WebGPU path and never on the
@@ -59,26 +61,36 @@ Rust canvas cannot be masked by PixiJS.
   listener in its own `Drop` before those closures are freed, so the error
   cannot occur instead of being tolerated: all four runs after the fix raised
   no uncaught page error, and the harness fails on any page error at all.
-- **A new Rust device per project open.** Opening an example remounts the
-  editor (`key={generation}` in `main.tsx`), so the stage host, its canvas and
-  its GPU device are rebuilt. Four runs measured one device per open on both
-  backends (six opens, six devices) and a JS heap growth of 3.7–10.0 MiB.
-  Reusing the device would mean hoisting the generation out of the remounted
-  editor while keeping its checkpoint namespace, texture replacements and
-  context restoration intact: that is independent work, recorded here rather
-  than attempted. GPU memory is not measurable from the page, so this is a
-  JS-heap observation, not a proven GPU leak.
+- **One Rust device across project opens.** Opening an example remounts the
+  editor, but the primary stage now keeps its canvas, surface and device in a
+  small module cache between mounts. Six opens on either backend requested no
+  new device and created no fresh canvas, and the third row above shows the
+  first and second visits to each example presenting the same artwork
+  signature. Replacing a project clears the previous document, plan and
+  texture set before the new uploads, so the reused host cannot present stale
+  art. Only the primary stage uses the cache; previews and captures own their
+  renderers. GPU memory is not measurable from the page, so the heap figures
+  stay a JS-heap observation, not a proven GPU measurement.
+- **A lost WebGPU device is recreated, not demoted.** Destroying the device
+  while the editor was idle produced exactly one replacement device, advanced
+  the generation to 2, replayed the current project and playhead and presented
+  the same artwork again. The stored renderer preference was untouched, so a
+  transient loss no longer forgets the choice. A lost WebGL2 context discards
+  its host for the same reason, and the restore rebuilds on a fresh canvas.
 - **The remembered renderer choice survives a supported project switch.**
   With `avengine.animator.renderer` set to `webgpu` and no `?renderer=`
   override, opening another project keeps the WebGL2 stage and leaves the
   stored value alone. A test that starts without either is initialization, not
-  preference loss. A fallback does write `pixi` to storage (`onFallback` in
-  `main.tsx`), so a fixture the host cannot replay reports `exception` and
-  forgets the choice; the harness distinguishes the two by reading storage.
-- **A lost WebGPU device returns to PixiJS, not WebGL2**, even when WebGL2 is
-  available. That matches the localized copy and the fallback contract; it is
-  recorded because it is the one step that does not try the ordered backends
-  again.
+  preference loss.
+- **A temporary fallback ends only the current presentation.** With `webgpu`
+  stored and both Rust backends declined for one mount, the editor presents
+  PixiJS and writes nothing to storage. Once the environment recovers, the
+  next project open presents on the Rust stage again on one fresh device, so
+  a transient failure no longer forgets the choice; only the explicit PixiJS
+  selection clears it.
+- **A lost WebGPU device now returns on a fresh device.** It used to fall back
+  to PixiJS even when WebGL2 was available; the replacement path keeps the
+  requested backend because the remembered preference stays `webgpu`.
 - **Capability detection is presence-based** (`"gpu" in navigator`). A test
   that only sets `navigator.gpu = undefined` still makes the studio fetch the
   WebGPU package before falling back; a real browser without WebGPU has no such
