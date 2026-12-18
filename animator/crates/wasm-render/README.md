@@ -22,6 +22,11 @@ A second package adds wgpu's WebGL2 backend for a browser whose
 browser never downloads GL code and both packages share the frame, shaders,
 pipelines and readback.
 
+Both backends present to a canvas as well as offscreen. A canvas generation
+records the shared frame into the surface texture and presents it, so a frame
+costs one submission and never copies a pixel back; the offscreen generation
+keeps the exact readback the receipts measure.
+
 ## What it reuses
 
 - `avengine-animator-render::Frame::from_document` builds the frame from a
@@ -56,6 +61,7 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `webgpu_available()` | one boolean, `false` in Node |
 | `webgl2_available()` | one boolean; the WebGL2 package reports whether the page can create a WebGL2 context |
 | `BrowserRenderer.create_webgl2(width, height)` | async; offscreen WebGL2 host with the same readback, or rejects with a message |
+| `BrowserRenderer.create_webgl2_for_canvas(canvas, width, height)` | async; presents every WebGL2 frame to the caller's `<canvas>`, or rejects with a message |
 | `BrowserRenderer.create(width, height)` | async; offscreen target for readback, or rejects with a message |
 | `BrowserRenderer.create_for_canvas(canvas, width, height)` | async; presents to the caller's `<canvas>` surface |
 | `adapter_name`, `adapter_backend`, `adapter_driver`, `max_texture_dimension` | host identity, read once |
@@ -65,11 +71,11 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `clear_plan()` | forget the plan; the next plan frame reports an error |
 | `encode_frame(clip, time_s, scale, origin_x, origin_y)` | the single-clip recipe path, five primitives in |
 | `encode_plan_frame(time_s, scale, origin_x, origin_y)` | the playback path: only time and presentation cross per frame |
-| `draw()` | records every prepared frame into one host pass, submits and presents; returns a surface status code |
-| `recover_surface()` | rebuilds a lost canvas surface, keeping prepared frames and textures |
-| `resize(width, height)` | follows the canvas backing store without a document reload |
-| `presents_to_canvas`, `surface_format`, `device_is_lost`, `device_lost_message` | read-only presentation and loss state |
-| `read_pixels()` | async; `width * height * 4` top-down RGBA8 bytes, row padding removed |
+| `draw()` | records every prepared frame into one host pass, submits and presents; returns `0` presented, `1` lost or outdated surface, `2` present timeout, `3` no canvas texture, `4` device lost, `5` canvas context lost |
+| `recover_surface()` | rebuilds an outdated canvas surface, keeping prepared frames and textures; a lost context reports that a new renderer is needed |
+| `resize(width, height)` | follows the canvas backing store and reconfigures the surface without a document reload |
+| `presents_to_canvas`, `surface_format`, `canvas_alpha_mode`, `context_lost`, `device_is_lost`, `device_lost_message` | read-only presentation and loss state |
+| `read_pixels()` | async; `width * height * 4` top-down RGBA8 bytes, row padding removed; refuses on a canvas generation |
 | `prepared_frames`, `last_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters |
 
 `FrameReceipt` exposes `items`, `quads`, `meshes`, `mesh_vertices`,
@@ -141,6 +147,10 @@ AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
 NODE_PATH="$PWD/runs/node_modules" \
 AVENGINE_WASM_RENDER_PKG="$PWD/runs/wasm-render-webgl" \
   node animator/crates/wasm-render/tests/webgl2_pixels.mjs
+
+NODE_PATH="$PWD/runs/node_modules" \
+AVENGINE_WASM_RENDER_PKG="$PWD/runs/wasm-render-webgl" \
+  node animator/crates/wasm-render/tests/webgl2_canvas.mjs
 ```
 
 `tests/package.mjs` stages each package next to a `{"type":"module"}`
@@ -169,6 +179,19 @@ frame with one sprite and one mesh item, the same frame drawn with a flat
 one-pixel upload in a fresh generation (different pixels, two colours instead
 of dozens), and the committed slot range mask fixture rendered with and
 without its mask, where the mask may only remove already painted pixels.
+`tests/webgl2_canvas.mjs` is the presentation receipt. It builds a
+`create_webgl2_for_canvas` generation on a real `<canvas>` in the same
+GPU-less page and compares a Chromium screenshot of that element with the same
+frame read back from an offscreen generation: painted coverage, colour count,
+painted centroid, a fully opaque alpha range, and per-pixel agreement on the
+painted texels only, so an upside-down present cannot pass on background
+alone. It also asserts that `read_pixels()` refuses on a canvas generation,
+that `resize` moves the backing store and the present, that a
+`WEBGL_lose_context` loss reports status `5` and a recovery message while a
+rebuilt generation on the same canvas after `restoreContext()` presents the
+same pixels, and that a Chromium with WebGL disabled reports no WebGL2,
+rejects `create_webgl2_for_canvas` with `the browser offers no WebGL2 context`
+and still fails the WebGPU entry point on `navigator.gpu`.
 
 ### Measured result
 
@@ -229,29 +252,68 @@ rather than a second implementation of it. The clipping fixture draws four
 overlapping eight-pixel rectangles in a `320x160` target; masking the middle two
 removes exactly the `128` pixels they covered and adds none.
 
+The presenting generation on the same host, measured from a Chromium screenshot
+of the `<canvas>` element at device scale 1 against the offscreen readback of
+the same frame:
+
+```text
+browser WebGL2 canvas presentation
+adapter: ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)),
+         SwiftShader driver) (Gl), format Rgba8Unorm, alpha Opaque, max texture 2048
+webgpu false, webgl2 true, navigator.gpu undefined, draw code 0, readback refused: true
+visible 320x160: 3031px, alpha 255-255, centroid 160.1,107.7
+                (reference 3031px, centroid 160.1,107.7)
+agreement: same 100.00% (worst delta 0), vertically flipped 0.00%
+resize 200x120: 1122px (reference 1122px), agreement 100.00%, backing store 200x120
+context loss: lost true, draw 5, recovery refused;
+              restored true, agreement 100.00%
+unsupported: webgl2 false, webgl2 -> browser offers no WebGL2 context,
+             webgpu -> navigator.gpu is unavailable
+```
+
+The presenting frame agrees with the offscreen readback on every texel of the
+`3031` painted ones, including alpha, so the canvas path is the same frame and
+not a second draw: the same comparison against a vertically flipped copy
+matches `0.00%` of the painted texels, which is how orientation is asserted
+rather than assumed. After a `WEBGL_lose_context` loss the presenting generation
+reports status `5` and refuses in-place recovery, and a generation rebuilt on
+the same canvas after `restoreContext()` presents the `100%`-matching frame
+again without reloading the document or the page.
+
 ## Deliberate gaps
 
 - Presentation is either offscreen or a canvas, one per renderer. A canvas
   generation presents without any readback and `read_pixels()` refuses instead of
   copying; the offscreen generation keeps the exact readback receipt.
+- A lost WebGL2 context is reported, not repaired: the canvas listeners keep
+  `context_lost` current and `draw` answers `5`, but the GL device and every
+  resource it holds die with the context, so the host owner creates a new
+  renderer on the restored canvas. `recover_surface` therefore only rebuilds an
+  outdated surface, and says so instead of pretending to recover a loss.
 - A lost device is reported, not rebuilt here: the host owner creates a new
   renderer, which is what the editor does before falling back.
 - The browser canvas is configured with a non-srgb format the adapter offers, so
-  the shared pipelines keep their blend state without an sRGB conversion step.
+  the shared pipelines keep their blend state without an sRGB conversion step,
+  and with an opaque alpha mode when the canvas offers one, so the presented
+  pixels are comparable to the offscreen receipt.
+- The canvas receipt reads the composited element through a screenshot, so it
+  asserts the pixels the browser shows at device scale 1; a rotated, scaled or
+  filtered canvas element is outside it.
 - The plan selects the active skin, an optional named pose, the primary clip and
   an optional layer stack or crossfade. Angle presets, ghosts and editing
   overlays stay in the editor and are outside this evaluation.
 - One device and one target per `BrowserRenderer`. Two instances in one frame share
   the device and pass, as the native host proves, but nothing here creates a
   second device.
-- WebGL2 is an offscreen generation in this milestone: `create_webgl2` renders,
-  reads back and blends the same shared frame, but the canvas-presenting variant,
-  the editor's renderer choice and the recovery and unsaved-state checks are not
-  wired yet. WebGL2 uses wgpu's GL backend, which needs a WebGL2 context before
-  it exposes an adapter, so the host keeps one detached canvas alive for it.
+- This crate now presents on both backends, but the editor's renderer choice, its
+  loss and unsaved-state checks and its stage wiring are still a follow-up: no
+  shared stage or editor module imports the WebGL2 constructor yet.
+- WebGL2 uses wgpu's GL backend, which needs a WebGL2 context before it exposes
+  an adapter, so the offscreen generation keeps one detached canvas alive for it.
   The GL generation also polls the device after scheduling a readback map and
   sets `GlFenceBehavior::AutoFinish`, because WebGL exposes no fences; the WebGPU
-  path never polls and keeps its own event-loop mapping.
+  path never polls and keeps its own event-loop mapping. Neither generation polls
+  per frame: presentation only submits and presents.
 - Native and non-WebGL2 fallbacks remain out of scope: both browser packages
   build for `wasm32-unknown-unknown` only, and a browser with neither API gets
   an explicit unavailable result rather than a degraded render.

@@ -36,10 +36,13 @@ wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
 # The canvas surface target is a `web_sys` element handle; the pin follows the
 # `wasm-bindgen` and `js-sys` generation the JSON adapter already uses. The
-# document and window features only exist for the WebGL2 canvas probe.
+# document and window features only exist for the WebGL2 canvas probe, and the
+# event ones only for the WebGL2 context-loss listeners.
 web-sys = { version = "=0.3.107", features = [
     "Document",
     "Element",
+    "Event",
+    "EventTarget",
     "HtmlCanvasElement",
     "Window",
 ] }

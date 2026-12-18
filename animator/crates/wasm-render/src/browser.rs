@@ -14,13 +14,17 @@ use avengine_animator_render::{
     SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
-use wasm_bindgen::prelude::*;
+#[cfg(feature = "webgl")]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "webgl")]
 use wasm_bindgen::JsCast;
+#[cfg(feature = "webgl")]
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use wgpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState, BufferBindingType,
-    SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
+    CompositeAlphaMode, SamplerBindingType, ShaderStages, TextureSampleType, TextureViewDimension,
 };
 
 use crate::recipe::{self, Evaluation, Instance};
@@ -160,6 +164,14 @@ pub struct BrowserRenderer {
     surface: Option<wgpu::Surface<'static>>,
     canvas: Option<web_sys::HtmlCanvasElement>,
     surface_format: wgpu::TextureFormat,
+    /// Alpha mode the canvas surface was configured with, or `None` offscreen.
+    surface_alpha: Option<wgpu::CompositeAlphaMode>,
+    /// Set by the canvas `webglcontextlost` listener, cleared when it restores.
+    #[cfg(feature = "webgl")]
+    context_lost: Option<Arc<AtomicBool>>,
+    /// Canvas listeners, kept alive for this generation's lifetime.
+    #[cfg(feature = "webgl")]
+    context_listeners: Vec<Closure<dyn FnMut(web_sys::Event)>>,
     /// Reason the browser reported the device lost, set once by the host callback.
     device_lost: Arc<Mutex<Option<String>>>,
     sampler: wgpu::Sampler,
@@ -227,10 +239,14 @@ impl BrowserRenderer {
     ///
     /// Returns a message when the package was built without the `webgl`
     /// feature, the browser offers no WebGL2 context, or the device request
-    /// fails.
+    /// fails. A browser with no WebGL2 at all is rejected before wgpu touches
+    /// a canvas, so the caller gets a message instead of a backend trap.
     pub async fn create_webgl2(width: u32, height: u32) -> Result<BrowserRenderer, JsError> {
         #[cfg(feature = "webgl")]
         {
+            if !webgl2_available() {
+                return Err(JsError::new("the browser offers no WebGL2 context"));
+            }
             if width == 0 || height == 0 {
                 return Err(JsError::new("target dimensions must be non-zero"));
             }
@@ -277,7 +293,7 @@ impl BrowserRenderer {
         if width == 0 || height == 0 {
             return Err(JsError::new("canvas dimensions must be non-zero"));
         }
-        let (surface, surface_format) = configure_surface(
+        let (surface, surface_format, surface_alpha) = configure_surface(
             &host.instance,
             &host.device,
             &host.adapter,
@@ -285,7 +301,7 @@ impl BrowserRenderer {
             width,
             height,
         )?;
-        Ok(Self::from_host(
+        let mut renderer = Self::from_host(
             host,
             width,
             height,
@@ -294,7 +310,73 @@ impl BrowserRenderer {
             Some(surface),
             Some(canvas),
             surface_format,
-        ))
+        );
+        renderer.surface_alpha = Some(surface_alpha);
+        Ok(renderer)
+    }
+    /// Create a host that presents every WebGL2 frame to the caller's `<canvas>`.
+    ///
+    /// This is the fallback presentation path: the same shared Rust frame,
+    /// pipelines and texture cache as [`Self::create_for_canvas`], drawn by
+    /// wgpu's GL backend straight into the canvas surface. A frame costs one
+    /// submission and one present and never copies a pixel back, so
+    /// [`Self::read_pixels`] refuses on this generation. The canvas keeps
+    /// WebGL2 context listeners for the lifetime of the renderer, so
+    /// [`Self::context_lost`] and [`Self::draw`] report a context loss instead
+    /// of presenting into a dead surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the package was built without the `webgl`
+    /// feature, the canvas offers no WebGL2 context, the device request fails
+    /// or the canvas reports no usable surface format.
+    pub async fn create_webgl2_for_canvas(
+        canvas: web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+    ) -> Result<BrowserRenderer, JsError> {
+        #[cfg(feature = "webgl")]
+        {
+            // A page with no WebGL2 at all is rejected here, before wgpu asks a
+            // canvas for a context and the backend traps.
+            if !webgl2_available() {
+                return Err(JsError::new("the browser offers no WebGL2 context"));
+            }
+            if width == 0 || height == 0 {
+                return Err(JsError::new("canvas dimensions must be non-zero"));
+            }
+            canvas.set_width(width);
+            canvas.set_height(height);
+            let instance = gl_instance();
+            let surface = instance
+                .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+                .map_err(|error| JsError::new(&format!("no WebGL2 canvas surface: {error}")))?;
+            let host = request_gl_device(instance, &surface).await?;
+            let (surface_format, surface_alpha) =
+                configure_existing_surface(&surface, &host.device, &host.adapter, width, height)?;
+            let mut renderer = Self::from_host(
+                host,
+                width,
+                height,
+                None,
+                None,
+                Some(surface),
+                Some(canvas.clone()),
+                surface_format,
+            );
+            renderer.surface_alpha = Some(surface_alpha);
+            let (lost, listeners) = watch_context_loss(&canvas)?;
+            renderer.context_lost = Some(lost);
+            renderer.context_listeners = listeners;
+            Ok(renderer)
+        }
+        #[cfg(not(feature = "webgl"))]
+        {
+            let _ = (canvas, width, height);
+            Err(JsError::new(
+                "this package was built without the webgl feature",
+            ))
+        }
     }
 
     fn from_host(
@@ -330,6 +412,11 @@ impl BrowserRenderer {
             document: None,
             plan: None,
             frames: Vec::new(),
+            surface_alpha: None,
+            #[cfg(feature = "webgl")]
+            context_lost: None,
+            #[cfg(feature = "webgl")]
+            context_listeners: Vec::new(),
             batches: Cell::new(0),
         }
     }
@@ -599,12 +686,18 @@ impl BrowserRenderer {
     ///
     /// Returns `0` when the pass was submitted, `1` when the browser reported a
     /// lost or outdated surface, `2` on a present timeout, `3` when no canvas
-    /// texture could be acquired, and `4` when the device itself was lost. The
-    /// caller can reconfigure the surface with [`Self::recover_surface`] or fall
+    /// texture could be acquired, `4` when the device itself was lost, and `5`
+    /// when the canvas reported a lost WebGL2 context. The caller can
+    /// reconfigure an outdated surface with [`Self::recover_surface`], or fall
     /// back explicitly.
     pub fn draw(&mut self) -> u32 {
         if self.device_is_lost() {
             return 4;
+        }
+        if self.context_lost() {
+            // A lost canvas context took the GL device and its resources with
+            // it; presenting into it would be an error, so report it plainly.
+            return 5;
         }
         let mut presented = None;
         let view = if let Some(surface) = self.surface.as_ref() {
@@ -692,6 +785,31 @@ impl BrowserRenderer {
         format!("{:?}", self.surface_format)
     }
 
+    /// Alpha mode the canvas surface presents with, or an empty string offscreen.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn canvas_alpha_mode(&self) -> String {
+        self.surface_alpha
+            .map_or_else(String::new, |alpha| format!("{alpha:?}"))
+    }
+
+    /// Whether the canvas reported a WebGL2 context loss it has not restored.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn context_lost(&self) -> bool {
+        #[cfg(feature = "webgl")]
+        {
+            return self
+                .context_lost
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        }
+        #[cfg(not(feature = "webgl"))]
+        {
+            false
+        }
+    }
+
     /// Whether the browser reported the device lost; set once by the host callback.
     #[wasm_bindgen(getter)]
     #[must_use]
@@ -715,15 +833,23 @@ impl BrowserRenderer {
 
     /// Recreate the canvas surface after a lost or outdated one.
     ///
-    /// Prepared frames, resident textures and the document are kept, so a lost
-    /// swap chain does not cost an upload or a document reload. A generation
-    /// without a canvas keeps its offscreen target and reports `false`.
+    /// Prepared frames, resident textures and the document are kept, so an
+    /// outdated swap chain does not cost an upload or a document reload. A
+    /// generation without a canvas keeps its offscreen target and reports
+    /// `false`. A lost WebGL2 context is not recoverable in place: the GL device
+    /// and every resource it holds went with the context, so the owner creates a
+    /// new renderer on the same canvas after the browser restores it.
     ///
     /// # Errors
     ///
-    /// Returns a message when the stored canvas is gone or the new surface
-    /// cannot be configured.
+    /// Returns a message when the WebGL2 context was lost, the stored canvas is
+    /// gone or the new surface cannot be configured.
     pub fn recover_surface(&mut self) -> Result<bool, JsError> {
+        if self.context_lost() {
+            return Err(JsError::new(
+                "the WebGL2 context was lost; create a new renderer",
+            ));
+        }
         if self.device_is_lost() {
             return Err(JsError::new("the device is lost; create a new renderer"));
         }
@@ -731,7 +857,7 @@ impl BrowserRenderer {
             return Ok(false);
         };
         self.surface = None;
-        let (surface, format) = configure_surface(
+        let (surface, format, alpha) = configure_surface(
             &self.instance,
             &self.device,
             &self.adapter,
@@ -744,6 +870,7 @@ impl BrowserRenderer {
             self.pipelines = HostPipelines::new(&self.device, &self.queue, format);
         }
         self.surface = Some(surface);
+        self.surface_alpha = Some(alpha);
         Ok(true)
     }
 
@@ -763,8 +890,12 @@ impl BrowserRenderer {
         self.width = width;
         self.height = height;
         if let Some(canvas) = self.canvas.clone() {
+            // The canvas backing store follows the requested size, so the
+            // browser sizes the drawing buffer the surface presents into.
+            canvas.set_width(width);
+            canvas.set_height(height);
             self.surface = None;
-            let (surface, format) = configure_surface(
+            let (surface, format, alpha) = configure_surface(
                 &self.instance,
                 &self.device,
                 &self.adapter,
@@ -773,6 +904,7 @@ impl BrowserRenderer {
                 height,
             )?;
             self.surface = Some(surface);
+            self.surface_alpha = Some(alpha);
             if format != self.surface_format {
                 self.surface_format = format;
                 self.pipelines = HostPipelines::new(&self.device, &self.queue, format);
@@ -956,40 +1088,64 @@ async fn request_host() -> Result<HostDevice, JsError> {
     })
 }
 
-/// Request a WebGL2 device for an offscreen target.
+/// The wgpu instance a WebGL2 generation runs on.
 ///
-/// wgpu's web GL backend obtains the adapter from a canvas WebGL2 context, so
-/// this creates a detached canvas and its surface before asking for the
-/// adapter. The adapter keeps that context alive; the colour target stays an
-/// offscreen texture, so `read_pixels` works exactly as on WebGPU.
+/// WebGL has no fences, so a `poll(Wait)` can only complete when the GL backend
+/// treats the submission as finished once its commands are flushed. wgpu
+/// documents this option as required for `poll(Wait)` on WebGL.
 #[cfg(feature = "webgl")]
-async fn request_webgl2_host(width: u32, height: u32) -> Result<HostDevice, JsError> {
-    let document = web_sys::window()
-        .and_then(|window| window.document())
-        .ok_or_else(|| JsError::new("the browser exposes no document"))?;
-    let element = document
-        .create_element("canvas")
-        .map_err(|error| JsError::new(&format!("no canvas element: {error:?}")))?;
-    let canvas = element
-        .dyn_into::<web_sys::HtmlCanvasElement>()
-        .map_err(|_| JsError::new("created element is not a canvas"))?;
-    canvas.set_width(width);
-    canvas.set_height(height);
+fn gl_instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::GL;
-    // WebGL has no fences, so a `poll(Wait)` can only complete when the GL
-    // backend treats the submission as finished once its commands are flushed.
-    // wgpu documents this option as required for `poll(Wait)` on WebGL.
     descriptor.backend_options.gl.fence_behavior = wgpu::GlFenceBehavior::AutoFinish;
-    let instance = wgpu::Instance::new(descriptor);
-    let adapter_surface = instance
-        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-        .map_err(|error| JsError::new(&format!("no WebGL2 surface: {error}")))?;
+    wgpu::Instance::new(descriptor)
+}
+
+/// Watch a canvas for WebGL2 context loss and restoration.
+///
+/// The flag is shared with the renderer, so `draw` reports a loss instead of
+/// presenting into a context that no longer exists. The closures come back to the
+/// caller, which keeps them alive for as long as the listeners should fire.
+#[cfg(feature = "webgl")]
+fn watch_context_loss(
+    canvas: &web_sys::HtmlCanvasElement,
+) -> Result<(Arc<AtomicBool>, Vec<Closure<dyn FnMut(web_sys::Event)>>), JsError> {
+    let lost = Arc::new(AtomicBool::new(false));
+    let target: &web_sys::EventTarget = canvas.as_ref();
+    let mut listeners = Vec::with_capacity(2);
+    for (name, is_loss) in [("webglcontextlost", true), ("webglcontextrestored", false)] {
+        let flag = Arc::clone(&lost);
+        let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            // The default action of a loss keeps the context dead; asking the
+            // browser to restore it is what makes a recovery possible.
+            if is_loss {
+                event.prevent_default();
+            }
+            flag.store(is_loss, Ordering::Relaxed);
+        });
+        target
+            .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
+            .map_err(|error| JsError::new(&format!("no canvas {name} listener: {error:?}")))?;
+        listeners.push(listener);
+    }
+    Ok((lost, listeners))
+}
+
+/// Request a WebGL2 device for a surface that already exists.
+///
+/// wgpu's web GL backend obtains the adapter from a canvas WebGL2 context, so the
+/// caller creates the surface first; the adapter is requested with it as the
+/// compatible surface, which keeps the device on the same canvas.
+#[cfg(feature = "webgl")]
+async fn request_gl_device(
+    instance: wgpu::Instance,
+    surface: &wgpu::Surface<'static>,
+) -> Result<HostDevice, JsError> {
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
-            compatible_surface: Some(&adapter_surface),
+            compatible_surface: Some(surface),
             ..Default::default()
         })
         .await
@@ -1005,7 +1161,6 @@ async fn request_webgl2_host(width: u32, height: u32) -> Result<HostDevice, JsEr
         })
         .await
         .map_err(|error| JsError::new(&format!("WebGL2 device request failed: {error}")))?;
-    drop(adapter_surface);
     let lost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let sink = Arc::clone(&lost);
     device.set_device_lost_callback(move |reason, message| {
@@ -1021,6 +1176,34 @@ async fn request_webgl2_host(width: u32, height: u32) -> Result<HostDevice, JsEr
         queue,
         lost,
     })
+}
+
+/// Request a WebGL2 device for an offscreen target.
+///
+/// The GL backend needs a WebGL2 context before it exposes an adapter, so this
+/// creates a detached canvas and its surface, then drops the surface: only the
+/// adapter needed it, and the colour target stays an offscreen texture, so
+/// `read_pixels` works exactly as on WebGPU.
+#[cfg(feature = "webgl")]
+async fn request_webgl2_host(width: u32, height: u32) -> Result<HostDevice, JsError> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| JsError::new("the browser exposes no document"))?;
+    let element = document
+        .create_element("canvas")
+        .map_err(|error| JsError::new(&format!("no canvas element: {error:?}")))?;
+    let canvas = element
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .map_err(|_| JsError::new("created element is not a canvas"))?;
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let instance = gl_instance();
+    let adapter_surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(|error| JsError::new(&format!("no WebGL2 surface: {error}")))?;
+    let host = request_gl_device(instance, &adapter_surface).await?;
+    drop(adapter_surface);
+    Ok(host)
 }
 
 /// Create the offscreen colour target and its view for a host generation.
@@ -1058,10 +1241,33 @@ fn configure_surface(
     canvas: web_sys::HtmlCanvasElement,
     width: u32,
     height: u32,
-) -> Result<(wgpu::Surface<'static>, wgpu::TextureFormat), JsError> {
+) -> Result<
+    (
+        wgpu::Surface<'static>,
+        wgpu::TextureFormat,
+        CompositeAlphaMode,
+    ),
+    JsError,
+> {
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
         .map_err(|error| JsError::new(&format!("no canvas surface: {error}")))?;
+    let (format, alpha) = configure_existing_surface(&surface, device, adapter, width, height)?;
+    Ok((surface, format, alpha))
+}
+
+/// Configure a surface that already exists and report what it presents with.
+///
+/// The format and alpha mode are chosen from the capabilities the browser
+/// reports for this exact canvas, so the caller's pipelines and the receipt
+/// describe the surface the browser will composite.
+fn configure_existing_surface(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    adapter: &wgpu::Adapter,
+    width: u32,
+    height: u32,
+) -> Result<(wgpu::TextureFormat, CompositeAlphaMode), JsError> {
     let capabilities = surface.get_capabilities(adapter);
     // Prefer a non-srgb format the canvas offers, so the shader output is
     // presented without an extra conversion the shared pipelines do not model.
@@ -1077,8 +1283,17 @@ fn configure_surface(
         .ok_or_else(|| JsError::new("canvas reports no default surface configuration"))?;
     config.format = format;
     config.present_mode = wgpu::PresentMode::Fifo;
+    // An opaque canvas presents the cleared alpha as-is, which is what the
+    // offscreen receipt measures; a canvas that cannot do it keeps its default.
+    if capabilities
+        .alpha_modes
+        .contains(&CompositeAlphaMode::Opaque)
+    {
+        config.alpha_mode = CompositeAlphaMode::Opaque;
+    }
+    let alpha = config.alpha_mode;
     surface.configure(device, &config);
-    Ok((surface, format))
+    Ok((format, alpha))
 }
 
 /// Host-owned pipelines built from the renderer's published shader text.
