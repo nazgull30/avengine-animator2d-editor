@@ -151,7 +151,9 @@ function assertTransform(transform: Transform2d, node: NodeId): void {
     !isFiniteNumber(transform.translation.y) ||
     !isFiniteNumber(transform.rotation_rad) ||
     !isFiniteNumber(transform.scale.x) ||
-    !isFiniteNumber(transform.scale.y)
+    !isFiniteNumber(transform.scale.y) ||
+    !isFiniteNumber(transform.shear?.x ?? 0) ||
+    !isFiniteNumber(transform.shear?.y ?? 0)
   ) {
     fail(
       "invalid_transform",
@@ -166,6 +168,7 @@ function cloneTransform(transform: Transform2d): Transform2d {
     translation: { ...transform.translation },
     rotation_rad: transform.rotation_rad,
     scale: { ...transform.scale },
+    ...(transform.shear ? { shear: { ...transform.shear } } : {}),
   };
 }
 
@@ -297,6 +300,15 @@ function cloneTrack(track: NodeTransformTrack): NodeTransformTrack {
       value: { ...key.value },
       interpolation: cloneInterpolation(key.interpolation),
     })),
+    ...(track.shear
+      ? {
+          shear: track.shear.map((key) => ({
+            ...key,
+            value: { ...key.value },
+            interpolation: cloneInterpolation(key.interpolation),
+          })),
+        }
+      : {}),
   };
 }
 
