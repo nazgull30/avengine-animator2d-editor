@@ -143,7 +143,8 @@ test("balance failures never fabricate a center or supports", () => {
   });
   assert.equal(overlay.report, undefined);
   assert.match(overlay.balanceError, /no segment masses/);
-  assert.deepEqual(overlay.silhouette, []);
+  // The silhouette is sampled geometry, so a balance failure leaves it intact.
+  assert.equal(overlay.silhouette.length, 1);
   assert.equal(balanceRelationLabel("inside"), "Inside");
   assert.equal(balanceRelationLabel("boundary"), "Boundary");
   assert.equal(balanceRelationLabel("outside"), "Outside");

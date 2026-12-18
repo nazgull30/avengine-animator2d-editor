@@ -28,7 +28,8 @@ try {
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
       draw.call(this, source, ...args);
       if (window.capture && source instanceof HTMLCanvasElement &&
-          source.width === 360 && this.canvas.width === 360 && args.length === 4) {
+          source.width === 360 && this.canvas.width === 360 &&
+          (args.length === 2 || args.length === 4)) {
         const frame = window.capture;
         if (frame.count++ === 0) frame.first = this.canvas.toDataURL();
       }

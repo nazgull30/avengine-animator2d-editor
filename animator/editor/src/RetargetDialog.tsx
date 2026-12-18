@@ -15,9 +15,9 @@ import {
   SessionError,
   type AnimatorSession,
 } from "./session";
-import type { AnimDocument, Clip, Snapshot, Sample } from "./session/types";
+import type { AnimDocument, Clip, Snapshot } from "./session/types";
 import type { ImageAssets } from "./imageAssets";
-import { Stage, type Camera } from "./Stage";
+import { StillPreview } from "./preview/StillPreview";
 
 export type TransferTarget = {
   session: AnimatorSession;
@@ -221,13 +221,6 @@ function Transfer({
     : clip.transform_tracks;
   const [error, report] = useState("");
   const [time, seek] = useState(0);
-  const [sample, show] = useState<Sample>();
-  const [camera, setCamera] = useState<Camera>({
-    x: 0,
-    y: 0,
-    zoom: 1,
-    fit: "open",
-  });
   const from = ids(source.doc),
     to = ids(doc);
   type Group = keyof typeof from;
@@ -315,14 +308,8 @@ function Transfer({
 
   function scrub(candidate: Candidate, time_s: number) {
     try {
-      show(
-        source.scratch.sample({
-          clip: candidate.clip.id,
-          pose: null,
-          skin: target.skin,
-          time_s,
-        }),
-      );
+      // The still is rendered from the scratch session, so a scrub only moves
+      // the playhead the preview and the still both read.
       seek(time_s);
       report("");
       preview(candidate);
@@ -524,20 +511,16 @@ function Transfer({
               ),
           )}
         </div>
-        {result && sample && (
+        {result && (
           <div className="transferPreview">
-            <Stage
-              sample={sample}
-              camera={camera}
-              setCamera={setCamera}
-              pixelsPerUnit={doc.units.pixels_per_unit}
+            <StillPreview
+              session={source.scratch}
               images={target.images}
-              selected=""
-              select={() => {}}
-              grid
-              bones
-              pan
-              preview={false}
+              clip={result.clip.id}
+              skin={target.skin}
+              time_s={time}
+              label="Transferred clip preview"
+              fail={report}
             />
             <label>
               Preview · {time.toFixed(3)} / {result.clip.duration_s} s

@@ -1,41 +1,44 @@
 # Renderer choice
 
-The stage presents with the Rust renderer by default: WebGPU when the browser
-offers it, and the WebGL2 generation of the same host when it does not. PixiJS
-is the explicit choice the renderer select still offers, and the last resort
-when neither Rust backend starts. GPU code is never bundled: each backend stays
-a lazy package beside the bundle.
+The stage presents with the Rust renderer: WebGPU when the browser offers it,
+and the WebGL2 generation of the same host when it does not. It is the only
+renderer the studio carries, so a browser with neither backend shows the
+localized failure sentence and a retry instead of a second stage. GPU code is
+never bundled: each backend stays a lazy package beside the bundle.
 
 | [`backends.ts`](backends.ts) | Independent backend selection: capabilities, the WebGPU-then-WebGL2 order, one fresh canvas per attempt, the lazy WebGL2 package |
 | [`lifecycle.ts`](lifecycle.ts) | Generations: build, rebuild after a restored context, replay the current state, present the editor playhead, release |
-| [`choice.ts`](choice.ts) | The remembered choice, the `?renderer=` override, the failure codes and their English/Russian copy |
+| [`choice.ts`](choice.ts) | The remembered preference, the migration of values written by older builds, the `?renderer=` override with its legacy alias, the failure codes and their English/Russian copy |
 | [`gpuPackage.ts`](gpuPackage.ts) | Manifest read, one lazy `import()`, one cached rejection |
 | [`WebGpuStage.tsx`](WebGpuStage.tsx) | The isolated canvas, presentation, surface recovery, device-loss watchdog |
 | [`textures.ts`](textures.ts) | Straight-alpha RGBA8 upload bytes from the decoded image ImageAssets already owns; no second decode per asset |
-| [`Status.tsx`](Status.tsx) | The localized renderer select and the status/fallback line |
+| [`Status.tsx`](Status.tsx) | The renderer label and the status or failure line with its retry |
 | [`../../vite.gpuPackage.ts`](../../vite.gpuPackage.ts) | The reproducible collector and plugin both packages use |
 | [`../../vite.webgpu.ts`](../../vite.webgpu.ts), [`../../vite.webgl2.ts`](../../vite.webgl2.ts) | Emit `webgpu/` and `webgl2/` into a build and serve the same URLs in dev |
 
 ## What the choice does and does not touch
 
 The stage swap is presentation only. The session, its revision, undo history
-and every unsaved edit stay in the editor, so choosing a renderer, switching
-back and falling back all leave the document exactly as it was. A project is
-never reloaded for a renderer change.
+and every unsaved edit stay in the editor, so a failure, a retry and a reload
+all leave the document exactly as it was. A project is never reloaded for the
+renderer to start.
 
-`?renderer=webgpu` or `?renderer=pixi` overrides the stored preference for one
-page load and is not written back, which is how automation exercises both paths
-without changing a user's setting.
+`?renderer=webgpu` overrides the stored preference for one page load and is not
+written back, which is how automation selects the stage without changing a
+user's setting. `?renderer=pixi` is a legacy alias from links and checks written
+before the removal: it resolves to the Rust stage instead of leaving a link
+that names a stage this build no longer carries.
 
-With nothing stored the stage is the Rust renderer. Only an explicit `pixi`
-value opts it out, and an unknown or unreadable value keeps the default, so a
-preference written before this default still means what it said.
+A stored preference is read once at startup and `webgpu` is the only value this
+build writes. A value an older build stored, including `pixi`, is rewritten to
+`webgpu` on read, so a later rollback cannot restore a renderer that is gone; a
+missing, blocked or unreadable value simply uses the Rust stage.
 
 ## Shared camera, drawing and picking
 
 The editor camera has one home, `src/editorCamera.ts`. It returns the CSS
-placement the PixiJS stage uses and the device-pixel presentation the WebGPU
-frame takes: camera zoom times `pixels_per_unit` times the capped device ratio,
+placement of the pane and the device-pixel presentation the WebGPU frame takes:
+camera zoom times `pixels_per_unit` times the capped device ratio,
 the world origin's pixel offset before the single Y flip, the canvas backing
 height and the mirror sign. The WebGPU stage calls `set_presentation` before
 every plan frame, so zoom, pan, resize, a device pixel ratio change and the
@@ -45,9 +48,9 @@ preview mirror all reach the pixels through the same numbers.
 WebGPU canvas is converted to a world point and `pickBone` walks the runtime
 sample's drawables front to back, testing rects, images, circles, polygons and
 mesh triangles and honouring slot visibility. The picked slot's bone is the
-selection identity the PixiJS stage uses, so both renderers select the same
-joint. Mouse wheel zoom, Alt or hand pan and drag panning run on the WebGPU
-canvas with the same camera rules as the PixiJS stage.
+selection identity the rest of the editor uses, so a pick on the stage selects
+the same joint everywhere. Mouse wheel zoom, Alt or hand pan and drag panning
+run on the WebGPU canvas through that same camera.
 
 An overlay renderer that takes the shared `ViewTransform` from
 `renderer/overlays/transform.ts` can build it from `overlayTransform(view)`:
@@ -73,14 +76,14 @@ removes both.
 
 ## Stage chrome: backdrop, grid and axes
 
-The PixiJS stage paints its backdrop as the `#191c22` viewport colour, its work
-grid as a CSS background and its two world axes as DOM lines above the guide
-layer and under the artwork. The Rust pane reproduces that stack from one
-source: `stageGrid` in [`../editorCamera.ts`](../editorCamera.ts) turns the
-shared camera into the grid cell, the grid placement and the two axis offsets,
-and both stages place their chrome with it.
+The pane paints its backdrop as the `#191c22` viewport colour, its work grid as
+a CSS background and its two world axes as DOM lines above the guide layer and
+under the artwork. The Rust host reproduces that stack from one source:
+`stageGrid` in [`../editorCamera.ts`](../editorCamera.ts) turns the shared
+camera into the grid cell, the grid placement and the two axis offsets, and the
+pane places its chrome with it.
 
-The pane order is the PixiJS order: stage colour and grid, the guide canvas
+The pane order is the editor's order: stage colour and grid, the guide canvas
 ([`StageGuides`](reference/StageGuides.tsx)), the world axes, the Rust canvas and
 then the editing overlays. That stack only works while the presented canvas is
 transparent, so the WebGPU generation configures premultiplied alpha; an opaque
@@ -88,8 +91,7 @@ surface paints over the grid, the axes and the reference media. The WebGL2
 generation uses the mode its surface reports, which still composites the cleared
 alpha.
 
-[`../../tests/rust-stage-grid.mjs`](../../tests/rust-stage-grid.mjs) compares the
-composited pane of both renderers, on WebGPU and on WebGL2, at the same camera:
+composited pane on WebGPU and on WebGL2 at the same camera:
 backdrop colour, grid cell and phase, axis offsets and colours, and the outer
 ring of the pane after a pan, a zoom and a device-pixel-ratio change, plus the
 grid and axis visibility controls, Preview, and the reference above the grid and
@@ -113,22 +115,23 @@ size without a per-frame readback.
 
 | Condition | Response |
 | --- | --- |
-| No `navigator.gpu` | The WebGL2 generation behind the same Rust choice, or PixiJS when WebGL2 is absent too |
-| No WebGL2 either | Fallback to PixiJS with the localized sentence |
-| No build package | Fallback: the manifest is missing from this build |
-| Adapter request fails | Fallback: "No usable WebGPU adapter", then the next generation |
+| No `navigator.gpu` | The WebGL2 generation of the same host |
+| No WebGL2 either | Nothing presents: the localized `unsupported` sentence and a retry |
+| No build package | The localized `package` sentence and a retry; the manifest is missing from this build |
+| Adapter request fails | The WebGL2 attempt follows; when it fails too, the localized `adapter` sentence and a retry |
 | Surface lost or outdated | Reconfigured in place; prepared frames and textures are kept |
 | Canvas context lost, then restored | The lost host is discarded and a new generation is built on a fresh canvas with the current document, plan and playhead; the renderer reports the loss for the rest of its life, because a restored context is still the dead device the loss left behind |
 | Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
-| Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try Rust** retry |
-| Import or exception | Fallback with the exception message |
+| Device lost and no replacement offered | The device-lost sentence with the retry; the stored preference stays |
+| Import or exception | The localized `exception` sentence and a retry |
 | A backend that never settles (adapter, device or wasm future) | Abandoned after the 8 s start budget, recorded as a timeout, and the next backend is tried; a host that arrives late is freed instead of mounted |
 
-A fallback ends the current presentation only: the stored preference is left
-alone, so the next compatible project opens on the Rust stage again. The
-banner keeps an explicit **Try Rust** button for a retry in place, and
-choosing PixiJS in the select is the explicit way to forget the choice.
-The status line follows the Help language toggle.
+A failure ends the current presentation only: the document, revision, history
+and selection stay, and the stored preference is left alone, so the next launch
+starts on the Rust stage again. The status line keeps an explicit retry, which
+remounts the stage through a counter instead of reloading the project, keeps one
+ellipsized line so a recovered sentence never resizes the pane, and follows the
+Help language toggle.
 
 ## Independent backend selection and lifecycle
 
@@ -139,13 +142,13 @@ creates a fallback canvas and a browser with neither loads no package at all.
 The WebGL2 attempt gets a **fresh canvas** of its own because a canvas that
 already handed out a WebGPU context never returns a WebGL2 one. Every rejection
 becomes a typed attempt record, and the last failure is the localized sentence
-the status line shows when PixiJS presents instead. `loadFallbackPackage()`
+the status line shows. `loadFallbackPackage()`
 reads the `webgl2/` manifest, imports the glue by URL and caches one rejection,
 exactly like `gpuPackage.ts` does for `webgpu/`.
 Each attempt has a start budget (`BACKEND_START_TIMEOUT_MS`, 8 s). A browser
 can expose `navigator.gpu` and still leave `requestAdapter`, `requestDevice` or a
 wasm future pending forever: without the budget the stage would stay on
-"starting" with no way to reach WebGL2 or PixiJS. A timeout is an attempt
+"starting" with no way to reach the WebGL2 fallback. A timeout is an attempt
 record like a rejection, so the order continues. The abandoned call is not
 cancelled - a browser call that never settles cannot be - so the late host is
 handed to the stage's `release` and freed; it never attaches its canvas.
@@ -208,7 +211,7 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/webkit-startup-timeout.mjs  
 ```
 
 `tests/editor-camera.mjs` needs no browser and no GPU: it checks CSS and device
-positions, zoom, pan, resize, four device pixel ratios, mirroring, the pixi
+positions, zoom, pan, resize, four device pixel ratios, mirroring, the CSS
 placement and analytic picking against a synthetic sample. `tests/webgpu-viewport.mjs`
 serves the Pages bundle, opens the default project in Animate at device pixel
 ratio 1 and 2, and compares each presented frame with the pointer picks on an
@@ -221,7 +224,7 @@ relatively as it does on Pages, and it runs headed Chromium on the host GPU: a
 headless SwiftShader WebGPU canvas presents nothing readable, which would make a
 blank canvas indistinguishable from a broken renderer. It opens the bundle with
 no query and no stored choice, so the first check is the default Rust stage
-itself, then a remembered PixiJS choice and the switch back.
+itself, then a legacy stored `pixi` value, which migrates to the Rust stage.
 
 `tests/renderer-backends.mjs` also needs no browser: canvases, navigators and
 packages are stubs. `tests/webgl2-fallback.mjs` serves `dist` under
@@ -236,11 +239,17 @@ a lost-and-restored canvas context under the nested path.
 `tests/webkit-startup-timeout.mjs` runs the served production bundle in Playwright
 WebKit, which needs no system setting and no Safari session. It replaces only the
 GPU package response with a module whose init never settles: WebKit 27.2 then
-reports the localized timeout sentence after the 8 s budget and PixiJS presents,
+reports the localized timeout sentence after the 8 s budget and no stage
 and with a WebGPU stub the run shows WebGL2 attempted after the stalled WebGPU
 attempt. It skips with a printed gap when `dist` or Playwright WebKit is absent.
 
-### Measured result
+### Measured result (two-renderer build)
+
+Measured before the PixiJS removal (`3df7f2d`), so the rows that name a stored
+`pixi` value or a switch back record the build that still offered both
+renderers. On the single-renderer build the stored-value migration is covered by
+`tests/renderer-choice.mjs`, `tests/renderer-backends.mjs` and the matching rows of
+`tests/webgpu-stage.mjs` and `tests/webkit-startup-timeout.mjs`.
 
 Measured in this worktree on Apple Silicon macOS, Chromium 1260 from Playwright
 1.66.0 (headed, host GPU), Pages bundle served from `/releases/v0.1.0/`:
@@ -283,29 +292,27 @@ webgl2 stage:   first launch without WebGPU, backend webgl2, playback
 path: an offscreen `BrowserRenderer.create` target, an explicit camera, time and
 background alpha, and `read_pixels` instead of a canvas snapshot. It shares the
 Rust frame preparation with this stage but owns no canvas, so it is the contract
-PNG and video workers use for reproducible pixels. With this stage selected, the
-editor's MCP preview and screenshot tools capture through that path; an
-explicit PixiJS choice, overlay requests and any capture failure keep the canvas
-route.
+PNG and video workers use for reproducible pixels. The editor's MCP preview and
+screenshot tools capture through that path, and the PNG sequence and sprite sheet
+actions do too; a requested overlay is painted over the readback, and a capture
+that cannot run reports its failure envelope instead of copying a presented
+canvas.
 
 ### Deliberate gaps
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
   colours; pointer selection, wheel zoom, pan and drag panning now run on its
   canvas. A Canvas2D overlay above it draws live bones, joints, gizmo handles
-  and the motion guide from the same sample and camera; weight painting stays a
-  PixiJS surface.
+  and the motion guide from the same sample and camera; weight painting runs on
+  its own Canvas2D overlay and DOM inputs.
 - The picker is geometric: clip masks, blend modes and transparency do not make
   a shape unhittable, and a mesh with folded or self-overlapping triangles uses
   the same triangulation the frame draws.
-- The frame presentation follows the editor camera, so the fitted character on
-  the WebGPU canvas now has the same size and place as on PixiJS; checks that
-  measured full-pane coverage were relaxed to the fitted share.
+- The frame presentation follows the editor camera, so the fitted character keeps
+  the size and place that camera gives it and checks measure the fitted share
+  rather than full-pane coverage.
 - The angle preset and ghost layers stay editor-side; the WebGPU plan evaluates
-  the clip and mix exactly as the PixiJS sampler does without them.
-- The PixiJS stage stays mounted behind the WebGPU canvas, hidden by CSS, so a
-  switch back is instant. It renders only when its props change, so the cost is
-  the retained memory, not a second frame loop.
+  the clip and mix without them.
 - Presentation requires a real GPU compositor. A headless SwiftShader WebGPU
   canvas is not readable, so the browser receipt runs headed and the test skips
   with a diagnostic when the package was never built.
@@ -321,10 +328,11 @@ route.
 generation across compatible project opens through `stageHost.ts`; a lost
 device is replaced on a fresh device and a lost WebGL2 context is rebuilt on a
 fresh canvas, without changing the remembered renderer choice.
-- Rust mode is one remembered choice (`?renderer=webgpu`) over two backends.
-  WebGPU is attempted first and the WebGL2 package presents on a canvas of its
-  own when WebGPU is missing or refuses; the status line names the backend that
-  presents, and only a browser with neither falls back to PixiJS.
+- The stage is one remembered preference (`?renderer=webgpu`, with the legacy
+  `pixi` alias) over two backends. WebGPU is attempted first and the WebGL2
+  package presents on a canvas of its own when WebGPU is missing or refuses; the
+  status line names the backend that presents, and a browser with neither
+  presents nothing and reports the localized sentence with a retry.
 - The fallback package is built on demand by `build-webgl.sh`, so a checkout
   that never built it ships no `webgl2/` directory and reports the localized
   "package unavailable" sentence instead.

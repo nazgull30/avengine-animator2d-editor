@@ -99,7 +99,7 @@ const DENIED_EXTENSIONS = new Set([
 ]);
 
 /** The only top-level bundle files a static host needs. */
-const ROOT_FILES = new Set(["index.html", PAGES_MARKER]);
+const ROOT_FILES = new Set(["index.html", PAGES_MARKER, "favicon.svg"]);
 
 /** A nested-path build may not point at the HTTP root. */
 const ROOT_ABSOLUTE_URL = /(?:src|href|action)\s*=\s*["']\/(?!\/)/i;
@@ -167,7 +167,8 @@ async function lstatOrNull(absPath) {
  * `webgpu/` holds the WebGPU host and `webgl2/` the fallback built from the
  * same crate. The studio presents with them by default and fetches only the one
  * it can run, and the ZIP must carry both beside the bundle: a nested Pages path
- * resolves them relatively, and a build without them still starts on PixiJS.
+ * resolves them relatively, and a build without them reports that no stage can
+ * start instead of serving a second renderer.
  */
 function assertBundlePath(relativePath) {
   if (ROOT_FILES.has(relativePath)) return;

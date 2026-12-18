@@ -13,6 +13,13 @@ independent of a particular engine; the host owns the device, the backend, the
 target and the window. Device, backend and platform receipts are consolidated in
 [`docs/native-platform-support.md`](native-platform-support.md).
 
+Current state: this contract was written against `d0d19c4`, when the editor still
+drew through PixiJS. Since `3df7f2d` the browser stage is the Rust renderer's own
+wasm host, WebGPU first and its WebGL2 generation second (see
+[`animator/editor/src/renderer/README.md`](../animator/editor/src/renderer/README.md)),
+so a sentence below that names the PixiJS preview records the state at the
+verified revision rather than the editor as it ships now.
+
 ## Verified versions
 
 All three trees were read on 2026-12-18 (Asia/Krasnoyarsk) from the three
@@ -302,7 +309,7 @@ changes.
 | Windows | Vulkan **and** DX12 | `platform_default()` = `VULKAN \| DX12`, both compiled in; `--dx12` is a supported flag | policy requires native evidence per candidate; not measured here |
 | macOS | Metal | `platform_default()` = `METAL`; VFX capture measured on Apple M1 with backend `Metal` | desktop only |
 | Browser | WebGPU (Dawn) | VFX harness measured: `BrowserWebGpu`, `Bgra8Unorm` canvas surface, `Rgba8Unorm` offscreen, features empty | Chromium only, via `--enable-unsafe-webgpu` |
-| Browser, fallback | WebGL 2 (Pixi) | the editor's video stage already opens Pixi with `preference: "webgl"` | current shipped path; no WebGPU fallback test |
+| Browser, fallback | WebGL 2 (wasm host) | at `d0d19c4` the editor's video stage opened Pixi with `preference: "webgl"`; since `3df7f2d` the browser stage is the Rust WebGL2 generation of the same crate | the shipped browser path today, and what `reference/browser-parity` compares |
 
 Galaxy A10 (Mali-G71 MP2, 32-bit ARMv7, Vulkan 1.1-capable on paper) is the only
 attached physical device and produced the GLES receipt above. Its Vulkan path is

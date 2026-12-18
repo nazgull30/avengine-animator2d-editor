@@ -10,10 +10,10 @@ sources and the adapter that records geometry into the caller's pass.
 
 The package is deliberately separate from
 [`crates/wasm`](../wasm/README.md). A browser without WebGPU never fetches,
-compiles or instantiates it, so the JSON adapter, the editor and the Pixi preview
-keep loading no GPU code on that path. Nothing is enabled by default: the
-workspace test suite builds no GPU code, and the editor reaches this package only
-through its lazy `webgpu/` URL after the user chooses WebGPU (see
+compiles or instantiates it, so the JSON adapter and the editor keep loading no
+GPU code on that path. Nothing is enabled by default: the workspace test suite
+builds no GPU code, and the editor reaches this package only through its lazy
+`webgpu/` URL when the stage starts on WebGPU (see
 [`animator/editor/src/renderer`](../../editor/src/renderer/README.md)).
 
 A second package adds wgpu's WebGL2 backend for a browser whose
@@ -131,8 +131,8 @@ committed files byte for byte.
 The GPU packages are **not committed**. They are unpublished and built on
 demand, so [`pkg/`](.gitignore) and `pkg-webgl/` are entirely ignored and a
 checkout carries no multi-megabyte GPU module. Regenerating either one is a
-local build step; a checkout that skipped it starts the studio on PixiJS with
-the localized package sentence instead of a 404.
+local build step; a checkout that skipped it starts no stage and reports the
+localized package sentence with a retry instead of a 404.
 
 The production browser bundle ships whichever packages were built: the editor's
 [`vite.webgpu.ts`](../../editor/vite.webgpu.ts) and
@@ -371,6 +371,6 @@ again without reloading the document or the page.
 - A document may still name artwork the host never received: a missing file, a
   failed decode or an image edited away. `RenderResources::batch_texture` reports
   that case instead of erroring, every host binds its own white texel for it, and
-  the browser host counts those batches in `missing_texture_batches`. The PixiJS
-  stage draws the same attachment as an untextured silhouette, so the Rust stage
-  keeps a frame rather than trapping the WASM instance and falling back.
+  the browser host counts those batches in `missing_texture_batches`. The stage
+  draws the same attachment as an untextured silhouette, so it keeps a frame
+  rather than trapping the WASM instance and reporting a failure.

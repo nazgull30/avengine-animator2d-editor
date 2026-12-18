@@ -3,8 +3,7 @@
 An independent capture path for PNG and video workers: one offscreen
 `BrowserRenderer` from the shared Rust WASM renderer, an explicit camera, an
 explicit playhead and an explicit background alpha. Nothing in this directory
-touches the editor stage, the PixiJS scene, the presentation canvas, the
-document or its history.
+touches the editor stage, the presented canvas, the document or its history.
 
 The offscreen session is the same code on either Rust generation: WebGPU when
 the page exposes `navigator.gpu`, and the WebGL2 fallback package when it does
@@ -159,17 +158,17 @@ already validated, build the reel with the shared `planReel`, capture every
 output frame through one session and package the result with the shared PNG
 naming (`video/codec/names.ts`) and the shared sheet grid and compositor. Entry
 names, index padding, cell size, gutter, outer padding, column selection and the
-fill behind padding and unused cells therefore match the PixiJS adapters
+fill behind padding and unused cells therefore match the shared reel adapters
 exactly. A reel that spans several clips names a clip per frame, so the session
 re-installs its plan only when the clip changes.
 
-`captureSelected()` resolves the renderer the same way startup does (explicit
-`?renderer=` query, then the remembered choice, PixiJS otherwise). A capture
-that cannot run reports `captureUnavailable()` and the dialog falls back to the
-stage adapter, which is the same recovery the stage offers; a request the
+`editorCaptureSource()` takes the document, the decoded assets, the clip and the
+skin from the live session, so an export never resolves a renderer: the studio
+carries one, and every export and capture goes through this path. A capture that
+cannot run reports a `VideoExportError` with its own code, and a request the
 document cannot honour stays an error. An active editor Preview pose (mix
-layers, angle preset, mirroring) keeps the stage adapter, because a capture plan
-carries none of those editor-only inputs.
+layers, angle preset, mirroring) is passed as a capture plan, so the posed
+preview exports through the same session instead of a second renderer.
 
 ## MCP bridge
 
@@ -203,10 +202,10 @@ renderer, and `animator_screenshot` captures the current playhead, selected clip
 and skin through the stage's own camera. A screenshot that asks for `bones` or
 one of the supported overlays builds the renderer-independent Canvas2D
 descriptions from that same seek, projects them with a device-pixel camera
-derived from the capture target and paints them over the readback, so no Pixi
-canvas is read. An overlay this path cannot draw is reported as unsupported
-instead of drawn differently; a Pixi default, an unusable package or a missing
-adapter falls back to the canvas route, which refuses requested overlays. The
+derived from the capture target and paints them over the readback, so no
+presented canvas is read. An overlay this path cannot draw is reported as
+unsupported instead of drawn differently, and an unusable package or a missing
+adapter reports its failure envelope rather than a second route. The
 handlers read the live session, so an unsaved edit reaches the very next
 capture without reopening the device, and the screenshot envelope keeps the
 document revision.
@@ -252,13 +251,13 @@ MCP server in bridge mode and the real `Connection`: the page is opened with
 `?renderer=webgpu`, connected through the MCP panel and driven only by
 `animator_view`, `animator_preview` and `animator_screenshot` tool calls. A
 clean frame is recognised by the shared Rust clear colour, so a check cannot
-pass from a Pixi canvas. It seeks the playhead, makes an unsaved inspector
+pass from a copied canvas. It seeks the playhead, makes an unsaved inspector
 edit, and checks that both captures change, that the screenshot envelope
 revision follows the session, that a requested bones or motion-guide screenshot
 changes a measurable number of decoded pixels over the clean capture while the
 clear corner survives, that an unsupported overlay name is refused before any
-capture, that bones and overlay previews still come from the canvas route, and
-that switching the renderer back to PixiJS restores the canvas screenshot and
+capture, and that bones and overlay previews paint over the readback. It then
+zooms and pans the
 refuses a requested overlay with `unsupported`. It then zooms and pans the
 stage, seeks and edits again, and compares each screenshot with the presented
 canvas: the normalized
@@ -271,13 +270,18 @@ metrics. Without a built package, Playwright or a GPU adapter it prints one
 `navigator.gpu` hidden before any page script: the stage must report the WebGL2
 backend and every clean preview and screenshot must still carry the Rust clear
 colour, change after a seek, follow an unsaved edit and mirror with the canvas.
-The same assertions therefore fail if a supported request silently drops to the
-canvas route, while the WebGPU run keeps the WebGPU pixel receipts.
+The same assertions therefore fail if a supported request silently drops to a
+copied canvas instead of the capture readback, while the WebGPU run keeps the
+WebGPU pixel receipts.
 `AVENGINE_CAPTURE_DPR=2` runs the page at two device pixels per CSS pixel, so the
 overlay camera is proven to carry the ratio and the uniform shrink instead of
 the CSS grid.
 
-### Measured result
+### Measured result (two-renderer build)
+
+Measured before the PixiJS removal (`3df7f2d`), so the `pixi switch` row records
+the build that still had a second renderer; the removal dropped that row and
+kept every other assertion in `tests/capture-bridge.mjs`.
 
 Apple Silicon macOS, Playwright Chromium (headed-capable, headless run) with the
 host WebGPU adapter, `examples/fabric`, package built through
@@ -373,22 +377,18 @@ capture path and left to the stage owner.
 
 ### Deliberate gaps
 
-- The wired screenshot keeps the stage's zoom, pan, mirror, active setup or
-  animated pose and the document revision, but not the pinned reference pose,
-  ghost layers or the reference backdrop, which have no Rust stage drawing
-  and stay on the canvas route. A mirrored capture needs a package with
-  `set_presentation`; an older package falls back to the canvas screenshot.
-- Preview overlays and bones always take the canvas preview route, and any clean
-  capture failure falls back to it, so a call never fails because the GPU path
-  is unavailable.
+  ghost layers or the reference backdrop, which have no Rust stage drawing and
+  stay editor-side. A mirrored capture needs a package with
+  `set_presentation`; an older package reports that it cannot honour the mirror.
+- Preview overlays and bones are painted over the readback on every supported
+  overlay, and a clean capture failure reports its envelope instead of a copy of
+  the presented canvas.
 - A screenshot supports `bones`, `motion_path`, `speed_path` and `speed` only.
-  The balance and silhouette markers are built for the Pixi stage and have no
-  renderer-independent description, so those names are refused rather than
-  approximated.
-- Only the dialog's PNG sequence and sprite sheet actions use this path. The
-  video formats still render through the stage adapter, so a change to the shared
-  reel settings in `video/exportVideo.ts` must be mirrored in `export.ts` until
-  the video worker switches too.
+  The balance and silhouette markers have no renderer-independent description,
+  so those names are refused rather than approximated.
+- The dialog's PNG sequence and sprite sheet actions and every video format use
+  this path, so the shared reel settings in `video/exportVideo.ts` reach the
+  capture without a second adapter to keep in step.
 - A requested overlay is painted from its own seek and camera; edit handles,
   drafting drafts and the reference backdrop are never part of a capture.
 - A fit probes the capture itself, so artwork larger than the probe target costs

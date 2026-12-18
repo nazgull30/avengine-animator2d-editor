@@ -63,6 +63,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/portable/zip.ts",
   "src/portable/errors.ts",
   "src/video/render/fit.ts",
+  "src/video/capture/preview.ts",
 ]);
 
 const fflate = join(editor, "node_modules/fflate/esm/browser.js");
@@ -79,13 +80,10 @@ const harness = `<!doctype html>
   <body>
     <script type="module">
       import {
-        captureSelected,
-        captureUnavailable,
         exportCapturePngZip,
         exportCaptureSheet,
       } from "/src/capture/export.mjs";
-      import { CaptureRequestError } from "/src/capture/request.mjs";
-      import { GpuPackageError } from "/src/renderer/gpuPackage.mjs";
+      import * as exportModule from "/src/capture/export.mjs";
       import { pngFrameNames } from "/src/video/codec/png.mjs";
 
       const CLEAR = [10, 13, 18, 255];
@@ -224,26 +222,12 @@ const harness = `<!doctype html>
         const pngState = { ...state, frames: [] };
         const module = stubModule(pngState);
 
+        // The capture path is the only export path: no renderer gate and no
+        // fallback selector survives, so a stored or linked preference cannot
+        // send an export through a renderer the studio no longer carries.
         const gating = {
-          queryWebgpu: captureSelected("?renderer=webgpu", undefined),
-          queryPixi: captureSelected("?renderer=pixi", { getItem: () => "webgpu", setItem() {} }),
-          storedWebgpu: captureSelected("", { getItem: () => "webgpu", setItem() {} }),
-          storedPixi: captureSelected("", { getItem: () => "pixi", setItem() {} }),
-          unreadable: captureSelected("", {
-            getItem() {
-              throw Error("blocked");
-            },
-            setItem() {},
-          }),
-          blank: captureSelected(""),
-          unavailablePackage: captureUnavailable(new GpuPackageError("package", "no package")),
-          unavailableDevice: captureUnavailable(
-            new CaptureRequestError("device_lost", "device lost"),
-          ),
-          userError: captureUnavailable(
-            new CaptureRequestError("invalid_request", "bad request"),
-          ),
-          plainError: captureUnavailable(Error("other")),
+          noRendererGate: !("captureSelected" in exportModule),
+          noLegacyFallback: !("captureUnavailable" in exportModule),
         };
 
         const pngSettings = {
@@ -501,16 +485,8 @@ try {
     process.exitCode = 1;
   } else {
     assert.deepEqual(result.gating, {
-      queryWebgpu: true,
-      queryPixi: false,
-      storedWebgpu: true,
-      storedPixi: false,
-      unreadable: true,
-      blank: true,
-      unavailablePackage: true,
-      unavailableDevice: true,
-      userError: false,
-      plainError: false,
+      noRendererGate: true,
+      noLegacyFallback: true,
     });
     check(result.canvasElements === 0, `the capture path exposes no canvas, got ${result.canvasElements}`);
 

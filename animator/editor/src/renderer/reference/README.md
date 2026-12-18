@@ -3,8 +3,8 @@
 Renderer-independent descriptions for the three editing guides that sit beneath
 the artwork: the local reference image or video, the onion skins and the pinned
 pose. The planners resolve placement, opacity, the paused seek target, the
-sampled frame window and the layer order into plain data, so the current DOM and
-PixiJS stages and a future WebGPU overlay encoder draw the same thing.
+sampled frame window and the layer order into plain data, so the guide canvas
+and a future WebGPU overlay encoder draw the same thing.
 
 | Module | Responsibility |
 | --- | --- |
@@ -21,8 +21,9 @@ PixiJS stages and a future WebGPU overlay encoder draw the same thing.
 `guideLayerOrder` is bottom to top: `reference`, `past`, `future`, `pinned`.
 Reference media is the furthest layer behind the canvas, onion ghosts fade under
 the current pose and the pinned pose draws directly beneath it, matching the
-PixiJS stack (`motion.ghosts`, `ghostPose`, `sampled`). A renderer draws these
-before the artwork; the plan never reorders them.
+layer stack the removed two-renderer stage drew (`motion.ghosts`, `ghostPose`,
+`sampled`). A renderer draws these before the artwork; the plan never reorders
+them.
 
 Tints keep the existing values: past ghosts `#56caff` at body alpha `0.4`,
 future ghosts `#ff799e` at `0.24`, the pinned pose `#9fe8ff` at `0.3`. The
@@ -127,9 +128,9 @@ for the browser suite; the Node tests above need neither a browser nor a GPU.
   the only live consumer today. It measures the pane, rebuilds and resizes one
   canvas, reprojects on camera changes, presents the paused video frame for the
   plan's `seek_s` and releases the media element and canvas on unmount.
-- The PixiJS stage keeps its DOM reference layer: that path is covered by the
-  existing browser suites (`reference-ui.mjs`, `reference-video.mjs`), so the
-  guide canvas is not mounted twice.
+- `StageGuides.tsx` is the only guide layer this build mounts, so the guides are
+  never drawn twice; the browser suites that still drive the removed stage
+  (`reference-ui.mjs`, `reference-video.mjs`) are retargeted by their owners.
 - The Rust pane clears its canvas opaquely, so the guides composite above the
   artwork there, under the editing overlays. Once the mesh renderer draws the
   guides in its own pass they can move behind the artwork.
@@ -139,5 +140,5 @@ for the browser suite; the Node tests above need neither a browser nor a GPU.
   texture uploads and the paused frame stays in the video element or an
   external frame provider.
 - The layer draws ghost and pinned joint dots and the selected marker, not the
-  tinted body artwork; that painter is the PixiJS stage's, so a WebGPU ghost
-  body needs its own encoder step.
+  tinted body artwork; the body painter belonged to the removed PixiJS stage, so
+  a ghost body needs its own encoder step.

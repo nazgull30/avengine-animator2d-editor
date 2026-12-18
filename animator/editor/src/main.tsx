@@ -46,7 +46,8 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { Stage, zoomBy, type Camera } from "./Stage";
+import { zoomBy, type Camera } from "./editorCamera";
+import { fitStageCamera } from "./stageFit";
 import { stageGrid } from "./editorCamera";
 import {
   RendererChoiceSelect,
@@ -64,10 +65,9 @@ import {
   queryRendererChoice,
   readRendererChoice,
   writeRendererChoice,
-  type RendererChoice,
   type RendererStatus,
 } from "./renderer/choice";
-import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
+import { ReferenceControls, useReferenceMedia } from "./reference";
 import { StageGuides } from "./renderer/reference/StageGuides";
 import { AudioReferenceControls, useReferenceAudio } from "./audio";
 import { fps, modes, type Mode } from "./model";
@@ -75,7 +75,6 @@ import { overlaySampler, speedPathSampler } from "./overlays";
 import {
   pinPose,
   pinnedPoseLabel,
-  pinnedStageSample,
   type PinnedPose,
 } from "./pinnedPose";
 import { formatSpeed, speedGradientCss } from "./motionPath";
@@ -84,11 +83,15 @@ import {
   buildBalanceOverlay,
   formatBalanceDistance,
   formatOverlayPoint,
+  sampleBounds,
+  type RenderedSilhouette,
 } from "./silhouetteBalance";
 import { createAnimatorSession } from "./session";
 import { influenceTargets, weightColors } from "./influence";
-import type { StageSample } from "./sampleStage";
 import { angleForStage, sampleForStage } from "./sampleForStage";
+import { previewPosePlan } from "./video/capture/preview";
+import { documentAssets } from "./capture/assets";
+import { SilhouetteProbe } from "./capture/silhouette";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import { RigSetup, SetupBones } from "./RigSetup";
 import { RigSemantics } from "./RigSemantics";
@@ -296,31 +299,23 @@ function AnimatorEditor({
   );
   const [savedImages, markImagesSaved] = useState<number | null>(imageGeneration);
   const dirty = saved !== content || savedImages !== imageGeneration;
-  // Renderer choice. The Rust renderer is the default and mounts its own
-  // isolated canvas; PixiJS is the explicit, remembered alternative. Switching
-  // or falling back only swaps the presentation, so the session, its revision
-  // and unsaved edits stay exactly as they were.
-  const [rendererChoice, setRendererChoice] = React.useState<RendererChoice>(
+  // Renderer. The Rust renderer is the only stage and mounts its own isolated
+  // canvas; WebGPU is tried first and WebGL2 on a canvas of its own is the
+  // fallback. A failure only swaps the presentation, so the session, its
+  // revision and unsaved edits stay exactly as they were.
+  const rendererChoice = React.useMemo(
     () =>
       queryRendererChoice(window.location.search) ??
       readRendererChoice(browserRendererStorage()),
+    [],
   );
-  const [rendererStatus, setRendererStatus] = React.useState<RendererStatus>(
-    rendererChoice === "webgpu" ? { kind: "loading" } : { kind: "pixi" },
-  );
-  const gpuStage =
-    rendererChoice === "webgpu" && rendererStatus.kind !== "fallback";
-  const chooseRenderer = (choice: RendererChoice) => {
-    setRendererChoice(choice);
-    writeRendererChoice(browserRendererStorage(), choice);
-    setRendererStatus(choice === "webgpu" ? { kind: "loading" } : { kind: "pixi" });
-  };
-  // A fallback or an explicit switch to PixiJS must not keep a GPU device
-  // alive: the stage keeps it across project opens, the studio frees it when
-  // the Rust stage is no longer presenting.
-  React.useEffect(() => {
-    if (rendererChoice !== "webgpu") releaseStageHost();
-  }, [rendererChoice]);
+  const [rendererStatus, setRendererStatus] = React.useState<RendererStatus>({
+    kind: "loading",
+  });
+  // A retry remounts the stage without touching the document; the counter is
+  // the only thing that changes, so nothing else re-renders a new generation.
+  const [stageAttempt, setStageAttempt] = React.useState(0);
+  const gpuStage = rendererStatus.kind !== "fallback";
   const gpuRon = React.useMemo(() => {
     if (!gpuStage) return "";
     try {
@@ -380,18 +375,40 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
-  // Grid cell, grid placement and world-axis offsets shared with the PixiJS
-  // stage, so the Rust pane reproduces the same stage chrome.
+  // The Rust pane measures itself, so a fit frames the box the canvas fills.
+  const stagePane = useRef<HTMLDivElement>(null);
+  const [paneSize, setPaneSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const element = stagePane.current;
+    if (!element) return;
+    const measure = () =>
+      setPaneSize({
+        width: element.clientWidth,
+        height: element.clientHeight,
+      });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [gpuStage]);
+  // Grid cell, grid placement and world-axis offsets the stage chrome paints
+  // in the DOM, so the Rust pane reproduces the stage grid.
   const stageChrome = stageGrid(camera, doc.units.pixels_per_unit);
   // An automatic camera keeps the whole live clip framed. Choosing another clip
   // refits once, while a manual zoom or pan leaves the view where the user put
   // it and keeps it there across clip switches.
-  const followedClip = useRef(clipId);
+  //
+  // The fit measures the sampled artwork, and the skin decides which artwork the
+  // live clip draws: another skin is another extent, so it refits on the same
+  // terms. Without that, a skin whose frame draws nothing leaves the camera on
+  // the extent of the clip before it instead of the one the user returns to.
+  const followedContent = useRef(`${clipId}\u0000${skin}`);
   useEffect(() => {
-    if (followedClip.current === clipId) return;
-    followedClip.current = clipId;
+    const content = `${clipId}\u0000${skin}`;
+    if (followedContent.current === content) return;
+    followedContent.current = content;
     if (camera.follow) setCamera((current) => ({ ...current, fit: "request" }));
-  }, [clipId, camera.follow]);
+  }, [clipId, skin, camera.follow]);
   const [layout, setLayout] = useState<LayoutState>(() =>
     loadLayout(browserLayoutStorage(), {
       width: innerWidth,
@@ -489,27 +506,8 @@ function AnimatorEditor({
   React.useLayoutEffect(() => {
     saveMix(mixStorage, project.filename, mix);
   }, [mixStorage, project.filename, mix]);
-  // Scrubbing and export share this render's immutable Preview settings. Only
-  // the sample time and chosen skin vary; stage overlays are not pose inputs.
-  const previewPose = React.useMemo(() => {
-    if (!preview || !clip) return undefined;
-    const { id } = clip;
-    const { active, preset } = angle;
-    const { degrees, mirrored } = angle.view;
-    return {
-      clip: id,
-      mirrored: active && mirrored,
-      sample(skin: string, time_s: number) {
-        const request = { clip: id, pose: null, skin, time_s };
-        if (preset?.joints.length)
-          return angleForStage(session, request, preset, degrees);
-        if (!active && mix.layers.length) return mixSample(session, id, skin, time_s, mix);
-        return sampleForStage(session, request);
-      },
-    };
-  }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
 
-  // The WebGPU stage evaluates the same Preview mix the PixiJS stage does.
+  // The Rust stage evaluates the committed Preview mix through one plan.
   // The plan carries no time: the transport alone advances the playhead, so
   // the stage never runs a second clock and never double-advances one frame.
   const gpuPlan = React.useMemo(() => {
@@ -544,6 +542,47 @@ function AnimatorEditor({
       crossfade,
     });
   }, [skin, setup, clip?.id, preview, angle.active, mix]);
+  // Scrubbing and export share this render's immutable Preview settings. Only
+  // the sample time, the chosen skin and the stage plan vary; stage overlays
+  // are not pose inputs.
+  const previewPose = React.useMemo(() => {
+    if (!preview || !clip) return undefined;
+    const { id } = clip;
+    const { active, preset } = angle;
+    const { degrees, mirrored } = angle.view;
+    return {
+      clip: id,
+      mirrored: active && mirrored,
+      /** Capture plan for one exported skin, so an export renders this pose. */
+      plan(skin: string) {
+        return previewPosePlan({
+          clip: id,
+          skin,
+          stagePlan: gpuPlan,
+          angle: preset?.joints.length
+            ? { preset, angle_deg: degrees }
+            : undefined,
+        });
+      },
+      sample(skin: string, time_s: number) {
+        const request = { clip: id, pose: null, skin, time_s };
+        if (preset?.joints.length)
+          return angleForStage(session, request, preset, degrees);
+        if (!active && mix.layers.length) return mixSample(session, id, skin, time_s, mix);
+        return sampleForStage(session, request);
+      },
+    };
+  }, [
+    session,
+    preview,
+    clip,
+    mix,
+    gpuPlan,
+    angle.active,
+    angle.preset,
+    angle.view.degrees,
+    angle.view.mirrored,
+  ]);
   const [meshPreview, showMeshPreview] = React.useState<ReturnType<typeof sampleForStage>>();
   /** Draft document the Rust stage presents while a gizmo drag is live. */
   const [stageDraft, setStageDraft] = React.useState<{ ron: string }>();
@@ -594,17 +633,157 @@ function AnimatorEditor({
       (keyTime) => sampleForStage(session, { clip: clip.id, skin, pose: null, time_s: keyTime }),
     );
   }, [mode, speedOn, clip, skin, selected, session, snapshot, time_s, autoKey, playing, sampleError, sample]);
+  // The live canvas refuses a readback, so the balance silhouette is traced
+  // from a clean offscreen render of the same plan and playhead. The device
+  // exists only while the overlay is on, and no frame asks for a readback
+  // while it is off or while the transport is playing.
+  const silhouetteProbe = useRef<SilhouetteProbe | null>(null);
+  // The probe owns one offscreen device across edits, so it reads the document
+  // and its assets from a ref that every edit refreshes instead of from the
+  // render that first opened it.
+  const silhouetteHost = useRef({
+    ron: gpuRon,
+    assets: documentAssets(images, imageIds),
+    revision,
+    clip: clip?.id ?? null,
+    skin,
+  });
+  useEffect(() => {
+    silhouetteHost.current = {
+      ron: gpuRon,
+      assets: documentAssets(images, imageIds),
+      revision,
+      clip: clip?.id ?? null,
+      skin,
+    };
+  }, [gpuRon, images, imageIds, revision, clip?.id, skin]);
+  const [renderedSilhouette, setRenderedSilhouette] = useState<{
+    key: string;
+    silhouette: RenderedSilhouette;
+  }>();
+  const balancePixelKey = JSON.stringify([
+    revision,
+    gpuPlan,
+    setup ? 0 : time_s,
+  ]);
+  useEffect(() => {
+    if (
+      mode !== "Animate" ||
+      !balanceOn ||
+      playing ||
+      preview ||
+      !gpuStage ||
+      !sample ||
+      sampleError
+    )
+      return;
+    const bounds = sampleBounds(sample);
+    if (!bounds) return;
+    const probe = (silhouetteProbe.current ??= new SilhouetteProbe({
+      source: () => ({
+        ron: silhouetteHost.current.ron,
+        assets: silhouetteHost.current.assets,
+      }),
+      revision: () => silhouetteHost.current.revision,
+      current: () => ({
+        clip: silhouetteHost.current.clip,
+        skin: silhouetteHost.current.skin,
+      }),
+    }));
+    let live = true;
+    probe
+      .request({
+        bounds,
+        pixels_per_unit: doc.units.pixels_per_unit,
+        plan: gpuPlan,
+        skin,
+        time_s: setup ? 0 : time_s,
+      })
+      .then((result) => {
+        if (!live) return;
+        setRenderedSilhouette({
+          key: balancePixelKey,
+          silhouette: {
+            contours: result.contours,
+            ...(result.error === undefined ? {} : { error: result.error }),
+          },
+        });
+      })
+      .catch((error: unknown) => {
+        if (!live) return;
+        setRenderedSilhouette({
+          key: balancePixelKey,
+          silhouette: { contours: [], error: String(error) },
+        });
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    mode,
+    balanceOn,
+    balancePixelKey,
+    playing,
+    preview,
+    gpuStage,
+    sample,
+    sampleError,
+    gpuRon,
+    gpuPlan,
+    skin,
+    time_s,
+    setup,
+    revision,
+    images,
+    imageIds,
+    clip?.id,
+    doc.units.pixels_per_unit,
+  ]);
+  useEffect(() => {
+    if (balanceOn) return;
+    // Turning the overlay off releases the portrait device and drops the last
+    // traced frame; the next enable opens a fresh one.
+    silhouetteProbe.current?.close();
+    silhouetteProbe.current = null;
+    setRenderedSilhouette(undefined);
+  }, [balanceOn]);
+  useEffect(
+    () => () => {
+      silhouetteProbe.current?.close();
+      silhouetteProbe.current = null;
+    },
+    [],
+  );
   const balanceOverlay = React.useMemo(() => {
     if (mode !== "Animate" || !balanceOn || !sample || sampleError)
       return undefined;
-    return buildBalanceOverlay(sample, () =>
-      session.balance(
-        clip
-          ? { clip: clip.id, pose: null, skin, time_s }
-          : { pose: null, skin },
-      ),
+    return buildBalanceOverlay(
+      sample,
+      () =>
+        session.balance(
+          clip
+            ? { clip: clip.id, pose: null, skin, time_s }
+            : { pose: null, skin },
+        ),
+      // A traced frame from an earlier playhead is not this pose: keep the
+      // geometric approximation until the matching portrait arrives.
+      renderedSilhouette?.key === balancePixelKey
+        ? renderedSilhouette.silhouette
+        : undefined,
     );
-  }, [mode, balanceOn, sample, sampleError, session, clip, skin, time_s, snapshot]);
+  }, [
+    mode,
+    balanceOn,
+    sample,
+    sampleError,
+    session,
+    clip,
+    skin,
+    time_s,
+    snapshot,
+    renderedSilhouette,
+    balancePixelKey,
+  ]);
   const overlays = React.useMemo(() => {
     if (mode !== "Animate" || !sample) return undefined;
     const base =
@@ -982,7 +1161,7 @@ function AnimatorEditor({
     const rect = e.currentTarget.getBoundingClientRect();
     seek(Math.round((end * (e.clientX - rect.left)) / rect.width));
   }
-  // The PixiJS stage, the Rust canvas and the overlay layer share one pose.
+  // The Rust canvas and the overlay layer share one pose.
   const stagePosing =
     pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
       ? { session, snapshot, clip: setup ? null : clip ?? null, skin,
@@ -990,6 +1169,48 @@ function AnimatorEditor({
       : mode === "Animate" && clip && !playing
         ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
         : undefined;
+  // A fit request frames the playhead pose, the whole live clip and the edited
+  // guides, then leaves the camera alone until the next zoom, pan or clip.
+  useEffect(() => {
+    if (!camera.fit || !sample || !paneSize.width || !paneSize.height) return;
+    let next: Camera | null;
+    try {
+      next = fitStageCamera({
+        sample: meshPreview ?? sample,
+        live: stagePosing?.clip
+          ? {
+              session,
+              clip: stagePosing.clip,
+              skin,
+              time_s: stagePosing.time_s,
+            }
+          : undefined,
+        posing: bones && !preview ? stagePosing : undefined,
+        width: paneSize.width,
+        height: paneSize.height,
+        pixelsPerUnit: doc.units.pixels_per_unit,
+        preserveOrbit: camera.fit === "open",
+      });
+    } catch {
+      next = null;
+    }
+    // A frame with no extent to frame, or one the stage cannot read, keeps the
+    // current view; the camera stays automatic so the next frame fits again.
+    setCamera(next ?? { ...camera, fit: undefined });
+  }, [
+    camera,
+    sample,
+    meshPreview,
+    stagePosing,
+    bones,
+    preview,
+    paneSize.width,
+    paneSize.height,
+    doc.units.pixels_per_unit,
+    session,
+    skin,
+    setCamera,
+  ]);
   return (
     <main
       onBlurCapture={(event) => {
@@ -1294,7 +1515,9 @@ function AnimatorEditor({
             </select>
             <RendererChoiceSelect
               value={rendererChoice}
-              onChange={chooseRenderer}
+              onChange={() => {
+                writeRendererChoice(browserRendererStorage());
+              }}
             />
             <em />
             <Tool
@@ -1317,11 +1540,14 @@ function AnimatorEditor({
           </div>
           <RendererStatusLine
             status={rendererStatus}
-            onPixi={() => chooseRenderer("pixi")}
-            onRetry={() => chooseRenderer("webgpu")}
+            onRetry={() => {
+              setRendererStatus({ kind: "loading" });
+              setStageAttempt((attempt) => attempt + 1);
+            }}
           />
           {gpuStage && (
             <div
+              ref={stagePane}
               className={"rustStagePane" + (grid && !preview ? " grid" : "")}
               style={
                 grid && !preview
@@ -1333,6 +1559,9 @@ function AnimatorEditor({
               }
             >
             <StageGuides {...guideProps} />
+            {setup && bones && sample && (
+              <SetupBones doc={doc} camera={camera} nodes={sample.nodes} selected={selected} />
+            )}
             {!preview && grid && (
               <div className="stageAxes" aria-hidden="true">
                 <i
@@ -1346,6 +1575,7 @@ function AnimatorEditor({
               </div>
             )}
             <WebGpuStage
+              key={stageAttempt}
               ron={gpuRon}
               plan={gpuPlan}
               time_s={setup ? 0 : time_s}
@@ -1362,9 +1592,9 @@ function AnimatorEditor({
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
-                // A fallback ends this presentation, not the preference: the
-                // stored choice survives, so the next compatible project opens
-                // on the Rust stage again and the banner keeps the retry.
+                // A failure ends this presentation, not the preference: the
+                // next project open mounts the Rust stage again and the banner
+                // keeps the retry.
                 setRendererStatus({ kind: "fallback", failure, detail: "" });
                 releaseStageHost();
               }}
@@ -1384,6 +1614,7 @@ function AnimatorEditor({
                 mirrored={angle.active && angle.view.mirrored}
                 preview={preview}
                 motion={preview ? undefined : overlays?.path}
+                balance={preview ? undefined : overlays?.balance}
                 path={
                   stagePosing && "constraint" in stagePosing
                     ? stagePosing.constraint?.path
@@ -1466,37 +1697,7 @@ function AnimatorEditor({
               </div>}
             </div>
           )}
-          {sample ? (
-            <Stage
-              influenceMesh={influenceMesh}
-              meshEditing={meshEditing}
-              brush={meshBrush}
-              backdrop={gpuStage ? undefined : <ReferenceLayer controller={ghost} time_s={time_s} />}
-              setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
-                <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}
-              posing={stagePosing}
-              {...{
-                sample: meshPreview ?? sample,
-                pathPoints,
-                overlays,
-                pinned: pinnedStageSample(pinned, pinnedShown),
-                selected,
-                select,
-                images,
-                pixelsPerUnit: doc.units.pixels_per_unit,
-                camera,
-                setCamera,
-                grid,
-                bones,
-                pan: pan || preview,
-                preview,
-                mirrored: angle.active && angle.view.mirrored,
-                previewBones: angle.active && angle.view.bones,
-              }}
-            />
-          ) : (
-            <p role="alert">{sampleError}</p>
-          )}
+          {!sample && <p role="alert">{sampleError}</p>}
           {!preview && pinned && pinnedShown && (
             <div className="pinnedLegend" role="group" aria-label="Pinned pose">
               {pinnedPoseLabel(pinned)}

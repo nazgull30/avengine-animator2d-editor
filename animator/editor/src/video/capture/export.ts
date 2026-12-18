@@ -1,10 +1,9 @@
-// Independent video export: the clean capture path feeds the existing encoders.
+// One video file through the shared capture path and the existing encoders.
 //
-// This entry point is deliberately separate from `../exportVideo`. The PixiJS
-// adapter keeps its preview-pose seam; this path renders every frame on the
-// shared Rust offscreen renderer through `openCapture`, so it never reads the
-// stage, the editor camera or a presented canvas. PNG sequences and sprite
-// sheets stay on their own paths.
+// This is the route `../exportVideo.ts` and the selector hand their video
+// requests to. Every frame is rendered on the shared Rust offscreen renderer
+// through `openCapture`, so nothing reads the stage, the editor camera or a
+// presented canvas.
 
 import type { CaptureSource } from "../../capture/frame";
 import type { CaptureVideoBackground } from "./source";
@@ -21,6 +20,7 @@ import {
   type ReelDocument,
 } from "../render/plan";
 import { openCaptureVideoFrames } from "./source";
+import type { PreviewCapture } from "./preview";
 
 /**
  * Export the document at `source` through the clean capture path.
@@ -30,6 +30,10 @@ import { openCaptureVideoFrames } from "./source";
  * from the capture itself to the reel's own artwork, so no stage measurement
  * or editor camera is read. PNG sequences and sprite sheets stay on their own
  * paths.
+ *
+ * An explicit `preview` installs the posed Preview plan (a mix layer stack, a
+ * crossfade or the angle modifier) and reflects the frame once when the
+ * Preview surface is mirrored, instead of rendering the committed document.
  */
 export async function exportCaptureVideo(
   source: CaptureSource,
@@ -39,6 +43,7 @@ export async function exportCaptureVideo(
   signal: AbortSignal,
   progress: (fraction: number) => void,
   module?: unknown,
+  preview?: PreviewCapture,
 ): Promise<EncodedVideo> {
   const settings = validateOptions(options);
   if (settings.format === "png") {
@@ -64,6 +69,7 @@ export async function exportCaptureVideo(
     background: settings.background as CaptureVideoBackground,
     signal,
     module,
+    ...(preview ? { plan: preview.plan, mirrored: preview.mirrored } : {}),
   });
   try {
     return await encodeVideo({

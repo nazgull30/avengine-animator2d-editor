@@ -36,7 +36,7 @@ export type ActiveEditor = {
   skin: string;
   dirty: boolean;
   /** Renderer selected for the stage; `webgpu` also renders clean captures. */
-  renderer: "pixi" | "webgpu";
+  renderer: "webgpu";
   /** Camera the stage draws with, so a screenshot keeps zoom, pan and mirror. */
   camera: Camera;
   /** Document rig units per stage unit the camera multiplies. */
@@ -185,14 +185,14 @@ export function useConnection() {
               { clip: editor.clip, skin: editor.skin, node: editor.view.state.joint },
               request,
             );
-          // Bones and diagnostic overlays live on the Pixi canvas, so a request
-          // that asks for them keeps the existing route. With the Rust renderer
-          // selected everything else captures on the offscreen renderer, which
-          // seeks the named timestamps instead of reading a presented stage.
+          // Every preview request captures on the offscreen Rust renderer,
+          // which seeks the named timestamps instead of reading a presented
+          // stage. Bones and diagnostic overlays are painted by the capture
+          // plan too, so a request that asks for them keeps the same route.
           const overlays =
             request.bones || (request.overlays?.length ?? 0) > 0;
           const png =
-            editor.renderer === "webgpu" && !overlays
+            !overlays
               ? await preview
                   .preview({
                     width: request.cell_width,
@@ -224,13 +224,21 @@ export function useConnection() {
         onScreenshot: async (session, request) => {
           const editor = active.current;
           if (!editor || client.current !== peer) return null;
-          // The canvas route owns Pixi and every unsupported request shape.
-          if (editor.renderer !== "webgpu" || !session.loaded) return null;
-          const stage =
-            document.querySelector<HTMLCanvasElement>(
-              '[data-renderer="webgpu"] canvas',
-            ) ?? document.querySelector<HTMLCanvasElement>(".stage > canvas");
-          if (!stage) return null;
+          if (!session.loaded) return null;
+          // Every screenshot is rendered by the shared clean capture path from
+          // the document text; the presented Rust canvas only supplies the
+          // camera and device ratio the stage actually drew with. A missing
+          // canvas is reported instead of silently copying a DOM surface.
+          const stage = document.querySelector<HTMLCanvasElement>(
+            '[data-renderer="webgpu"] canvas',
+          );
+          if (!stage) {
+            return screenshotFailure(
+              session.revision,
+              "stage_unavailable",
+              "A single visible editor stage is required.",
+            );
+          }
           // The screenshot takes the camera the stage actually drew with, so a
           // zoom, pan or mirror reaches the capture instead of being refitted.
           // The stage caps its device ratio to the renderer's texture limit, so
@@ -294,10 +302,9 @@ export function useConnection() {
               ...(overlay === undefined ? {} : { overlay }),
             });
           } catch (error) {
-            // A requested overlay the stage cannot draw is reported instead of
-            // returning a different picture; a missing package or adapter keeps
-            // the canvas screenshot route.
-            if (!wantsOverlay) return null;
+            // A requested overlay the capture cannot draw, or an unusable
+            // package or adapter, is reported instead of returning a different
+            // picture.
             const code =
               error instanceof CaptureRequestError ? error.code : "capture_failed";
             const message =

@@ -1,9 +1,9 @@
 //! Backend and GPU-timing mapping for the browser probes.
 //!
 //! These checks pin the numbers the Chromium probes report without launching a
-//! browser: which backend a requested stage resolves to, how the live stage is
-//! read from the DOM facts, and that GPU execution time is stated as unavailable
-//! rather than guessed. The probe itself creates no canvas context, so a
+//! browser: which backend a requested stage resolves to, how the live Rust stage
+//! is read from the DOM facts, and that GPU execution time is stated as
+//! unavailable rather than guessed. The probe itself creates no canvas context, so a
 //! regression that reintroduces one would also show up as a missing field here.
 
 import assert from "node:assert/strict";
@@ -22,12 +22,13 @@ import {
 } from "../stage.mjs";
 
 test("requested renderers map to the editor's own query", () => {
-  assert.deepEqual(Object.keys(STAGE_RENDERERS), ["auto", "pixi", "webgpu", "webgl2"]);
+  assert.deepEqual(Object.keys(STAGE_RENDERERS), ["auto", "webgpu", "webgl2"]);
   assert.equal(stageRequest("auto").query, null);
   assert.equal(stageRequest("auto").shadow_webgpu, false);
-  assert.equal(stageRequest("pixi").query, "pixi");
   assert.equal(stageRequest("webgpu").query, "webgpu");
   assert.equal(stageRequest("webgpu").shadow_webgpu, false);
+  // The PixiJS stage is gone, so a request for it is rejected rather than measured.
+  assert.throws(() => stageRequest("pixi"), /unknown renderer/);
   // The fallback runs only on a page without `navigator.gpu`, so the request
   // asks for the Rust renderer and shadows the GPU entry point.
   assert.equal(stageRequest("webgl2").query, "webgpu");
@@ -40,7 +41,7 @@ test("stage URL carries only an explicit renderer", () => {
   assert.equal(stageUrl(base, "auto"), base);
   assert.equal(stageUrl(base, "webgpu"), "http://127.0.0.1:4173/?renderer=webgpu");
   assert.equal(stageUrl(base, "webgl2"), "http://127.0.0.1:4173/?renderer=webgpu");
-  assert.equal(stageUrl(base, "pixi"), "http://127.0.0.1:4173/?renderer=pixi");
+  assert.throws(() => stageUrl(base, "pixi"), /unknown renderer/);
 });
 
 test("adapter comes from the status line, never from a context", () => {
@@ -54,9 +55,10 @@ test("adapter comes from the status line, never from a context", () => {
   assert.equal(adapterFromStatus(""), null);
 });
 
-test("a PixiJS page reports PixiJS and unavailable GPU timing", () => {
+test("a page without the Rust stage reports no backend and unavailable GPU timing", () => {
   const report = stageReport({ requested: "auto", canvas: { width: 1280, height: 720 }, webgpu: true });
-  assert.equal(report.backend, "pixi");
+  // No renderer name is inferred: the missing stage stays visible as `null`.
+  assert.equal(report.backend, null);
   assert.equal(report.backend_source, "no-rust-stage");
   assert.equal(report.backend_expected, null);
   assert.equal(report.canvas, true);
@@ -117,9 +119,9 @@ test("a placeholder batch count is reported, never hidden", () => {
   assert.equal(webgl2.stage.missing_textures, 12);
   assert.equal(webgl2.stage.meshes, 23);
   // No Rust container means no receipt: the field stays missing, not zero.
-  const pixi = stageReport({ requested: "webgpu", canvas: { width: 640, height: 480 } });
-  assert.equal(pixi.stage.present, false);
-  assert.equal(pixi.stage.missing_textures, null);
+  const absent = stageReport({ requested: "webgpu", canvas: { width: 640, height: 480 } });
+  assert.equal(absent.stage.present, false);
+  assert.equal(absent.stage.missing_textures, null);
 });
 
 test("paint receipts give a delta or stay explicitly missing", () => {

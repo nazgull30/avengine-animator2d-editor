@@ -24,6 +24,7 @@ import {
   type CaptureReelFramesInput,
 } from "./request";
 import { pngFrameNames, safeStem } from "../video/codec/names";
+import { mirroredCamera } from "../video/capture/preview";
 
 /** One RGBA8 image to encode. */
 export type RawImage = {
@@ -122,6 +123,10 @@ export type PngSequenceRequest = CaptureReelFramesInput & {
   readonly pose?: string | null;
   /** Explicit camera; omitted measures the frames and fits artwork instead. */
   readonly camera?: CaptureCamera;
+  /** Explicit evaluation plan JSON, installed for every entry. */
+  readonly plan?: string;
+  /** Reflect the finished entries once on X, for a mirrored Preview. */
+  readonly mirror_x?: boolean;
   /** Alpha written to the shared clear background, 0..1; defaults to opaque. */
   readonly alpha?: number;
   /** Download stem the entry names derive from. */
@@ -239,7 +244,7 @@ export async function capturePngSequence(
     module: options.module,
   });
   try {
-    const camera =
+    const fitted =
       request.camera ??
       (await fitCaptureCamera(session, {
         width: plan.width,
@@ -247,7 +252,9 @@ export async function capturePngSequence(
         skin: request.skin,
         pose: request.pose ?? null,
         frames,
+        ...(request.plan ? { plan: request.plan } : {}),
       }));
+    const camera = request.mirror_x ? mirroredCamera(fitted, plan.width) : fitted;
     const entries: PngSequenceEntry[] = [];
     let reported = 0;
     for (let index = 0; index < frames.length; index += 1) {
@@ -265,6 +272,7 @@ export async function capturePngSequence(
         pose: request.pose ?? null,
         time_s: reelFrame.time_s,
         camera,
+        ...(request.plan ? { plan: request.plan } : {}),
         alpha: plan.alpha,
       });
       const png = await encodePngBase64(frame);

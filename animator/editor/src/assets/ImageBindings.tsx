@@ -111,7 +111,7 @@ function Binding({
   const [dragging, setDragging] = useState(false);
   const [failure, setFailure] = useState<{ file?: File; message: string }>();
   const file = images.file(id);
-  const result = images.resolve(id);
+  const result = images.view(id);
   const error =
     failure && failure.file === file
       ? failure.message

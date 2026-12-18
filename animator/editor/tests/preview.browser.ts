@@ -265,12 +265,12 @@ export async function test([orbit, ik]: string[], backend = "webgpu") {
       new File([blob], "test.png", { type: "image/png" }),
     );
     await capture("bound", rig);
-    const texture = images.resolve("test");
+    const view = images.view("test");
     check(
-      typeof texture !== "string" &&
-        !texture.destroyed &&
-        !texture.source.destroyed,
-      "shared texture destroyed",
+      typeof view !== "string" &&
+        view.width > 0 &&
+        !images.decoded("test")?.disposed,
+      "shared decode destroyed",
     );
     check(captures.bound !== captures.missing, "image ignored");
 

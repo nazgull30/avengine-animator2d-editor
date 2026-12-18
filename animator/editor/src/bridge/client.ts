@@ -35,7 +35,6 @@ import {
 import { createAssets, type AssetHost } from "./assets";
 import { executeCheckpoint, type CheckpointStore } from "./checkpoint";
 import { executeLibrary } from "./library";
-import { toolScreenshot } from "./screenshot";
 import { walkCycleFeedback } from "../../../mcp/generate-feedback.mjs";
 
 export const BRIDGE_PROTOCOL = "avengine-animator-mcp-bridge-v1";
@@ -180,9 +179,10 @@ export type BrowserMcpBridgeOptions = {
    */
   onPreview?: (request: BridgePreviewRequest) => Promise<string>;
   /**
-   * Optional clean screenshot producer for `animator_screenshot`, used when the
-   * caller selected the Rust renderer. It returns the same envelope the canvas
-   * tool returns, or null to keep the canvas stage route.
+   * Clean screenshot producer for `animator_screenshot`. It renders the
+   * requested frame from the document text through the shared capture path, so
+   * a seek or an unsaved edit reaches the very next call, and returns the same
+   * envelope every request shape uses. Null means no visible stage is mounted.
    */
   onScreenshot?: (
     session: AnimatorSession,
@@ -2079,16 +2079,30 @@ export class BrowserMcpBridgeClient {
         );
       } else {
         try {
-          // The clean capture renders the requested overlays itself; the canvas
-          // route stays authoritative for an empty request.
-          const clean = session
-            ? await this.env.onScreenshot?.(session, parsed.request)
-            : null;
-          result =
-            clean ??
-            (session
-              ? toolScreenshot(session, args)
-              : successText(failure(0, "not_loaded", "no active animator session")));
+          // The shared capture path renders the requested frame and overlays
+          // from the document, so it answers every valid request shape without
+          // a presented canvas to copy.
+          const clean =
+            session && isLoaded(session)
+              ? await this.env.onScreenshot?.(session, parsed.request)
+              : null;
+          if (clean) {
+            result = clean;
+          } else {
+            let revision = 0;
+            try {
+              revision = session && isLoaded(session) ? currentRevision(session) : 0;
+            } catch {}
+            result = successText(
+              session && isLoaded(session)
+                ? failure(
+                    revision,
+                    "stage_unavailable",
+                    "a single visible editor stage is required",
+                  )
+                : failure(0, "not_loaded", "no active animator session"),
+            );
+          }
         } catch (error) {
           result = successText(failureFromError(error, 0));
         }

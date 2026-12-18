@@ -6,6 +6,7 @@ import type { GifTimeline } from "./codec/gif";
 import type { WebpTimeline } from "./codec/webp";
 import type { PreviewPose, VideoOptions } from "./exportVideo";
 import type { SheetInfo } from "./sheet/exportSheet";
+import type { PreviewCapture } from "./capture/preview";
 import { MAX_PADDING, MAX_CELL, MIN_CELL, type SheetOptions } from "./sheet/plan";
 import {
   DEFAULT_EXPORT_SETTINGS,
@@ -93,7 +94,14 @@ function VideoDialog({
   const [clip, setClip] = useState(current ?? "");
   const [skin, setSkin] = useState(active);
   const [usePreview, setUsePreview] = useState(true);
+  // The posed preview applies only to the clip it was taken on, exactly like
+  // the Preview surface that produced it.
   const matchingPreview = previewPose?.clip === clip ? previewPose : undefined;
+  /** Posed plan this export renders, or `undefined` for the document text. */
+  const posed =
+    usePreview && matchingPreview?.plan
+      ? { plan: matchingPreview.plan(skin), mirrored: matchingPreview.mirrored }
+      : undefined;
   const [format, setFormat] = useState<ExportFormat>(DEFAULT_EXPORT_SETTINGS.format);
   const [preset, setPreset] = useState<VideoOptions["preset"]>(
     DEFAULT_EXPORT_SETTINGS.preset,
@@ -237,52 +245,45 @@ function VideoDialog({
   }
 
   /**
-   * The PNG archive: the capture path when WebGPU is selected, else PixiJS.
+   * The PNG archive: the shared PNG worker over the clean capture path.
    *
-   * A capture that cannot run (no package, no adapter, a lost device) is not a
-   * user error, so it falls back to the stage adapter exactly like the stage
-   * does. The settings and the entry names are shared by both paths.
+   * Entry names, one-based padding and the stored payloads come from that
+   * worker, so a captured archive and the sheet export address the same reel.
    */
   async function pngWithCapture(
     settings: VideoOptions,
     signal: AbortSignal,
     progress: (fraction: number) => void,
+    posed: PreviewCapture | undefined,
   ) {
-    const { captureSelected, captureUnavailable, exportCapturePngZip } = await import(
-      "../capture/export"
+    const { exportCapturePngZip } = await import("../capture/export");
+    return exportCapturePngZip(
+      session,
+      images,
+      settings,
+      signal,
+      progress,
+      posed ? { preview: posed } : {},
     );
-    if (captureSelected()) {
-      try {
-        return await exportCapturePngZip(session, images, settings, signal, progress);
-      } catch (reason) {
-        if (signal.aborted || !captureUnavailable(reason)) throw reason;
-      }
-    }
-    const { exportVideo } = await import("./exportVideo");
-    return exportVideo(session, images, settings, signal, progress, undefined);
   }
 
-  /** The sprite sheet: the capture path when WebGPU is selected, else PixiJS. */
+  /** The sprite sheet: the same capture path, laid out by the shared plan. */
   async function sheetWithCapture(
     options: SheetOptions,
     signal: AbortSignal,
     progress: (fraction: number) => void,
-    preview?: PreviewPose,
+    posed: PreviewCapture | undefined,
   ) {
-    const { captureSelected, captureUnavailable, exportCaptureSheet } = await import(
-      "../capture/export"
+    const { exportCaptureSheet } = await import("../capture/export");
+    return exportCaptureSheet(
+      session,
+      images,
+      options,
+      signal,
+      progress,
+      posed ? { preview: posed } : {},
     );
-    if (captureSelected() && !preview) {
-      try {
-        return await exportCaptureSheet(session, images, options, signal, progress);
-      } catch (reason) {
-        if (signal.aborted || !captureUnavailable(reason)) throw reason;
-      }
-    }
-    const { exportSpriteSheet } = await import("./sheet/exportSheet");
-    return exportSpriteSheet(session, images, options, signal, progress, preview);
   }
-
   async function render() {
     if (job.current || result || !clips.length) return;
     reset();
@@ -294,10 +295,6 @@ function VideoDialog({
       if (job.current === controller)
         setProgress(Math.max(0, Math.min(1, fraction)));
     };
-    // The editor-only Preview pose (mix layers, angle preset, mirroring) has no
-    // capture-plan equivalent yet, so a selected capture stays off while it is
-    // in play and the stage adapter keeps its existing pixels.
-    const preview = usePreview ? matchingPreview : undefined;
     try {
       if (format === "sheet") {
         const blob = await sheetWithCapture(
@@ -314,7 +311,7 @@ function VideoDialog({
           },
           signal,
           report,
-          preview,
+          posed,
         );
         if (signal.aborted) return;
         if (!blob.size || blob.size > maxBytes) {
@@ -338,19 +335,18 @@ function VideoDialog({
         background: transparent ? "transparent" : color,
         maxBytes: isStatic(format) ? undefined : bytes,
       };
-      // PNG sequences keep their offscreen worker unless a Preview pose is in
-      // play; every video format goes through the shared export selector, which
-      // prefers the clean capture path and falls back to the PixiJS stage.
+      // Every format renders on the shared capture path: PNG keeps its offscreen
+      // worker and the video formats share the selector's reel plan.
       const blob =
-        format === "png" && !preview
-          ? await pngWithCapture(settings, signal, report)
+        format === "png"
+          ? await pngWithCapture(settings, signal, report, posed)
           : await exportSelectedVideo({
               session,
               images,
               options: settings,
               signal,
               progress: report,
-              previewPose: preview,
+              preview: posed,
             });
       if (signal.aborted) return;
       const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
@@ -463,7 +459,7 @@ function VideoDialog({
                 ))}
               </select>
             </label>
-            {matchingPreview && (
+            {matchingPreview?.plan && (
               <div className="videoBackground">
                 <label>
                   <input

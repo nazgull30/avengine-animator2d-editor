@@ -1,8 +1,5 @@
-import { Application } from "pixi.js";
 import { ImageAssets } from "../src/imageAssets";
-import { createElement } from "react";
-import { createRoot } from "react-dom/client";
-import { scene, Stage } from "../src/Stage";
+import { paintPose } from "./fixtures/posePainter.mjs";
 
 function check(ok, label) {
   if (!ok) throw Error(label);
@@ -49,53 +46,19 @@ async function fixture(type) {
   return new File([blob], "fixture", { type });
 }
 
-async function checkStage(sample, png) {
-  const host = document.body.appendChild(document.createElement("div"));
-  const style = document.head.appendChild(document.createElement("style"));
-  style.textContent =
-    ".stage { width: 960px; height: 540px; position: relative; }";
-  const root = createRoot(host);
-  const images = new ImageAssets();
-  async function expectStatus(text) {
-    for (let frame = 0; frame < 120; frame++) {
-      await new Promise(requestAnimationFrame);
-      const status = host.querySelector('[role="status"]');
-      if (text ? status?.textContent.includes(text) : !status) return;
-    }
-    throw Error(`Stage diagnostic expected: ${text}, got ${host.textContent}`);
-  }
-  try {
-    root.render(
-      createElement(Stage, {
-        sample,
-        images,
-        selected: "joint",
-        camera: { x: 0, y: 0, zoom: 1 },
-      }),
-    );
-    await expectStatus("missing image");
-    await images.load("sheet", png);
-    await expectStatus("");
-    images.dispose();
-    await expectStatus("missing image");
-  } finally {
-    root.unmount();
-    images.dispose();
-    host.remove();
-    style.remove();
-  }
+// The stage diagnostic is now the neutral view: a missing asset or an invalid
+// region is reported by `ImageAssets.view`, the same string the live stage
+// showed, without a mounted React tree.
+function diagnostics(assets, sample) {
+  return paintPose(document.createElement("canvas"), sample, assets);
 }
 
 export async function test() {
-  const app = new Application();
-  await app.init({
-    width: 960,
-    height: 540,
-    autoStart: false,
-    preference: "webgl",
-  });
+  const canvas = document.createElement("canvas");
+  canvas.width = 960;
+  canvas.height = 540;
+  document.body.replaceChildren(canvas);
   const assets = new ImageAssets();
-  const render = scene(app);
   const world = { m11: 1, m12: 0, m21: 0, m22: 1, tx: -260, ty: 145 };
   const sample = {
     nodes: [{ id: "joint", world }],
@@ -117,15 +80,10 @@ export async function test() {
   add("orbit.head", world, null);
   const crop = add("crop", { ...world, tx: 0 }, [32, 16, 32, 16]);
   add("turned", { ...world, tx: 260, m11: 0, m12: -1, m21: 1, m22: 0.5 });
-  const draw = (images = assets) =>
-    render({ sample, images, camera: { x: 0, y: 0, zoom: 1 }, bones: false });
+  const draw = (images = assets) => paintPose(canvas, sample, images);
   const captures = {};
-  const canvas = document.createElement("canvas");
-  canvas.width = 960;
-  canvas.height = 540;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   function capture(name) {
-    ctx.drawImage(app.canvas, 0, 0);
     if (name) captures[name] = canvas.toDataURL();
   }
   function pixel(x, y, expected) {
@@ -153,9 +111,13 @@ export async function test() {
     );
     check(draw()[0].includes("invalid PNG/WebP"), "decode diagnostic");
     const png = await fixture("image/png");
-    await checkStage(sample, png);
+    check(
+      typeof assets.view("sheet") === "string",
+      "missing view diagnostic",
+    );
     await assets.load("sheet", png);
     check(assets.file("sheet") === png, "original file");
+    check(assets.view("sheet").width === 64, "view width");
     check(draw().length === 0, "valid");
     capture("loaded");
     pixel(170, 240, red);
@@ -171,7 +133,8 @@ export async function test() {
     pixel(710, 305, red);
     pixel(770, 235, yellow);
     pixel(790, 370, [0, 0, 255]);
-    const texture = assets.resolve("sheet");
+    const decoded = assets.decoded("sheet");
+    const view = assets.view("sheet");
     for (const [name, bytes] of [
       ["oversize.png", pngHeader(8193, 1)],
       ["pixels.png", pngHeader(8192, 4097)],
@@ -179,9 +142,9 @@ export async function test() {
       ["pixels.webp", webpHeader(8192, 4097)],
     ]) {
       const original = window.createImageBitmap;
-      let decoded = 0;
+      let decodedCount = 0;
       window.createImageBitmap = (...args) => {
-        decoded++;
+        decodedCount++;
         return original.apply(window, args);
       };
       try {
@@ -192,12 +155,12 @@ export async function test() {
       } finally {
         window.createImageBitmap = original;
       }
-      check(decoded === 0, `${name} must not reach the decoder`);
-      check(assets.resolve("sheet") === texture, `${name} preserves the texture`);
+      check(decodedCount === 0, `${name} must not reach the decoder`);
+      check(assets.view("sheet") === view, `${name} preserves the view`);
     }
-    const bitmap = texture.source.resource;
-    const frame = assets.resolve("sheet", crop.kind.region);
-    check(frame === assets.resolve("sheet", crop.kind.region), "reuse frame");
+    const frame = assets.view("sheet", crop.kind.region);
+    check(frame === assets.view("sheet", crop.kind.region), "reuse frame");
+    check(frame.width === 32 && frame.height === 16, "region view dimensions");
     for (const invalid of [
       [-1, 0, 1, 1],
       [0, 0, 0, 1],
@@ -225,22 +188,16 @@ export async function test() {
     const stale = assets.load("sheet", png);
     const current = assets.load("sheet", webp);
     check(!(await stale) && (await current), "last load wins");
-    check(
-      texture.destroyed && frame.destroyed && !bitmap.width,
-      "old resources released",
-    );
+    check(decoded.disposed, "old decode released");
+    check(view !== assets.view("sheet"), "replacement publishes a new view");
     draw();
     capture("replaced");
     pixel(480, 270, [255, 0, 255]);
-    const next = assets.resolve("sheet");
-    const nextBitmap = next.source.resource;
+    const next = assets.decoded("sheet");
     const pending = assets.load("sheet", png);
     assets.dispose();
     check(
-      !(await pending) &&
-        next.destroyed &&
-        !nextBitmap.width &&
-        !assets.file("sheet"),
+      !(await pending) && next.disposed && !assets.file("sheet"),
       "dispose",
     );
     check(draw().length === 3, "disposed fallback");
@@ -262,30 +219,31 @@ export async function test() {
         "alpha",
         new File([alphaBlob], "alpha.png", { type: "image/png" }),
       );
-      const decoded = neutral.decoded("alpha");
-      check(decoded.width === 4 && decoded.height === 2, "decode dimensions");
-      check(decoded.alpha === "premultiplied", "decoder alpha layout");
-      const rgba = await decoded.rgba8();
-      check((await decoded.rgba8()) === rgba, "rgba8 cached");
+      const alpha = neutral.decoded("alpha");
+      check(alpha.width === 4 && alpha.height === 2, "decode dimensions");
+      check(alpha.alpha === "premultiplied", "decoder alpha layout");
+      const rgba = await alpha.rgba8();
+      check((await alpha.rgba8()) === rgba, "rgba8 cached");
       check(
         Math.abs(rgba.data[4] - 255) <= 2 && Math.abs(rgba.data[7] - 128) <= 3,
         "straight alpha half red",
       );
       check(rgba.data[3] === 0, "transparent pixel keeps zero alpha");
-      const adapter = neutral.resolve("alpha");
-      check(adapter.source.resource === decoded.bitmap, "adapter shares decode");
-      await neutral.load("alpha", await fixture("image/png"));
-      check(decoded.disposed, "replacement releases the decode");
-      let stale = false;
-      try {
-        await decoded.rgba8();
-      } catch {
-        stale = true;
-      }
-      check(stale, "released decode serves no bytes");
       check(
-        neutral.decoded("alpha")?.bitmap ===
-          neutral.resolve("alpha").source.resource,
+        neutral.view("alpha").bitmap === alpha.bitmap,
+        "the neutral view shares the decode",
+      );
+      await neutral.load("alpha", await fixture("image/png"));
+      check(alpha.disposed, "replacement releases the decode");
+      let staleBytes = false;
+      try {
+        await alpha.rgba8();
+      } catch {
+        staleBytes = true;
+      }
+      check(staleBytes, "released decode serves no bytes");
+      check(
+        neutral.decoded("alpha")?.bitmap === neutral.view("alpha").bitmap,
         "replacement still shares one bitmap",
       );
     } finally {
@@ -294,6 +252,5 @@ export async function test() {
     return captures;
   } finally {
     assets.dispose();
-    app.destroy(true, { children: true });
   }
 }

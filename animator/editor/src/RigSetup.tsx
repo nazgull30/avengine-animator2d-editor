@@ -1,7 +1,7 @@
 import { chainError } from "./ConstraintSetup";
 import { Plus, Trash2 } from "lucide-react";
 import type { AnimDocument, Node, NodeSample } from "./session/types";
-import type { Camera } from "./Stage";
+import type { Camera } from "./editorCamera";
 
 // Stage handles remain the hit targets; draw the local X axes and parent links
 // in the same camera space, including reflected and non-uniform transforms.

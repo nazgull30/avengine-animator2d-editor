@@ -14,7 +14,21 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibili
 
 The run needs both built packages (`animator/crates/wasm-render/pkg` and
 `pkg-webgl`) and Playwright's Chromium. Without the packages it prints the gap
-and exits zero, because the PixiJS stage is still a correct studio.
+and exits zero, because there is no stage to measure without them.
+
+WebKit is measured separately, from the same production bundle, with
+`tests/webkit-startup-timeout.mjs`:
+
+```sh
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webkit-startup-timeout.mjs ../../runs/webkit-startup-timeout
+```
+
+That run also reports its own gaps and exits zero when no bundle or no
+Playwright WebKit is installed. It covers the startup cases and the guide layer:
+a solid reference goes in through the real file chooser, and the guided and
+guide-free captures of the same pane decide the stage backdrop and the guide
+colour, so the compositing checks are region shares over those two captures and
+Preview is checked for the measured guide colour instead of a fixed value.
 
 ## Measured coverage
 
@@ -30,26 +44,27 @@ the switching and recovery rows come from one full run.
 
 | Path | Presenting backend | Metrics |
 | --- | --- | --- |
-| WebGPU available, Rust mode | WebGPU, `Bgra8Unorm` | 60 colours, 3.7 % non-uniform, 120 frames p50 16.7 ms / p95 18.4 ms, wasm fetched once |
-| `requestAdapter` throws | WebGL2 | 60 colours, 3.7 % non-uniform |
-| `requestAdapter` stalls past the start budget, then answers `null` | WebGL2 | fallback presents inside 25 s, one stage canvas, the late answer adds no canvas, no page error |
-| `navigator.gpu` deleted (as a real browser without WebGPU) | WebGL2 | 60 colours, resize 75 colours, context restore generation 2 with 75 colours, 120 frames p50 16.7 ms / p95 18.5 ms, no `webgpu/` request |
-| WebGPU and WebGL2 both unavailable | PixiJS | localized sentence, 506 colours |
-| WebGPU device destroyed | WebGPU | one replacement device, generation 2, 506 colours, unsaved edit exported |
-| Repeated project opens (Orbit, Fabric, Ribbon ×2) on forced WebGL2 | WebGL2 | six opens, one wasm fetch, 0 fresh canvases, 0 new WebGL2 devices, 18.2 → 25.1 MiB JS heap (+6.6), no page error |
-| Repeated project opens on WebGPU | WebGPU | six opens, one wasm fetch, 0 fresh canvases, 0 new WebGPU devices, 18.3 → 17.4 MiB JS heap (−0.9), no page error |
-| A device destroyed after six WebGPU opens | WebGPU | one replacement device, generation 2, 506 colours, the same artwork replayed, stored preference untouched |
+| WebGPU available, Rust mode | WebGPU, `Bgra8Unorm` | 2545 colours, 18.2 % non-uniform, 120 frames p50 16.7 ms / p95 18.5 ms, wasm fetched once |
+| `requestAdapter` throws | WebGL2 | 2545 colours, 18.2 % non-uniform |
+| `requestAdapter` stalls past the start budget, then answers `null` | WebGL2 | fallback presents inside 25 s, one stage canvas, 2545 colours, the late answer adds no canvas, no page error |
+| `navigator.gpu` deleted (as a real browser without WebGPU) | WebGL2 | 2545 colours, resize 2511 colours, context restore generation 2 with 2511 colours, 120 frames p50 16.7 ms / p95 18.4 ms, no `webgpu/` request |
+| WebGPU and WebGL2 both unavailable | none | localized sentence naming both backends, no canvas, the retry; restoring WebGL2 and pressing it presents 2545 colours |
+| WebGPU device destroyed | WebGPU | one replacement device, generation 2, 2545 colours, unsaved edit exported |
+| Repeated project opens (Orbit, Fabric, Ribbon ×2) on forced WebGL2 | WebGL2 | six opens, one wasm fetch, 0 fresh canvases, 0 new WebGL2 devices, 12.5 → 21.0 MiB JS heap (+8.4), no page error |
+| Repeated project opens on WebGPU | WebGPU | six opens, one wasm fetch, 0 fresh canvases, 0 new WebGPU devices, 12.3 → 16.4 MiB JS heap (+4.1), no page error |
+| A device destroyed after six WebGPU opens | WebGPU | one replacement device, generation 2, 2545 colours, the same artwork replayed, stored preference untouched |
 | Three opens in one burst on WebGL2 (superseded builds) | WebGL2 | 0 devices requested, one canvas, a presented frame, no page error |
 | A lost context and a project open racing the restore | WebGL2 | the new stage presents on WebGL2, no fallback, no page error |
 | Stored `webgpu` choice, no query override, then a project open | WebGL2 | backend unchanged, storage still `webgpu` |
-| Temporary fallback with `webgpu` stored, then the environment recovers | WebGPU | PixiJS during the fallback, storage still `webgpu`, the next project retries the Rust stage on one fresh device |
-| Default start, nothing stored | WebGPU | the Rust stage presents and fetches its package |
-| Stored `pixi` choice, no query override | PixiJS | no GPU package requested |
+| Temporary fallback with `webgpu` stored, then the environment recovers | WebGPU | no canvas and the retry offered during the fallback, storage still `webgpu`, the next project retries the Rust stage on one fresh device |
+| Default start, nothing stored | WebGPU | the Rust stage presents and fetches its package, no preference is written |
+| Stored `pixi` choice, no query override | WebGPU | the stale value is rewritten to `webgpu` on read, the control names the only renderer, and the package presents 2545 colours again |
 
 The `webgpu/` package is fetched once on the WebGPU path and never on the
 WebGL2 path. The `webgl2/` package is fetched once on the fallback path. The
-PixiJS canvas is `visibility: hidden` while the Rust stage presents, so a blank
-Rust canvas cannot be masked by PixiJS.
+studio carries a single stage, so every presenting row also asserts one Rust
+pane, one canvas and no `.stage:not(.webgpuStage)` element: a second renderer
+that reappeared would fail the run rather than cover a blank canvas.
 The matrix above never edits a rig after a switch. That gap now has its own
 focused check: from `animator/editor` run
 `node tests/rust-stage-live-edits.mjs ../../runs/rust-stage-live-edits` after
@@ -91,14 +106,25 @@ composites the cleared pixels and the reference guides remain visible behind
 the artwork.
 
 After both fixes - the Rust alpha choice and the JS startup budget - WebKit
-27.2 with a package built from this checkout presents WebGL2 in 0.3 s with 11
-items and no page error, a WebGPU stub is abandoned at 8.2 s and WebGL2
-presents, and an unavailable or hanging package falls back to PixiJS with the
-localized timeout sentence at 8.3 s. These runs are
-`tests/webkit-startup-timeout.mjs`; only the routed responses in the first and
-third runs are simulated. The Chromium matrix rows are separate evidence and
-are not a substitute for a Safari run: no Safari session or Remote Automation
-setting was touched.
+27.2 with a package built from this checkout presents WebGL2 in 0.2 s with 11
+items and one canvas, a WebGPU stub is abandoned at 8.2 s and WebGL2 presents,
+and an unavailable or hanging package ends on the localized timeout sentence
+with no canvas and the retry at 8.3 s. The WebGL2 run also reads the presented
+canvas back as text metrics: 2414 colours, 14.8 % non-uniform opaque pixels, so
+the WebKit evidence is real pixels and not only draw code and item count. These
+runs are `tests/webkit-startup-timeout.mjs`; only the routed responses in the
+first and third runs are simulated. The Chromium matrix rows are separate
+evidence and are not a substitute for a Safari run: no Safari session or Remote
+Automation setting was touched.
+
+The same run covers the guide layer. On WebKit 27.2 the solid reference measured
+`117,17,122` over the `25,28,34` stage backdrop and filled 81.9 % of the pane,
+while 0.0 % of the artwork interior changed, so the guides are composited behind
+the artwork; Preview then kept 0.00 % of that guide colour with the plan
+reporting `data-guides="0"`. Both colours are measured from the capture pair -
+the backdrop is the guide-free pane's dominant colour and the guide colour is the
+most common colour the guide changed - so the checks are region shares and never
+fixed cross-engine colours.
 
 ## Findings
 
@@ -134,14 +160,18 @@ setting was touched.
   stored value alone. A test that starts without either is initialization, not
   preference loss.
 - **A temporary fallback ends only the current presentation.** With `webgpu`
-  stored and both Rust backends declined for one mount, the editor presents
-  PixiJS and writes nothing to storage. Once the environment recovers, the
-  next project open presents on the Rust stage again on one fresh device, so
-  a transient failure no longer forgets the choice; only the explicit PixiJS
-  selection clears it.
+  stored and both Rust backends declined for one mount, the editor presents the
+  localized failure sentence with no canvas and the retry, and writes nothing
+  to storage. Once the environment recovers, the next project open presents on
+  the Rust stage again on one fresh device, so a transient failure no longer
+  forgets the choice.
 - **A lost WebGPU device now returns on a fresh device.** It used to fall back
-  to PixiJS even when WebGL2 was available; the replacement path keeps the
-  requested backend because the remembered preference stays `webgpu`.
+  to the other renderer even when WebGL2 was available; the replacement path
+  keeps the requested backend because the remembered preference stays `webgpu`.
+- **A stale `pixi` preference cannot disable the stage.** A value written by a
+  build that still carried the second renderer is rewritten to `webgpu` on read,
+  so an old link or a rollback lands on the Rust stage instead of a page with no
+  renderer at all. `?renderer=pixi` is the same kind of alias.
 - **Capability detection is presence-based** (`"gpu" in navigator`). A test
   that only sets `navigator.gpu = undefined` still makes the studio fetch the
   WebGPU package before falling back; a real browser without WebGPU has no such
@@ -155,17 +185,20 @@ setting was touched.
 - **Startup is bounded.** Each backend attempt has an 8 s budget. A pending
   `requestAdapter`, `requestDevice` or wasm future is recorded as a `timeout`
   attempt and the next backend is tried, so a browser that exposes a broken
-  WebGPU or a panicking wasm host reaches WebGL2 or PixiJS with a localized
-  sentence instead of an endless "Starting" line. The abandoned call cannot be
+  WebGPU or a panicking wasm host reaches WebGL2, or ends on a localized
+  failure sentence with no canvas and the retry, instead of an endless
+  "Starting" line. The abandoned call cannot be
   cancelled; a host that arrives late is freed and never mounted, which the unit
   test pins and WebKit shows as one stage canvas with no page error.
 
 ## Limitations
 
-- WebKit coverage is the startup and WebGL2 presentation path on WebKit 27.2;
-  Safari 18.1 itself was not automated because that needs Remote Automation, a
-  system setting. The real WebGL2 run read draw code 0, item count and canvas
-  count as text receipts, not pixels or guide transparency.
+- WebKit coverage is the startup path, the presented WebGL2 canvas read back as
+  text metrics (2414 colours, 14.8 % non-uniform) and the guide layer as region
+  shares behind the artwork and in Preview, all on WebKit 27.2. Guide
+  compositing is measured within WebKit rather than compared pixel for pixel
+  with Chromium, and Safari 18.1 itself was not automated because that needs
+  Remote Automation, a system setting.
 - One engine: Chromium 161 with Metal 3 on an Apple M1. Firefox and Safari
   WebGPU, and any Windows/Linux adapter, are not covered here.
 - Headed Chromium on the host GPU is required for readable GPU pixels; a

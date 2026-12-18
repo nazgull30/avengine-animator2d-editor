@@ -180,6 +180,58 @@ fn evaluation_crossfade_endpoints_match_the_two_clips() {
     assert_ne!(middle.list, start.list);
 }
 
+/// An additive angle pose renders through the plan and differs from the clip.
+///
+/// The editor's Preview angle modifier is a preview-only runtime sample, so a
+/// capture could not reproduce it before the plan carried one. A zero angle is
+/// neutral, while a real angle moves the frame the way the sampler does.
+#[test]
+fn evaluation_angle_pose_moves_the_frame_and_stays_neutral_at_zero() {
+    let document = example("fabric");
+    let plain = plan(r#"{"skin":"fabric","clip":"breeze"}"#);
+    let preset = r#"{"version":1,"clip":"breeze","joints":[{"node":"fold_a","weight":1.0,"min_deg":-180.0,"max_deg":180.0}]}"#;
+    let neutral = plan(&format!(
+        r#"{{"skin":"fabric","clip":"breeze","angle":{{"preset":{preset},"angle_deg":0.0}}}}"#
+    ));
+    let posed = plan(&format!(
+        r#"{{"skin":"fabric","clip":"breeze","angle":{{"preset":{preset},"angle_deg":35.0}}}}"#
+    ));
+    neutral
+        .validate(&document)
+        .expect("the neutral angle resolves");
+    posed
+        .validate(&document)
+        .expect("the angle preset resolves");
+    let pres = presentation();
+    let reference = recipe::frame_at(&document, &plain, 0.75, pres).expect("plain frame");
+    let still = recipe::frame_at(&document, &neutral, 0.75, pres).expect("neutral frame");
+    let turned = recipe::frame_at(&document, &posed, 0.75, pres).expect("posed frame");
+    assert_frames_close(&reference, &still);
+    assert_ne!(
+        reference.list.items, turned.list.items,
+        "the angle modifier must move the posed joints"
+    );
+}
+
+/// An angle pose is exclusive with a mix and reports a mismatched clip.
+#[test]
+fn evaluation_angle_slot_rejects_a_mix_and_another_clip() {
+    let document = example("fabric");
+    let preset = r#"{"version":1,"clip":"breeze","joints":[{"node":"fold_a","weight":1.0,"min_deg":-180.0,"max_deg":180.0}]}"#;
+    let mixed = plan(&format!(
+        r#"{{"skin":"fabric","clip":"breeze","layers":[{{"clip":"gust","mode":"override"}}],"angle":{{"preset":{preset},"angle_deg":10.0}}}}"#
+    ));
+    let error = mixed.validate(&document).expect_err("a mix and an angle");
+    assert!(error.contains("cannot be combined"), "{error}");
+    let mismatched = plan(&format!(
+        r#"{{"skin":"fabric","clip":"gust","angle":{{"preset":{preset},"angle_deg":10.0}}}}"#
+    ));
+    let error = mismatched
+        .validate(&document)
+        .expect_err("a preset on another clip");
+    assert!(error.contains("targets clip breeze"), "{error}");
+}
+
 /// Path spacing and slot colour tracks change geometry and tint over time.
 #[test]
 fn evaluation_path_animation_and_slot_colours_move() {

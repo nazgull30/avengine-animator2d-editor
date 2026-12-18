@@ -22,6 +22,7 @@ import {
 import { openCapture, type CaptureFrame, type CaptureSource } from "./frame";
 import { fitCaptureCamera } from "./fit";
 import { encodePngBase64, type RawImage } from "./png";
+import { mirroredCamera } from "../video/capture/preview";
 import {
   CaptureRequestError,
   reelFrames,
@@ -111,6 +112,10 @@ export type CaptureSheetRequest = CaptureReelFramesInput & {
   readonly pose?: string | null;
   /** Explicit camera; omitted measures the cells and fits artwork instead. */
   readonly camera?: CaptureCamera;
+  /** Explicit evaluation plan JSON, installed for every cell. */
+  readonly plan?: string;
+  /** Reflect the finished cells once on X, for a mirrored Preview. */
+  readonly mirror_x?: boolean;
   /**
    * Alpha written to the shared clear background, 0..1.
    *
@@ -320,7 +325,7 @@ export async function captureSpriteSheet(
     module: options.module,
   });
   try {
-    const camera =
+    const fitted =
       request.camera ??
       (await fitCaptureCamera(session, {
         width: layout.cellWidth,
@@ -328,7 +333,11 @@ export async function captureSpriteSheet(
         skin: request.skin,
         pose: request.pose ?? null,
         frames: reelFramesList,
+        ...(request.plan ? { plan: request.plan } : {}),
       }));
+    const camera = request.mirror_x
+      ? mirroredCamera(fitted, layout.cellWidth)
+      : fitted;
     const frames: CaptureFrame[] = [];
     let reported = 0;
     for (const reelFrame of reelFramesList) {
@@ -343,6 +352,7 @@ export async function captureSpriteSheet(
           time_s: reelFrame.time_s,
           camera,
           alpha: plan.alpha,
+          ...(request.plan ? { plan: request.plan } : {}),
         }),
       );
       reported = reportProgress(

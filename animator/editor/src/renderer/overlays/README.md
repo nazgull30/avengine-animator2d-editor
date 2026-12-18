@@ -2,7 +2,7 @@
 
 Renderer-independent descriptions for the skeletal, path, mesh, balance and
 weight overlays. The builders read world coordinates and the shared camera,
-then return screen-space primitives, so the PixiJS stage and a future WebGPU
+then return screen-space primitives, so the Canvas2D painter and a future WebGPU
 overlay encoder can draw the same data without a second projection path.
 
 | Module | Responsibility |
@@ -14,7 +14,7 @@ overlay encoder can draw the same data without a second projection path.
 | [`live.ts`](live.ts) | Live bones, joints and guides from one sampled pose plus the authored bone lengths |
 | [`balance.ts`](balance.ts) | Rendered silhouette rings, support points and centre of mass from one balance report |
 | [`mesh.ts`](mesh.ts) | Triangle wireframe, influence-coloured vertices, weight locks, the selected vertex, brush feedback, corrective and deform accents and vertex hit testing |
-| [`weightColors.ts`](weightColors.ts) | The five-stop influence palette shared with the PixiJS weight overlay |
+| [`weightColors.ts`](weightColors.ts) | The five-stop influence palette shared with the weight overlay |
 | [`canvas.ts`](canvas.ts) | The single Canvas2D painter, device-pixel scaling and real font metrics for labels |
 | [`StageOverlays.tsx`](StageOverlays.tsx) | The overlay canvas over the stage: pane sizing, `stageView`, DPR changes and repaint |
 | [`MeshOverlays.tsx`](MeshOverlays.tsx) | The mesh and weight overlay canvas over the Rust stage, plus the existing mesh input components on the same centred camera |
@@ -53,8 +53,8 @@ the shared `ViewTransform` and the concrete mesh's weight rows. It returns an
 ordered primitive list: unique triangle edges, influence-coloured vertex
 markers, a dark and light square around every locked vertex of the active bone,
 a white ring on the selected vertex and the brush circle. A vertex without a
-weight row is hidden unless `painting` is set, exactly like the PixiJS influence
-overlay, and a missing bone row starts every weight at zero.
+weight row is hidden unless `painting` is set, as in the influence overlay this
+replaced, and a missing bone row starts every weight at zero.
 
 Marker radii, lock squares and the brush stay in screen pixels while the
 artwork zooms. The brush input keeps its centre in world units and its radius in
@@ -130,9 +130,8 @@ draft document to the Rust stage, so its artwork and the overlay follow the
 pose before the pointer is released. Release commits the same command once;
 Escape or a lost pointer capture drops the draft and restores the original
 pose and revision. The canvas behind them takes no pointer input, so a click on
-artwork stays with the renderer's own pick. The PixiJS stage remains mounted for
-an instant switch but out of flow, so the Rust pane owns the size and pointer
-input.
+artwork stays with the renderer's own pick, and the Rust pane owns the size and
+pointer input of the whole stack.
 
 `MeshOverlays` paints the mesh wireframe accents, influence-coloured vertices,
 per-bone locks and the corrective and deform previews on that same camera, from
@@ -148,8 +147,8 @@ A clean stage screenshot has no canvas to read, so
 descriptions: it derives a device-pixel `ViewTransform` from the capture target,
 builds the bones and motion guide from the capture's own seek and paints them
 with the shared Canvas2D painter over the Rust readback. `animator_screenshot`
-therefore keeps its requested overlays on the captured frame without mounting or
-reading a PixiJS stage.
+therefore keeps its requested overlays on the captured frame without mounting a
+stage or reading a presented canvas.
 
 ## Stage overlay checks
 

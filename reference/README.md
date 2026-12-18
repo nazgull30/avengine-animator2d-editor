@@ -172,15 +172,14 @@ Limitations of this pass:
 
 ## Browser renderer baselines
 
-[`browser-parity/`](browser-parity/README.md) is the Pixi-independent half of
-the visual regression: a committed case manifest and a committed native metric
-baseline, so the comparison survives the removal of the PixiJS stage. The
-manifest names the examples, blend, mask and deform cases with one fitted
-camera each; the fixture records the native metrics of every matched frame plus
-one panned-camera control. The browser harness renders exactly those cases
-through the shared Rust frame in Chromium, on WebGPU and on the WebGL2
-fallback, and the native host reduces both products with the same metric
-implementation on the browser host's own opaque backdrop.
+[`browser-parity/`](browser-parity/README.md) is the visual regression for the
+browser renderers after the PixiJS removal: a committed case manifest and a
+committed native metric baseline. The manifest names the examples, blend, mask,
+deform and Orbit cases with one fitted camera each; the fixture records the
+native metrics of every matched frame plus one panned-camera control. The browser
+harness renders exactly those cases through the shared Rust frame in Chromium, on
+WebGPU and on the WebGL2 fallback, and the native host reduces both products
+with the same metric implementation on the browser host's own opaque backdrop.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0

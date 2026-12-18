@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { createAnimatorSession, type AnimatorSession } from "./session";
-import type { Clip, Sample } from "./session/types";
+import type { Clip } from "./session/types";
 import type { TransferTarget } from "./RetargetDialog";
-import { Stage, type Camera } from "./Stage";
+import { StillPreview } from "./preview/StillPreview";
 
 const curves = {
   Smooth: { control1: { x: 0.37, y: 0 }, control2: { x: 0.63, y: 1 } },
@@ -81,34 +81,14 @@ export function GenerateDialog({
   const [bob, setBob] = useState(false);
   const [scratch, setScratch] = useState<AnimatorSession>();
   const [clip, setClip] = useState<Clip>();
-  const [sample, show] = useState<Sample>();
-  const [rest, setRest] = useState<Sample>();
   const [time, seek] = useState(0);
   const [playing, play] = useState(false);
   const [error, report] = useState("");
-  const [camera, setCamera] = useState<Camera>({
-    x: 0,
-    y: 0,
-    zoom: 1,
-    fit: "open",
-  });
 
   // ClipLibrary remounts on project, revision, selection or skin changes.
   useLayoutEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
-    try {
-      setRest(
-        target.session.sample({
-          clip: null,
-          pose: null,
-          skin: target.skin,
-          time_s: 0,
-        }),
-      );
-    } catch (e) {
-      report(String(e));
-    }
     let closed = false;
     let store: AnimatorSession | undefined;
     createAnimatorSession()
@@ -130,18 +110,9 @@ export function GenerateDialog({
   function reset() {
     play(false);
     setClip(undefined);
-    show(undefined);
     report("");
   }
-  function scrub(candidate: Clip, time_s: number) {
-    show(
-      scratch!.sample({
-        clip: candidate.id,
-        pose: null,
-        skin: target.skin,
-        time_s,
-      }),
-    );
+  function scrub(_candidate: Clip, time_s: number) {
     seek(time_s);
   }
   function fail(e: unknown) {
@@ -226,7 +197,6 @@ export function GenerateDialog({
     );
   }
   const lift = Number((3 / doc.units.pixels_per_unit).toPrecision(4));
-  const displayed = sample ?? rest;
   return (
     <dialog
       ref={dialog}
@@ -298,21 +268,17 @@ export function GenerateDialog({
             </p>
           </fieldset>
           <div className="transferPreview">
-            {displayed && (
-              <Stage
-                sample={displayed}
-                camera={camera}
-                setCamera={setCamera}
-                pixelsPerUnit={doc.units.pixels_per_unit}
+            {scratch && clip ? (
+              <StillPreview
+                session={scratch}
                 images={target.images}
-                selected=""
-                select={() => {}}
-                grid
-                bones
-                pan
-                preview={false}
+                clip={clip.id}
+                skin={target.skin}
+                time_s={time}
+                label="Generated clip preview"
+                fail={fail}
               />
-            )}
+            ) : null}
             {clip ? (
               <div className="generateTime">
                 <button

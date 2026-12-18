@@ -119,7 +119,7 @@ See the [editor guide](animator/editor/README.md) for the full workflow, includi
 
 ## Use the Rust libraries in an engine
 
-The document format, sampler and edit store are plain Rust crates, so a game or engine can load a saved project and evaluate its poses without WebAssembly, React or PixiJS in the build. No crate here is published to a registry: use a checkout or a pinned Git revision.
+The document format, sampler and edit store are plain Rust crates, so a game or engine can load a saved project and evaluate its poses without WebAssembly, React or a browser renderer in the build. No crate here is published to a registry: use a checkout or a pinned Git revision.
 
 Place your crate next to this checkout inside the same parent folder:
 

@@ -1,4 +1,4 @@
-/* Isolate the negative layer above the stage background, below the Pixi canvas. */
+/* Isolate the negative layer above the stage background, below the artwork. */
 .stage:has(> .ghostMedia) { isolation: isolate; }
 .ghostMedia {
   position: absolute;

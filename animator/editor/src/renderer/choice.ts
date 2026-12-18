@@ -1,17 +1,19 @@
-// Renderer choice for the studio stage.
+// Renderer preference for the studio stage.
 //
-// The studio presents with the Rust renderer by default: WebGPU first, then the
-// WebGL2 generation of the same host when the browser offers no WebGPU. PixiJS
-// is the explicit fallback the user can still choose, and the last resort when
-// neither Rust backend starts. The choice is read once at startup, it never
-// changes the document, and every failure path keeps unsaved edits, history and
-// the current selection. This module owns the durable shape and the localized
-// messages; the canvas itself lives in `WebGpuStage.tsx`.
+// The studio presents with the Rust renderer: WebGPU first, then the WebGL2
+// generation of the same host on a canvas of its own when the browser offers no
+// WebGPU. There is no second renderer to switch to, so this module owns only the
+// durable preference, the migration of values written by older builds, the
+// localized failure copy and the retry wording. The canvas itself lives in
+// `WebGpuStage.tsx`.
+//
+// A preference is read once at startup and never changes the document; every
+// failure path keeps unsaved edits, history and the current selection.
 
-/** Renderer the stage presents with. */
-export type RendererChoice = "pixi" | "webgpu";
+/** The renderer the stage presents with; the Rust host is the only one. */
+export type RendererChoice = "webgpu";
 
-/** Where the choice lives between sessions. */
+/** Where the preference lives between sessions. */
 export type RendererStorage = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -21,9 +23,9 @@ export type RendererStorage = {
 export const RENDERER_STORAGE_KEY = "avengine.animator.renderer";
 
 /**
- * Why the WebGPU stage is not presenting.
+ * Why the Rust stage is not presenting.
  *
- * Every value maps to a localized sentence, so a fallback never appears as a
+ * Every value maps to a localized sentence, so a failure never appears as a
  * bare code and never blocks the editor.
  */
 export type RendererFailure =
@@ -35,12 +37,11 @@ export type RendererFailure =
   | "timeout"
   | "exception";
 
-/** Which Rust backend is presenting; PixiJS has no backend of its own. */
+/** Which Rust backend is presenting. */
 export type RendererBackend = "webgpu" | "webgl2";
 
 /** Where the renderer currently is. */
 export type RendererStatus =
-  | { kind: "pixi" }
   | { kind: "loading" }
   | { kind: "webgpu"; adapter: string; format: string; backend: RendererBackend }
   | { kind: "recovered"; adapter: string; format: string; backend: RendererBackend }
@@ -52,32 +53,32 @@ export const RENDERER_FAILURES: Record<
   { en: string; ru: string }
 > = {
   unsupported: {
-    en: "This browser offers neither WebGPU nor WebGL2. The stage stays on PixiJS and your edits are kept.",
-    ru: "Браузер не предоставляет ни WebGPU, ни WebGL2. Сцена остаётся на PixiJS, правки сохранены.",
+    en: "This browser offers neither WebGPU nor WebGL2, so no stage can start. Your edits are kept and you can retry.",
+    ru: "Браузер не предоставляет ни WebGPU, ни WebGL2, поэтому сцена не запускается. Правки сохранены, можно попробовать снова.",
   },
   package: {
-    en: "The Rust renderer package is not part of this build. The stage stays on PixiJS.",
-    ru: "Пакет рендерера Rust не входит в эту сборку. Сцена остаётся на PixiJS.",
+    en: "The Rust renderer package is not part of this build, so no stage can start. Your edits are kept and you can retry.",
+    ru: "Пакет рендерера Rust не входит в эту сборку, поэтому сцена не запускается. Правки сохранены, можно попробовать снова.",
   },
   adapter: {
-    en: "No usable WebGPU adapter was offered. The stage stays on PixiJS.",
-    ru: "Подходящий адаптер WebGPU не найден. Сцена остаётся на PixiJS.",
+    en: "No usable WebGPU adapter was offered and the WebGL2 fallback did not start. Your edits are kept and you can retry.",
+    ru: "Подходящий адаптер WebGPU не найден, резервный WebGL2 не запустился. Правки сохранены, можно попробовать снова.",
   },
   "device-lost": {
-    en: "The GPU device was lost. The stage fell back to PixiJS and your edits are kept.",
-    ru: "GPU-устройство потеряно. Сцена перешла на PixiJS, правки сохранены.",
+    en: "The GPU device was lost and the stage could not be rebuilt. Your edits are kept and you can retry.",
+    ru: "GPU-устройство потеряно, сцену не удалось пересобрать. Правки сохранены, можно попробовать снова.",
   },
   "surface-lost": {
-    en: "The canvas surface could not be restored. The stage fell back to PixiJS.",
-    ru: "Поверхность canvas не восстановлена. Сцена перешла на PixiJS.",
+    en: "The canvas surface could not be restored, so no stage is presenting. Your edits are kept and you can retry.",
+    ru: "Поверхность canvas не восстановлена, сцена не отображается. Правки сохранены, можно попробовать снова.",
   },
   exception: {
-    en: "The WebGPU renderer stopped unexpectedly. The stage fell back to PixiJS.",
-    ru: "Рендерер WebGPU неожиданно остановился. Сцена перешла на PixiJS.",
+    en: "The Rust renderer stopped unexpectedly and no stage is presenting. Your edits are kept and you can retry.",
+    ru: "Рендерер Rust неожиданно остановился, сцена не отображается. Правки сохранены, можно попробовать снова.",
   },
   timeout: {
-    en: "The Rust renderer did not start in time. The stage moved to PixiJS; your edits are kept and you can retry.",
-    ru: "Рендерер Rust не запустился вовремя. Сцена перешла на PixiJS, правки сохранены; можно попробовать снова.",
+    en: "The Rust renderer did not start in time, so no stage is presenting. Your edits are kept and you can retry.",
+    ru: "Рендерер Rust не запустился вовремя, сцена не отображается. Правки сохранены, можно попробовать снова.",
   },
 };
 
@@ -87,42 +88,48 @@ export function failureText(failure: RendererFailure, language: "en" | "ru") {
 }
 
 /**
- * Read the remembered choice.
+ * Read the remembered preference and migrate one written by an older build.
  *
- * Only an explicit `pixi` opts the stage out of the Rust renderer. A missing,
- * blocked or unreadable value keeps the default, so a preference written by an
- * older build still means what it said and a corrupted entry never pins the
- * stage to the wrong renderer.
+ * An older build could store `pixi` for a stage this build no longer carries.
+ * The value is not a choice any more, so it is rewritten to the Rust renderer
+ * once, which keeps a later rollback from restoring a renderer that is gone. A
+ * missing, blocked or unreadable value simply uses the Rust renderer.
  */
 export function readRendererChoice(storage: RendererStorage | undefined): RendererChoice {
   try {
-    return storage?.getItem(RENDERER_STORAGE_KEY) === "pixi" ? "pixi" : "webgpu";
+    const stored = storage?.getItem(RENDERER_STORAGE_KEY);
+    if (stored !== null && stored !== undefined && stored !== "webgpu") {
+      storage?.setItem(RENDERER_STORAGE_KEY, "webgpu");
+    }
   } catch {
-    return "webgpu";
+    // Blocked or failing storage keeps the default Rust renderer.
   }
+  return "webgpu";
 }
 
-/** Remember the choice; a blocked storage keeps the session working. */
+/** Remember the preference; a blocked storage keeps the session working. */
 export function writeRendererChoice(
   storage: RendererStorage | undefined,
-  choice: RendererChoice,
+  choice: RendererChoice = "webgpu",
 ) {
   try {
     storage?.setItem(RENDERER_STORAGE_KEY, choice);
   } catch {
-    // Best effort: the next reload falls back to the default Rust renderer.
+    // Best effort: the next reload uses the Rust renderer anyway.
   }
 }
 
 /**
- * An explicit `?renderer=webgpu|pixi` wins over the stored choice.
+ * An explicit `?renderer=webgpu` names the Rust renderer in a link or a test.
  *
- * It is the only way to exercise the choice in a link or a test without
- * touching the user's stored preference, and it is not written back.
+ * `?renderer=pixi` is accepted as a legacy alias from earlier links and tests,
+ * but it now resolves to the Rust renderer: the stage it named no longer exists,
+ * and ignoring the parameter silently would leave a stale link looking broken.
+ * The parameter is never written back to the stored preference.
  */
 export function queryRendererChoice(search: string): RendererChoice | undefined {
   const value = new URLSearchParams(search).get("renderer");
-  return value === "webgpu" || value === "pixi" ? value : undefined;
+  return value === "webgpu" || value === "pixi" ? "webgpu" : undefined;
 }
 
 /** The browser's storage surface, or `undefined` when it is blocked. */
@@ -135,18 +142,17 @@ export function browserRendererStorage(): RendererStorage | undefined {
 }
 
 /**
- * The renderer the studio is presenting with, without opening a stage.
+ * The renderer the studio presents with, without opening a stage.
  *
- * It resolves the same way startup does: an explicit query wins, then the
- * remembered choice, and a missing or unreadable value is the Rust renderer.
- * Export paths use it to pick the capture the live stage uses, so a stage the
- * user deliberately put back on PixiJS also exports through PixiJS.
+ * Export paths use it to confirm they run on the same Rust capture the live
+ * stage presents with; there is no second renderer to capture through.
  */
 export function selectedRendererChoice(
   search: string | undefined = (globalThis as { location?: { search: string } }).location?.search,
   storage: RendererStorage | undefined = browserRendererStorage(),
 ): RendererChoice {
-  return (search === undefined ? undefined : queryRendererChoice(search)) ?? readRendererChoice(storage);
+  if (search !== undefined && queryRendererChoice(search) !== undefined) return "webgpu";
+  return readRendererChoice(storage);
 }
 
 /** Storage key the Help language choice already owns; the editor shares it. */

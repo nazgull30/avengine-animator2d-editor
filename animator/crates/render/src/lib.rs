@@ -916,6 +916,25 @@ impl Frame {
         Ok(Self::new(sampled, list))
     }
 
+    /// Build a frame from an already sampled pose and the document it came from.
+    ///
+    /// The runtime's own mesh resolver skins exactly the sampled locals, so a
+    /// composed pose - a layer mix, a crossfade or an angle-modifier sample -
+    /// keeps its geometry instead of being sampled a second time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::MeshBinding`] or any other [`BuildError`] that mesh
+    /// resolution or the draw list reports.
+    pub fn from_sampled(
+        document: &AnimDocument,
+        sampled: &Sample,
+        presentation: Presentation,
+    ) -> Result<Self, BuildError> {
+        let meshes = mesh_drawables(document, sampled)?;
+        Self::from_sample(sampled, &meshes, presentation)
+    }
+
     /// Sample a validated document and build its frame without a JSON step.
     ///
     /// This is the native equivalent of the editor's `sample` plus

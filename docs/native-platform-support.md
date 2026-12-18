@@ -9,8 +9,15 @@ what one frame owns, this page records where that ownership has actually run.
 
 Evidence revision: `main` at `d0d19c4` (2026-12-18, Asia/Krasnoyarsk), equal to
 this branch's parent. Documentation only: no crate, document, editor or device
-setting changed. The editor still draws through PixiJS with
-`preference: "webgl"`; the native path is not wired into the editor.
+setting changed. At that revision the editor still drew through PixiJS with
+`preference: "webgl"` and the native path was not wired into the editor.
+
+Since `3df7f2d` the editor presents through the browser Rust renderer instead:
+the WebGPU package and its WebGL2 generation described in
+[`animator/editor/src/renderer/README.md`](../animator/editor/src/renderer/README.md).
+That is a wasm build of the same renderer the native consumers use, not a native
+device, so the receipts below still come from the consumer binaries and the
+gaps in this page stand.
 
 ## Host responsibilities, tested
 
@@ -23,7 +30,7 @@ device, target, pipelines, pass, submission and readback.
 | --- | --- | --- | --- |
 | `consumers/native-drawlist` | none (`std` only) | nothing device-side; prints camera centre, instance size and the requested texture limit | no GPU |
 | `consumers/native-render-host` | `metal`, `wgsl` | decode, upload, two clips in one pass, padded readback, device-generation rebind | Metal on Apple M1 |
-| `consumers/native-frame-parity` | `metal`, `wgsl` | replay of browser captures, comparison report, PNG evidence, frame-cost benchmark | Metal on Apple M1 |
+| `consumers/native-frame-parity` | `metal`, `wgsl` | native baseline for the committed browser cases, the comparison of one browser capture per backend, frame-cost benchmark | Metal on Apple M1 |
 | `consumers/native-preview` | `metal`, `wgsl` | JSON request, allowed-root texture resolution, bounded sheet, PNG encoding | Metal on Apple M1 |
 | `consumers/native-render-android` | `gles`, `vulkan`, `wgsl` | armv7 build, forced single backend, readback checks, RSS and timing report | GLES on Galaxy A10; Vulkan refused by the platform loader |
 
@@ -47,7 +54,12 @@ cargo test  --offline --manifest-path consumers/native-preview/Cargo.toml
 # Parity comparison and frame benchmark.
 cargo test --offline --manifest-path consumers/native-frame-parity/Cargo.toml
 cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
-  --bin avengine-animator-native-frame-parity -- runs/native-parity
+  --bin browser-frame-parity -- baseline runs/browser-frame-parity
+NODE_PATH="<playwright-modules>" node \
+  animator/crates/wasm-render/tests/browser_frame_parity.mjs \
+  runs/browser-frame-parity --renderer webgpu --package "$PWD/runs/wasm-render"
+cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- compare webgpu runs/browser-frame-parity
 cargo run  --release --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
   --bin native-frame-bench -- runs/native-bench
 
@@ -57,10 +69,11 @@ consumers/native-render-android/scripts/run-on-device.sh
 
 `cargo run` for `consumers/native-frame-parity` needs `--bin`: the manifest has
 two binaries and no `default-run`, so the bare form fails with "could not
-determine which binary to run". The comparison also needs a browser capture
-first; without one it prints
-`read runs/native-parity/cases.json: No such file or directory` and produces no
-report. Nothing here installs an APK or changes a device setting.
+determine which binary to run". `compare` also needs a browser capture for that
+backend first; without one it stops with
+`open runs/browser-frame-parity/webgpu/sprites@0.000.png: No such file or
+directory` and produces no report. Nothing here installs an APK or changes a
+device setting.
 
 The renderer crate's own receipts use the same pattern inside the workspace:
 
@@ -79,7 +92,7 @@ cargo test --offline --manifest-path animator/Cargo.toml -p avengine-animator-re
 | Windows x64 | none | Vulkan | **untested**: no manifest enables `vulkan` for a Windows host | target compiles only; no device |
 | Windows x64 | none | DX12 | **untested**: no committed animator host enables `wgpu`'s `dx12` feature and none was run | none |
 | Linux x64 | none | Vulkan | **untested**: no manifest enables `vulkan` for a Linux host | target compiles only; no device |
-| Browser fallback | Chromium via Playwright | WebGL 2 (Pixi) | **shipped**, the editor's current path | captures feed the parity comparison |
+| Browser fallback | Chromium via Playwright | WebGL 2 (wasm host) | **shipped**: the browser half of the parity comparison, a wasm build rather than a native device | `reference/browser-parity` captures feed the comparison |
 
 The only attached physical Android device is the Galaxy A10 above. No Windows,
 Linux, iOS, arm64 Android or WebGPU host produced a pixel receipt, and no
@@ -102,13 +115,16 @@ commands above.
 | Native host | adapter `Apple M1` (Metal); `320x160`; 4 batches (2 quads, 2 triangles); coverage 3031 / 3042; palette 1704 / 1698 light and 1053 / 992 dark; 1767 of 51200 pixels differ between clips; repeat identical; rebind: 1 eviction, 0 resident, re-upload 1, pixels identical |
 | Render crate | 71 tests pass without `wgpu`, 129 with it, including the Metal capture, blending and clip receipts |
 | Preview sidecar | 6 tests pass, including a `256x128` fabric sheet and a `384x128` masked marionette sheet with byte-identical repeats |
-| Parity comparison | 11 tests pass; tolerances are per case, wrong frames rejected 5 of 5, misalignment rejected 5 of 5, repeat native render identical |
+| Parity comparison | 14 tests pass, 11 metric and bench rules plus 3 over the committed manifest; the aligned rejection counts belong to `d0d19c4` |
 | Frame benchmark | Reproduced warm medians within about 5 % of the committed table: motion 1.417 ms wall, dense 16 384-vertex mesh 1.251 ms wall, GPU pass 0.040 and 0.107 ms |
 
 The parity and benchmark numbers quoted in
 [`consumers/native-frame-parity`](../consumers/native-frame-parity/README.md)
-belong to `d0d19c4`. The browser capture was not regenerated for this revision,
-so the comparison itself was not re-run here; its tests and the benchmark were.
+belong to `d0d19c4`, and the comparison of record is the
+[browser parity baseline](../reference/browser-parity/README.md). At this
+revision the crate's 14 device-free tests pass, 11 of them in the library and 3
+in `tests/browser_baseline.rs`; the browser capture and the frame benchmark were
+not re-run here, so their numbers keep the earlier revision.
 
 ### Comparison tolerances
 
@@ -215,7 +231,7 @@ through the real stdio server.
 | Native comparison rules | `cargo test --offline --manifest-path consumers/native-frame-parity/Cargo.toml` |
 | Frame costs on Metal | `cargo run --release --offline --manifest-path consumers/native-frame-parity/Cargo.toml --bin native-frame-bench -- runs/native-bench` |
 | Android GLES pass and Vulkan refusal | `consumers/native-render-android/scripts/run-on-device.sh` |
-| Two-binary manifest | the bare `cargo run` form fails with "could not determine which binary to run"; add `--bin avengine-animator-native-frame-parity` |
+| Two-binary manifest | the bare `cargo run` form fails with "could not determine which binary to run"; add `--bin browser-frame-parity` or `--bin native-frame-bench` |
 
 Compile-only checks recorded on 2026-12-18, no device:
 
@@ -232,9 +248,10 @@ features compile for Windows and Linux is likewise not a run.
 
 ## Remaining regressions and gaps
 
-- **Editor binding.** The browser renderer is still Pixi with WebGL, and nothing
-  in the editor constructs a native device. Every native result above comes from
-  a consumer binary, never from the shipped editor path.
+- **Editor binding.** The browser renderer is the wasm build of the renderer, on
+WebGPU or its WebGL2 generation, and nothing in the editor constructs a native
+instance, adapter or device. Every native result above comes from a consumer
+binary, never from the shipped editor path.
 - **Windows and Linux.** Vulkan and DX12 have no runtime receipt. The committed
   consumer manifests enable Metal (host, parity, preview) or GLES plus Vulkan
   (Android); a Windows or Linux receipt needs a host built with that backend and

@@ -7,15 +7,14 @@
 // so no frame is read back to the CPU.
 //
 // The backend is chosen once per generation by `selectBackend`: WebGPU first,
-// then the WebGL2 fallback package on a canvas of its own, and PixiJS when
-// neither presents. PixiJS stays the studio default; this component only runs
-// once the user asked for a Rust renderer.
+// then the WebGL2 fallback package on a canvas of its own. The studio presents
+// with one of those two; a generation that cannot start reports a fallback
+// instead of drawing.
 //
-// The same camera transform that places the PixiJS stage also builds the frame
-// presentation and inverts pointer positions, so drawing, hit testing and every
-// zoom, pan, resize or device-pixel-ratio change stay aligned by construction.
-// Pointer selection and panning live here; editing overlays stay on the PixiJS
-// stage for the dedicated overlay tasks.
+// The shared camera transform also builds the frame presentation and inverts
+// pointer positions, so drawing, hit testing and every zoom, pan, resize or
+// device-pixel-ratio change stay aligned by construction. Pointer selection and
+// panning live here; editing overlays are painted by the Canvas2D layers.
 //
 // Recovery is explicit and bounded:
 // - a lost or outdated surface is reconfigured in place, keeping the document
@@ -95,13 +94,13 @@ export type WebGpuStageProps = {
     ids(): readonly string[];
     decoded(id: string): DecodedImage | undefined;
   };
-  /** Editor camera shared with the PixiJS stage and the hit test. */
+  /** Editor camera shared with the Canvas2D overlays and the hit test. */
   camera: Camera;
   /** Document rig units per CSS pixel conversion. */
   pixels_per_unit: number;
-  /** Preview reflection, exactly as the PixiJS stage applies it. */
+  /** Preview reflection, exactly as the overlays apply it. */
   mirrored?: boolean;
-  /** Pan tool or preview: no pointer selection, the same as the PixiJS stage. */
+  /** Pan tool or preview: no pointer selection, the same as a preview. */
   pan?: boolean;
   preview?: boolean;
   /** Sample the hit test walks; the same runtime sample the plan evaluates. */
@@ -124,7 +123,7 @@ type Generation = RustRenderer & {
   ready: boolean;
 };
 
-/** Capped device pixel ratio, matching the PixiJS stage. */
+/** Capped device pixel ratio, matching the overlay surfaces. */
 function ratio() {
   return Math.min(globalThis.devicePixelRatio || 1, 2);
 }
@@ -235,8 +234,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
       props_.current.onFallback(failure, detail);
     };
 
-    // One decoded image per asset feeds both the GPU upload and the PixiJS
-    // adapter, so this path never decodes the file a second time.
+    // One decoded image per asset feeds the GPU upload directly, so this path
+    // never decodes the file a second time.
     const upload = async (generation: Generation, id: string) => {
       const image = props_.current.assets.decoded(id);
       if (!image) return;
@@ -404,7 +403,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
 
     // Rust mode asks for WebGPU first and opens the WebGL2 generation on a
     // canvas of its own when that attempt is declined. A browser with neither,
-    // or a build without the package, reports PixiJS in one localized sentence.
+    // or a build without the package, reports the failure in one sentence.
     const lifecycle = createStageLifecycle<Generation>({
       create: async () => {
         const { width, height } = size();
@@ -430,7 +429,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
           },
           // A stalled backend is abandoned for the next one. If its host ever
           // arrives, free it here: the stage never mounted that canvas, so a
-          // late device must not stay resident behind a PixiJS presentation.
+          // late device must not stay resident behind another presentation.
           release: (generation) => {
             generation.canvas.remove();
             try {
@@ -440,7 +439,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
             }
           },
         });
-        if (selection.kind === "pixi") {
+        if (selection.kind === "unavailable") {
           throw new BackendPackageError(selection.failure, selection.detail);
         }
         const generation = selection.renderer;
@@ -648,7 +647,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
     if (host.current) host.current.dataset.revision = String(props.revision ?? 0);
   }, [props.revision]);
 
-  // Zoom and pan paint from the same shared transform as the PixiJS stage.
+  // Zoom and pan paint from the same shared transform as the overlays.
   const cameraKey = JSON.stringify([
     props.camera.x,
     props.camera.y,

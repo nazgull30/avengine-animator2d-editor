@@ -1,9 +1,9 @@
 //! Backend and GPU-timing reports for the stage the browser probe measures.
 //!
 //! The Chromium probes used to assume the PixiJS stage: a `.stage canvas` with a
-//! WebGL2 context and `EXT_disjoint_timer_query_webgl2`. The studio can now
-//! present through the Rust renderer on WebGPU or the WebGL2 fallback, and that
-//! stage exposes neither a second context nor timestamp queries. Asking a
+//! WebGL2 context and `EXT_disjoint_timer_query_webgl2`. The studio now
+//! presents only through the Rust renderer, on WebGPU or its WebGL2 fallback, and
+//! that stage exposes neither a second context nor timestamp queries. Asking a
 //! presented canvas for another context would create one (or, worse, report a
 //! false negative on a canvas that already owns a WebGPU context), and timing a
 //! query on a context the stage owns would mutate its state mid-playback.
@@ -20,9 +20,8 @@ export const GPU_TIMING_REASON =
 
 /** Every stage a probe can request, in the editor's own terms. */
 export const STAGE_RENDERERS = {
-  /** Whatever the studio chooses by itself: PixiJS today. */
+  /** Whatever the studio chooses by itself: the Rust stage, on WebGPU or its WebGL2 fallback. */
   auto: { label: "default renderer", query: null, shadow_webgpu: false, expects: null },
-  pixi: { label: "PixiJS", query: "pixi", shadow_webgpu: false, expects: "pixi" },
   webgpu: { label: "Rust WebGPU", query: "webgpu", shadow_webgpu: false, expects: "webgpu" },
   /** The Rust renderer on a page without `navigator.gpu`, so the fallback runs. */
   webgl2: { label: "Rust WebGL2", query: "webgpu", shadow_webgpu: true, expects: "webgl2" },
@@ -88,12 +87,15 @@ export function gpuTimingReport() {
   };
 }
 
-/** A stage record from DOM facts, with the actual backend and its source. */
+/** A stage record from DOM facts, with the backend that actually published itself. */
 export function stageReport({ requested = "auto", host = null, canvas = null, status = null, webgpu = false } = {}) {
   const backend = host?.backend ?? status?.backend ?? null;
   return {
     requested,
-    backend: backend ?? "pixi",
+    backend,
+    // Only the stage that presented publishes an identity. A page without the
+    // Rust stage reports `null` here rather than naming a renderer that no
+    // longer exists, so a missing stage stays visible in the record.
     backend_source: host?.backend ? "stage-container" : status?.backend ? "status-line" : "no-rust-stage",
     backend_expected: stageRequest(requested).expects,
     backend_matches:
@@ -135,6 +137,6 @@ export function paintDelta(before, after) {
 export function formatStageLine(report) {
   const size = report.width && report.height ? `, canvas ${report.width}x${report.height}` : "";
   const adapter = report.adapter_or_format ? `, adapter or format ${report.adapter_or_format}` : "";
-  const backend = report.backend === "pixi" ? "PixiJS (no Rust stage)" : `${report.backend} (requested ${report.requested})`;
+  const backend = report.backend ? `${report.backend} (requested ${report.requested})` : `no published backend (requested ${report.requested})`;
   return `stage ${backend}${size}${adapter}; GPU timing ${report.gpu_timing.available ? "reported" : `unavailable: ${report.gpu_timing.reason}`}`;
 }

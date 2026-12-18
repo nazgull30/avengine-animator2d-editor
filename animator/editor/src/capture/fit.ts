@@ -128,6 +128,13 @@ export type FitRequest = {
   readonly times_s?: readonly number[];
   /** Per-frame clips, for a reel that spans several clips. */
   readonly frames?: readonly CaptureReelFrame[];
+  /**
+   * Explicit evaluation plan JSON the measured frames render.
+   *
+   * A Preview-pose export fits the posed artwork, not the committed clip, so
+   * the probe installs the same plan every captured frame uses.
+   */
+  readonly plan?: string;
 };
 
 /** Every frame a fit measures, from timestamps on one clip or a frame list. */
@@ -168,6 +175,7 @@ export async function fitCaptureCamera(
         pose: request.pose,
         time_s: reelFrame.time_s,
         camera,
+        ...(request.plan ? { plan: request.plan } : {}),
         alpha: 1,
       });
       const bounds = artworkBounds(frame.rgba, request.width, request.height);

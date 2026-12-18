@@ -1,0 +1,134 @@
+{
+  "schema_version": 4,
+  "name": "Silhouette mask",
+  "units": {
+    "pixels_per_unit": 1
+  },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": {
+          "translation": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation_rad": 0,
+          "scale": {
+            "x": 1,
+            "y": 1
+          }
+        },
+        "length": null
+      }
+    ]
+  },
+  "slots": [
+    {
+      "id": "block",
+      "name": "Block",
+      "bone": "root",
+      "layer": "base",
+      "default_attachment": "block",
+      "draw_order": 0
+    }
+  ],
+  "skins": [
+    {
+      "id": "default",
+      "name": "Default",
+      "slots": [
+        {
+          "slot": "block",
+          "attachments": [
+            {
+              "id": "block",
+              "name": "Block",
+              "pivot": {
+                "offset": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rotation_rad": 0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 240,
+                  "y": 160
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_skin": "default",
+  "constraints": [],
+  "layers": [
+    {
+      "id": "base",
+      "name": "Base",
+      "visible": true,
+      "locked": false,
+      "mask": null
+    }
+  ],
+  "masks": [],
+  "slot_range_masks": [
+    {
+      "id": "window",
+      "name": "Window",
+      "bone": "root",
+      "polygon": [
+        {
+          "x": -120,
+          "y": 80
+        },
+        {
+          "x": -120,
+          "y": -80
+        },
+        {
+          "x": 120,
+          "y": 0
+        }
+      ],
+      "range": {
+        "first": "block",
+        "last": "block"
+      },
+      "invert": false
+    }
+  ],
+  "clips": [
+    {
+      "id": "hold",
+      "name": "Hold",
+      "duration_s": 1,
+      "looping": false,
+      "mask": null,
+      "transform_tracks": [],
+      "attachment_tracks": [],
+      "draw_order_tracks": [],
+      "events": []
+    }
+  ],
+  "poses": [],
+  "segment_masses": [],
+  "contact_points": []
+}

@@ -222,6 +222,55 @@ export function traceAlphaContours(
 }
 
 /**
+ * One clean capture's pixel-to-document mapping.
+ *
+ * `unit` is capture pixels per document unit, `originX`/`originY` the capture
+ * pixel of the document origin before the renderer's single Y flip, and
+ * `height` the target height that flip uses. The capture camera is built from
+ * the same numbers, so a traced ring and the artwork it came from share one
+ * document-space frame.
+ */
+export type CaptureOutlineView = {
+  readonly unit: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly height: number;
+};
+
+/**
+ * Convert one clean capture's RGBA pixels into document-space contours.
+ *
+ * The attribution of the target matches the renderer: columns grow from
+ * `originX`, rows are flipped around the target `height`, and document Y stays
+ * Y-up. Reversing the traced rings puts outer contours counter-clockwise and
+ * leaves a transparent hole clockwise, so the overlay paints the hole unfilled
+ * exactly like it did when the PixiJS stage read its own pixels back.
+ */
+export function outlineFromCapturePixels(
+  pixels: ArrayLike<number>,
+  width: number,
+  height: number,
+  view: CaptureOutlineView,
+): OverlayContour[] {
+  if (!(width > 0 && height > 0)) return [];
+  if (!(view.unit > 0) || !Number.isFinite(view.unit)) return [];
+  const alpha = new Uint8Array(width * height);
+  for (let index = 0; index < alpha.length; index++) {
+    alpha[index] = pixels[index * 4 + 3] ?? 0;
+  }
+  return traceAlphaContours(alpha, width, height)
+    .map((contour) =>
+      contour
+        .map((point) => ({
+          x: (point.x - view.originX) / view.unit,
+          y: (view.height - point.y - view.originY) / view.unit,
+        }))
+        .reverse(),
+    )
+    .filter((contour) => contour.length >= 3 && contour.every(finite));
+}
+
+/**
  * Convert extracted RGBA pixels for a scene-space frame into document-space
  * silhouette contours. Scene Y is negated because document space is Y-up, and
  * reversing the traced rings puts outer contours counter-clockwise.
@@ -249,6 +298,255 @@ export function outlineFromPixels(
         .reverse(),
     )
     .filter((contour) => contour.length >= 3 && contour.every(finite));
+}
+
+const CIRCLE_SEGMENTS = 32;
+
+/** Largest side a silhouette portrait asks an offscreen target for. */
+export const MAX_SILHOUETTE_SIDE = 512;
+
+/** Two pixels of margin keep an outer stroke off the target edge. */
+const SILHOUETTE_MARGIN = 2;
+
+/** Smallest accepted portrait side; a capture target needs at least one pixel. */
+const SILHOUETTE_MIN_SIDE = 8;
+
+/** One document-space camera for a silhouette portrait. */
+export type SilhouetteCapture = {
+  readonly width: number;
+  readonly height: number;
+  /** Capture camera that frames the bounds inside the target. */
+  readonly camera: { scale: number; origin_px: [number, number] };
+  /** Mapping from target pixels back to document space. */
+  readonly view: CaptureOutlineView;
+};
+
+/**
+ * Frame one document-space box through the clean capture camera.
+ *
+ * The portrait shows the whole pose and at most `maxSide` on its longer axis.
+ * `scale` is target pixels per project unit before the document's own
+ * `pixels_per_unit`: the renderer multiplies that in, so the camera keeps the
+ * artwork at one exact size independent of the project's unit.
+ */
+export function silhouetteCapture(
+  bounds: OverlayBounds,
+  pixels_per_unit: number,
+  maxSide = MAX_SILHOUETTE_SIDE,
+): SilhouetteCapture {
+  const unit = Number.isFinite(pixels_per_unit) && pixels_per_unit > 0
+    ? pixels_per_unit
+    : 1;
+  const safe = (value: number) => (Number.isFinite(value) ? value : 0);
+  const side = Math.max(SILHOUETTE_MIN_SIDE, Math.round(safe(maxSide)));
+  const spanX = Math.max(Math.abs(safe(bounds.maxX) - safe(bounds.minX)) * unit, 1e-3);
+  const spanY = Math.max(Math.abs(safe(bounds.maxY) - safe(bounds.minY)) * unit, 1e-3);
+  const factor =
+    Math.max(SILHOUETTE_MIN_SIDE - SILHOUETTE_MARGIN * 2, side - SILHOUETTE_MARGIN * 2) /
+    Math.max(spanX, spanY);
+  const width = Math.min(
+    side,
+    Math.max(SILHOUETTE_MIN_SIDE, Math.ceil(spanX * factor) + SILHOUETTE_MARGIN * 2),
+  );
+  const height = Math.min(
+    side,
+    Math.max(SILHOUETTE_MIN_SIDE, Math.ceil(spanY * factor) + SILHOUETTE_MARGIN * 2),
+  );
+  const originX = SILHOUETTE_MARGIN - safe(bounds.minX) * unit * factor;
+  const originY = height - SILHOUETTE_MARGIN - safe(bounds.maxY) * unit * factor;
+  return {
+    width,
+    height,
+    camera: { scale: factor, origin_px: [originX, originY] },
+    view: { unit: unit * factor, originX, originY, height },
+  };
+}
+
+type Affine = {
+  m11: number;
+  m12: number;
+  m21: number;
+  m22: number;
+  tx: number;
+  ty: number;
+};
+
+/** Signed area of one ring; positive is counter-clockwise in document space. */
+export function ringArea(points: readonly OverlayPoint[]): number {
+  let area = 0;
+  for (let index = 0; index < points.length; index++) {
+    const a = points[index];
+    const b = points[(index + 1) % points.length];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area / 2;
+}
+
+/** One ring oriented so its area is positive, i.e. an outer contour. */
+function outerRing(points: OverlayContour): OverlayContour {
+  return ringArea(points) < 0 ? [...points].reverse() : points;
+}
+
+/** One shape's outline in its own attachment space; a mesh has none here. */
+function localOutline(
+  kind: StageSample["drawables"][number]["kind"],
+): OverlayContour {
+  switch (kind.kind) {
+    case "rect":
+    case "image": {
+      const x = Math.abs(kind.size.x) / 2;
+      const y = Math.abs(kind.size.y) / 2;
+      return [
+        { x: -x, y: -y },
+        { x, y: -y },
+        { x, y },
+        { x: -x, y },
+      ];
+    }
+    case "circle":
+      return Array.from({ length: CIRCLE_SEGMENTS }, (_, index) => {
+        const angle = (Math.PI * 2 * index) / CIRCLE_SEGMENTS;
+        return {
+          x: Math.cos(angle) * kind.radius,
+          y: Math.sin(angle) * kind.radius,
+        };
+      });
+    case "polygon":
+      return kind.points.map(({ x, y }) => ({ x, y }));
+    default:
+      return [];
+  }
+}
+
+/** Apply one attachment transform to a ring of attachment-space points. */
+function transformedRing(
+  matrix: Affine,
+  points: readonly OverlayPoint[],
+): OverlayContour {
+  return points.map(({ x, y }) => ({
+    x: matrix.m11 * x + matrix.m12 * y + matrix.tx,
+    y: matrix.m21 * x + matrix.m22 * y + matrix.ty,
+  }));
+}
+
+/**
+ * Closed boundary loops of one mesh, from its triangles' single-use edges.
+ *
+ * `positions` are document-space vertices and `indices` counter-clockwise
+ * triangles, so every internal edge appears twice in opposite directions and
+ * the remaining directed edges trace each outer loop once.
+ */
+export function meshOutline(
+  positions: readonly OverlayPoint[],
+  indices: readonly number[],
+): OverlayContour[] {
+  const key = (from: number, to: number) => `${from}:${to}`;
+  const edges = new Map<string, [number, number]>();
+  for (let at = 0; at + 2 < indices.length; at += 3) {
+    const corners = [indices[at], indices[at + 1], indices[at + 2]];
+    for (let edge = 0; edge < 3; edge++) {
+      const from = corners[edge];
+      const to = corners[(edge + 1) % 3];
+      const reverse = key(to, from);
+      if (edges.has(reverse)) edges.delete(reverse);
+      else edges.set(key(from, to), [from, to]);
+    }
+  }
+  const outgoing = new Map<number, number[]>();
+  for (const [from, to] of edges.values()) {
+    const list = outgoing.get(from);
+    if (list) list.push(to);
+    else outgoing.set(from, [to]);
+  }
+  const used = new Set<string>();
+  const contours: OverlayContour[] = [];
+  for (const start of edges.values()) {
+    if (used.has(key(start[0], start[1]))) continue;
+    const ring: OverlayPoint[] = [];
+    let from = start[0];
+    let to = start[1];
+    let guard = edges.size + 1;
+    while (guard-- > 0) {
+      used.add(key(from, to));
+      const point = positions[from];
+      if (!point || !finite(point)) {
+        ring.length = 0;
+        break;
+      }
+      ring.push({ x: point.x, y: point.y });
+      const next = outgoing
+        .get(to)
+        ?.find((candidate) => !used.has(key(to, candidate)));
+      if (next === undefined) break;
+      from = to;
+      to = next;
+    }
+    if (ring.length >= 3) contours.push(outerRing(ring));
+  }
+  return contours;
+}
+
+/**
+ * Outer silhouette rings of one sampled pose, in document space.
+ *
+ * This is the bounded fallback for a surface that cannot read a real frame
+ * back: the rings come from the same sampled geometry the Rust stage draws, so
+ * a rect or image contributes its four corners, a circle a polygon on its
+ * radius, a polygon its own points and a mesh the loops of its boundary
+ * triangles. A texture's own alpha, a clip mask and a blend mode are not part
+ * of a geometric outline, so a masked or alpha-cut slot keeps its attachment
+ * shape; the rendered path in `capture/silhouette.ts` covers those.
+ */
+export function silhouetteFromSample(sample: StageSample): OverlayContour[] {
+  const slots = new Map(sample.slots.map((slot) => [slot.id, slot]));
+  const rings: OverlayContour[] = [];
+  for (const drawable of sample.drawables) {
+    if (!slots.get(drawable.slot)?.visible) continue;
+    const kind = drawable.kind;
+    if (kind.kind === "mesh" || kind.kind === "linked_mesh") {
+      const mesh = sample.meshes?.find(
+        (candidate) =>
+          candidate.attachment === drawable.attachment_id &&
+          candidate.slot === drawable.slot,
+      );
+      if (mesh) rings.push(...meshOutline(mesh.positions, mesh.indices));
+      continue;
+    }
+    const local = localOutline(kind);
+    if (local.length < 3) continue;
+    const ring = transformedRing(drawable.attachment_world, local);
+    if (ring.length >= 3 && ring.every(finite)) rings.push(outerRing(ring));
+  }
+  return rings;
+}
+
+export type OverlayBounds = {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+};
+
+/**
+ * Document-space bounds of one sample: every visible outline plus every node
+ * origin, so a rig with no artwork still has a measurable extent.
+ */
+export function sampleBounds(sample: StageSample): OverlayBounds | undefined {
+  let bounds: OverlayBounds | undefined;
+  const include = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!bounds) bounds = { minX: x, minY: y, maxX: x, maxY: y };
+    else {
+      bounds.minX = Math.min(bounds.minX, x);
+      bounds.minY = Math.min(bounds.minY, y);
+      bounds.maxX = Math.max(bounds.maxX, x);
+      bounds.maxY = Math.max(bounds.maxY, y);
+    }
+  };
+  for (const ring of silhouetteFromSample(sample))
+    for (const point of ring) include(point.x, point.y);
+  for (const { world } of sample.nodes) include(world.tx, world.ty);
+  return bounds;
 }
 
 function hasVisibleGeometry(sample: StageSample): boolean {
@@ -281,17 +579,36 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Silhouette the editor traced from a real Rust render of the same pose.
+ *
+ * `error` means the pixel path could not produce a frame (no offscreen device,
+ * an older package or a readback failure), so the caller still owns a truthful
+ * geometric approximation. An empty contour list without `error` is a real
+ * result: the rendered artwork covered no pixels at the captured camera.
+ */
+export type RenderedSilhouette = {
+  readonly contours: OverlayContour[];
+  readonly error?: string;
+};
+
 /** Build the truthful overlay model for one selected frame. */
 export function buildBalanceOverlay(
   sample: StageSample,
   loadBalance: () => BalanceReport,
+  rendered?: RenderedSilhouette,
 ): BalanceOverlay {
-  const result: BalanceOverlay = {
-    silhouette: [],
-    silhouetteError: hasVisibleGeometry(sample)
-      ? undefined
-      : "Silhouette unavailable: no visible geometry",
-  };
+  const result: BalanceOverlay =
+    rendered && !rendered.error
+      ? { silhouette: rendered.contours }
+      : { silhouette: silhouetteFromSample(sample) };
+  if (!result.silhouette.length)
+    result.silhouetteError =
+      rendered && !rendered.error
+        ? "Silhouette unavailable: no rendered pixels"
+        : hasVisibleGeometry(sample)
+          ? "Silhouette unavailable: no drawn outline"
+          : "Silhouette unavailable: no visible geometry";
   try {
     result.report = loadBalance();
   } catch (error) {

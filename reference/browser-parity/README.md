@@ -122,7 +122,8 @@ envelope fallback that predated the artwork would fail its colour bound.
   palette invariants agree, but byte-for-byte decode parity is not asserted.
 - The comparison is the browser renderers against one native backend (Metal on
   this host). Other native backends are the render-host consumer's concern.
-- This is the checkpoint before Pixi removal: the Pixi stage is still the
-  reference of `consumers/native-frame-parity` and
-  `animator/editor/tests/native-frame-parity.mjs`. The final parity matrix waits
-  for the integrated browser compatibility changes to land.
+- The comparison is the whole parity matrix: it replaced the PixiJS capture and
+  replay path that `animator/editor/tests/native-frame-parity.mjs` and the
+  retired `avengine-animator-native-frame-parity` capture binary formed. The
+  metric, tolerance and rejection rules are the same ones, so the committed
+  tolerances and negative controls keep their values.

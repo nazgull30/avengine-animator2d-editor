@@ -1,0 +1,202 @@
+(
+    schema_version: 7,
+    name: "Silhouette alpha mask blend",
+    units: (
+        pixels_per_unit: 1.0,
+    ),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 0.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+            (
+                id: "cutoutBone",
+                name: "Cutout",
+                parent: Some("root"),
+                rest: (
+                    translation: (x: -120.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: -120.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+            (
+                id: "maskedBone",
+                name: "Masked",
+                parent: Some("root"),
+                rest: (
+                    translation: (x: 60.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 60.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+            (
+                id: "glowBone",
+                name: "Glow",
+                parent: Some("root"),
+                rest: (
+                    translation: (x: 200.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                local: (
+                    translation: (x: 200.0, y: 0.0),
+                    rotation_rad: 0.0,
+                    scale: (x: 1.0, y: 1.0),
+                ),
+                length: None,
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "cutout",
+            name: "Cutout",
+            bone: "cutoutBone",
+            layer: "base",
+            default_attachment: Some("cutoutArt"),
+            draw_order: 0,
+        ),
+        (
+            id: "masked",
+            name: "Masked",
+            bone: "maskedBone",
+            layer: "base",
+            default_attachment: Some("maskedBlock"),
+            draw_order: 1,
+        ),
+        (
+            id: "glow",
+            name: "Glow",
+            bone: "glowBone",
+            layer: "base",
+            default_attachment: Some("glowArt"),
+            draw_order: 2,
+            blend_mode: additive,
+        ),
+    ],
+    default_skin: "default",
+    skins: [
+        (
+            id: "default",
+            name: "Default",
+            slots: [
+                (
+                    slot: "cutout",
+                    attachments: [
+                        (
+                            id: "cutoutArt",
+                            name: "Cutout art",
+                            pivot: (
+                                offset: (x: 0.0, y: 0.0),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "image",
+                                asset: "cutout",
+                                region: None,
+                                size: (x: 160.0, y: 120.0),
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "masked",
+                    attachments: [
+                        (
+                            id: "maskedBlock",
+                            name: "Masked block",
+                            pivot: (
+                                offset: (x: 0.0, y: 0.0),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "rect",
+                                size: (x: 160.0, y: 120.0),
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "glow",
+                    attachments: [
+                        (
+                            id: "glowArt",
+                            name: "Glow art",
+                            pivot: (
+                                offset: (x: 0.0, y: 0.0),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "image",
+                                asset: "glow",
+                                region: None,
+                                size: (x: 100.0, y: 100.0),
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    masks: [],
+    slot_range_masks: [
+        (
+            id: "window",
+            name: "Window",
+            bone: "maskedBone",
+            polygon: [
+                (x: -80.0, y: 60.0),
+                (x: -80.0, y: -60.0),
+                (x: 80.0, y: 0.0),
+            ],
+            range: (
+                first: "masked",
+                last: "masked",
+            ),
+            invert: false,
+        ),
+    ],
+    clips: [
+        (
+            id: "hold",
+            name: "Hold",
+            duration_s: 0.5,
+            looping: false,
+            mask: None,
+        ),
+    ],
+)
