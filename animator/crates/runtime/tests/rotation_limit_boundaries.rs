@@ -31,6 +31,7 @@ fn trs(x: f64, y: f64, rotation_rad: f64, sx: f64, sy: f64) -> Transform2d {
         translation: Vec2::new(x, y),
         rotation_rad,
         scale: Vec2::new(sx, sy),
+        shear: Vec2::ZERO,
     }
 }
 
@@ -280,6 +281,7 @@ fn keyed_influence_lowers_the_effective_limit_at_a_time() {
             },
         ],
         scale: vec![],
+        shear: Vec::new(),
     }];
     doc.constraints
         .push(limit("limit", "arm", -1.5, 1.5, 0.0, true));

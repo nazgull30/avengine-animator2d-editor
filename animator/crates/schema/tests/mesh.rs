@@ -122,6 +122,7 @@ fn weighted_quad_document() -> AnimDocument {
             translation: Vec2::new(2.0, 1.0),
             rotation_rad: 0.5,
             scale: Vec2::ONE,
+            shear: Vec2::ZERO,
         },
         local: Transform2d::IDENTITY,
         inherit_rotation: true,

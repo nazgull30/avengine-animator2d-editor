@@ -578,6 +578,7 @@ fn place_chain_on_path(
             translation,
             rotation_rad,
             scale: pre.scale,
+            shear: Vec2::ZERO,
         };
         parent_world = frame.mul(Affine2::from_transform(candidate));
         solved.push((index, candidate));
@@ -683,6 +684,7 @@ fn place_chain_spanning_path(
             translation,
             rotation_rad,
             scale,
+            shear: Vec2::ZERO,
         };
         parent_world = frame.mul(Affine2::from_transform(candidate));
         solved.push((index, candidate));

@@ -364,6 +364,7 @@ pub fn generate_secondary_motion_clip(
                 translation: Vec::new(),
                 rotation,
                 scale: Vec::new(),
+                shear: Vec::new(),
             }
         }
         SecondaryChannel::Translation => {
@@ -380,6 +381,7 @@ pub fn generate_secondary_motion_clip(
                 translation,
                 rotation: Vec::new(),
                 scale: Vec::new(),
+                shear: Vec::new(),
             }
         }
     };

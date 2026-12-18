@@ -348,6 +348,7 @@ fn pivot_matrix(pivot: Pivot) -> Affine2 {
         translation: pivot.offset,
         rotation_rad: pivot.rotation_rad,
         scale: Vec2::ONE,
+        shear: Vec2::ZERO,
     })
 }
 

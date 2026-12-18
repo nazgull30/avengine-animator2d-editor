@@ -98,6 +98,7 @@ fn translation_track(node: &str, keys: Vec<Vec2Key>) -> NodeTransformTrack {
         translation: keys,
         rotation: Vec::new(),
         scale: Vec::new(),
+        shear: Vec::new(),
     }
 }
 
@@ -107,6 +108,7 @@ fn rotation_track(node: &str, keys: Vec<ScalarKey>) -> NodeTransformTrack {
         translation: Vec::new(),
         rotation: keys,
         scale: Vec::new(),
+        shear: Vec::new(),
     }
 }
 

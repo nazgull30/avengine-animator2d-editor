@@ -975,6 +975,7 @@ fn write_variant_track(
                 translation: Vec::new(),
                 rotation: Vec::new(),
                 scale: Vec::new(),
+                shear: Vec::new(),
             });
             clip.transform_tracks.len() - 1
         }

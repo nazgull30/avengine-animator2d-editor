@@ -51,6 +51,7 @@ fn trs(tx: f64, ty: f64, rotation: f64, sx: f64, sy: f64) -> Transform2d {
         translation: Vec2::new(tx, ty),
         rotation_rad: rotation,
         scale: Vec2::new(sx, sy),
+        shear: Vec2::ZERO,
     }
 }
 

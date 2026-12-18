@@ -316,6 +316,7 @@ fn attachment_axes_follow_the_bone_and_pivot_rotation() {
         translation: Vec2::new(10.0, 20.0),
         rotation_rad: FRAC_PI_2,
         scale: Vec2::ONE,
+        shear: Vec2::ZERO,
     });
     let axes = AttachmentAxes::from_bone(
         bone_world,
@@ -347,6 +348,7 @@ fn attachment_projection_uses_the_resolved_world_matrix() {
         translation: Vec2::new(10.0, 20.0),
         rotation_rad: FRAC_PI_2,
         scale: Vec2::ONE,
+        shear: Vec2::ZERO,
     });
     let axes = AttachmentAxes::from_bone(
         bone_world,
@@ -496,6 +498,7 @@ fn degenerate_attachment_axes_are_rejected() {
         translation: Vec2::ZERO,
         rotation_rad: 0.0,
         scale: Vec2::new(0.0, 1.0),
+        shear: Vec2::ZERO,
     });
     assert_eq!(AttachmentAxes::from_bone(flat, Pivot::ZERO), None);
     let mut non_finite = Affine2::IDENTITY;

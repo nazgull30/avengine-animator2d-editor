@@ -586,6 +586,7 @@ pub fn generate_breathing_clip(
             translation,
             rotation,
             scale: Vec::new(),
+            shear: Vec::new(),
         });
     }
 
@@ -682,6 +683,7 @@ pub fn generate_anticipation_clip(
             translation,
             rotation,
             scale: Vec::new(),
+            shear: Vec::new(),
         });
     }
 
@@ -804,6 +806,7 @@ pub fn generate_follow_through_clip(
             translation,
             rotation,
             scale: Vec::new(),
+            shear: Vec::new(),
         });
     }
 
@@ -952,6 +955,7 @@ pub fn generate_motion_arc_clip(
             translation,
             rotation: Vec::new(),
             scale: Vec::new(),
+            shear: Vec::new(),
         }],
         attachment_tracks: Vec::new(),
         draw_order_tracks: Vec::new(),
@@ -1036,6 +1040,7 @@ pub fn generate_squash_stretch_clip(
             translation: Vec::new(),
             rotation: Vec::new(),
             scale,
+            shear: Vec::new(),
         });
     }
 
@@ -1179,6 +1184,7 @@ pub fn generate_walk_cycle_clip(
                 translation,
                 rotation: Vec::new(),
                 scale: Vec::new(),
+                shear: Vec::new(),
             });
         }
     }
@@ -1477,5 +1483,6 @@ fn rotation_track(node: &NodeId, rotation: Vec<ScalarKey>) -> NodeTransformTrack
         translation: Vec::new(),
         rotation,
         scale: Vec::new(),
+        shear: Vec::new(),
     }
 }

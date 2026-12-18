@@ -222,6 +222,7 @@ fn clip_fixture() -> AnimDocument {
                 translation: vec2_keys(Vec2::new(12.0, -5.0), Vec2::new(14.0, -2.0)),
                 rotation: scalar_keys(std::f64::consts::FRAC_PI_2),
                 scale: vec2_keys(Vec2::new(2.0, 1.0), Vec2::new(2.0, 1.0)),
+                shear: Vec::new(),
             },
             NodeTransformTrack {
                 node: "arm".into(),
@@ -229,6 +230,7 @@ fn clip_fixture() -> AnimDocument {
                 translation: vec2_keys(Vec2::new(4.0, 4.0), Vec2::new(1.0, 2.0)),
                 rotation: scalar_keys(-std::f64::consts::FRAC_PI_2),
                 scale: vec2_keys(Vec2::new(1.0, 2.0), Vec2::new(1.0, 2.0)),
+                shear: Vec::new(),
             },
         ],
         attachment_tracks: vec![],
@@ -378,6 +380,7 @@ fn singular_binds_are_skipped_without_poisoning_vertices() {
         translation: Vec2::new(10.0, -4.0),
         rotation_rad: 1.5707963267948966,
         scale: Vec2::new(0.0, 1.0),
+        shear: Vec2::ZERO,
     };
     let fallback = skin_vertices(&all_singular, Some("rest"));
     assert!(
@@ -395,6 +398,7 @@ fn singular_binds_are_skipped_without_poisoning_vertices() {
         translation: Vec2::new(3.0, 1.0),
         rotation_rad: -1.5707963267948966,
         scale: Vec2::new(0.0, 2.0),
+        shear: Vec2::ZERO,
     };
     let partial = skin_vertices(&arm_singular, Some("rest"));
     assert!(partial.iter().all(|point| point.is_finite()));

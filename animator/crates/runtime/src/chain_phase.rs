@@ -255,6 +255,7 @@ pub fn generate_chain_phase_clip(
                 translation,
                 rotation,
                 scale: Vec::new(),
+                shear: Vec::new(),
             });
         }
     }

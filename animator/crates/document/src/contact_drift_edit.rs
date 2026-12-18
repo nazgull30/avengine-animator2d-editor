@@ -285,6 +285,7 @@ pub(crate) fn correct_contact_drift_clip(
             translation: Vec::new(),
             rotation: Vec::new(),
             scale: Vec::new(),
+            shear: Vec::new(),
         });
         clip.transform_tracks
             .last_mut()

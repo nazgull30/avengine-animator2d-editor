@@ -1019,6 +1019,15 @@ impl LockedTimeRange {
 
 /// Keyed transform channels for one node. Empty channel vectors leave that
 /// channel at its base pose value.
+///
+/// `shear` keys the two dimensionless shear components of the node's local
+/// transform ([`Transform2d::shear`]): `shear.x` displaces a point along
+/// scaled local +X by `shear.x` times its scaled local Y, and `shear.y`
+/// displaces it along scaled local +Y by `shear.y` times its scaled local X,
+/// both applied after the sampled scale and before the sampled rotation. An
+/// empty vector leaves the base pose shear in place.
+/// The vector is omitted while empty, so every earlier clip keeps its exact
+/// serialized bytes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeTransformTrack {
@@ -1029,6 +1038,10 @@ pub struct NodeTransformTrack {
     pub rotation: Vec<ScalarKey>,
     #[serde(default)]
     pub scale: Vec<Vec2Key>,
+    /// Keyed X and Y shear, interpolated like the translation and scale
+    /// channels. Omitted while empty so older clips serialize unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shear: Vec<Vec2Key>,
 }
 
 /// Authoring lock for one node's transform track in one clip.

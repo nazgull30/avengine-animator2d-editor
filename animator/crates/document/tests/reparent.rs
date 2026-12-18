@@ -23,6 +23,7 @@ fn trs(tx: f64, ty: f64, rotation: f64, sx: f64, sy: f64) -> Transform2d {
         translation: Vec2::new(tx, ty),
         rotation_rad: rotation,
         scale: Vec2::new(sx, sy),
+        shear: Vec2::ZERO,
     }
 }
 
@@ -42,6 +43,7 @@ fn pose_root(document: &mut AnimDocument, scale: Vec2) {
         translation: Vec2::new(10.0, -4.0),
         rotation_rad: 0.6,
         scale,
+        shear: Vec2::ZERO,
     };
     let root = node_mut(document, "root");
     root.rest = pose;
@@ -96,6 +98,7 @@ fn rotation_track(node: &str, times: &[f64]) -> NodeTransformTrack {
             })
             .collect(),
         scale: Vec::new(),
+        shear: Vec::new(),
     }
 }
 
@@ -112,6 +115,7 @@ fn translation_track(node: &str, times: &[f64]) -> NodeTransformTrack {
             .collect(),
         rotation: Vec::new(),
         scale: Vec::new(),
+        shear: Vec::new(),
     }
 }
 

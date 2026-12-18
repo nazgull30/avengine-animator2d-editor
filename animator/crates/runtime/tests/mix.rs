@@ -103,6 +103,7 @@ fn add_rotation_track(doc: &mut AnimDocument, clip_id: &str, node_id: &str, keys
             })
             .collect(),
         scale: vec![],
+        shear: Vec::new(),
     });
 }
 
@@ -129,6 +130,7 @@ fn add_translation_track(
             .collect(),
         rotation: vec![],
         scale: vec![],
+        shear: Vec::new(),
     });
 }
 
@@ -807,6 +809,7 @@ fn add_baked_clip(doc: &mut AnimDocument, id: &str, locals: &[Transform2d]) {
                     interpolation: Default::default(),
                 },
             ],
+            shear: Vec::new(),
         });
     }
     clip.influence_tracks = constraints

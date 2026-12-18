@@ -272,6 +272,7 @@ fn source_mask_is_mapped_and_keeps_masked_tracks_inactive() {
             }],
             rotation: vec![],
             scale: vec![],
+            shear: Vec::new(),
         },
     );
     source.validate().unwrap();
@@ -847,6 +848,7 @@ fn included_nodes_transfer_selected_tracks_only_and_allow_unrelated_limbs() {
                 interpolation: Interpolation::Linear,
             }],
             scale: vec![],
+            shear: Vec::new(),
         },
     );
     source.validate().unwrap();
