@@ -8,10 +8,17 @@ description = "Engine-neutral native draw list for animator samples, with an opt
 [features]
 default = []
 # The crate itself never creates a device, backend or pipeline. This feature
-# only maps blend modes, limits and capabilities onto the host's wgpu pin.
+# maps blend modes, limits and capabilities onto the host's wgpu pin, and adds
+# the adapter that borrows the host's device, queue, target format and pass.
 wgpu = ["dep:wgpu"]
 
 [dependencies]
 avengine-animator-runtime = { path = "../runtime" }
 avengine-animator-schema = { path = "../schema" }
 wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Test-only: adapter tests stand in for the host with one backend and WGSL so
+# they can build a trivial pipeline and record a real pass. The crate itself
+# selects no backend and creates no device in any build.
+wgpu = { workspace = true, features = ["metal", "wgsl"] }

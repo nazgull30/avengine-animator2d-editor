@@ -18,7 +18,10 @@
 //! - [`DrawList::batches`], which merges only adjacent items sharing texture,
 //!   blend mode and clip;
 //! - the optional `wgpu` module, which maps the blend modes, limits and
-//!   capability set onto `wgpu =30.0.1` types without creating anything.
+//!   capability set onto `wgpu =30.0.1` types without creating anything;
+//! - the optional `wgpu` adapter, which accepts a host-owned device, queue,
+//!   target format and pass to prepare one frame and record its draws without
+//!   creating, clearing or submitting anything.
 //!
 //! The `wgpu` feature is off by default. `avengine-animator-schema` and
 //! `avengine-animator-runtime` do not depend on this crate, so they keep
@@ -41,6 +44,15 @@ mod wgpu_bridge;
 
 #[cfg(feature = "wgpu")]
 pub use wgpu_bridge::{REQUIRED_FEATURES, blend_state, capabilities_from_limits, downlevel_limits};
+
+#[cfg(feature = "wgpu")]
+mod wgpu_adapter;
+
+#[cfg(feature = "wgpu")]
+pub use wgpu_adapter::{
+    DeviceError, DrawKind, FramePlan, HostBatches, MeshVertex, PlannedDraw, PrepareError,
+    PreparedFrame, TargetError, TargetFormat, UNIT_QUAD_INDICES, UNIT_QUAD_VERTICES,
+};
 
 /// Number of segments a circle attachment is tessellated into.
 pub const CIRCLE_SEGMENTS: usize = 64;
