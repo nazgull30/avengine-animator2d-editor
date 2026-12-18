@@ -149,7 +149,10 @@ The portable entry list keeps the same checks as before: exactly one
 add-on, no `.git`, no `runs/`, no Cargo source, no undeclared `node_modules`, no
 absolute path, no private key material and no Git LFS pointer. The packer
 refuses a bundle whose embedded WebAssembly module differs from
-`animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm`.
+`animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm`. It carries exactly
+one `examples/<pack>/license.txt` for each of the seven licensed packs, and each
+of those is byte-identical to the checkout, CRLF included; run the loop above
+against the portable archive too.
 
 ## 5. Smoke-test both extracted folders
 
@@ -171,14 +174,14 @@ curl -fsS http://127.0.0.1:4317/ >/dev/null && echo "index ok"
 ```
 
 The default port is `4310`; pick another one when a local launcher is already
-running. Never stop or reconfigure a user's own launcher. Point the browser at
-`examples/orbit`, `examples/fabric`, `examples/ribbon`, `examples/mix-and-match`,
-`examples/owl`, `examples/raptor`, `examples/spineboy`, `examples/stretchyman`,
-`examples/vine` and `examples/tank` from the checkout to confirm the ten example
-packs still open; they are not shipped inside the portable archive. Seven are
-licensed art, so confirm each of those packs still has its `license.txt` beside
-`animator.ron` and that the **Examples** entry still shows the noncommercial
-notice.
+running. Never stop or reconfigure a user's own launcher. Open all ten packs —
+Orbit, Fabric, Ribbon, Mix and Match, Owl, Raptor, Spineboy, Stretchyman, Vine
+and Tank — from the **Examples** menu of that extracted folder. Both archives
+ship them: the production bundle embeds every rig document, its art and its
+terms, so no checkout and no `examples/` directory is needed beside the archive.
+Seven are licensed art, so confirm each of those entries still shows the
+noncommercial notice and that its shipped `examples/<pack>/license.txt` is
+byte-identical to the checkout's file, CRLF included.
 
 Static web folder, mounted below a nested path rather than at the HTTP root.
 The check runs an isolated Chromium, records every request, verifies the

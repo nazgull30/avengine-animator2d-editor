@@ -57,13 +57,17 @@ a directory copy:
 | `animator/editor/dist/**` | the production editor bundle |
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
 
-Everything else stays out: source tree, Cargo workspace and lockfiles, tests and
-fixtures, the documentation tree, the example pack art, projects and archives,
-`runs/`, build caches, `.git`, symbolic links, credentials, source maps, the
-editor build-freshness stamp and a GitHub Pages bundle. Only each licensed
-pack's `license.txt` travels, so the links in
+Everything else stays out: the source tree, the Cargo workspace and lockfiles,
+tests and fixtures, the documentation tree, the `examples/` directory itself,
+projects and archives, `runs/`, build caches, `.git`, symbolic links,
+credentials, source maps, the editor build-freshness stamp and a GitHub Pages
+bundle. The software that ships is the production bundle under
+`animator/editor/dist`, and that build embeds every example rig document, its
+art and its terms, so all ten packs open from the **Examples** menu of an
+extracted folder with no checkout beside it. Each licensed pack's `license.txt`
+also travels as its own entry, byte for byte, so the links in
 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md#4-example-art) resolve inside
-an extracted archive without shipping art the pack terms restrict.
+an extracted archive.
 
 ## Running it
 
