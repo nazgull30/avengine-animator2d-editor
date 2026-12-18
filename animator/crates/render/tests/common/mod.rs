@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod capture;
+pub mod clip_fixture;
 #[cfg(feature = "wgpu")]
 pub mod mesh_host;
 #[cfg(feature = "wgpu")]

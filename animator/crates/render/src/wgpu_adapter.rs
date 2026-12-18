@@ -21,16 +21,22 @@
 //! `Queue::write_buffer` only, and [`PreparedFrame::draw`] records draws. Two
 //! prepared frames may come from the same device and be recorded into the same
 //! caller-owned pass, because neither one creates or owns the device.
+//!
+//! Clipping is CPU geometry, not host state: [`FramePlan`] applies each item's
+//! [`ClipRegion`](crate::ClipRegion) through [`crate::clipped_geometry`] before
+//! upload, so a clipped item becomes a triangle list and a fully covered item
+//! is skipped. No stencil attachment, intermediate mask target, second sampler
+//! binding, scissor change or extra pass is needed, and the host's pipeline,
+//! blend state and pass stay untouched.
 
 use std::fmt;
 use std::ops::Range;
 
-use avengine_animator_schema::ClipMaskId;
 use wgpu::{Buffer, BufferUsages, Device, Queue, RenderPass, TextureFormat};
 
 use crate::{
-    BatchKey, Capabilities, CapabilityError, DrawList, Geometry, MeshVertex, QuadInstance,
-    capabilities_from_limits,
+    BatchKey, Capabilities, CapabilityError, ClipError, DrawList, Geometry, MeshVertex,
+    QuadInstance, capabilities_from_limits,
 };
 
 /// Corner positions of the unit quad a [`DrawKind::InstancedQuads`] draw
@@ -170,8 +176,8 @@ impl FramePlan {
     ///
     /// # Errors
     ///
-    /// Returns [`PrepareError::Clipped`] for an item that still needs CPU
-    /// clipping, which this adapter does not apply yet, and
+    /// Returns [`PrepareError::Clip`] when an item names a mask the list does
+    /// not carry or an outline that cannot be applied, and
     /// [`PrepareError::InconsistentMesh`] when vertex positions, UVs and
     /// indices disagree.
     pub fn from_draw_list(list: &DrawList) -> Result<Self, PrepareError> {
@@ -180,19 +186,37 @@ impl FramePlan {
         let mut mesh_indices: Vec<u32> = Vec::new();
         let mut draws: Vec<PlannedDraw> = Vec::new();
         for (index, item) in list.items.iter().enumerate() {
-            if let Some(clip) = &item.clip {
-                return Err(PrepareError::Clipped {
-                    index,
-                    clip: clip.clone(),
-                });
+            // Validate the source topology before clipping, so a broken mesh is
+            // reported instead of looking like a fully covered one.
+            if let Geometry::Mesh {
+                positions_px,
+                uvs,
+                indices,
+            } = &item.geometry
+                && (positions_px.len() != uvs.len()
+                    || indices.is_empty()
+                    || !indices.len().is_multiple_of(3)
+                    || indices
+                        .iter()
+                        .any(|index| *index as usize >= positions_px.len()))
+            {
+                return Err(PrepareError::InconsistentMesh { index });
             }
+            let Some(geometry) = item
+                .clipped_geometry(list)
+                .map_err(|error| PrepareError::Clip { index, error })?
+            else {
+                // The mask covers no part of the item: it keeps its place in
+                // the list and contributes no geometry this frame.
+                continue;
+            };
             let key = BatchKey {
                 texture: item.texture.as_ref().map(|texture| texture.asset.clone()),
                 region: item.texture.as_ref().and_then(|texture| texture.region),
                 blend: item.blend,
                 clip: item.clip.clone(),
             };
-            let (kind, instance_range, index_range) = match &item.geometry {
+            let (kind, instance_range, index_range) = match geometry.as_ref() {
                 Geometry::Quad {
                     center_px,
                     size_px,
@@ -274,12 +298,13 @@ impl FramePlan {
 pub enum PrepareError {
     /// The frame needs a blend mode or texture size the device does not offer.
     Capability(CapabilityError),
-    /// The item is clipped on the CPU, which this adapter does not implement.
-    Clipped {
+    /// The item's clip mask cannot be applied: the list does not carry it, its
+    /// outline is not a simple polygon, or clipping it exceeds the piece cap.
+    Clip {
         /// Item position in [`DrawList::items`].
         index: usize,
-        /// Mask the item needs.
-        clip: ClipMaskId,
+        /// Why the mask could not be applied.
+        error: ClipError,
     },
     /// Mesh positions, UVs and indices disagree.
     InconsistentMesh {
@@ -324,10 +349,9 @@ impl fmt::Display for PrepareError {
             Self::Capability(error) => {
                 write!(f, "frame exceeds the device capability set: {error}")
             }
-            Self::Clipped { index, clip } => write!(
-                f,
-                "item {index} needs CPU clipping by mask {clip:?}, which this adapter does not apply"
-            ),
+            Self::Clip { index, error } => {
+                write!(f, "item {index} cannot apply its clip mask: {error}")
+            }
             Self::InconsistentMesh { index } => {
                 write!(f, "item {index} has inconsistent mesh topology")
             }
@@ -348,6 +372,7 @@ impl std::error::Error for PrepareError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Capability(error) => Some(error),
+            Self::Clip { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -427,8 +452,9 @@ impl PreparedFrame {
     ///
     /// # Errors
     ///
-    /// Returns [`PrepareError`] for a frame the device cannot draw, a clipped
-    /// item, inconsistent mesh topology or a buffer above `max_buffer_size`.
+    /// Returns [`PrepareError`] for a frame the device cannot draw, a clip mask
+    /// that cannot be applied, inconsistent mesh topology or a buffer above
+    /// `max_buffer_size`.
     pub fn prepare(
         device: &Device,
         queue: &Queue,
