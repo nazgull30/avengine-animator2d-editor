@@ -28,6 +28,9 @@
 //!   and its per-draw uniform, which clamp the interpolated atlas UV to the
 //!   region's outer texel centres so a bilinear tap never reads a neighbouring
 //!   region; the crate creates no pipeline or bind group from them;
+//! - [`MESH_WGSL`], [`MESH_VERTEX_ATTRIBUTES`] and [`MeshVertex`], the reference
+//!   indexed-mesh shader text and vertex layout, which read the same per-draw
+//!   region uniform and apply the same clamp to uploaded triangles;
 //! - the optional `wgpu` module, which maps the blend modes, limits and
 //!   capability set onto `wgpu =30.0.1` types without creating anything;
 //! - the optional `wgpu` adapter, which accepts a host-owned device, queue,
@@ -79,6 +82,10 @@ pub use sprite::{
     SpriteUniforms,
 };
 
+mod mesh;
+
+pub use mesh::{MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshVertex};
+
 #[cfg(feature = "wgpu")]
 pub use gpu_atlas::{
     GpuAtlas, GpuTexture, UPLOAD_FORMAT, UPLOAD_USAGE, sampler_descriptor, upload_format,
@@ -95,8 +102,8 @@ mod wgpu_adapter;
 
 #[cfg(feature = "wgpu")]
 pub use wgpu_adapter::{
-    DeviceError, DrawKind, FramePlan, HostBatches, MeshVertex, PlannedDraw, PrepareError,
-    PreparedFrame, TargetError, TargetFormat, UNIT_QUAD_INDICES, UNIT_QUAD_VERTICES,
+    DeviceError, DrawKind, FramePlan, HostBatches, PlannedDraw, PrepareError, PreparedFrame,
+    TargetError, TargetFormat, UNIT_QUAD_INDICES, UNIT_QUAD_VERTICES,
 };
 
 /// Number of segments a circle attachment is tessellated into.

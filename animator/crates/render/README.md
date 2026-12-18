@@ -148,8 +148,9 @@ on `wgpu =30.0.1` with `default-features = false` and only maps types:
 - `downlevel_limits(&adapter_limits)` is
   `Limits::downlevel_defaults().using_resolution(adapter)`.
 - `capabilities_from_limits(&limits)` derives the draw-list capability set.
-- `SPRITE_WGSL` and `SpriteUniforms` are always available, with or without the
-  feature: the shader is text and the uniform is a plain 32-byte struct.
+- `SPRITE_WGSL`, `SpriteUniforms`, `MESH_WGSL`, `MESH_VERTEX_ATTRIBUTES` and
+  `MeshVertex` are always available, with or without the feature: the shaders
+  are text and the layouts are plain data.
 - `REQUIRED_FEATURES` is `Features::empty()`.
 
 ### Host-owned device, target and pass
@@ -276,6 +277,36 @@ proved no neighbour bleed at 2x scale, exact interior texel centres at 1:1,
 exact one-pixel crops, exact mirrored columns, half-alpha tint over red and
 instance order inside one batch.
 
+### Mesh pass
+
+`shaders/mesh.wgsl` is published as `MESH_WGSL`, and the 16-byte indexed-mesh
+vertex as `MESH_VERTEX_ATTRIBUTES`, `MESH_VERTEX_BYTES` and `MeshVertex`. The
+host still owns the pipeline, bind groups, primitive and blend state, target and
+pass; `PreparedFrame` uploads the vertices and `Uint32` indices and records the
+draws.
+
+- Vertex slot 0 reads `Float32x2` position at offset 0 and `Float32x2`
+  region-relative UV at offset 8, with `Uint32` indices into the same buffer.
+- Group 0 is the same 32-byte `SpriteUniforms` region uniform, so the mesh and
+  sprite passes share one bind group layout. The fragment stage applies the same
+  clamp to the region's outer texel centres, so a cropped mesh never samples a
+  neighbouring atlas region.
+- The vertex stage undoes the presentation Y flip into clip space, so a
+  document-space counter-clockwise triangle is front-facing under
+  `FrontFace::Ccw`; culling stays a host choice.
+- Sprite and mesh items keep draw-list order. `FramePlan` merges only adjacent
+  items sharing the batch key and geometry shape, so a sprite batch and a mesh
+  batch never reorder each other.
+- A mesh item's straight RGBA colour is not uploaded yet, so the shader samples
+  the atlas without a per-draw tint; that wire and advanced blending stay open.
+
+`tests/common/mesh_host.rs` builds its pipelines from the published `MESH_WGSL`
+and `MESH_VERTEX_ATTRIBUTES`, keeping only the culling controls and the draw log
+test-only, so the mesh and capture pixel tests draw through the production
+shader. `tests/mesh_pipeline.rs` is an external-consumer check: it imports only
+the published constants and types, builds its own pipeline, records one
+region-clamped triangle through `PreparedFrame` and reads the target back.
+
 ### Window-free capture and PNG readback
 
 `tests/capture.rs` renders into an offscreen `Rgba8Unorm` target without a
@@ -387,9 +418,10 @@ the projected `reference/metrics.json` mesh positions within 1.5 pixels, so the
 uploaded triangles cover the same silhouette the committed stage reference
 records.
 
-The mesh shader used by these captures lives in `tests/common/mesh_host.rs`,
-not in this crate: the draw list carries no per-draw mesh colour yet, so a
-published mesh WGSL would have to fix that wire first. Winding is measured as a
+These captures draw through the published `MESH_WGSL` and vertex layout; the
+test host keeps only its pipelines, culling controls and draw log. The draw list
+carries no per-draw mesh colour yet, so the published shader samples the atlas
+without a tint. Winding is measured as a
 host contract: because the vertex stage flips the presentation Y back into clip
 space, a document-space counter-clockwise triangle is front-facing in clip
 space, so `FrontFace::Ccw` with back-face culling keeps it and naming `Cw`
@@ -456,8 +488,12 @@ tests print a skip reason; the CPU planning tests always run.
   application: the host decodes its image into RGBA8 bytes, and its
   `HostBatches` selects the pipeline and bind group per batch. Upload itself
   is `TextureImage`/`TextureAtlas` on the CPU and `GpuAtlas` behind `wgpu`.
-  `SPRITE_WGSL` and `SpriteUniforms` are published text and data, not a
-  pipeline, and the only pixel checks are the test host's own readbacks.
+  `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms` and the vertex layouts are
+  published text and data, not a pipeline, and the only pixel checks are the
+  test host's own readbacks.
+- No per-draw mesh colour and no advanced mesh blend state: the published mesh
+  shader samples the atlas without a tint, so a mesh item's straight RGBA colour
+  is still unused on the GPU.
 - A cropped region samples one shared base texture. The reference sprite shader
   clamps to the region's outer texel centres so no neighbour bleeds, but a host
   that writes its own shader must keep that clamp or upload gutters, and

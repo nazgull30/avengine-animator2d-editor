@@ -5,10 +5,12 @@
 //! made through a real indexed-triangle draw on the same device, target and
 //! caller-owned pass a production host owns.
 //!
-//! The shader is deliberately local to the tests: the crate publishes
-//! [`avengine_animator_render::SPRITE_WGSL`], while a per-draw mesh tint is
-//! still open work, so a mesh reference shader stays inside the test host
-//! until that wire exists.
+//! The host builds
+//! its triangle pipeline from the published [`avengine_animator_render::MESH_WGSL`]
+//! and [`avengine_animator_render::MESH_VERTEX_ATTRIBUTES`], so every pixel claim
+//! below is made through the production shader on the same device, target and
+//! caller-owned pass a real host owns. Only the pipeline shapes, the culling
+//! controls and the draw log stay test-only.
 //!
 //! Vertex slot 0 is the 16-byte [`avengine_animator_render::MeshVertex`] layout:
 //! `Float32x2` position at offset 0 and `Float32x2` region-relative UV at
@@ -18,56 +20,24 @@
 
 use std::sync::Mutex;
 
-use avengine_animator_render::{BatchKey, DrawKind, HostBatches, SpriteUniforms};
+use avengine_animator_render::{
+    BatchKey, DrawKind, HostBatches, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL,
+    SpriteUniforms,
+};
 
 use super::sprite_host::SpritePipeline;
 
-/// Reference indexed-mesh shader: skinned pixels in, clamped atlas UV out.
-pub const MESH_WGSL: &str = r#"
-struct MeshFrame {
-    target_px: vec2f,
-    region_min: vec2f,
-    region_max: vec2f,
-    texel_size: vec2f,
-};
-
-@group(0) @binding(0) var<uniform> frame: MeshFrame;
-
-@group(1) @binding(0) var atlas: texture_2d<f32>;
-@group(1) @binding(1) var atlas_sampler: sampler;
-
-struct VertexOut {
-    @builtin(position) position: vec4f,
-    @location(0) uv: vec2f,
-};
-
-fn to_clip(pixel: vec2f) -> vec4f {
-    return vec4f(pixel / frame.target_px * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
+/// Map the published mesh vertex layout onto `wgpu` vertex attributes.
+fn mesh_attributes() -> [wgpu::VertexAttribute; 2] {
+    MESH_VERTEX_ATTRIBUTES.map(|(shader_location, offset, components)| {
+        debug_assert_eq!(components, 2, "mesh vertex components");
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset,
+            shader_location,
+        }
+    })
 }
-
-@vertex
-fn vs_mesh(
-    @location(0) position_px: vec2f,
-    @location(1) uv: vec2f,
-) -> VertexOut {
-    var out: VertexOut;
-    out.position = to_clip(position_px);
-    out.uv = uv;
-    return out;
-}
-
-fn region_uv(uv: vec2f) -> vec2f {
-    let inset = frame.texel_size * 0.5;
-    let low = frame.region_min + inset;
-    let high = max(frame.region_max - inset, low);
-    return clamp(mix(frame.region_min, frame.region_max, uv), low, high);
-}
-
-@fragment
-fn fs_mesh(in: VertexOut) -> @location(0) vec4f {
-    return textureSample(atlas, atlas_sampler, region_uv(in.uv));
-}
-"#;
 
 /// The triangle pipelines: one that draws both windings, one that culls.
 ///
@@ -100,8 +70,7 @@ impl MeshPipelines {
             bind_group_layouts: &[Some(&sprite.uniform_layout), Some(&sprite.texture_layout)],
             immediate_size: 0,
         });
-        const MESH: [wgpu::VertexAttribute; 2] =
-            wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+        let mesh = mesh_attributes();
         let build = |label: &'static str, primitive: wgpu::PrimitiveState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -111,9 +80,9 @@ impl MeshPipelines {
                     entry_point: Some("vs_mesh"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 16,
+                        array_stride: MESH_VERTEX_BYTES as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &MESH,
+                        attributes: &mesh,
                     })],
                 },
                 primitive,

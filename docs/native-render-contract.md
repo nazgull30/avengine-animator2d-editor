@@ -226,10 +226,11 @@ changes.
   Upload format stays non-sRGB even for encoded sRGB bytes, which is separate
   from the target format, still rejected as sRGB. Bilinear filtering at an
   interior region edge would blend a neighbouring atlas texel, so the crate
-  publishes a reference sprite shader (`SPRITE_WGSL`, always available) and a
-  per-draw `SpriteUniforms` region uniform: the fragment stage maps the
-  interpolated region-relative UV into the atlas and clamps it to the region's
-  outer texel centres. The interior UVs are untouched and a one-texel region
+  publishes a reference sprite shader (`SPRITE_WGSL`, always available), a
+  reference indexed-mesh shader (`MESH_WGSL` with `MESH_VERTEX_ATTRIBUTES`) and
+  a per-draw `SpriteUniforms` region uniform the two passes share: both fragment
+  stages map the interpolated region-relative UV into the atlas and clamp it to
+  the region's outer texel centres. The interior UVs are untouched and a one-texel region
   collapses to that texel's centre. A host that writes its own shader must keep
   the clamp or upload gutters.
 - Size limits: the Avengine resolver caps a resource dimension at
@@ -405,9 +406,11 @@ cargo test --locked -p avengine-render backends
   by the envelope and untested.
 - `multiply` and `screen` blend modes have no reference-host blend state.
   Implementations must declare support and reject the rest.
-- The sprite pass is a reference shader and uniform only: the crate publishes
-  `SPRITE_WGSL`, `SpriteUniforms` and the 48-byte instance layout, and the host
-  still owns the pipeline, bind group, sampler, blend state, target and pass.
+- The sprite and mesh passes are reference shaders and layouts only: the crate
+  publishes `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, the 48-byte instance
+  layout and the 16-byte mesh vertex layout, and the host still owns the
+  pipeline, bind groups, sampler, blend state, target and pass. The mesh pass
+  carries no per-draw tint yet.
   Pixels were read back on `Apple M1 (Metal)` through a test host; no Avengine,
   VFX, Vulkan, GLES or DX12 receipt exists.
 - Orbit contains no texture bytes and no image attachments, so its pixel receipt
