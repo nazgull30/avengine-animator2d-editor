@@ -154,7 +154,6 @@ viewport DPR 2:  backing 1520x392, CSS coverage 29514 vs 29508 at DPR 1,
 ### Deliberate gaps
 
 - The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
-- The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
   colours; pointer selection, wheel zoom, pan and drag panning now run on its
   canvas. A Canvas2D overlay above it draws live bones, joints, gizmo handles
   and the motion guide from the same sample and camera; weight painting stays a

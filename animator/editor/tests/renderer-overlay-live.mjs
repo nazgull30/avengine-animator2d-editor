@@ -172,3 +172,55 @@ test("the mirrored camera keeps the overlay on the same world point", () => {
   );
   assert.ok(found, "the bone tip lands where the mirrored camera says");
 });
+
+test("a dragged handle leaves its authored point in the overlay", () => {
+  const handles = [
+    {
+      id: "arm",
+      kind: "joint",
+      label: "Move arm",
+      point: { x: 2, y: 0 },
+    },
+  ];
+  const drawn = liveOverlays({
+    view,
+    sample,
+    skeleton,
+    selected: "arm",
+    handles,
+  });
+  const idle = worldToScreen(view, { x: 2, y: 0 });
+  const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 25;
+  const atPoint = (draw, point) =>
+    draw[0].primitives.some((primitive) => {
+      if (primitive.kind === "line")
+        return (
+          near({ x: primitive.x1, y: primitive.y1 }, point) ||
+          near({ x: primitive.x2, y: primitive.y2 }, point)
+        );
+      if (primitive.kind === "circle")
+        return near({ x: primitive.x, y: primitive.y }, point);
+      if (primitive.kind === "polyline")
+        return primitive.points.some((candidate) => near(candidate, point));
+      if (primitive.kind === "rect")
+        return near(
+          { x: primitive.x + primitive.width / 2, y: primitive.y + primitive.height / 2 },
+          point,
+        );
+      return false;
+    });
+  const atIdle = atPoint(drawn, idle);
+  assert.ok(atIdle, "the handle starts at its authored world point");
+  const moved = liveOverlays({
+    view,
+    sample,
+    skeleton,
+    selected: "arm",
+    handles,
+    moving: "arm",
+    draft: { x: 3, y: 2 },
+  });
+  const target = worldToScreen(view, { x: 3, y: 2 });
+  const atDraft = atPoint(moved, target);
+  assert.ok(atDraft, "the draft world point drives the drawn handle");
+});

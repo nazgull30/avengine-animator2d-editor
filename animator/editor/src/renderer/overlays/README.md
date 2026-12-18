@@ -71,19 +71,36 @@ NODE_PATH=<playwright-modules> node tests/renderer-overlay-canvas-browser.mjs
 
 ## Stage integration
 
-`Stage.tsx` mounts `StageOverlays` when `rustOverlays` is set, which `main.tsx`
-does while the Rust renderer presents. The PixiJS stage stays mounted for an
-instant switch, but under a Rust stage only its painting canvas is hidden: its
-DOM axes, reference backdrop, gizmo handles and the new overlay canvas remain on
-top, so pan, zoom and mirror show the same editing surfaces on both renderers.
-The overlay takes no pointer input. Selection stays with the active renderer's
-hit test, which inverts the same `stageView` numbers.
+`main.tsx` renders `StageOverlays` inside the Rust stage pane, above the shared
+renderer canvas, only while that renderer presents. The layer reads the same
+`StageView` through `stageView` and `overlayTransform`, so bones, joints, gizmo
+handles and the motion guide keep the artwork's origin, scale, mirror and device
+pixel ratio.
+
+Handles are DOM targets placed by `worldToScreen` on that same transform. A drag
+keeps its grab offset, paints a live draft in the canvas and commits one
+revisioned command on release; Escape or a lost pointer capture applies nothing.
+The canvas behind them takes no pointer input, so a click on artwork stays with
+the renderer's own pick. The PixiJS stage remains mounted for an instant switch
+but out of flow, so the Rust pane owns the size and pointer input.
+
+## Verification
+
+```sh
+cd animator/editor
+node --experimental-strip-types --test tests/renderer-overlay-live.mjs
+./node_modules/.bin/tsc --noEmit
+```
+
+With a built Rust package, `tests/webgpu-viewport.mjs` also reads the overlay
+canvas in headed Chromium: primitive count, painted alpha coverage, the
+device-pixel backing size, the scale against the stage receipt and a gizmo
+target whose centre lands on painted overlay pixels at ratio 1 and 2.
 
 ## Deliberate gaps
 
-- The overlay canvas paints bones, joints and guides; interactive handle drags
-  still route through the PixiJS gizmo, whose live draft sample only the PixiJS
-  stage consumes.
+- A drag previews in the overlay only; the Rust artwork updates when the command
+  commits, because the platform stage has no draft-sample input yet.
 - Labels carry position and text only; the renderer supplies the font metrics.
 - Bone input is explicit `from`/`to` world points, and `live.ts` derives that
   segment from the sampled node frame and its authored length.

@@ -18,9 +18,10 @@ import {
   skeletalOverlay,
   type OverlayDraw,
   type SkeletalBone,
+  type SkeletalHandle,
   type SkeletalJoint,
 } from "./skeletal.ts";
-import type { ViewTransform } from "./transform.ts";
+import type { ViewTransform, WorldPoint } from "./transform.ts";
 
 /** Authored node data the sample does not carry: bone lengths. */
 export type SkeletonBoneLength = { id: string; length: number | null };
@@ -43,6 +44,12 @@ export type LiveOverlayInput = {
   motion?: MotionPath;
   /** Authored bone path currently edited by a path constraint. */
   path?: BonePath["path"];
+  /** Editor handles for the current pose, in world coordinates. */
+  handles?: readonly SkeletalHandle[];
+  /** Handle id substituted by a live drag draft, e.g. "start". */
+  moving?: string;
+  /** Draft world point for the dragged handle. */
+  draft?: WorldPoint;
 };
 
 export type SkeletonDraw = {
@@ -101,11 +108,17 @@ export function liveOverlays(input: LiveOverlayInput): OverlayDraw[] {
       input.skeleton,
       input.selected,
     );
+    const handles = input.handles?.map((handle) =>
+      input.moving === handle.id && input.draft
+        ? { ...handle, point: input.draft }
+        : handle,
+    );
     draws.push(
       skeletalOverlay({
         view: input.view,
         bones,
         joints,
+        handles,
         extent: input.extent,
       }),
     );
@@ -116,6 +129,8 @@ export function liveOverlays(input: LiveOverlayInput): OverlayDraw[] {
         view: input.view,
         path: input.path,
         motion: input.motion,
+        moving: input.moving,
+        draft: input.draft,
       }),
     );
   } else if (input.motion) {

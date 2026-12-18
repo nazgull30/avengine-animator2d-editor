@@ -884,6 +884,14 @@ function AnimatorEditor({
     const rect = e.currentTarget.getBoundingClientRect();
     seek(Math.round((end * (e.clientX - rect.left)) / rect.width));
   }
+  // The PixiJS stage, the Rust canvas and the overlay layer share one pose.
+  const stagePosing =
+    pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
+      ? { session, snapshot, clip: setup ? null : clip ?? null, skin,
+          time_s: setup ? 0 : time_s, autoKey, mutate, pathId, constraint: pathKind }
+      : mode === "Animate" && clip && !playing
+        ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
+        : undefined;
   return (
     <main
       onBlurCapture={(event) => {
@@ -1074,14 +1082,6 @@ function AnimatorEditor({
             />
           </>
         )}
-  // The PixiJS stage, the Rust canvas and the overlay layer share one pose.
-  const stagePosing =
-    pathId && pathKind?.kind === "bone_path" && !playing && (setup || mode === "Animate")
-      ? { session, snapshot, clip: setup ? null : clip ?? null, skin,
-          time_s: setup ? 0 : time_s, autoKey, mutate, pathId, constraint: pathKind }
-      : mode === "Animate" && clip && !playing
-        ? { session, snapshot, clip, skin, time_s, autoKey, mutate }
-        : undefined;
         <section className={"viewport" + (gpuStage ? " webgpu" : "")}>
           <div className="toolbar">
             {!preview && (
@@ -1262,10 +1262,17 @@ function AnimatorEditor({
                 preview={preview}
                 motion={preview ? undefined : overlays?.path}
                 path={
-                  stagePosing && "pathId" in stagePosing
-                    ? stagePosing.constraint.path
+                  stagePosing && "constraint" in stagePosing
+                    ? stagePosing.constraint?.path
                     : undefined
                 }
+                posing={
+                  !pan && !preview && !painting && bones
+                    ? stagePosing
+                    : undefined
+                }
+                pathPoints={pathPoints}
+                select={select}
               />
             )}
             </div>
