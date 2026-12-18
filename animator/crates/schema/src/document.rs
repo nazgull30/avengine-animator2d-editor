@@ -1046,6 +1046,8 @@ pub enum TransformChannel {
     Translation,
     Rotation,
     Scale,
+    /// The paired X and Y shear of a node's local transform.
+    Shear,
 }
 
 /// One transform keyframe protected from authored edits.

@@ -31,7 +31,7 @@ export function timelineRows(nodes: Node[], clip?: Clip) {
       const times = track
         ? [
             ...new Set(
-              [...track.translation, ...track.rotation, ...track.scale].map(
+              [...track.translation, ...track.rotation, ...track.scale, ...(track.shear ?? [])].map(
                 (k) => k.time_s,
               ),
             ),
@@ -55,7 +55,10 @@ export function timelineRows(nodes: Node[], clip?: Clip) {
 
 type Change =
   | { channel: "rotation"; value: number }
-  | { channel: "translation" | "scale"; value: Vec2 };
+  | { channel: "translation" | "scale" | "shear"; value: Vec2 };
+
+/** Value a channel falls back to while a legacy node omits it. */
+const ZERO_VEC2: Vec2 = { x: 0, y: 0 };
 
 export const transformFields = [
   ["Position X", "translation", "x", "u"],
@@ -63,6 +66,8 @@ export const transformFields = [
   ["Rotation", "rotation", null, "°"],
   ["Scale X", "scale", "x", "×"],
   ["Scale Y", "scale", "y", "×"],
+  ["Shear X", "shear", "x", ""],
+  ["Shear Y", "shear", "y", ""],
 ] as const;
 
 export function TransformFields({
@@ -89,22 +94,35 @@ export function TransformFields({
     translation: track?.translation.find(atPlayhead),
     rotation: track?.rotation.find(atPlayhead),
     scale: track?.scale.find(atPlayhead),
+    shear: track?.shear?.find(atPlayhead),
   };
   return (
     <div className="properties">
       <h3>
         Transform <small>Local · F {frame}</small>
       </h3>
-      {!autoKey && (!keys.translation || !keys.rotation || !keys.scale) && (
+      {!autoKey &&
+        (!keys.translation ||
+          !keys.rotation ||
+          !keys.scale ||
+          !keys.shear) && (
         <div className="autoKeyManual">
           Key a sampled channel to edit it:
           <div>
-            {(["translation", "rotation", "scale"] as const).map((channel) =>
-              !keys[channel] && (
-                <button key={channel} onClick={() => insert(channel)}>
-                  Key {channel === "translation" ? "Position" : channel === "rotation" ? "Rotation" : "Scale"}
-                </button>
-              ),
+            {(["translation", "rotation", "scale", "shear"] as const).map(
+              (channel) =>
+                !keys[channel] && (
+                  <button key={channel} onClick={() => insert(channel)}>
+                    Key{" "}
+                    {channel === "translation"
+                      ? "Position"
+                      : channel === "rotation"
+                        ? "Rotation"
+                        : channel === "scale"
+                          ? "Scale"
+                          : "Shear"}
+                  </button>
+                ),
             )}
           </div>
         </div>
@@ -115,11 +133,11 @@ export function TransformFields({
         const solved =
           channel === "rotation"
             ? degrees(local.rotation_rad)
-            : rounded(local[channel][axis]);
+            : rounded((local[channel] ?? ZERO_VEC2)[axis]);
         const value =
           channel === "rotation"
             ? degrees(keys.rotation?.value ?? local.rotation_rad)
-            : rounded((keys[channel]?.value ?? local[channel])[axis]);
+            : rounded((keys[channel]?.value ?? local[channel] ?? ZERO_VEC2)[axis]);
         const sourceId = `source-${channel}-${axis}`;
         return (
           <label className="field" key={label}>
@@ -135,7 +153,7 @@ export function TransformFields({
                 type="number"
                 aria-label={label}
                 aria-describedby={sourceId}
-                step={channel === "scale" ? 0.01 : 1}
+                step={channel === "scale" || channel === "shear" ? 0.01 : 1}
                 defaultValue={value}
                 readOnly={!interpolation}
                 title={!interpolation ? "Key this channel first or turn on Auto Key" : undefined}
@@ -155,7 +173,8 @@ export function TransformFields({
                       interpolation,
                     );
                   else {
-                    const vector = keys[channel]?.value ?? local[channel];
+                    const vector =
+                      keys[channel]?.value ?? local[channel] ?? ZERO_VEC2;
                     commit(
                       { channel, value: { ...vector, [axis]: next } },
                       interpolation,

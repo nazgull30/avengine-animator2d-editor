@@ -4,10 +4,10 @@
 //! shape.
 
 use avengine_animator_document::{
-    Command, DocumentStore, ErrorCode, MAX_BAKE_FPS, MAX_BAKE_FRAMES, MAX_BAKE_NODE_SAMPLES,
-    MIN_BAKE_FPS,
+    Command, DocumentStore, ErrorCode, KeyValue, MAX_BAKE_FPS, MAX_BAKE_FRAMES,
+    MAX_BAKE_NODE_SAMPLES, MIN_BAKE_FPS, TransformChannel,
 };
-use avengine_animator_runtime::{Affine2, sample};
+use avengine_animator_runtime::{Affine2, SampleRequest, sample};
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKey, AttachmentTrack, ClipId, ConstraintId,
     ConstraintKind, DrawOrderKey, DrawOrderTrack, EventId, EventKey, Interpolation, Mask, MaskId,
@@ -36,6 +36,17 @@ fn bake(clip: &str, fps: u32) -> Command {
     Command::BakeModifiers {
         clip: ClipId::from(clip),
         fps,
+    }
+}
+
+fn set_shear(target: &str, time_s: f64, value: Vec2) -> Command {
+    Command::SetKeyframe {
+        clip: ClipId::from("wave"),
+        node: NodeId::from(target),
+        channel: TransformChannel::Shear,
+        time_s,
+        value: KeyValue::Vec2(value),
+        interpolation: Interpolation::Linear,
     }
 }
 
@@ -137,6 +148,13 @@ fn assert_transform_close(expected: Transform2d, actual: Transform2d, time_s: f6
         actual.rotation_rad
     );
     assert_vec_close(expected.scale, actual.scale, time_s, node, "scale");
+    assert_vec_close(
+        expected.shear,
+        actual.shear,
+        time_s,
+        node,
+        "shear",
+    );
 }
 
 fn assert_vec_close(expected: Vec2, actual: Vec2, time_s: f64, node: &str, channel: &str) {
@@ -594,4 +612,115 @@ fn bake_is_one_undoable_revision_and_round_trips_on_the_wire() {
     assert_eq!(response["revision"], json!(4));
     assert_eq!(response["error"]["code"], json!("parse_error"));
     assert_eq!(store.revision(), 4);
+}
+
+#[test]
+fn bake_modifiers_preserves_keyed_shear_through_undo_and_reopen() {
+    let mut store = DocumentStore::new(orbit_document()).expect("valid store");
+    store.apply(0, add_constraint("leg", leg_ik())).unwrap();
+    store
+        .apply(1, set_shear("chest", 0.0, Vec2::ZERO))
+        .expect("identity shear key accepted");
+    let authored = Vec2::new(0.22, -0.17);
+    store
+        .apply(2, set_shear("chest", 2.0, authored))
+        .expect("authored shear key accepted");
+    let before = store.document().clone();
+    assert!(
+        before.clips[0]
+            .transform_tracks
+            .iter()
+            .find(|track| track.node == NodeId::from("chest"))
+            .expect("chest track")
+            .shear
+            .len()
+            == 2
+    );
+
+    let times = [0.0, 0.5, 1.0, 1.5, 2.0];
+    let expected: Vec<Vec2> = times
+        .iter()
+        .map(|time_s| {
+            sample(
+                &before,
+                &SampleRequest::clip("wave", "orbit", *time_s),
+            )
+            .expect("pre-bake sample")
+            .nodes
+            .iter()
+            .find(|entry| entry.id == NodeId::from("chest"))
+            .expect("chest sampled")
+            .local
+            .shear
+        })
+        .collect();
+    assert!(expected.iter().any(|shear| *shear != Vec2::ZERO));
+
+    store.apply(3, bake("wave", 20)).expect("bake applies");
+    let baked = store.document().clone();
+    let chest = baked.clips[0]
+        .transform_tracks
+        .iter()
+        .find(|track| track.node == NodeId::from("chest"))
+        .expect("baked chest track");
+    assert!(
+        !chest.shear.is_empty(),
+        "baked track keys the authored shear"
+    );
+    let actual: Vec<Vec2> = times
+        .iter()
+        .map(|time_s| {
+            sample(
+                &baked,
+                &SampleRequest::clip("wave", "orbit", *time_s),
+            )
+            .expect("post-bake sample")
+            .nodes
+            .iter()
+            .find(|entry| entry.id == NodeId::from("chest"))
+            .expect("chest sampled")
+            .local
+            .shear
+        })
+        .collect();
+    for (time_s, (want, got)) in times.iter().zip(expected.iter().zip(&actual)) {
+        assert_vec_close(*want, *got, *time_s, "chest", "shear");
+    }
+
+    let revision = store.undo(4).expect("bake undoes");
+    assert_eq!(store.document(), &before);
+    store.redo(revision).expect("bake redoes");
+
+    let reopened = AnimDocument::from_json(&baked.to_json().expect("baked serializes"))
+        .expect("baked document reopens");
+    let reopened_chest = reopened.clips[0]
+        .transform_tracks
+        .iter()
+        .find(|track| track.node == NodeId::from("chest"))
+        .expect("reopened chest track");
+    assert_eq!(reopened_chest.shear.len(), chest.shear.len());
+    for (time_s, want) in times.iter().zip(&actual) {
+        let got = sample(
+            &reopened,
+            &SampleRequest::clip("wave", "orbit", *time_s),
+        )
+        .expect("reopened sample")
+        .nodes
+        .iter()
+        .find(|entry| entry.id == NodeId::from("chest"))
+        .expect("chest sampled")
+        .local
+        .shear;
+        assert_vec_close(*want, got, *time_s, "chest", "shear");
+    }
+
+    let legacy = orbit_document();
+    assert_eq!(legacy.skeleton.nodes[0].local.shear, Vec2::ZERO);
+    assert!(
+        !clip_json(&legacy, "wave")["transform_tracks"][0]
+            .as_object()
+            .expect("track object")
+            .contains_key("shear"),
+        "an untouched identity clip still omits shear"
+    );
 }

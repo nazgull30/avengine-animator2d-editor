@@ -151,6 +151,7 @@ function mirrorRig(nodes: Node[], pose: readonly Pick<NodeSample, "id" | "world"
       translation: { x: x * local.translation.x, y: y * local.translation.y },
       rotation_rad: x * y * local.rotation_rad,
       scale: { x: x * local.scale.x, y: y * local.scale.y },
+      shear: { x: x * y * (local.shear?.x ?? 0), y: x * y * (local.shear?.y ?? 0) },
     } };
   });
 }
@@ -261,6 +262,7 @@ export function RigSetup({
                 ? local.rotation_rad
                 : (number("angle") * Math.PI) / 180,
             scale: { x: number("sx"), y: number("sy") },
+            shear: { x: number("shx"), y: number("shy") },
           };
           const updated = {
             ...node,
@@ -311,6 +313,8 @@ export function RigSetup({
             ["Length", "length", node.length],
             ["Scale X", "sx", local.scale.x],
             ["Scale Y", "sy", local.scale.y],
+            ["Shear X", "shx", local.shear?.x ?? 0],
+            ["Shear Y", "shy", local.shear?.y ?? 0],
           ] as const
         ).map(([label, key, value]) => (
           <label key={key}>

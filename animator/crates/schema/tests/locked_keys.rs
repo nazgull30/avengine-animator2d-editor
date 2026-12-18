@@ -5,8 +5,8 @@
 //! missing clip, node, key or a repeated key is rejected.
 
 use avengine_animator_schema::{
-    AnimDocument, ClipId, LockedKey, NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V4, TransformChannel,
-    ValidationError,
+    AnimDocument, ClipId, Interpolation, LockedKey, NodeId, SCHEMA_VERSION, SCHEMA_VERSION_V4,
+    TransformChannel, ValidationError, Vec2, Vec2Key,
 };
 
 const FIXTURE_JSON: &str = include_str!("fixtures/rig_v1.json");
@@ -106,5 +106,48 @@ fn rejects_a_repeated_locked_key() {
             kind: "locked key",
             ..
         })
+    ));
+}
+
+#[test]
+fn shear_channel_locks_require_an_authored_shear_key() {
+    let mut doc = fixture();
+    doc.locked_keys = vec![key("idle", "arm", TransformChannel::Shear, 0.4)];
+    assert!(
+        matches!(
+            doc.validate(),
+            Err(ValidationError::InvalidValue { .. })
+        ),
+        "no shear key exists yet"
+    );
+
+    let track = doc
+        .clips
+        .iter_mut()
+        .find(|clip| clip.id.as_str() == "idle")
+        .expect("idle clip")
+        .transform_tracks
+        .iter_mut()
+        .find(|track| track.node.as_str() == "arm")
+        .expect("arm track");
+    track.shear.push(Vec2Key {
+        time_s: 0.4,
+        value: Vec2::new(0.2, -0.1),
+        interpolation: Interpolation::Linear,
+    });
+    doc.validate().expect("a locked shear key validates");
+
+    let json = doc.to_json().expect("JSON serializes");
+    let ron = doc.to_ron().expect("RON serializes");
+    assert!(json.contains("shear"), "{json}");
+    assert!(ron.contains("shear"), "{ron}");
+    assert_eq!(AnimDocument::from_json(&json).unwrap(), doc);
+    assert_eq!(AnimDocument::from_ron(&ron).unwrap(), doc);
+
+    let mut missing_time = doc.clone();
+    missing_time.locked_keys = vec![key("idle", "arm", TransformChannel::Shear, 0.5)];
+    assert!(matches!(
+        missing_time.validate(),
+        Err(ValidationError::InvalidValue { .. })
     ));
 }

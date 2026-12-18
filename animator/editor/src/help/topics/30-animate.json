@@ -7,7 +7,7 @@
       {
         "title": "Three kinds of value",
         "paragraphs": [
-          "Position, rotation and scale rows can show three different things. **Key** is the authored value at exactly the playhead time, which is the number a saved file stores. **Solved local** is the read only result the constraint solver produced and the value actually used on stage. **Sampled** means there is no key at this time and the field starts from the runtime sample after constraints.",
+          "Position, rotation, scale and shear rows can show three different things. **Key** is the authored value at exactly the playhead time, which is the number a saved file stores. **Solved local** is the read only result the constraint solver produced and the value actually used on stage. **Sampled** means there is no key at this time and the field starts from the runtime sample after constraints.",
           "Reading the label before typing is the difference between editing animation and accidentally baking a solver result. Only an authored value becomes a key."
         ]
       },
@@ -90,7 +90,7 @@
         "title": "Read the plot",
         "steps": [
           "Open **Graph** and select a joint.",
-          "Choose Position X, Position Y, Rotation, Scale X or Scale Y.",
+          "Choose Position X, Position Y, Rotation, Scale X, Scale Y, Shear X or Shear Y.",
           "Click a diamond to seek its exact time, or drag across the plot to scrub in frames."
         ],
         "paragraphs": [

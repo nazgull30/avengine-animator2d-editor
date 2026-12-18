@@ -835,6 +835,48 @@ describe("patchTargets", () => {
     assert.deepEqual(doc.clips[0].events, []);
   });
 
+  test("node transforms carry optional shear and omit the identity slant", () => {
+    const doc = tinyDocument();
+    const rest = {
+      translation: { x: 10, y: 0 },
+      rotation_rad: 0,
+      scale: { x: 1, y: 1 },
+      shear: { x: 0.2, y: -0.1 },
+    };
+    const sheared = patchTargets(doc, [
+      { op: "update", kind: "node", id: "arm", fields: { rest } },
+    ]);
+    assert.deepEqual(sheared.document.skeleton.nodes[1].rest.shear, { x: 0.2, y: -0.1 });
+    assert.deepEqual(sheared.document.skeleton.nodes[1].local, doc.skeleton.nodes[1].local);
+
+    const read = selectTargets(sheared.document, { kinds: ["node"], ids: ["arm"] });
+    assert.deepEqual(read.targets[0].rest.shear, { x: 0.2, y: -0.1 });
+
+    const identity = patchTargets(doc, [
+      {
+        op: "update",
+        kind: "node",
+        id: "arm",
+        fields: { rest: { ...rest, shear: { x: 0, y: 0 } } },
+      },
+    ]);
+    assert.equal(Object.hasOwn(identity.document.skeleton.nodes[1].rest, "shear"), false);
+
+    assert.equal(
+      codeOf(() =>
+        patchTargets(doc, [
+          {
+            op: "update",
+            kind: "node",
+            id: "arm",
+            fields: { rest: { ...rest, shear: { x: Number.NaN, y: 0 } } },
+          },
+        ]),
+      ),
+      "invalid_argument",
+    );
+  });
+
   test("duplicate keeps a caller id and refuses a used one", () => {
     const doc = tinyDocument();
     const result = patchTargets(doc, [

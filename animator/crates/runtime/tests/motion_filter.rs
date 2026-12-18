@@ -427,3 +427,32 @@ fn vector_components_below_tolerance_stay_bit_exact() {
         );
     }
 }
+
+#[test]
+fn filter_preserves_authored_shear_bit_for_bit() {
+    let keys: Vec<Vec2Key> = (0..11)
+        .map(|index| {
+            let time_s = f64::from(index) / 10.0;
+            let jitter = if index % 2 == 1 { 0.08 } else { 0.0 };
+            linear_key(time_s, time_s, jitter)
+        })
+        .collect();
+    let shear: Vec<Vec2Key> = (0..5)
+        .map(|index| {
+            let time_s = f64::from(index) / 4.0;
+            linear_key(time_s, 0.1 * time_s, -0.05 * time_s)
+        })
+        .collect();
+    let mut doc = doc_with_translation(keys);
+    doc.clips[0].transform_tracks[0].shear = shear.clone();
+    doc.validate().expect("sheared document validates");
+
+    let filtered = filter_clip_motion(&doc.clips[0], &MotionFilterOptions::default())
+        .expect("default options filter");
+    let out = &filtered.clip.transform_tracks[0].shear;
+    assert_eq!(out.len(), shear.len());
+    for (before, after) in shear.iter().zip(out) {
+        assert_eq!(key_bits(before), key_bits(after), "shear key is untouched");
+        assert_eq!(before.interpolation, after.interpolation);
+    }
+}

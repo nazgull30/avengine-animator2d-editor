@@ -225,6 +225,9 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   ranges without a separate adapter surface. Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return
   `invalid_document` with `variant`; malformed requests return `parse_error`.
+  The keyframe commands address the fourth transform channel `shear` with the
+  same `{ x, y }` value as translation and scale, and `locked_keys` may name
+  it.
 - `undo` / `redo` take the JS revision number as a `base_revision` check and
   return the canonical success/failure envelope. `revision` stays unchanged
   on failure. Non-integer, negative or unsafe numbers return `invalid_argument`.
