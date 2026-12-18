@@ -104,7 +104,7 @@ test("collects the built bundle, the notices and every licensed pack", async () 
   }
 });
 
-test("ships the lazy WebGPU package and refuses anything else beside it", async () => {
+test("ships the lazy GPU packages and refuses anything else beside them", async () => {
   const root = await makeFixture();
   try {
     const gpu = [
@@ -113,28 +113,34 @@ test("ships the lazy WebGPU package and refuses anything else beside it", async 
       ["avengine_animator_wasm_render_bg.wasm", "\0asm"],
       ["package.json", '{ "type": "module" }\n'],
     ];
-    for (const [name, data] of gpu) {
-      await writeAt(root, `animator/editor/dist/webgpu/${name}`, data);
+    // The WebGPU host and the WebGL2 fallback ship from one allowlisted shape,
+    // each in its own directory beside the bundle.
+    for (const served of ["webgpu", "webgl2"]) {
+      for (const [name, data] of gpu) {
+        await writeAt(root, `animator/editor/dist/${served}/${name}`, data);
+      }
     }
     const { files } = await collectStaticWeb({ root });
     const shipped = paths(files);
-    for (const [name] of gpu) {
-      assert.ok(shipped.includes(`webgpu/${name}`), `missing webgpu/${name}`);
+    for (const served of ["webgpu", "webgl2"]) {
+      for (const [name] of gpu) {
+        assert.ok(shipped.includes(`${served}/${name}`), `missing ${served}/${name}`);
+      }
+      assert.ok(
+        shipped.some((name) => name.endsWith(`${served}/manifest.json`)),
+        `the ${served} package manifest ships beside its module`
+      );
     }
-    assert.ok(
-      shipped.some((name) => name.endsWith("webgpu/manifest.json")),
-      "the package manifest ships beside its module",
-    );
     assert.ok(
       !shipped.some((name) => name.endsWith(".d.ts")),
       "package typings never ship",
     );
 
     // A file the studio would not fetch is refused instead of shipped.
-    await writeAt(root, "animator/editor/dist/webgpu/notes.md", "extra\n");
+    await writeAt(root, "animator/editor/dist/webgl2/notes.md", "extra\n");
     await assert.rejects(
       () => collectStaticWeb({ root }),
-      /the lazy WebGPU package ships only its manifest, glue, wasm module and package marker/,
+      /webgl2\/ ships only its manifest, glue, wasm module and package marker/,
     );
   } finally {
     await rm(root, { recursive: true, force: true });

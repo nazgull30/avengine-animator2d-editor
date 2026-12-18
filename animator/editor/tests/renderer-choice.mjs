@@ -25,19 +25,29 @@ process.once("exit", () => rm(scratch, { recursive: true, force: true }));
 
 async function load(relativePath, fileName) {
   const source = await readFile(join(editor, relativePath), "utf8");
-  const output = ts.transpileModule(source, {
-    fileName,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-    },
-  }).outputText;
+  const output = ts
+    .transpileModule(source, {
+      fileName,
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+      },
+    })
+    .outputText
+    // Node ESM needs the extension the bundler fills in, and the scratch copies
+    // sit beside each other, so a relative import becomes a `.mjs` sibling.
+    .replace(/(from\s+"\.\/[^"]+?)"/g, (whole, specifier) =>
+      specifier.endsWith(".mjs") ? whole : `${specifier}.mjs"`,
+    );
   const file = join(scratch, fileName.replace(/\.tsx?$/, ".mjs"));
   await writeFile(file, output);
   return import(pathToFileURL(file).href);
 }
 
 const choice = await load("src/renderer/choice.ts", "choice.ts");
+// The WebGPU plugin imports the shared collector; load it into the same scratch
+// directory first so the rewritten `.mjs` specifier resolves.
+await load("vite.gpuPackage.ts", "vite.gpuPackage.ts");
 const webgpu = await load("vite.webgpu.ts", "vite.webgpu.ts");
 
 function memoryStorage(initial = {}) {
