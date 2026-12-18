@@ -112,10 +112,14 @@ tools can switch to:
   camera is given and returns that same screenshot envelope.
 
 Both handlers take the document from a host (`source`, `revision`, `current`)
-and never write it. They are not yet wired into the editor default: that switch
-changes what the studio sends to a connected MCP client and waits for the
-viewport wiring. The interfaces above are the contract that integration
-consumes.
+and never write it. The editor's `Connection` wires them when the Rust renderer
+is selected: `onPreview` captures the named timestamps on the offscreen
+renderer, and `animator_screenshot` captures the current playhead, selected clip
+and skin at the stage's capped pixel size. Requests that ask for bones or
+diagnostic overlays keep the existing Pixi canvas route, and a Pixi default, an
+unusable package or a missing adapter also falls back to it. The handlers read
+the live session, so an unsaved edit reaches the very next capture without
+reopening the device, and the screenshot envelope keeps the document revision.
 
 ## Verification
 
@@ -123,6 +127,7 @@ consumes.
 node --test tests/capture-request.mjs      # request, alpha, sheet, envelopes; no browser
 node tests/capture-frame.mjs               # real offscreen pixels, seek and document state
 node tests/capture-handlers.mjs            # fitted camera, immediate seek, edit freshness
+node tests/capture-bridge.mjs              # real editor, real bridge tool calls, route switch
 ```
 
 `tests/capture-frame.mjs` needs the built GPU package
@@ -144,6 +149,18 @@ on that device and changes the next frame, and that the screenshot handler
 returns the validated envelope with the same pixels as the preview at that
 time. It also pins the unsupported bones/overlay rejection that keeps the
 canvas path authoritative.
+
+`tests/capture-bridge.mjs` runs the editor itself on a Vite dev server, the real
+MCP server in bridge mode and the real `Connection`: the page is opened with
+`?renderer=webgpu`, connected through the MCP panel and driven only by
+`animator_view`, `animator_preview` and `animator_screenshot` tool calls. A
+clean frame is recognised by the shared Rust clear colour, so a check cannot
+pass from a Pixi canvas. It seeks the playhead, makes an unsaved inspector
+edit, and checks that both captures change, that the screenshot envelope
+revision follows the session, that bones and overlay previews still come from
+the canvas route, and that switching the renderer back to PixiJS restores the
+canvas screenshot. Without a built package, Playwright or a GPU adapter it
+prints one `skip:` line and exits zero.
 
 ### Measured result
 
@@ -178,10 +195,26 @@ canvas:      0 elements in the handler page, 1.7 s for the whole harness
 
 `tests/capture-request.mjs` passes 12 cases; `tsc --noEmit` is clean.
 
+Bridge wiring, same platform, Chromium with the host WebGPU adapter, editor
+served by Vite in dev, Orbit project:
+
+```text
+preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
+screenshot:   760x167 (stage-capped), t=0 and t=0.5 differ by hash
+unsaved edit: r0 -> r1, screenshot hash changed, envelope revision matched
+overlays:     bones and overlays render 489 colours on the canvas route
+pixi switch:  760x363 stage pixels, 296 colours, corner 0/0/0/0
+prompts:      4 screenshot permissions answered, no page errors
+```
+
 ### Deliberate gaps
 
-- Not wired into the editor preview or screenshot tools yet; both handlers exist
-  and are tested, the switch waits for the viewport wiring.
+- The wired screenshot frames the fitted artwork at the stage's capped pixel
+  size; it does not reproduce the editor's zoom, pan, pinned pose, ghost layers
+  or reference backdrop, which stay on the canvas route.
+- Overlays and bones always take the canvas preview route, and any clean capture
+  failure falls back to it, so a call never fails because the GPU path is
+  unavailable.
 - No bones, motion path, balance markers or other diagnostic overlays.
 - A fit probes the capture itself, so artwork larger than the probe target costs
   a few extra frames before the accepted camera. Bounds are not read from the

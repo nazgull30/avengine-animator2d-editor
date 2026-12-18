@@ -105,7 +105,9 @@ webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
 path: an offscreen `BrowserRenderer.create` target, an explicit camera, time and
 background alpha, and `read_pixels` instead of a canvas snapshot. It shares the
 Rust frame preparation with this stage but owns no canvas, so it is the contract
-PNG and video workers use for reproducible pixels.
+PNG and video workers use for reproducible pixels. With this stage selected, the
+editor's MCP preview and screenshot tools capture through that path; a PixiJS
+default, overlay requests and any capture failure keep the canvas route.
 
 ### Deliberate gaps
 

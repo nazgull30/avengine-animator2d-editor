@@ -632,6 +632,7 @@ function AnimatorEditor({
       clip: setup ? null : clip?.id ?? null,
       skin,
       dirty,
+      renderer: rendererChoice,
       checkpoints,
       assets: {
         current() {

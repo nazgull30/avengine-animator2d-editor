@@ -16,6 +16,13 @@ import type { ImageAssets } from "./imageAssets";
 import { renderPreview } from "./preview";
 import type { AnimatorSession } from "./session";
 import { executeView, type EditorView } from "./bridge/view";
+import { screenshotFailure } from "./bridge/screenshot";
+import {
+  createScreenshotHandler,
+  type ScreenshotHandler,
+} from "./capture/bridge";
+import type { CaptureHost } from "./capture/handler";
+import { createPreviewHandler, type PreviewHandler } from "./capture/preview";
 
 export type ActiveEditor = {
   session: AnimatorSession;
@@ -23,6 +30,8 @@ export type ActiveEditor = {
   clip: string | null;
   skin: string;
   dirty: boolean;
+  /** Renderer selected for the stage; `webgpu` also renders clean captures. */
+  renderer: "pixi" | "webgpu";
   view: EditorView;
   assets: AssetHost;
   checkpoints: CheckpointStore;
@@ -37,10 +46,16 @@ export function useConnection() {
   const [state, status] = useState<ConnectionState>("idle");
   const stop = useRef<(() => void) | null>(null);
   const enabled = useRef(managed);
+  const previewHandler = useRef<PreviewHandler | null>(null);
+  const screenshotHandler = useRef<ScreenshotHandler | null>(null);
   function close() {
     const old = client.current;
     client.current = null;
     old?.close();
+    previewHandler.current?.close();
+    screenshotHandler.current?.close();
+    previewHandler.current = null;
+    screenshotHandler.current = null;
   }
   function cancel() {
     stop.current?.();
@@ -85,6 +100,35 @@ export function useConnection() {
         if (client.current !== peer || !active.current) throw Error("No active editor");
         return active.current.assets;
       }
+      // One capture host over the mounted editor: the document text, the
+      // revision and the selected clip/skin are read per request, so an
+      // unsaved edit reaches the next clean capture without reopening it.
+      const capture: CaptureHost = {
+        source() {
+          const editor = active.current;
+          if (!editor) return null;
+          try {
+            return {
+              ron: editor.session.exportRon().document,
+              assets: {
+                ids: () => editor.images.ids(),
+                file: (id) => editor.images.blob(id),
+              },
+            };
+          } catch {
+            return null;
+          }
+        },
+        revision: () => active.current?.session.revision ?? 0,
+        current: () => ({
+          clip: active.current?.clip ?? null,
+          skin: active.current?.skin ?? "",
+        }),
+      };
+      const preview = createPreviewHandler(capture);
+      const screenshot = createScreenshotHandler(capture);
+      previewHandler.current = preview;
+      screenshotHandler.current = screenshot;
       const peer: BrowserMcpBridgeClient = new BrowserMcpBridgeClient({
         port,
         secret,
@@ -120,12 +164,35 @@ export function useConnection() {
             throw Error("No active editor");
           const { session, images } = editor;
           const revision = session.revision;
-          const png = await renderPreview(
-            session,
-            images,
-            { clip: editor.clip, skin: editor.skin, node: editor.view.state.joint },
-            request,
-          );
+          const canvas = () =>
+            renderPreview(
+              session,
+              images,
+              { clip: editor.clip, skin: editor.skin, node: editor.view.state.joint },
+              request,
+            );
+          // Bones and diagnostic overlays live on the Pixi canvas, so a request
+          // that asks for them keeps the existing route. With the Rust renderer
+          // selected everything else captures on the offscreen renderer, which
+          // seeks the named timestamps instead of reading a presented stage.
+          const overlays =
+            request.bones || (request.overlays?.length ?? 0) > 0;
+          const png =
+            editor.renderer === "webgpu" && !overlays
+              ? await preview
+                  .preview({
+                    width: request.cell_width,
+                    height: request.cell_height,
+                    times_s: request.times_s,
+                    columns: request.columns,
+                    ...(request.clip === undefined ? {} : { clip: request.clip }),
+                    ...(request.skin === undefined ? {} : { skin: request.skin }),
+                  })
+                  .then((captured) => captured.png)
+                  // An unusable package, adapter or unsupported request falls
+                  // back to the canvas preview instead of failing the tool.
+                  .catch(canvas)
+              : await canvas();
           // Remote open can reuse the same session and revision, but each
           // mounted project owns a fresh image collection.
           const current = active.current;
@@ -139,6 +206,50 @@ export function useConnection() {
           )
             throw Error("Project changed during preview");
           return png;
+        },
+        onScreenshot: async (session) => {
+          const editor = active.current;
+          if (!editor || client.current !== peer) return null;
+          // The canvas route owns Pixi and every unsupported request shape.
+          if (editor.renderer !== "webgpu" || !session.loaded) return null;
+          const stage = document.querySelector<HTMLCanvasElement>(
+            ".stage > canvas",
+          );
+          const scale = stage
+            ? Math.min(1, 1024 / Math.max(stage.width, stage.height))
+            : 1;
+          const width = stage
+            ? Math.max(1, Math.round(stage.width * scale))
+            : 1024;
+          const height = stage
+            ? Math.max(1, Math.round(stage.height * scale))
+            : 1024;
+          if (
+            !window.confirm(
+              "Share the current stage with the connected MCP client? This includes visible project artwork and stage overlays, but not the reference backdrop or editor panels.",
+            )
+          ) {
+            return screenshotFailure(
+              session.revision,
+              "permission_denied",
+              "Stage screenshot was not approved.",
+            );
+          }
+          const { view } = editor;
+          try {
+            return await screenshot.screenshot({
+              width,
+              height,
+              // The clean capture has no canvas to snapshot, so the playhead,
+              // selection and revision are read here and named in the request.
+              time_s: view.state.time_s,
+              clip: editor.clip,
+              skin: editor.skin,
+            });
+          } catch {
+            // A missing package or adapter keeps the canvas screenshot route.
+            return null;
+          }
         },
         onVideoExport: async (options, signal, progress) => {
           const editor = active.current;
