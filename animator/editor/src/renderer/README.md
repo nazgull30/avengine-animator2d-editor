@@ -1,17 +1,19 @@
 # Renderer choice
 
-The stage can present with PixiJS or with the optional WebGPU renderer that
-shares the native Rust frame preparation. PixiJS stays the default, and the GPU
-package is never downloaded unless the user picks WebGPU.
+The stage can present with PixiJS, with the optional WebGPU renderer that shares
+the native Rust frame preparation, or with the WebGL2 generation of the same
+host when the browser offers no WebGPU. PixiJS stays the default, and no GPU
+package is downloaded unless the user picks a Rust renderer.
 
-| Module | Responsibility |
-| --- | --- |
+| [`backends.ts`](backends.ts) | Independent backend selection: capabilities, the WebGPU-then-WebGL2 order, one fresh canvas per attempt, the lazy WebGL2 package |
+| [`lifecycle.ts`](lifecycle.ts) | Generations: build, rebuild after a restored context, replay the current state, present the editor playhead, release |
 | [`choice.ts`](choice.ts) | The remembered choice, the `?renderer=` override, the failure codes and their English/Russian copy |
 | [`gpuPackage.ts`](gpuPackage.ts) | Manifest read, one lazy `import()`, one cached rejection |
 | [`WebGpuStage.tsx`](WebGpuStage.tsx) | The isolated canvas, presentation, surface recovery, device-loss watchdog |
 | [`textures.ts`](textures.ts) | Straight-alpha RGBA8 upload bytes from the decoded image ImageAssets already owns; no second decode per asset |
 | [`Status.tsx`](Status.tsx) | The localized renderer select and the status/fallback line |
-| [`../../vite.webgpu.ts`](../../vite.webgpu.ts) | Emits the package into a build and serves the same URLs in dev |
+| [`../../vite.gpuPackage.ts`](../../vite.gpuPackage.ts) | The reproducible collector and plugin both packages use |
+| [`../../vite.webgpu.ts`](../../vite.webgpu.ts), [`../../vite.webgl2.ts`](../../vite.webgl2.ts) | Emit `webgpu/` and `webgl2/` into a build and serve the same URLs in dev |
 
 ## What the choice does and does not touch
 
@@ -78,16 +80,48 @@ size without a per-frame readback.
 
 | Condition | Response |
 | --- | --- |
-| No `navigator.gpu` | Fallback to PixiJS: "This browser exposes no WebGPU" |
+| No `navigator.gpu` | WebGL2 generation in Rust mode, or PixiJS with the localized sentence |
+| No WebGL2 either | Fallback to PixiJS: "This browser exposes no WebGL2" |
 | No build package | Fallback: the manifest is missing from this build |
-| Adapter request fails | Fallback: "No usable WebGPU adapter" |
+| Adapter request fails | Fallback: "No usable WebGPU adapter", then the next generation |
 | Surface lost or outdated | Reconfigured in place; prepared frames and textures are kept |
+| Canvas context lost, then restored | The generation is rebuilt and the current document, plan and playhead are replayed into it |
 | Device lost | Fallback with the reason; a device generation cannot be reused |
 | Import or exception | Fallback with the exception message |
 
 A fallback writes `pixi` to the stored preference, so a failed choice does not
 greet the next session, and the banner keeps an explicit **Try WebGPU** button.
 The status line follows the Help language toggle.
+
+## Independent backend selection and lifecycle
+
+Rust mode has two browser generations of the same host. [`backends.ts`](backends.ts)
+orders them without knowing about the component: WebGPU first, then WebGL2, and
+a capability the page lacks is never attempted, so a WebGPU browser never
+creates a fallback canvas and a browser with neither loads no package at all.
+The WebGL2 attempt gets a **fresh canvas** of its own because a canvas that
+already handed out a WebGPU context never returns a WebGL2 one. Every rejection
+becomes a typed attempt record, and the last failure is the localized sentence
+the status line shows when PixiJS presents instead. `loadFallbackPackage()`
+reads the `webgl2/` manifest, imports the glue by URL and caches one rejection,
+exactly like `gpuPackage.ts` does for `webgpu/`.
+
+[`lifecycle.ts`](lifecycle.ts) owns generations. `start()` builds one and
+applies the editor's snapshot; `rebuild()` releases it, builds a new one and
+**replays the current state** into it — the document as it is now, including
+edits made while the surface was gone — reading state only through `snapshot()`
+and never writing it; `present()` paints the editor's current playhead as one
+submission; `watchContext()` acknowledges `webglcontextlost` and rebuilds on
+`webglcontextrestored`. Builds are serialized, so a burst of restore or resize
+events cannot create competing devices.
+
+[`WebGpuStage.tsx`](WebGpuStage.tsx) is the only caller: it builds every
+generation through `selectBackend` with `openRustRenderer` from
+[`gpuPackage.ts`](gpuPackage.ts), wires `watchContext` to the canvas it is
+given, and paints through the lifecycle's `present()`. Selection, the package
+openers and the generation rules therefore stay testable without the
+component, and the component keeps no copy of them.
+
 
 ## Evaluation plan
 
@@ -108,9 +142,12 @@ so pause, seek and loop cannot advance twice. `data-plan`, `data-frame-time`,
 
 ```sh
 node --test tests/renderer-choice.mjs                       # choice, copy, packaging
-node --test tests/editor-camera.mjs                         # camera, picking, DPR, mirror
-npm run build:pages                                          # needs the Rust package
+node --test tests/renderer-backends.mjs                      # order, fresh canvas, lifecycle, fallback package
+node --test tests/editor-camera.mjs                           # camera, picking, DPR, mirror
+npm run build:pages                                          # emits webgpu/ and webgl2/ for every built package
 node tests/webgpu-stage.mjs                                  # production pixels
+node tests/webgl2-fallback.mjs                               # built fallback under a nested path
+node tests/webgl2-stage.mjs                                   # real editor on the fallback backend
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plan and one clock
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
@@ -129,19 +166,30 @@ relatively as it does on Pages, and it runs headed Chromium on the host GPU: a
 headless SwiftShader WebGPU canvas presents nothing readable, which would make a
 blank canvas indistinguishable from a broken renderer.
 
+`tests/renderer-backends.mjs` also needs no browser: canvases, navigators and
+packages are stubs. `tests/webgl2-fallback.mjs` serves `dist` under
+`/releases/v0.1.0/`, runs the transpiled `backends.ts` and `lifecycle.ts` in
+headed Chromium against the **built** `webgl2/` package, compares the served
+bytes with their manifest SHA-256, loses and restores a real canvas context and
+reads the result back as text metrics only.
+`tests/webgl2-stage.mjs` drives the real editor with `navigator.gpu` removed:
+it covers the fallback selection, playback, a pane resize, an unsaved edit and
+a lost-and-restored canvas context under the nested path.
+
 ### Measured result
 
 Measured in this worktree on Apple Silicon macOS, Chromium 1260 from Playwright
 1.66.0 (headed, host GPU), Pages bundle served from `/releases/v0.1.0/`:
 
 ```text
-webgpu package: wasm 2507043 B, glue 88634 B, 3 files, manifest format 1
+webgpu package: wasm 2520343 B sha256 8312e47a62ad…, 3 files, manifest format 1
 pixi default:   0 requests under /webgpu/, no canvas element
 webgpu switch:  manifest + glue + one wasm request, draw code 0
-webgpu canvas pixels: 760x196, 22 colours, 4.7% non-uniform, 100.0% opaque
-repeat switch:  22 colours, 4.7% non-uniform
+webgpu canvas pixels: 760x196, 144 colours, 20.4% non-uniform, 100.0% opaque
+repeat switch:  144 colours, 20.4% non-uniform
 unsaved edit:   note survived both switches, document name unchanged
-fallback copy:  93 / 75 / 90 characters (unsupported / adapter / device lost)
+fallback copy:  93 characters with neither backend; WebGL2 takes over when
+                 WebGPU is missing or refused; a lost device: 90 characters
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror
@@ -149,6 +197,13 @@ viewport DPR 1:  backing 760x196, wheel zoom 2.117x, drag pan 60,-40 px,
                  painted blocks 22/59 classified picks, stable in 2 captures
 viewport DPR 2:  backing 1520x392, CSS coverage 29514 vs 29508 at DPR 1,
                  painted blocks 22/47 classified picks, stable in 2 captures
+webgl2 package: wasm 6386960 B sha256 c93b87e862ea… under /releases/v0.1.0/
+webgl2 select:  webgpu:adapter -> webgl2:ok, one canvas per attempt, draw code 0
+webgl2 restore: generation 2, replayed the unsaved note, document unchanged,
+                 paint codes 0,0,0, readbacks 0, texture uploads 1->1
+webgl2 pixels:  320x160, 257 colours, 6% coverage, centroid 80,87.9
+webgl2 stage:   real editor, backend webgl2, playback 0.000->0.083 s,
+                 resize 760x187->580x131, restore generation 2, edit exported
 ```
 
 ### Deliberate gaps
@@ -179,5 +234,13 @@ viewport DPR 2:  backing 1520x392, CSS coverage 29514 vs 29508 at DPR 1,
   agree, reports whether an earlier capture differed, and never sleeps for
   alignment. A painted-but-unpicked block is retried once after a fresh paint;
   only a stable mismatch fails.
-- One device and one surface per stage. A lost device falls back rather than
-  rebuilding in place; a surface loss is recovered in place.
+- One device and one surface per generation. A lost device falls back rather
+  than rebuilding in place; a surface loss is recovered in place; a lost canvas
+  context is rebuilt through the lifecycle from the current document.
+- Rust mode is one remembered choice (`?renderer=webgpu`) over two backends.
+  WebGPU is attempted first and the WebGL2 package presents on a canvas of its
+  own when WebGPU is missing or refuses; the status line names the backend that
+  presents, and only a browser with neither falls back to PixiJS.
+- The fallback package is built on demand by `build-webgl.sh`, so a checkout
+  that never built it ships no `webgl2/` directory and reports the localized
+  "package unavailable" sentence instead.
