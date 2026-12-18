@@ -38,8 +38,13 @@ use avengine_animator_schema::{
     PoseId, SkinId, SlotColor, SlotId, Vec2,
 };
 
+mod camera;
 mod capability;
 
+pub use camera::{
+    ATTACHMENT_X_AXIS, ATTACHMENT_Y_AXIS, AttachmentAxes, Camera, CameraError, VIEWPORT_X_AXIS,
+    VIEWPORT_Y_AXIS, Viewport, WORLD_X_AXIS, WORLD_Y_AXIS,
+};
 pub use capability::{BlendSupport, Capabilities, CapabilityError};
 
 #[cfg(feature = "wgpu")]
