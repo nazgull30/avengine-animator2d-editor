@@ -1,10 +1,15 @@
-// Isolated WebGPU canvas for the studio stage.
+// Isolated Rust canvas for the studio stage.
 //
 // The component owns one `<canvas>` and nothing else: the document, its
 // revision and every unsaved edit stay in the editor session, so choosing a
 // renderer never reloads, resets or dirties a project. It presents through the
 // browser surface — `draw()` records into the canvas texture and presents it —
 // so no frame is read back to the CPU.
+//
+// The backend is chosen once per generation by `selectBackend`: WebGPU first,
+// then the WebGL2 fallback package on a canvas of its own, and PixiJS when
+// neither presents. PixiJS stays the studio default; this component only runs
+// once the user asked for a Rust renderer.
 //
 // The same camera transform that places the PixiJS stage also builds the frame
 // presentation and inverts pointer positions, so drawing, hit testing and every
@@ -15,6 +20,8 @@
 // Recovery is explicit and bounded:
 // - a lost or outdated surface is reconfigured in place, keeping the document
 //   and resident textures;
+// - a lost canvas context is acknowledged and the generation is rebuilt from
+//   the current document and playhead through `lifecycle.ts`;
 // - a lost device falls back to PixiJS with a localized sentence, because a
 //   device generation cannot be reused;
 // - a missing package, a missing adapter or an exception also fall back,
@@ -23,11 +30,21 @@
 import React from "react";
 import type { RendererFailure, RendererStatus } from "./choice";
 import {
-  GpuPackageError,
-  loadGpuPackage,
-  type GpuModule,
+  BackendPackageError,
+  probeCapabilities,
+  selectBackend,
+} from "./backends";
+import {
+  openRustRenderer,
   type GpuRenderer,
+  type RustRenderer,
 } from "./gpuPackage";
+import {
+  createStageLifecycle,
+  watchContext,
+  type StageLifecycle,
+  type StageSnapshot,
+} from "./lifecycle";
 import { uploadBytes } from "./textures";
 import type { DecodedImage } from "../decodedImage";
 import { pickDrawable } from "./pick";
@@ -40,6 +57,19 @@ import {
   type Screen,
 } from "../editorCamera";
 import type { StageSample } from "../sampleStage";
+
+/**
+ * A thrown value that carries the localized failure it stands for.
+ *
+ * The lifecycle turns a rejected build, an apply or a paint into one
+ * `onFallback` call, so a lost surface, a lost device and a package error use
+ * the same path as a failed selection.
+ */
+function staged(error: unknown, failure: RendererFailure) {
+  const coded = error instanceof Error ? error : new Error(String(error));
+  const code = (error as { failure?: RendererFailure } | null)?.failure ?? failure;
+  return Object.assign(coded, { failure: code });
+}
 
 /** Presentation numbers the shared renderer needs besides the document. */
 export type WebGpuStageProps = {
@@ -77,11 +107,10 @@ export type WebGpuStageProps = {
   onFallback(failure: RendererFailure, detail: string): void;
 };
 
-type Generation = {
-  module: GpuModule;
-  renderer: GpuRenderer;
+type Generation = RustRenderer & {
+  /** Canvas this generation owns; a WebGL2 attempt never reuses a GPU one. */
+  canvas: HTMLCanvasElement;
   uploaded: Set<string>;
-  pending: Promise<void>;
   /** Textures and the first plan are loaded; only then may a frame present. */
   ready: boolean;
 };
@@ -94,7 +123,11 @@ function ratio() {
 export function WebGpuStage(props: WebGpuStageProps) {
   const host = React.useRef<HTMLDivElement | null>(null);
   const canvas = React.useRef<HTMLCanvasElement | null>(null);
-  const generation = React.useRef<Generation | null>(null);
+  /** The generation the lifecycle presents; `null` until it is built. */
+  const active = React.useRef<Generation | null>(null);
+  const life = React.useRef<StageLifecycle<Generation> | null>(null);
+  /** Uploads for one generation, so a paint waits for its textures. */
+  const uploads = React.useRef<Promise<void>>(Promise.resolve());
   const present = React.useRef<() => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
@@ -126,9 +159,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
 
   // The surface size follows the canvas backing store, so it is set here and
   // nowhere else; CSS only scales it to the pane.
-  const applySize = () => {
-    const target = canvas.current;
-    if (!target) return undefined;
+  const applySize = (target: HTMLCanvasElement) => {
     const next = size();
     if (target.width !== next.width || target.height !== next.height) {
       target.width = next.width;
@@ -138,67 +169,61 @@ export function WebGpuStage(props: WebGpuStageProps) {
   };
 
   React.useEffect(() => {
-    const element = canvas.current;
     const container = host.current;
-    if (!element || !container) return;
+    if (!container) return;
     let stopped = false;
     let observer: ResizeObserver | undefined;
     let media: MediaQueryList | undefined;
+    let detach: (() => void) | undefined;
+    let scheduled = 0;
     const alive = () => !stopped;
-
-    const drop = () => {
-      const current = generation.current;
-      generation.current = null;
-      try {
-        current?.renderer.free();
-      } catch {
-        // The device may already be gone; nothing to release.
-      }
-    };
 
     const fail = (failure: RendererFailure, detail: string) => {
       if (!alive()) return;
       if (host.current) host.current.dataset.failure = detail;
       stopped = true;
-      drop();
+      life.current?.dispose();
+      life.current = null;
+      detach?.();
+      detach = undefined;
       props_.current.onFallback(failure, detail);
     };
 
-    // One decoded image per asset feeds both the GPU upload and the Pixi
+    // One decoded image per asset feeds both the GPU upload and the PixiJS
     // adapter, so this path never decodes the file a second time.
-    const upload = async (current: Generation, id: string) => {
+    const upload = async (generation: Generation, id: string) => {
       const image = props_.current.assets.decoded(id);
       if (!image) return;
       const bytes = await uploadBytes(image);
-      if (!alive() || generation.current !== current) return;
-      current.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
-      current.uploaded.add(id);
+      if (!alive() || active.current !== generation) return;
+      generation.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
+      generation.uploaded.add(id);
     };
 
-    // Upload every asset once per generation; a document reload resets the set.
-    const uploadAll = async (current: Generation) => {
+    // Upload every asset once per generation; a rebuilt generation starts empty
+    // and is replayed from the same decoded images.
+    const uploadAll = async (generation: Generation) => {
       for (const id of props_.current.assets.ids()) {
-        if (current.uploaded.has(id)) continue;
-        try {
-          await upload(current, id);
-        } catch (error) {
-          fail("exception", String(error));
-          return;
-        }
-        if (!alive() || generation.current !== current) return;
+        if (generation.uploaded.has(id)) continue;
+        await upload(generation, id);
+        if (!alive() || active.current !== generation) return;
       }
     };
 
-    const paint = () => {
-      const current = generation.current;
+    /** Paint one frame; the returned code is the renderer's presentation status. */
+    const paint = (snapshot: StageSnapshot): number => {
+      const generation = active.current;
       // A frame prepared before its textures are resident would ask the host
       // for a missing asset, so a generation paints only once it is ready.
-      if (!alive() || !current || !current.ready) return;
+      if (!alive() || !generation || !generation.ready) return 0;
       const frame = view();
-      const time = props_.current.time_s;
+      const time = snapshot.time_s;
       // One playhead step paints one frame: the stage owns no clock, so the
       // editor's transport cannot be advanced twice per animation frame.
-      const record = (receipt: ReturnType<GpuRenderer["encode_plan_frame"]>, code: number) => {
+      const record = (
+        receipt: ReturnType<GpuRenderer["encode_plan_frame"]>,
+        code: number,
+      ) => {
         if (!host.current) return;
         host.current.dataset.drawCode = String(code);
         host.current.dataset.frameTime = String(receipt.time_s);
@@ -224,7 +249,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       };
       const presentation = presentationOf(frame);
       try {
-        current.renderer.set_presentation(
+        generation.renderer.set_presentation(
           presentation.scale,
           presentation.offsetX,
           presentation.offsetY,
@@ -233,72 +258,65 @@ export function WebGpuStage(props: WebGpuStageProps) {
           false,
         );
         const encode = () => {
-          current.renderer.clear_frames();
-          const receipt = current.renderer.encode_plan_frame(
+          generation.renderer.clear_frames();
+          return generation.renderer.encode_plan_frame(
             time,
             presentation.scale,
             presentation.offsetX,
             presentation.offsetY,
           );
-          return receipt;
         };
         const receipt = encode();
-        const code = current.renderer.draw();
+        const code = generation.renderer.draw();
         // Surface status for the receipt: 0 presented, 1 lost, 2 timeout,
         // 3 no canvas texture, 4 device lost.
         record(receipt, code);
         if (code === 4) {
-          fail("device-lost", current.renderer.device_lost_message);
-          return;
+          throw staged(
+            new Error(generation.renderer.device_lost_message),
+            "device-lost",
+          );
         }
         if (code !== 0) {
           // A lost or outdated surface costs one reconfigure, not a device.
-          current.renderer.recover_surface();
+          generation.renderer.recover_surface();
           const recovered = encode();
-          record(recovered, current.renderer.draw());
+          record(recovered, generation.renderer.draw());
           props_.current.onStatus({
             kind: "recovered",
-            adapter: current.renderer.adapter_name,
-            format: current.renderer.surface_format,
+            backend: generation.backend,
+            adapter: generation.renderer.adapter_name,
+            format: generation.renderer.surface_format,
           });
         }
+        return code;
       } catch (error) {
-        fail("surface-lost", String(error));
+        // A device, a surface and an exception differ only in the sentence the
+        // status line shows; the document is untouched by any of them.
+        throw staged(error, "surface-lost");
       }
     };
-    let scheduled = 0;
+
     const schedule = () => {
       if (scheduled || !alive()) return;
       scheduled = requestAnimationFrame(() => {
         scheduled = 0;
-        paint();
+        life.current?.present();
       });
     };
     present.current = schedule;
 
-    // A lost device has no frame of its own, so the watchdog is the only way to
-    // notice one while the studio is idle: one boolean read, no readback.
-    const watchdog = setInterval(() => {
-      const current = generation.current;
-      if (!current || !alive()) return;
-      if (current.renderer.device_is_lost) {
-        fail("device-lost", current.renderer.device_lost_message);
-      }
-    }, 250);
-
     const resize = () => {
-      const next = generation.current;
-      if (!next || !alive()) return;
-      const sized = applySize();
-      const width = sized?.width ?? 1;
-      const height = sized?.height ?? 1;
+      const generation = active.current;
+      if (!generation || !alive()) return;
+      const sized = applySize(generation.canvas);
       try {
-        next.renderer.resize(width, height);
+        generation.renderer.resize(sized.width, sized.height);
       } catch (error) {
         fail("surface-lost", String(error));
         return;
       }
-      paint();
+      schedule();
     };
 
     // A window moved between displays changes the device pixel ratio without a
@@ -314,58 +332,97 @@ export function WebGpuStage(props: WebGpuStageProps) {
       watchRatio();
     };
 
-    const start = async () => {
-      try {
-        const module = await loadGpuPackage();
-        if (!alive()) return;
-        const sized = applySize();
-        const { width, height } = sized ?? size();
-        const renderer = await module.BrowserRenderer.create_for_canvas(
-          element,
-          width,
-          height,
-        );
-        if (!alive()) {
-          renderer.free();
-          return;
-        }
-        const current: Generation = {
-          module,
-          renderer,
-          uploaded: new Set(),
-          pending: Promise.resolve(),
-          ready: false,
-        };
-        generation.current = current;
-        renderer.load_ron(props_.current.ron);
-        try {
-          renderer.set_plan(props_.current.plan);
-        } catch (error) {
-          fail("exception", String(error));
-          return;
-        }
-        if (host.current) host.current.dataset.plan = props_.current.plan;
-        current.pending = uploadAll(current);
-        await current.pending;
-        if (!alive()) return;
-        current.ready = true;
-        props_.current.onStatus({
-          kind: "webgpu",
-          adapter: renderer.adapter_name,
-          format: renderer.surface_format,
+    // Rust mode asks for WebGPU first and opens the WebGL2 generation on a
+    // canvas of its own when that attempt is declined. A browser with neither,
+    // or a build without the package, reports PixiJS in one localized sentence.
+    const lifecycle = createStageLifecycle<Generation>({
+      create: async () => {
+        const { width, height } = size();
+        const selection = await selectBackend<Generation>({
+          capabilities: probeCapabilities(),
+          size: { width, height },
+          open: async (backend, target) => {
+            target.className = "webgpuCanvas";
+            const opened = await openRustRenderer(backend, target, width, height);
+            return { ...opened, canvas: target, uploaded: new Set(), ready: false };
+          },
         });
-        paint();
-        observer = new ResizeObserver(resize);
+        if (selection.kind === "pixi") {
+          throw new BackendPackageError(selection.failure, selection.detail);
+        }
+        const generation = selection.renderer;
+        // The pane presents one canvas at a time, and a rebuilt generation
+        // replaces the surface of the one it replayed.
+        container.replaceChildren(generation.canvas);
+        canvas.current = generation.canvas;
+        active.current = generation;
+        detach?.();
+        detach = watchContext(generation.canvas, lifecycle);
+        return generation;
+      },
+      snapshot: () => ({
+        ron: props_.current.ron,
+        plan: props_.current.plan,
+        time_s: props_.current.time_s,
+        width: size().width,
+        height: size().height,
+        assets: props_.current.assets.ids(),
+      }),
+      apply: async (generation, snapshot) => {
+        generation.renderer.load_ron(snapshot.ron);
+        generation.renderer.set_plan(snapshot.plan);
+        if (host.current) host.current.dataset.plan = snapshot.plan;
+        uploads.current = uploadAll(generation);
+        await uploads.current;
+        if (active.current !== generation) return;
+        generation.ready = true;
+        observer ??= new ResizeObserver(resize);
         observer.observe(container);
         watchRatio();
-      } catch (error) {
-        if (!alive()) return;
-        const failure: RendererFailure =
-          error instanceof GpuPackageError ? error.failure : "adapter";
-        fail(failure, error instanceof Error ? error.message : String(error));
+      },
+      paint: (_generation, snapshot) => paint(snapshot),
+      release: (generation) => {
+        if (active.current === generation) active.current = null;
+        detach?.();
+        detach = undefined;
+        generation.canvas.remove();
+        try {
+          generation.renderer.free();
+        } catch {
+          // The device may already be gone; nothing to release.
+        }
+      },
+      onStatus: (generation, state) => {
+        const live = active.current;
+        if (!live || state !== "ready") return;
+        // The first generation is the requested backend; a later one exists
+        // because a lost surface was rebuilt from the current document.
+        props_.current.onStatus({
+          kind: generation === 1 ? "webgpu" : "recovered",
+          backend: live.backend,
+          adapter: live.renderer.adapter_name,
+          format: live.renderer.surface_format,
+        });
+        if (host.current) {
+          host.current.dataset.rendererBackend = live.backend;
+          host.current.dataset.rendererGeneration = String(generation);
+        }
+        schedule();
+      },
+      onFallback: (failure, detail) => fail(failure, detail),
+    });
+    life.current = lifecycle;
+    void lifecycle.start();
+
+    // A lost device has no frame of its own, so the watchdog is the only way to
+    // notice one while the studio is idle: one boolean read, no readback.
+    const watchdog = setInterval(() => {
+      const generation = active.current;
+      if (!generation || !alive()) return;
+      if (generation.renderer.device_is_lost) {
+        fail("device-lost", generation.renderer.device_lost_message);
       }
-    };
-    void start();
+    }, 250);
 
     return () => {
       stopped = true;
@@ -373,8 +430,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
       if (scheduled) cancelAnimationFrame(scheduled);
       observer?.disconnect();
       media?.removeEventListener("change", onRatio);
+      detach?.();
+      detach = undefined;
       present.current = () => {};
-      drop();
+      life.current?.dispose();
+      life.current = null;
     };
     // One device per mount: document and playhead changes go through the refs
     // below instead of rebuilding the surface.
@@ -384,39 +444,37 @@ export function WebGpuStage(props: WebGpuStageProps) {
   // Reload the document only when its text really changed, keeping the device.
   const renderedRon = React.useRef<string | null>(null);
   React.useEffect(() => {
-    const current = generation.current;
-    if (!current || current === null) {
+    const current = active.current;
+    if (!current) {
       renderedRon.current = props.ron;
       return;
     }
-    if (renderedRon.current === null) {
+    if (renderedRon.current === null || renderedRon.current === props.ron) {
       // The mount effect already loaded this text.
       renderedRon.current = props.ron;
       return;
     }
-    if (renderedRon.current === props.ron) return;
     renderedRon.current = props.ron;
     try {
       current.renderer.load_ron(props.ron);
       current.uploaded.clear();
-      const previous = current.pending;
-      current.pending = previous
+      uploads.current = uploads.current
         .then(() => {
-          if (generation.current !== current) return;
+          if (active.current !== current) return;
           return props_.current.assets.ids().reduce(async (chain, id) => {
             await chain;
-            if (generation.current !== current) return;
+            if (active.current !== current) return;
             if (current.uploaded.has(id)) return;
             const image = props_.current.assets.decoded(id);
             if (!image) return;
             const bytes = await uploadBytes(image);
-            if (generation.current !== current) return;
+            if (active.current !== current) return;
             current.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
             current.uploaded.add(id);
           }, Promise.resolve());
         })
         .then(() => {
-          if (generation.current !== current) return;
+          if (active.current !== current) return;
           try {
             current.renderer.set_plan(props_.current.plan);
           } catch (error) {
@@ -435,7 +493,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
   // A skin, clip, setup-pose or mix edit reloads one plan, never a device or
   // the document, so every unsaved edit is preserved across the switch.
   React.useEffect(() => {
-    const current = generation.current;
+    const current = active.current;
     if (!current) return;
     try {
       current.renderer.set_plan(props.plan);
@@ -534,7 +592,6 @@ export function WebGpuStage(props: WebGpuStageProps) {
       }}
       onLostPointerCapture={() => (drag.current = null)}
     >
-      <canvas ref={canvas} className="webgpuCanvas" />
     </div>
   );
 }

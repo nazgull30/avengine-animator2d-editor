@@ -31,9 +31,13 @@ const COPY = {
     en: "WebGPU stage",
     ru: "Сцена WebGPU",
   },
+  webgl2: {
+    en: "WebGL2 stage",
+    ru: "Сцена WebGL2",
+  },
   recovered: {
-    en: "WebGPU recovered after a lost surface",
-    ru: "WebGPU восстановлен после потери поверхности",
+    en: "recovered after a lost surface",
+    ru: "восстановлен после потери поверхности",
   },
   pixi: {
     en: "PixiJS stage",
@@ -43,7 +47,10 @@ const COPY = {
   back: { en: "Use PixiJS", ru: "Перейти на PixiJS" },
   renderer: { en: "Stage renderer", ru: "Рендерер сцены" },
   pixiOption: { en: "PixiJS", ru: "PixiJS" },
-  webgpuOption: { en: "WebGPU (preview)", ru: "WebGPU (предпросмотр)" },
+  webgpuOption: {
+    en: "Rust (WebGPU, then WebGL2)",
+    ru: "Rust (WebGPU, затем WebGL2)",
+  },
 };
 
 function useLanguage() {
@@ -85,14 +92,27 @@ export function RendererStatusLine({
   const copy = (key: keyof typeof COPY) => COPY[key][language];
   if (status.kind === "pixi") return null;
   return (
-    <div className="rendererStatus" role="status" data-renderer-status={status.kind}>
+    <div
+      className="rendererStatus"
+      role="status"
+      data-renderer-status={status.kind}
+      data-renderer-backend={
+        status.kind === "webgpu" || status.kind === "recovered"
+          ? status.backend
+          : undefined
+      }
+    >
       <span className="rendererDot" aria-hidden="true" />
       <span>
-        {status.kind === "fallback"
-          ? failureText(status.failure, language)
-          : status.kind === "loading"
-            ? copy("loading")
-            : `${copy(status.kind)} · ${status.adapter || status.format}`}
+        {status.kind === "fallback" ? (
+          failureText(status.failure, language)
+        ) : status.kind === "loading" ? (
+          copy("loading")
+        ) : (
+          `${copy(status.backend)}${
+            status.kind === "recovered" ? ` · ${copy("recovered")}` : ""
+          } · ${status.adapter || status.format}`
+        )}
       </span>
       {status.kind === "fallback" ? (
         <button type="button" onClick={onRetry}>

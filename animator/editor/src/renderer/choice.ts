@@ -32,12 +32,15 @@ export type RendererFailure =
   | "surface-lost"
   | "exception";
 
+/** Which Rust backend is presenting; PixiJS has no backend of its own. */
+export type RendererBackend = "webgpu" | "webgl2";
+
 /** Where the renderer currently is. */
 export type RendererStatus =
   | { kind: "pixi" }
   | { kind: "loading" }
-  | { kind: "webgpu"; adapter: string; format: string }
-  | { kind: "recovered"; adapter: string; format: string }
+  | { kind: "webgpu"; adapter: string; format: string; backend: RendererBackend }
+  | { kind: "recovered"; adapter: string; format: string; backend: RendererBackend }
   | { kind: "fallback"; failure: RendererFailure; detail: string };
 
 /** Localized copy for one failure, in the editor's two languages. */

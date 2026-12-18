@@ -13,6 +13,10 @@ default = []
 # The browser host borrows the render crate's host-owned wgpu adapter. Nothing
 # is enabled by default, so a plain workspace test builds no GPU code.
 wgpu = ["avengine-animator-render/wgpu"]
+# Adds the browser WebGL2 backend to the same host, for a browser whose
+# `navigator.gpu` is missing. The package still asks for the feature
+# explicitly, so the WebGPU package never links GL code.
+webgl = ["wgpu", "wgpu/webgl"]
 
 [dependencies]
 avengine-animator-render = { path = "../render" }
@@ -31,5 +35,14 @@ wgpu = { workspace = true, features = ["webgpu", "wgsl"] }
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
 # The canvas surface target is a `web_sys` element handle; the pin follows the
-# `wasm-bindgen` and `js-sys` generation the JSON adapter already uses.
-web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
+# `wasm-bindgen` and `js-sys` generation the JSON adapter already uses. The
+# document and window features only exist for the WebGL2 canvas probe, and the
+# event ones only for the WebGL2 context-loss listeners.
+web-sys = { version = "=0.3.107", features = [
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlCanvasElement",
+    "Window",
+] }

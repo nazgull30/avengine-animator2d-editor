@@ -77,10 +77,11 @@ is not a directory, and a `distDir` holding `.nojekyll`, the marker
   `Origin` must be the launcher origin. Responses carry `X-Content-Type-Options:
   nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-cache`.
 - There are no `Access-Control-Allow-*` headers anywhere. CORS is never enabled.
-- The optional WebGPU renderer package is served from the bundle's own
-  `webgpu/` directory with `application/wasm` for its module and JSON for its
-  manifest, so the renderer choice works from an extracted portable folder. The
-  studio requests it only after the user chooses WebGPU.
+- The optional GPU renderer packages are served from the bundle's own `webgpu/`
+  and `webgl2/` directories with `application/wasm` for their module and JSON
+  for their manifest, so the renderer choice works from an extracted portable
+  folder. The studio requests either only after the user chooses a Rust
+  renderer, and a browser without WebGPU asks for `webgl2/` instead.
 
 ## Session endpoint
 
