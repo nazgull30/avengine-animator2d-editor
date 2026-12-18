@@ -1,12 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Frame, ImagePlus, Trash2 } from "lucide-react";
-import { defaults, mediaKind, type ReferenceSettings } from "./media";
+import { defaults, mediaKind, videoFollower, type ReferenceSettings } from "./media";
 import "./reference.css";
 
 export type { ReferenceSettings } from "./media";
 export type ReferenceSource = { name: string; url: string; kind: "image" | "video" };
 export type ReferenceController = ReturnType<typeof useReferenceMedia>;
 export type ReferenceControlsProps = { controller: ReferenceController };
+export type ReferenceLayerProps = ReferenceControlsProps & { time_s: number };
 
 // Own the URL at workspace scope, not in the collapsible controls or the stage.
 export function useReferenceMedia() {
@@ -44,6 +45,40 @@ export function useReferenceMedia() {
     setSettings(previous => ({ ...previous, ...patch }));
   }
   return { source, settings, error, select, change, fail };
+}
+
+export function ReferenceLayer({ controller, time_s }: ReferenceLayerProps) {
+  const { source, settings, fail } = controller;
+  const video = useRef<HTMLVideoElement>(null);
+  const follower = useRef<ReturnType<typeof videoFollower> | null>(null);
+  useLayoutEffect(() => {
+    if (!video.current || !source) return;
+    const el = video.current;
+    follower.current = videoFollower(el, () => fail(source.url));
+    el.src = source.url;
+    return () => {
+      follower.current?.dispose();
+      follower.current = null;
+    };
+  }, [source, fail]);
+  useLayoutEffect(() => {
+    follower.current?.update(time_s, settings);
+  }, [source, time_s, settings]);
+  if (!source) return null;
+  const { visible, opacity, x, y, scale } = settings;
+  const onError = () => fail(source.url);
+  return (
+    <div className="ghostMedia" aria-hidden="true" hidden={!visible} style={{ opacity }}>
+      <div style={{ transform: `translate(${x}px, ${y}px) scale(${scale})` }}>
+        {source.kind === "image" ? (
+          <img key={source.url} alt="" draggable={false} src={source.url} onError={onError} />
+        ) : (
+          <video key={source.url} ref={video} muted playsInline preload="auto"
+            disablePictureInPicture disableRemotePlayback onError={onError} />
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function ReferenceControls({ controller }: ReferenceControlsProps) {

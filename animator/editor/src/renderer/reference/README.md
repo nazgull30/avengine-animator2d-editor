@@ -13,7 +13,8 @@ PixiJS stages and a future WebGPU overlay encoder draw the same thing.
 | [`ghosts.ts`](ghosts.ts) | Onion window and tints through an injected frame provider, pinned pose, shared joint marker |
 | [`plan.ts`](plan.ts) | One plan from source settings, clock and frame provider; the guides-free export plan |
 | [`render.ts`](render.ts) | Sink-driven rendering of the plan in layer order, plus the clean export entry point |
-| [`browser.ts`](browser.ts) | Isolated browser draw surface: canvas, reference image or paused video frame, tinted joint guides, seek and disposal |
+| [`browser.ts`](browser.ts) | Isolated browser draw surface: canvas, reference image or paused video frame, tinted joint guides, seek, resize and disposal |
+| [`StageGuides.tsx`](StageGuides.tsx) | Live wiring: measures the stage pane, drives the plan from the editor clock and camera and presents paused video frames |
 
 ## Layer contract
 
@@ -76,7 +77,9 @@ image or paused video frame is composited into `plan.media.rect` at the planned
 opacity, then every ghost and pinned node is projected with the shared
 `ViewTransform` into a tinted dot and the selected marker into its screen-space
 circle. Body and mesh painting stays with the overlay painters; the layer draws
-only the plain guide primitives.
+only the plain guide primitives. `resize(view, ratio)` follows the pane and
+`setCamera(view)` reprojects the joint guides; neither rebuilds the canvas nor
+releases the media element, so a layout or camera change keeps the decoder.
 
 `createGuideMedia(source)` builds the detached media element and the layer owns
 it. `present(plan)` waits for the decode, seeks a paused video once to
@@ -120,12 +123,16 @@ for the browser suite; the Node tests above need neither a browser nor a GPU.
 
 ## Deliberate gaps
 
-- Nothing here is wired into `Stage.tsx`, `main.tsx`, `preview/` or
-  `renderer/WebGpuStage.tsx`. The interface for final wiring is
-  `createGuideBrowserLayer` plus the existing
-  `planReferenceLayers(input, frames)`; the stage still needs to create the
-  layer on mount, call `render` or `present` from its frame loop, pass its
-  camera and view, and call `dispose` when the project changes.
+- `StageGuides.tsx` mounts the layer in the Rust stage pane (`main.tsx`) and is
+  the only live consumer today. It measures the pane, rebuilds and resizes one
+  canvas, reprojects on camera changes, presents the paused video frame for the
+  plan's `seek_s` and releases the media element and canvas on unmount.
+- The PixiJS stage keeps its DOM reference layer: that path is covered by the
+  existing browser suites (`reference-ui.mjs`, `reference-video.mjs`), so the
+  guide canvas is not mounted twice.
+- The Rust pane clears its canvas opaquely, so the guides composite above the
+  artwork there, under the editing overlays. Once the mesh renderer draws the
+  guides in its own pass they can move behind the artwork.
 - No WebGPU draw call lives here: the layer is Canvas2D only, and its sink can
   be replaced by an overlay encoder that consumes the same `ReferencePlan`.
 - The plan does not upload a decoded video frame; the renderer keeps owning

@@ -76,7 +76,7 @@ function ratioNow() {
 
 export function StageGuides(props: StageGuidesProps) {
   const host = useRef<HTMLDivElement>(null);
-  const holder = useRef<HTMLDivElement>(null);
+  const surfaceHost = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement | null>(null);
   const [mounted, setMounted] = useState(false);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
@@ -86,15 +86,16 @@ export function StageGuides(props: StageGuidesProps) {
   const [natural, setNatural] = useState<MediaSize>();
   const [duration, setDuration] = useState(0);
   const latest = useRef<ReferencePlan | undefined>(undefined);
+  const layerRef = useRef<GuideBrowserLayer | null>(null);
   const attached = useRef(false);
 
-  // One isolated draw surface in a closed shadow root, so the guide canvas
-  // never joins the artwork's own canvas selectors; React never reconciles it.
+  // The canvas host owns a closed shadow root, so the guide canvas never joins
+  // the artwork's own canvas selectors and React never reconciles it.
   useEffect(() => {
-    const element = host.current;
+    const element = surfaceHost.current;
     if (!element || attached.current) return;
     const root = element.attachShadow({ mode: "closed" });
-    const inner = element.ownerDocument.createElement("div");
+    const inner = document.createElement("div");
     inner.style.cssText = "position:absolute;inset:0;overflow:hidden;";
     root.appendChild(inner);
     surface.current = inner;
@@ -135,25 +136,37 @@ export function StageGuides(props: StageGuidesProps) {
     [props.camera, props.pixelsPerUnit, size.width, size.height, ratio, mirror],
   );
 
-  // One canvas per surface size; dispose releases the canvas it appended.
+  // One canvas per mounted component; a resize or camera change only updates
+  // the existing surface, so the media element is never released mid-life.
+  useEffect(() => {
+    return () => {
+      layerRef.current?.dispose();
+      layerRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     const element = surface.current;
-    if (!mounted || !element || !size.width || !size.height) return;
+    if (!mounted || layer || !element || !size.width || !size.height) return;
     const created = createGuideBrowserLayer({
       host: element,
       view: { width: size.width, height: size.height },
       ratio,
       camera: view,
     });
+    layerRef.current = created;
     setLayer(created);
-    return () => {
-      setLayer(undefined);
-      created.dispose();
-    };
-  }, [mounted, size.width, size.height, ratio]);
+  }, [mounted, layer, size.width, size.height, ratio]);
+
+  // The same surface follows the stage box and its device pixel ratio.
+  useEffect(() => {
+    if (!layer || !size.width || !size.height) return;
+    layer.resize({ width: size.width, height: size.height }, ratio);
+  }, [layer, size.width, size.height, ratio]);
 
   // A source change builds one detached element and hands it to the layer,
-  // which owns and releases it; the holder keeps it addressable for the seeker.
+  // which owns and releases it; the stage host keeps it addressable for the
+  // paused seeker and for the reference controls' visibility toggle.
   useEffect(() => {
     if (!props.source) {
       setMedia(undefined);
@@ -200,7 +213,11 @@ export function StageGuides(props: StageGuidesProps) {
         setDuration(0);
       }
     };
-    const fail = () => props.fail?.(props.source?.url ?? "");
+    const fail = () => {
+      // A released source is not a decode failure.
+      if (!element.getAttribute("src")) return;
+      props.fail?.(props.source?.url ?? "");
+    };
     const events = ["load", "loadedmetadata", "loadeddata", "durationchange"];
     for (const event of events) element.addEventListener(event, read);
     element.addEventListener("error", fail);
@@ -213,10 +230,8 @@ export function StageGuides(props: StageGuidesProps) {
 
   useEffect(() => {
     if (!layer) return;
+    // The layer owns the element; nothing mounts it in the page.
     layer.setMedia(media);
-    const element = holder.current;
-    if (media && element && media.element.parentElement !== element)
-      element.appendChild(media.element);
   }, [layer, media]);
 
   const plan = useMemo(
@@ -313,13 +328,7 @@ export function StageGuides(props: StageGuidesProps) {
       data-ghosts="0"
       data-pinned="false"
     >
-      {props.source && (
-        <div
-          ref={holder}
-          className="ghostMedia"
-          hidden={!props.settings.visible}
-        />
-      )}
+      <div ref={surfaceHost} className="ghostSurface" />
     </div>
   );
 }

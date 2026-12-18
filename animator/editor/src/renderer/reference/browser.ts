@@ -55,6 +55,8 @@ export type GuideBrowserLayer = {
   readonly canvas: HTMLCanvasElement;
   readonly ratio: number;
   readonly disposed: boolean;
+  /** Resizes the device-pixel surface when the stage box or ratio changes. */
+  resize(view: MediaSize, ratio?: number): void;
   /** The layer takes ownership of the handle and releases it on dispose. */
   setMedia(media?: GuideMedia): void;
   /** Draws the plan bottom to top and returns how many guides reached a sink. */
@@ -117,7 +119,7 @@ export function createGuideBrowserLayer(
   options: GuideBrowserOptions,
 ): GuideBrowserLayer {
   const document = options.host.ownerDocument;
-  const ratio = surfaceRatio(options);
+  let ratio = surfaceRatio(options);
   const canvas = document.createElement("canvas");
   canvas.dataset.guideLayer = "reference";
   canvas.setAttribute("aria-hidden", "true");
@@ -220,8 +222,7 @@ export function createGuideBrowserLayer(
   function paintMedia(plan: ReferenceMediaPlan) {
     const target = drawableImage(plan, mediaElement(media));
     if (!target) return;
-    const rect = referenceRectInDevicePixels(plan, ratio);
-    surface.save();
+    const rect = referenceRectInDevicePixels(plan, ratio);    surface.save();
     surface.globalAlpha = plan.opacity;
     surface.imageSmoothingEnabled = true;
     surface.drawImage(target, rect.x, rect.y, rect.width, rect.height);
@@ -274,6 +275,13 @@ export function createGuideBrowserLayer(
     surface.clearRect(0, 0, canvas.width, canvas.height);
   }
 
+  function measure(view: MediaSize, next?: number) {
+    if (Number.isFinite(next) && (next as number) > 0) ratio = next as number;
+    canvas.width = Math.max(1, Math.round(view.width * ratio));
+    canvas.height = Math.max(1, Math.round(view.height * ratio));
+    clear();
+  }
+
   function render(plan: ReferencePlan) {
     clear();
     if (disposed) return 0;
@@ -282,7 +290,9 @@ export function createGuideBrowserLayer(
 
   return {
     canvas,
-    ratio,
+    get ratio() {
+      return ratio;
+    },
     get disposed() {
       return disposed;
     },
@@ -296,6 +306,9 @@ export function createGuideBrowserLayer(
       media = next;
     },
     render,
+    resize(view, next) {
+      measure(view, next);
+    },
     setCamera(next) {
       cameraView = next;
     },

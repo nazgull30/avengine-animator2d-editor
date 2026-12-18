@@ -61,7 +61,7 @@ import {
   type RendererChoice,
   type RendererStatus,
 } from "./renderer/choice";
-import { ReferenceControls, useReferenceMedia } from "./reference";
+import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
 import { StageGuides } from "./renderer/reference/StageGuides";
 import { AudioReferenceControls, useReferenceAudio } from "./audio";
 import { fps, modes, type Mode } from "./model";
@@ -1370,7 +1370,7 @@ function AnimatorEditor({
                 delta: (reduce ? -strength : strength) / 100,
                 commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
               } : undefined}
-              backdrop={gpuStage ? undefined : <StageGuides {...guideProps} />}
+              backdrop={gpuStage ? undefined : <ReferenceLayer controller={ghost} time_s={time_s} />}
               setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
                 <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}
               posing={stagePosing}

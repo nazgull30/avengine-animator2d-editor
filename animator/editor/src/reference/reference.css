@@ -136,19 +136,10 @@
 }
 .stage:has(> .stageGuides) { isolation: isolate; }
 /* The Rust pane clears its canvas opaquely, so the guides composite above it
-   there and stay below the editing overlays. */
+   there and stay below the editing overlays; the mesh renderer draws them
+   before the artwork once it owns the pass. */
 .rustStagePane > .stageGuides { z-index: 0; }
-.stageGuides > .ghostMedia {
+.stageGuides > .ghostSurface {
   position: absolute;
   inset: 0;
-  overflow: hidden;
-  z-index: -1;
-  pointer-events: none;
-}
-.stageGuides .ghostMedia :is(video, img) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
 }
