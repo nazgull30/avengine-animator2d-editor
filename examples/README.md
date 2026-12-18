@@ -59,11 +59,11 @@ centroid to move, then reopens the example and compares the frame-0 metrics.
 
 ## Ribbon
 
-A six-bone ribbon pinned to a curved path by `bone_path` constraints, drawn with
-original generated art: one patterned ribbon image, a lantern, and a night
+A six-bone ribbon pinned to a curved path by one `bone_path` constraint, drawn
+with original generated art: one patterned ribbon image, a lantern, and a night
 backdrop the ribbon travels across. It is the repository's smallest complete
-path-constraint example: one skin, six textured segment attachments, five
-`bone_path` entries and two clips.
+path-constraint example and its only schema v8 one: one skin, six textured
+segment attachments, one `bone_path` entry and two clips.
 
 Open it with **Examples → Ribbon**, or use **Project → Open Project folder**
 and choose the `ribbon` folder containing `animator.ron`.
@@ -72,14 +72,14 @@ and choose the `ribbon` folder containing `animator.ron`.
   lower left, over the top of the moon and down to the right, then walks back, so
   the clip loops seamlessly. Pause, pick **Hover** and play again to hold the
   ribbon at the top of the arch while the lantern swings.
-- Scrubbing the **Frame** ruler moves the ribbon because the chain is pinned at
-  five increasing arc lengths: `Travel 0` holds the start of the path, and
-  `Travel 1` to `Travel 4` fade in and out of the modifier stack through their
-  **influence** keys. `start` is a constant per constraint, so the travel is
-  authored as those staggered stops rather than as a keyed arc length.
-- Select **Link 3** in the hierarchy and open **Graph** to see the influence
-  curves of the four travelling entries. **Modifier stack** lists the chain each
-  entry pins, and the **Setup** panel edits the path points on stage.
+- Scrubbing the **Frame** ruler moves the ribbon because the **Travel** clip
+  keys the constraint's `start` channel at nine arc lengths, from the start of
+  the path out to the far end and back. The sampler interpolates the keyed
+  distance before it solves the path, so the chain slides along the curve
+  instead of cross-fading several pinned copies.
+- Select **Link 3** in the hierarchy and open **Graph** to see the keyed
+  `start` curve of the one path entry. **Modifier stack** lists the chain it
+  pins, and the **Setup** panel edits the path points on stage.
 - The **Setup** panel lists three images: `ribbon`, `lamp` and `moon`. The
   document binds them through its `textures` map (`ribbon` →
   `parts/ribbon.png`, `lamp` → `parts/lamp.png`, `moon` → `parts/moon.png`);
@@ -90,9 +90,9 @@ encoder: [`scripts/png-writer.mjs`](../scripts/png-writer.mjs)), so the art is
 reproducible from this repository alone. After building the editor,
 `node tests/ribbon-demo.mjs <capture-dir>` opens the example in Chromium from
 the **Examples** menu, checks that mint, coral, gold, ember, indigo and silver
-texture pixels reach the stage, scrubs to the five arc-length stops and requires
-the ribbon centroid to travel right while it rises and then falls, then reopens
-the example and compares the frame-0 metrics.
+texture pixels reach the stage, scrubs to the five keyed arc-length stops and
+requires the ribbon centroid to travel right while it rises and then falls,
+then reopens the example and compares the frame-0 metrics.
 
 ## Mix and Match
 
