@@ -35,8 +35,11 @@
         "title": "Tint and opacity",
         "paragraphs": [
           "**Slot tint** in **Setup → Slots** sets a straight RGBA multiplier for the shared slot, and **Animate → Slot keys → Slot tint** keys the same value at the playhead. White with opacity 1 is the default and is stored by omission.",
+          "A slot may also carry an optional **Dark end** in **Setup → Slots**. Both ends form a palette map: the renderer interpolates from the dark end at the darkest source pixel to the light end at the brightest one, and equal ends reproduce the single tint exactly. The two-color tint adds no texture, no draw call and no second copy of the artwork.",
+          "**Animate → Slot keys → Slot tint** switches between the **Light** and **Dark** ends. Each end keys independently, so a light key and a dark key may share one time without overwriting each other. Choose **Linear**, **Stepped** or **Cubic** per key and click a key row to seek to its exact time.",
           "Opacity and color interpolate together between keys, so a key with opacity 0 hides the attachment and a later key restores it. A keyed color replaces the slot tint for that clip only. Existing blend modes still apply to the tinted source.",
-          "The stage and export apply the evaluated multiplier to sprites and meshes, and a tinted document is upgraded to format version 7 in the same undo step."
+          "The stage and export apply the evaluated multiplier to sprites and meshes, and a tinted document is upgraded to format version 7 in the same undo step.",
+          "Lock a tint key from its row to pin one end's value and interpolation; **Editing locks** lists every protected color key and unlocks it. **Reset tint everywhere** on the tint panel clears the slot's light and dark setup colors and every key of both ends in all clips as one undo step, so use **Remove dark end** when only the dark setup color should go."
         ]
       },
       {

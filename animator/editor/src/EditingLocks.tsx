@@ -54,6 +54,7 @@ export function EditingLocks({ doc, clip, selected, time_s, apply }: Props) {
   const tracks = doc.locked_tracks ?? [];
   const keys = doc.locked_keys ?? [];
   const ranges = doc.locked_time_ranges ?? [];
+  const colorKeys = doc.locked_color_keys ?? [];
   const [start, setStart] = useState(() => String(Number(time_s.toFixed(4))));
   const [end, setEnd] = useState(() =>
     String(Number(Math.min(clip.duration_s, time_s + 1).toFixed(4))),
@@ -319,6 +320,43 @@ export function EditingLocks({ doc, clip, selected, time_s, apply }: Props) {
             </ul>
           </>
         )}
+      </div>
+
+      <div className="lockGroup">
+        <h4>
+          Protected color keys <small>{colorKeys.length}</small>
+        </h4>
+        {colorKeys.length > 0 ? (
+          <ul>
+            {colorKeys.map((lock) => (
+              <li key={`${lock.clip}:${lock.slot}:${lock.layer}:${lock.time_s}`}>
+                <span>
+                  {lock.slot} · {lock.layer} · {seconds(lock.time_s)} ·{" "}
+                  {clipLabel(doc, lock.clip)}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Unlock ${lock.layer} tint key at ${seconds(lock.time_s)} for ${lock.slot} in ${clipLabel(doc, lock.clip)}`}
+                  onClick={() =>
+                    apply({
+                      type: "set_locked_color_keys",
+                      keys: colorKeys.filter((item) => item !== lock),
+                    })
+                  }
+                >
+                  Unlock
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <small>No protected color keys.</small>
+        )}
+        <small>
+          A color key lock pins one light or dark tint value and its
+          interpolation. The other tint end and sibling times stay editable.
+          Lock and unlock a key from its row in the Slot keys panel.
+        </small>
       </div>
 
       <div className="lockGroup">

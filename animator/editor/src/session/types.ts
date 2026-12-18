@@ -158,6 +158,8 @@ export type AnimDocument = {
   locked_keys?: LockedKey[];
   /** Inclusive clip time ranges that protect keyframe timing only. */
   locked_time_ranges?: LockedTimeRange[];
+  /** Individual slot color keys protected by clip, slot, layer and time. */
+  locked_color_keys?: LockedColorKey[];
 };
 
 /** One clip track lock, independent of a whole-bone lock. */
@@ -173,6 +175,22 @@ export type LockedKey = {
 
 /** One inclusive clip range that protects keyframe times, not values. */
 export type LockedTimeRange = { clip: ClipId; start_s: number; end_s: number };
+
+/** Which end of the two-color tint a keyed color track drives. */
+export type SlotTintLayer = "Light" | "Dark";
+
+/**
+ * One keyed slot color lock addressed by its clip, slot, tint layer and time.
+ *
+ * A lock pins that key's value and interpolation without affecting the other
+ * tint end, a sibling time or the same slot in another clip.
+ */
+export type LockedColorKey = {
+  clip: ClipId;
+  slot: SlotId;
+  layer: SlotTintLayer;
+  time_s: number;
+};
 
 export type Skeleton = {
   nodes: Node[];
@@ -219,6 +237,12 @@ export type Slot = {
   blend_mode?: BlendMode;
   /** Optional static RGBA tint; omitted on the wire for white. */
   tint?: SlotColor;
+  /**
+   * Optional dark end of the two-color palette map. When present the renderer
+   * interpolates from this end at the darkest source pixel to `tint` at the
+   * brightest one, so equal ends reproduce the single-tint result.
+   */
+  dark_tint?: SlotColor;
 };
 
 export type Skin = {
@@ -436,8 +460,18 @@ export type SlotColorKey = {
   interpolation: Interpolation;
 };
 
-/** Continuous per-slot RGBA tint track in one clip. */
-export type SlotColorTrack = { slot: SlotId; keys: SlotColorKey[] };
+/**
+ * Continuous per-slot RGBA tint track in one clip and one tint layer.
+ *
+ * `layer` is omitted on the wire for the default light end, which keeps a
+ * light-only track byte-compatible with the legacy single-tint format. A slot
+ * may carry at most one track per layer per clip.
+ */
+export type SlotColorTrack = {
+  slot: SlotId;
+  layer?: SlotTintLayer;
+  keys: SlotColorKey[];
+};
 
 export type EventKey = {
   time_s: number;
@@ -576,6 +610,8 @@ export type SlotSample = {
   blend_mode?: BlendMode;
   /** Omitted on the wire for white; the evaluated straight RGBA multiplier. */
   tint?: SlotColor;
+  /** Omitted on the wire when the slot has no two-color dark end. */
+  dark_tint?: SlotColor;
   attachment_id: AttachmentId | null;
   pivot: Pivot | null;
   kind: AttachmentKind | null;
@@ -593,6 +629,8 @@ export type Drawable = {
   blend_mode?: BlendMode;
   /** Omitted on the wire for white; the evaluated straight RGBA multiplier. */
   tint?: SlotColor;
+  /** Omitted on the wire when the drawable has no two-color dark end. */
+  dark_tint?: SlotColor;
   pivot: Pivot;
   kind: AttachmentKind;
   attachment_world: Affine2;

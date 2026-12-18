@@ -1662,7 +1662,8 @@ h4 {
 .keyLabel span {
   font-size: 10px;
 }
-.keyLane button.timelineKey {
+.keyLane button.timelineKey,
+.tintLane button.timelineKey {
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
@@ -1697,6 +1698,20 @@ h4 {
   border-radius: 3px;
   pointer-events: none;
   z-index: 3;
+}
+.trackNames .slotTintLaneLabel {
+  height: 27px;
+  display: flex;
+  align-items: center;
+  padding: 0 17px;
+  color: #9da6b6;
+  font-size: 11px;
+  border-bottom: 1px solid #ffffff0b;
+}
+.slotTintLaneLabel .pickedCount {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--mint);
 }
 .exactTime {
   color: #fac371;
