@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Orbit artwork generator</title>
+  </head>
+  <body>
+    <script type="module">
+      // Renders the editor's illustrated Orbit parts into textures.
+      //
+      // The page is served by the editor's own Vite server and imports the same
+      // `orbitArt` module the PixiJS stage uses, so the baked artwork is the
+      // vector drawing itself instead of a second, hand-copied illustration.
+      // Nothing here ships: `tools/orbit-artwork/generate.mjs` drives it once,
+      // and the PNGs it writes are the portable example artwork.
+      import { Application, Container, RenderTexture } from "pixi.js";
+      import { orbitArt } from "/src/orbitArt.ts";
+
+      const app = new Application();
+      await app.init({
+        width: 512,
+        height: 512,
+        backgroundAlpha: 0,
+        antialias: true,
+        preference: "webgl",
+        autoStart: false,
+        powerPreference: "low-power",
+      });
+
+      /**
+       * Render one part into a `width` x `height` transparent texture.
+       *
+       * `offsetX`, `offsetY` move the drawing from the joint origin to the
+       * attachment envelope centre, matching the stage's `(-pivot.x, +pivot.y)`
+       * translation, so an image attachment placed on the envelope centre lands
+       * exactly where the vector drawing did.
+       */
+      window.drawPart = async (index, width, height, offsetX, offsetY) => {
+        const view = new Container();
+        view.addChild(orbitArt(index));
+        view.position.set(width / 2 + offsetX, height / 2 + offsetY);
+        const target = RenderTexture.create({
+          width,
+          height,
+          resolution: 1,
+          antialias: true,
+        });
+        app.renderer.render({
+          container: view,
+          target,
+          clear: true,
+          clearColor: [0, 0, 0, 0],
+        });
+        const canvas = app.renderer.extract.canvas(target);
+        const url = canvas.toDataURL("image/png");
+        target.destroy(true);
+        view.destroy({ children: true });
+        return url;
+      };
+
+      window.artworkReady = true;
+    </script>
+  </body>
+</html>
