@@ -32,6 +32,7 @@ const written = await compileModules(editor, scratch, [
   "src/video/render/fit.ts",
   "src/renderer/gpuPackage.ts",
   "src/renderer/textures.ts",
+  "src/decodedImage.ts",
 ]);
 
 const load = (file) => import(pathToFileURL(written.get(file)).href);

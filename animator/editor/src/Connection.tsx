@@ -145,9 +145,9 @@ export function useConnection() {
           if (!editor || client.current !== peer)
             throw Error("No active editor");
           const { session, images } = editor;
-          // The encoder stack is imported only when an export actually starts.
-          const { exportVideo } = await import("./video/exportVideo");
-          return exportVideo(session, images, options, signal, progress);
+          // The capture renderer is imported only when an export actually starts.
+          const { exportSelectedVideo } = await import("./video/capture/select");
+          return exportSelectedVideo({ session, images, options, signal, progress });
         },
         onConnectionStatus: ({ state }) => {
           if (client.current === peer) update(state);

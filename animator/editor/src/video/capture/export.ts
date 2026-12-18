@@ -1,11 +1,10 @@
 // Independent video export: the clean capture path feeds the existing encoders.
 //
 // This entry point is deliberately separate from `../exportVideo`. The PixiJS
-// adapter stays the editor default and keeps its preview-pose seam; this path
-// renders every frame on the shared Rust offscreen renderer through
-// `openCapture`, so it needs an explicit camera and never reads the stage,
-// the editor camera or a presented canvas. A caller that cannot open the
-// capture path falls back to `exportVideo` unchanged.
+// adapter keeps its preview-pose seam; this path renders every frame on the
+// shared Rust offscreen renderer through `openCapture`, so it never reads the
+// stage, the editor camera or a presented canvas. PNG sequences and sprite
+// sheets stay on their own paths.
 
 import type { CaptureSource } from "../../capture/frame";
 import type { CaptureVideoBackground } from "./source";
@@ -27,15 +26,16 @@ import { openCaptureVideoFrames } from "./source";
  * Export the document at `source` through the clean capture path.
  *
  * `document` is the same structural subset `exportVideo` plans a reel from; it
- * must describe the document text in `source`. `camera` is explicit because the
- * shared offscreen API exposes counts, not artwork bounds, so the caller
- * measures the fit. PNG sequences and sprite sheets stay on their own paths.
+ * must describe the document text in `source`. An omitted `camera` is fitted
+ * from the capture itself to the reel's own artwork, so no stage measurement
+ * or editor camera is read. PNG sequences and sprite sheets stay on their own
+ * paths.
  */
 export async function exportCaptureVideo(
   source: CaptureSource,
   document: ReelDocument,
   options: VideoOptions,
-  camera: CaptureCamera,
+  camera: CaptureCamera | undefined,
   signal: AbortSignal,
   progress: (fraction: number) => void,
   module?: unknown,

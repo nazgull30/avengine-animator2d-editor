@@ -279,12 +279,12 @@ function VideoDialog({
         setResult({ url: url.current, bytes: blob.size, sheet: blob.sheet });
         return;
       }
-      const { exportVideo } = await import("./exportVideo");
+      const { exportSelectedVideo } = await import("./capture/select");
       if (signal.aborted) return;
-      const blob = await exportVideo(
+      const blob = await exportSelectedVideo({
         session,
         images,
-        {
+        options: {
           clip: clip || null,
           skin: skin || null,
           format,
@@ -295,9 +295,9 @@ function VideoDialog({
           maxBytes: isStatic(format) ? undefined : bytes,
         },
         signal,
-        report,
-        usePreview ? matchingPreview : undefined,
-      );
+        progress: report,
+        previewPose: usePreview ? matchingPreview : undefined,
+      });
       if (signal.aborted) return;
       const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
       if (!blob.size || blob.size > cap) {

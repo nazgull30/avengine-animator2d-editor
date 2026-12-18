@@ -13,6 +13,7 @@
 // source is opt-in and the caller falls back to the stage when the WebGPU
 // package or adapter is unavailable.
 
+import { fitCaptureCamera } from "../../capture/fit";
 import { openCapture, type CaptureSource } from "../../capture/frame";
 import type { CaptureCamera } from "../../capture/request";
 import { throwIfAborted } from "../codec/errors";
@@ -53,8 +54,8 @@ export type CaptureVideoOptions = {
   readonly skin: string;
   /** Named pose applied before each clip, or `null`. */
   readonly pose?: string | null;
-  /** Presentation camera in target pixels. */
-  readonly camera: CaptureCamera;
+  /** Presentation camera in target pixels; omitted fits the captured artwork. */
+  readonly camera?: CaptureCamera;
   readonly background: CaptureVideoBackground;
   readonly signal: AbortSignal;
   /** Already loaded WASM package; the default loads the built one lazily. */
@@ -64,6 +65,8 @@ export type CaptureVideoOptions = {
 const MIN_SIZE = 32;
 const MAX_SIZE = 2160;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
+/** Fit probes per segment; a long reel is sampled evenly, not frame by frame. */
+const MAX_FIT_SAMPLES = 24;
 
 function invalid(message: string): never {
   throw new VideoExportError("invalid_input", message);
@@ -84,16 +87,18 @@ function validate(options: CaptureVideoOptions): void {
   if (typeof skin !== "string" || skin.length === 0) {
     invalid("skin must be a non-empty id");
   }
-  if (typeof camera !== "object" || camera === null) {
-    invalid("camera must be an object");
-  }
-  if (
-    typeof camera.scale !== "number" ||
-    !(camera.scale > 0) ||
-    !Array.isArray(camera.origin_px) ||
-    camera.origin_px.length !== 2
-  ) {
-    invalid("camera must carry a positive scale and a two-number origin");
+  if (camera !== undefined) {
+    if (typeof camera !== "object" || camera === null) {
+      invalid("camera must be an object");
+    }
+    if (
+      typeof camera.scale !== "number" ||
+      !(camera.scale > 0) ||
+      !Array.isArray(camera.origin_px) ||
+      camera.origin_px.length !== 2
+    ) {
+      invalid("camera must carry a positive scale and a two-number origin");
+    }
   }
   if (background !== "transparent" && !COLOR.test(background)) {
     invalid(`background must be #RRGGBB or transparent, not ${JSON.stringify(background)}`);
@@ -101,6 +106,34 @@ function validate(options: CaptureVideoOptions): void {
   if (!signal || typeof signal.aborted !== "boolean") {
     invalid("signal must be an AbortSignal");
   }
+}
+
+/** Fit one reel segment by probing its own artwork through the session. */
+async function fitCamera(
+  session: Awaited<ReturnType<typeof openCapture>>,
+  options: CaptureVideoOptions,
+): Promise<CaptureCamera> {
+  const { size, reel, skin } = options;
+  if (reel.segments.length !== 1) {
+    throw new VideoExportError(
+      "invalid_input",
+      "a multi-clip capture needs an explicit camera",
+    );
+  }
+  const segment = reel.segments[0];
+  const step = Math.max(1, Math.ceil(segment.frames / MAX_FIT_SAMPLES));
+  const times_s: number[] = [];
+  for (let slot = 0; slot < segment.frames; slot += step) {
+    times_s.push(Math.min(slot / reel.fps, segment.duration_s));
+  }
+  return fitCaptureCamera(session, {
+    width: size,
+    height: size,
+    clip: segment.clip,
+    skin,
+    pose: options.pose ?? null,
+    times_s,
+  });
 }
 
 /**
@@ -124,6 +157,13 @@ export async function openCaptureVideoFrames(
     height: size,
     module: options.module,
   });
+  let camera: CaptureCamera;
+  try {
+    camera = options.camera ?? (await fitCamera(session, options));
+  } catch (error) {
+    session.close();
+    throw error;
+  }
   const scratch = document.createElement("canvas");
   scratch.width = size;
   scratch.height = size;
@@ -167,7 +207,7 @@ export async function openCaptureVideoFrames(
         skin,
         pose: options.pose ?? null,
         time_s: frame.time_s,
-        camera: options.camera,
+        camera,
         // The source owns the background: the capture leaves it clear and this
         // module paints the caller colour, if any, underneath.
         alpha: 0,

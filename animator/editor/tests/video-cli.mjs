@@ -371,6 +371,7 @@ const launcher = await startAnimator({
 let browser;
 const pageErrors = [];
 const offOriginRequests = [];
+const requested = [];
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
@@ -387,6 +388,7 @@ try {
     const url = request.url();
     if (/^(data|blob|devtools|about):/i.test(url)) return;
     if (!url.startsWith(launcher.origin)) offOriginRequests.push(url);
+    requested.push(url);
   });
 
   await page.goto(launcher.url);
@@ -497,6 +499,13 @@ try {
   assert.deepEqual(pageErrors, [], `no page error: ${pageErrors.join(" | ")}`);
   assert.deepEqual(offOriginRequests, [], "no request left the launcher origin");
   assert.equal(await launcher.bridgeState(), "ready", "the bridge survived every transfer");
+  const webgpuBuilt = existsSync(path.join(paths.editorDist, "webgpu", "manifest.json"));
+  if (webgpuBuilt) {
+    assert(
+      requested.some((url) => url.includes("/webgpu/manifest.json")),
+      "the built WebGPU package was resolved for the video export",
+    );
+  }
 
   const evidence = {
     origin: launcher.origin,
@@ -505,6 +514,7 @@ try {
     mcpBin: paths.mcpBin,
     dist: paths.editorDist,
     bridge: await launcher.bridgeState(),
+    webgpuBuilt,
     cases,
     problems,
   };

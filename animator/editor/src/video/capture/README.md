@@ -7,13 +7,15 @@ encoders. Nothing here touches the editor stage, its camera, a presented canvas
 or the PixiJS scene, so a seek cannot lag the pose the export asked for.
 
 The PixiJS adapter in [`../exportVideo.ts`](../exportVideo.ts) stays the editor
-default. This path is separate until the final integration chooses it: a caller
-that cannot open a capture session keeps using `exportVideo` unchanged.
+fallback. [`select.ts`](select.ts) picks this path when the whole request can
+be captured, and a caller that cannot open a capture session keeps using
+`exportVideo` unchanged.
 
 | Module | Responsibility |
 | --- | --- |
 | [`source.ts`](source.ts) | One capture session, reel-to-time mapping, canvas compositing |
 | [`export.ts`](export.ts) | Video options, reel plan, one encoder pass, session cleanup |
+| [`select.ts`](select.ts) | Shared renderer choice for the dialog and the CLI/MCP bridge |
 
 ## Frame source
 
@@ -55,7 +57,7 @@ const blob = await exportCaptureVideo(
   { ron, assets },
   document,          // the same ReelDocument shape exportVideo plans from
   options,           // VideoOptions without png
-  camera,            // explicit; the offscreen API reports counts, not bounds
+  camera,            // optional; omitted probes and fits the reel's artwork
   signal,
   progress,
 );
@@ -85,20 +87,34 @@ H.264 decoder; the container check still runs. Without the built package,
 Playwright, Chromium or a WebGPU adapter the suite prints one `skip:` line and
 exits zero.
 
-## Integration dependencies
+The same harness also calls the production selector twice, compares the two
+files byte for byte with an auto-fitted camera, decodes the first frame, and
+aborts a third run. The selector cannot fall back there because the harness
+compiles no PixiJS adapter, so a passing run proves the capture route was used.
+`tests/video-cli.mjs` covers the other end: a production build with the WebGPU
+package, the real launcher, bridge and CLI transfer, and it asserts the package
+manifest was resolved during the export.
 
-- **Camera fit**: the shared offscreen API returns draw counts, not artwork
-  bounds, so a caller must measure the fit. The PNG capture milestone owns the
-  fit helper this path will consume.
-- **Renderer choice**: the dialog should try this path only when the WebGPU
-  package is present and an adapter opens, then fall back to `exportVideo`. A
-  missing package, adapter or device must never fail an export that PixiJS can
-  still produce.
-- **Preview pose**: `exportVideo` can evaluate the editor's unsaved preview
-  pose. A clean capture reads RON only, so a dialog export that has a matching
-  preview pose should stay on the PixiJS path (or the preview must be written
-  into a temporary document first).
-- **CLI and MCP**: both still drive `exportVideo`, so their envelopes, caps and
-  error codes are unchanged by this module. Wiring the dialog later must keep
-  the same request and result shapes, especially bounded progress and
-  cancellation.
+## Selection and integration
+
+`exportSelectedVideo` in [`select.ts`](select.ts) is the one route the editor
+dialog and the `animator_export_video` bridge share. It keeps the existing
+`VideoOptions` request and `EncodedVideo` result, and only chooses a renderer:
+
+- **Camera fit**: an omitted camera is fitted through [`../../capture/fit.ts`](../../capture/fit.ts)
+  by probing the reel's own artwork. A multi-clip reel still needs an explicit
+  camera, so the selector sends it to the PixiJS adapter.
+- **Renderer choice**: the capture path is tried only when the browser exposes
+  WebGPU, the request is video (not PNG), the clip is explicit and no matching
+  preview pose exists. A missing package, adapter, device or capture failure
+  falls back to `exportVideo`; an abort is never retried.
+- **Preview pose**: a capture reads RON only, so a dialog export whose preview
+  pose applies to the exported clip stays on the PixiJS path. That path keeps
+  the evaluated pose, mirroring and stage-fitted camera exactly as before.
+- **CLI and MCP**: both now reach the same selector, so their envelopes, caps,
+  progress and cancellation shapes are unchanged.
+
+The shared editor-to-capture source lives in [`../../capture/editor.ts`](../../capture/editor.ts).
+After the PNG branch wires its handlers into `Connection.tsx`, its host should
+reuse `editorCaptureSource` and `editorCaptureHost` there instead of building a
+second host; the video selector needs no change for that.

@@ -79,10 +79,14 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/alpha.ts",
   "src/capture/frame.ts",
   "src/capture/request.ts",
+  "src/capture/fit.ts",
   "src/renderer/gpuPackage.ts",
   "src/renderer/textures.ts",
+  "src/decodedImage.ts",
   "src/video/capture/export.ts",
   "src/video/capture/source.ts",
+  "src/video/capture/select.ts",
+  "src/capture/editor.ts",
   "src/video/codec/errors.ts",
   "src/video/codec/gif.ts",
   "src/video/codec/mp4.ts",
@@ -92,6 +96,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/video/codec/webm.ts",
   "src/video/codec/webp.ts",
   "src/video/encode.ts",
+  "src/video/render/fit.ts",
   "src/video/render/plan.ts",
 ]);
 
@@ -121,6 +126,7 @@ const harness = `<!doctype html>
     <script type="module">
       import { openCaptureVideoFrames } from "/src/video/capture/source.mjs";
       import { exportCaptureVideo } from "/src/video/capture/export.mjs";
+      import { exportSelectedVideo } from "/src/video/capture/select.mjs";
       import { encodeVideo } from "/src/video/encode.mjs";
       import { planReel } from "/src/video/render/plan.mjs";
 
@@ -186,6 +192,7 @@ const harness = `<!doctype html>
         const assets = {
           ids: () => ["fabric"],
           file: (id) => (id === "fabric" ? texture : undefined),
+          blob: (id) => (id === "fabric" ? texture : undefined),
         };
         return { source: { ron, assets }, requests };
       }
@@ -392,6 +399,79 @@ const harness = `<!doctype html>
         return options;
       }
 
+      async function firstFrame(blob, size) {
+        if (typeof ImageDecoder !== "function") return { supported: false };
+        let decoder;
+        try {
+          decoder = new ImageDecoder({ data: blob.stream(), type: blob.type });
+          await decoder.tracks.ready;
+          const { image } = await decoder.decode({ frameIndex: 0 });
+          const canvas = document.createElement("canvas");
+          canvas.width = size;
+          canvas.height = size;
+          const context = canvas.getContext("2d");
+          context.drawImage(image, 0, 0);
+          const data = context.getImageData(0, 0, size, size).data;
+          image.close();
+          return { supported: true, checksum: checksum(data), stats: pixelStats(data) };
+        } catch (error) {
+          return { supported: false, reason: String(error && error.message ? error.message : error) };
+        } finally {
+          if (decoder) try { decoder.close(); } catch {}
+        }
+      }
+
+      // Selection seam: the dialog and the bridge call this instead of one
+      // renderer. It must still return a decodable file and keep fitted cameras
+      // deterministic across two runs and cancellable between frames.
+      async function selectExport(project, format, signal, progress) {
+        return exportSelectedVideo({
+          session: {
+            revision: 1,
+            snapshot: () => ({ document: documentModel, revision: 1 }),
+            exportRon: () => ({ document: project.source.ron, revision: 1, format: "ron" }),
+          },
+          images: project.source.assets,
+          options: {
+            clip: "breeze",
+            skin: "fabric",
+            format,
+            preset: "compact",
+            background: BACKGROUND,
+            repeats: 1,
+          },
+          signal,
+          progress,
+        });
+      }
+
+      async function selected() {
+        const project = await loadProject();
+        const first = await selectExport(project, "gif", new AbortController().signal, () => {});
+        const second = await selectExport(project, "gif", new AbortController().signal, () => {});
+        const firstBytes = new Uint8Array(await first.arrayBuffer());
+        const secondBytes = new Uint8Array(await second.arrayBuffer());
+        const firstBlob = new Blob([firstBytes], { type: first.type });
+        const control = new AbortController();
+        let abortError = null;
+        try {
+          await selectExport(project, "gif", control.signal, (fraction) => {
+            if (fraction >= 0.3) control.abort();
+          });
+        } catch (error) {
+          abortError = { name: error && error.name, message: String(error && error.message) };
+        }
+        return {
+          mime: first.type,
+          length: firstBytes.length,
+          equalBytes:
+            firstBytes.length === secondBytes.length &&
+            firstBytes.every((value, at) => value === secondBytes[at]),
+          first: await firstFrame(firstBlob, 360),
+          abortError,
+        };
+      }
+
       async function main() {
         const started = performance.now();
         const { source, requests } = await loadProject();
@@ -433,6 +513,7 @@ const harness = `<!doctype html>
         const secondBytes = new Uint8Array(await second.arrayBuffer());
         const repeatDecoded = await imageDecode(first, [0]);
         const secondDecoded = await imageDecode(second, [0]);
+        const selectedExport = await selected();
 
         return {
           size: SIZE,
@@ -450,6 +531,7 @@ const harness = `<!doctype html>
             first: repeatDecoded.frames && repeatDecoded.frames[0] ? repeatDecoded.frames[0] : null,
             second: secondDecoded.frames && secondDecoded.frames[0] ? secondDecoded.frames[0] : null,
           },
+          selected: selectedExport,
           timings_ms: { total: Math.round(performance.now() - started) },
         };
       }
@@ -633,6 +715,10 @@ try {
     check(result.cancel.captured > 0 && result.cancel.captured < result.cancel.frameCount, `cancellation stopped after ${result.cancel.captured} of ${result.cancel.frameCount} frames`);
     check(result.repeat.equalBytes === true, "two exports of the same reel are byte identical");
     check(result.repeat.first && result.repeat.second && result.repeat.first.checksum === result.repeat.second.checksum, "two exports decode to the same first frame");
+    check(result.selected.length > 100, `selected export has ${result.selected.length} bytes`);
+    check(result.selected.equalBytes === true, "two selected exports are byte identical with a fitted camera");
+    check(result.selected.first && result.selected.first.stats.opaque > 0, "selected export decodes to opaque artwork");
+    check(result.selected.abortError && result.selected.abortError.name === "AbortError", `selected cancellation raised ${result.selected.abortError && result.selected.abortError.name}`);
 
     if (failures.length > 0) {
       for (const message of failures) console.log(`FAIL ${message}`);
@@ -641,7 +727,7 @@ try {
       passes(
         "independent video capture",
         `${result.results.length} files, ${result.frameCount} frames, ` +
-          `GIF/WebP/WebM/MP4 cadence, motion, alpha, cancellation and two exports`,
+          `GIF/WebP/WebM/MP4 cadence, motion, alpha, cancellation, two exports and two selected exports`,
       );
       passes("timings", `whole harness ${result.timings_ms.total} ms`);
     }
