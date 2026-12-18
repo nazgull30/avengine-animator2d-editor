@@ -27,6 +27,7 @@ use avengine_animator_schema::{AnimDocument, AssetId, BlendMode, Vec2};
 use serde_json::{Map, Value, json};
 
 pub mod bench;
+pub mod browser;
 
 /// Metric grid the comparison records, matching the editor's pixel reference.
 pub const GRID: [usize; 2] = [16, 16];
@@ -924,6 +925,23 @@ impl DeviceHost {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
+        self.capture_with_clear(list, resources, width, height, wgpu::Color::TRANSPARENT)
+    }
+
+    /// Render one draw list into a fresh host target cleared to `clear`.
+    ///
+    /// The Pixi comparison clears transparent, so a PNG with the stage's own
+    /// background shares one backdrop. The browser comparison passes the
+    /// browser host's opaque backdrop instead, because both products then
+    /// carry an identical alpha channel and the same clear colour.
+    fn capture_with_clear(
+        &self,
+        list: &avengine_animator_render::DrawList,
+        resources: &RenderResources,
+        width: u32,
+        height: u32,
+        clear: wgpu::Color,
+    ) -> Result<Vec<u8>, String> {
         let format = TargetFormat::new(wgpu::TextureFormat::Rgba8Unorm)
             .map_err(|error| format!("target format: {error}"))?;
         let prepared = PreparedFrame::prepare(&self.device, &self.queue, format, list)
@@ -968,9 +986,7 @@ impl DeviceHost {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // Transparent, so the Pixi stage's transparent background
-                        // and this target share one backdrop.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

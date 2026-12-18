@@ -1,0 +1,124 @@
+# Browser renderer baselines
+
+Durable, Pixi-independent frame baselines for the two browser renderers the
+editor keeps after the PixiJS stage is removed: the WebGPU package and its
+WebGL2 fallback. Both packages carry the same shared Rust frame builder, draw
+list, pipelines and readback that the native host does, so this comparison
+isolates the host and back-end path rather than two independent rasterisers.
+
+Nothing here is a reference image. The products are reduced to the same small
+text record as [`../README.md`](../README.md): coverage, painted extent, mean
+painted colour and a 16x16 painted/mean-RGB grid. One metric implementation
+(`metrics_of` in `consumers/native-frame-parity/src/lib.rs`) reduces the native
+frames and the browser captures, and per-case tolerances decide agreement.
+Evidence PNGs and reports go to the ignored `runs/browser-frame-parity/`
+directory of the worktree that runs them.
+
+## Pieces
+
+| Piece | Path | Role |
+| --- | --- | --- |
+| Case manifest | `cases.json` | Committed projects, clips, matched frame times, frame size, one fitted camera and the browser presentation it resolves to |
+| Native baseline | `native-metrics.json` | Committed text metrics of every matched frame plus one panned-camera control, rendered on Metal |
+| Native host | `consumers/native-frame-parity/src/browser.rs`, `src/bin/browser-frame-parity.rs` | `fit`, `baseline` and `compare`; reuses the metric, tolerance and rejection rules of the Pixi comparison |
+| Browser harness | `animator/crates/wasm-render/tests/browser_frame_parity.mjs` | Renders the manifest through a browser package, proves the capture is reproducible, writes one PNG per frame |
+
+## Cases
+
+One case per feature: textured sprites, a keyed tint, skinned cloth, a slot
+range mask and a second rig. Every frame is 320x320 with `pixelsPerUnit` left at
+the document's own value, and the camera is fitted once per case over the
+painted geometry of all of that case's frames, with the editor's exporter
+padding rule. Both products therefore use one camera and one viewport.
+
+| Case | Project | Clip | Times (s) | Feature |
+| --- | --- | --- | --- | --- |
+| `sprites` | `examples/raptor` | `walk` | 0, 0.42, 0.84 | 24 textured image attachments (quad batches) |
+| `tint` | `examples/raptor` | `roar` | 0, 0.7, 1.6 | `raptor-jaw-inside` slot tint over a moving jaw |
+| `meshes` | `examples/fabric` | `breeze` | 0.3, 0.6, 1.2 | Textured, skinned cloth mesh |
+| `mask` | `reference/marionette` | `wave` | 0, 0.75, 1.4 | `upper` `SlotRangeMask` (CPU clip against a clip outline) |
+| `motion` | `examples/spineboy` | `run` | 0, 0.3, 0.6 | Second textured rig, distinct poses at distinct times |
+
+## Commands
+
+Run from the repository root. The browser half needs Playwright with Chromium
+and a built package; the editor guide explains the module directory.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+
+# Build both browser packages (once, and again after Rust changes).
+animator/crates/wasm-render/build.sh      "$PWD/runs/wasm-render"
+animator/crates/wasm-render/build-webgl.sh "$PWD/runs/wasm-render-webgl"
+
+# Native baseline and the resolved browser presentation numbers.
+cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- baseline runs/browser-frame-parity
+
+# Browser captures, then the comparison, once per backend.
+NODE_PATH="<playwright-modules>" node \
+  animator/crates/wasm-render/tests/browser_frame_parity.mjs \
+  runs/browser-frame-parity --renderer webgpu --package "$PWD/runs/wasm-render"
+cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- compare webgpu runs/browser-frame-parity
+
+NODE_PATH="<playwright-modules>" node \
+  animator/crates/wasm-render/tests/browser_frame_parity.mjs \
+  runs/browser-frame-parity --renderer webgl2 --package "$PWD/runs/wasm-render-webgl"
+cargo run  --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
+  --bin browser-frame-parity -- compare webgl2 runs/browser-frame-parity
+```
+
+`fit` rewrites the manifest's cameras from scratch and is a deliberate,
+reviewable step; every other run only reads them. `baseline` re-derives the
+browser presentation numbers from the committed camera and refuses to run when
+the two disagree, and it refuses a fixture whose declared neighbouring frame or
+panned camera is indistinguishable from the aligned one. `compare` never opens
+a device: it reads the committed fixture and a capture directory.
+
+## Measured differences
+
+Checkpoint on the machine this fixture was recorded on: Apple Metal for the
+native side, Chromium's WebGPU for the WebGPU capture, and ANGLE/SwiftShader
+(software) for the WebGL2 capture. Both backends matched all 15 committed
+frames; the same tolerances rejected all 5 declared neighbouring frames and all
+5 panned-camera controls.
+
+Worst difference per case across its three frames, identical for both backends:
+
+| Case | Coverage (px) | Grid L1 (px) | Mean colour (levels, worst channel) | Tolerance |
+| --- | --- | --- | --- | --- |
+| `sprites` | 45 of ~22 000 | 85 | 1 | coverage 2%, grid 2%, mean 6, cell 2/16 |
+| `tint` | 22 of ~15 000 | 57 | 0 | coverage 2%, grid 2%, mean 6, cell 2/16 |
+| `meshes` | 3 of ~66 000 | 7 | 0 | coverage 2%, grid 2%, mean 8, cell 4/64 |
+| `mask` | 6 of ~18 600 | 16 | 0 | coverage 6%, bbox 4, grid 6%, geometry only |
+| `motion` | 9 of ~24 000 | 27 | 0 | coverage 3%, grid 3%, mean 8, cell 3/24 |
+
+The small coverage drift is anti-aliased and texture-sampling edges; the tint
+case stays inside one colour level because the multiplier reaches the GPU in
+both products. The mask case paints white placeholder shapes, so it compares
+geometry only.
+
+## Limitations
+
+- Backdrop and alpha are matched deliberately: the native baseline clears to the
+  browser host's own opaque `[10, 13, 18, 255]`, so both products carry an
+  identical alpha channel. Transparency is therefore not compared frame by
+  frame; it is covered by the editor's own stage tests.
+- The WebGL2 run used Chromium's ANGLE/SwiftShader software GL on this host, not
+  a native GL driver. It proves the fallback path shares the Rust frame, not the
+  speed or precision of a vendor driver.
+- One frame size (320x320) and one fitted camera per case. Other sizes, device
+  pixel ratios and camera moves are outside the fixture.
+- The fit uses painted draw-list geometry; it does not include joint origins or
+  art outside the painted extent, so it can differ from a hand-framed shot.
+- The browser decodes project PNGs with `createImageBitmap`, and the native host
+  with the `png` crate. Both upload straight-alpha RGBA8, and the measured
+  palette invariants agree, but byte-for-byte decode parity is not asserted.
+- The comparison is the browser renderers against one native backend (Metal on
+  this host). Other native backends are the render-host consumer's concern.
+- This is the checkpoint before Pixi removal: the Pixi stage is still the
+  reference of `consumers/native-frame-parity` and
+  `animator/editor/tests/native-frame-parity.mjs`. The final parity matrix waits
+  for the integrated browser compatibility changes to land.
