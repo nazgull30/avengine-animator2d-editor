@@ -79,6 +79,7 @@ fn clip(id: &str, duration_s: f64, tracks: Vec<NodeTransformTrack>) -> Clip {
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     }
 }
 

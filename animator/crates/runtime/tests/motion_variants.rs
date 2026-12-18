@@ -132,6 +132,7 @@ fn make_doc() -> AnimDocument {
             mesh_deform_tracks: Vec::new(),
             events: Vec::new(),
             color_tracks: Default::default(),
+            path_tracks: Default::default(),
         }],
         poses: Vec::new(),
     };

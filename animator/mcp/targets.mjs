@@ -1150,6 +1150,7 @@ function targetEntry(kind, entry, extra) {
         draw_order_track_count: isArray(entry.draw_order_tracks) ? entry.draw_order_tracks.length : 0,
         influence_track_count: isArray(entry.influence_tracks) ? entry.influence_tracks.length : 0,
         color_track_count: isArray(entry.color_tracks) ? entry.color_tracks.length : 0,
+        path_track_count: isArray(entry.path_tracks) ? entry.path_tracks.length : 0,
         event_count: isArray(entry.events) ? entry.events.length : 0,
       };
     case "slot":
@@ -3049,6 +3050,68 @@ function collectViolations(document) {
           "clips",
           `clip "${clip.id}" has an influence track for unknown constraint "${track.constraint}"`,
         );
+      }
+    }
+    const pathTrackConstraints = new Set();
+    for (const track of isArray(clip.path_tracks) ? clip.path_tracks : []) {
+      if (!isPlainObject(track) || typeof track.constraint !== "string") continue;
+      if (!constraintIds.has(track.constraint)) {
+        push(
+          "dangling_reference",
+          `clip:${clip.id}:path_track:${track.constraint}`,
+          "clips",
+          `clip "${clip.id}" has a path track for unknown constraint "${track.constraint}"`,
+        );
+      }
+      if (pathTrackConstraints.has(track.constraint)) {
+        push(
+          "duplicate_reference",
+          `clip:${clip.id}:path_track_dup:${track.constraint}`,
+          "clips",
+          `clip "${clip.id}" has two path tracks for constraint "${track.constraint}"`,
+        );
+      }
+      pathTrackConstraints.add(track.constraint);
+      const channels = ["start", "spacing"];
+      const keyed = channels.some((channel) => isArray(track[channel]) && track[channel].length > 0);
+      if (!keyed) {
+        push(
+          "invalid_value",
+          `clip:${clip.id}:path_track_empty:${track.constraint}`,
+          "clips",
+          `clip "${clip.id}" has a path track without keys for constraint "${track.constraint}"`,
+        );
+      }
+      for (const channel of channels) {
+        let previous = null;
+        for (const key of isArray(track[channel]) ? track[channel] : []) {
+          if (!isPlainObject(key) || typeof key.time_s !== "number") continue;
+          if (duration !== null && (key.time_s < 0 || key.time_s > duration)) {
+            push(
+              "invalid_value",
+              `clip:${clip.id}:path_key_time:${track.constraint}:${channel}:${key.time_s}`,
+              "clips",
+              `clip "${clip.id}" has a path ${channel} key at ${key.time_s}s beyond duration ${duration}s`,
+            );
+          }
+          if (previous !== null && key.time_s <= previous) {
+            push(
+              "invalid_value",
+              `clip:${clip.id}:path_key_order:${track.constraint}:${channel}:${key.time_s}`,
+              "clips",
+              `clip "${clip.id}" path ${channel} keys are not strictly increasing`,
+            );
+          }
+          previous = key.time_s;
+          if (channel === "spacing" && (!Number.isFinite(key.value) || !(key.value > 0))) {
+            push(
+              "invalid_value",
+              `clip:${clip.id}:path_spacing:${track.constraint}:${key.time_s}`,
+              "clips",
+              `clip "${clip.id}" path spacing key at ${key.time_s}s must be a finite value greater than zero`,
+            );
+          }
+        }
       }
     }
     const eventSeen = new Set();

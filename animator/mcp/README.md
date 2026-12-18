@@ -1360,6 +1360,37 @@ authored through `animator_apply` with `set_slot_color_key` and
 require schema v7 and upgrade an older document in the same revision. The
 `animator_variants` slot comparison includes `tint`.
 
+## Keyed path position and spacing
+
+A `bone_path` or `weighted_path` constraint places a chain at the constant arc
+length `start + i * spacing`. A clip may key both values, and the sampler
+interpolates them before it solves the path, so an open path still clamps and
+a closed path still wraps the sampled distance. The format, validation and
+sampling rules are specified in
+[`../README.md#keyed-path-position-and-spacing-v8`](../README.md#keyed-path-position-and-spacing-v8).
+
+`animator_apply` accepts the two closed commands with typed references, so no
+dedicated tool is added and no legacy envelope changes:
+
+- `set_path_key { clip, constraint, channel, time_s, value, interpolation? }`
+  upserts one key in the `start` or `spacing` channel, creating the clip's
+  path track for that constraint when absent. `interpolation` defaults to
+  `linear`. A non-finite value, a `spacing` value at or below zero, a
+  non-finite time and a constraint that is not a path constraint are
+  `invalid_argument`; an unknown clip or constraint is `unknown_id`; a time
+  outside the clip fails whole-document validation as `invalid_document`.
+  Every refusal leaves the revision and the document untouched.
+- `remove_path_key { clip, constraint, channel, time_s }` removes that key and
+  prunes an empty channel and then the empty track. A missing track or key is
+  `unknown_id`.
+
+`set_path_key` requires schema v8 and upgrades an older document in the same
+revision, so the keyed document keeps resolving after a reopen. `animator_select`
+clip targets report `path_track_count`, the whole track is visible in an
+`animator_inspect` snapshot under `clips[].path_tracks`, and a patch that would
+leave a dangling, duplicate, empty or non-positive-spacing path track is
+refused before it writes a revision.
+
 ## Symmetric pairs
 
 Symmetric pairs declare that two existing objects mirror each other. The

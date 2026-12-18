@@ -5,7 +5,7 @@ use avengine_animator_document::{
     ApplyResponse, Command, CommandError, DocumentStore, ErrorCode, KeyValue, TransformChannel,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, ClipId, Interpolation, NodeId, SCHEMA_VERSION_V7, Vec2,
+    AnimDocument, AssetId, ClipId, Interpolation, NodeId, SCHEMA_VERSION_V8, Vec2,
 };
 use serde_json::Value;
 
@@ -49,12 +49,12 @@ fn new_store_starts_at_revision_zero_and_snapshots() {
 #[test]
 fn new_store_rejects_invalid_document() {
     let mut document = orbit_document();
-    document.schema_version = SCHEMA_VERSION_V7 + 1;
+    document.schema_version = SCHEMA_VERSION_V8 + 1;
     let error = DocumentStore::new(document).expect_err("unsupported version rejected");
     assert!(matches!(
         error,
         avengine_animator_schema::ValidationError::UnsupportedVersion { found, .. }
-            if found == SCHEMA_VERSION_V7 + 1
+            if found == SCHEMA_VERSION_V8 + 1
     ));
 }
 
@@ -581,7 +581,7 @@ fn replace_document_accepts_arbitrary_schema_edits_and_ron_roundtrip() {
     // Invalid replacement is rejected and leaves the store untouched.
     let before = store.snapshot();
     let mut invalid = edited.clone();
-    invalid.schema_version = SCHEMA_VERSION_V7 + 1;
+    invalid.schema_version = SCHEMA_VERSION_V8 + 1;
     let error = store
         .apply(1, Command::ReplaceDocument { document: invalid })
         .unwrap_err();

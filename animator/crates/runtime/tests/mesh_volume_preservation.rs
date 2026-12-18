@@ -350,6 +350,7 @@ fn add_correction_clip(doc: &mut AnimDocument, theta: f64) {
         }],
         events: vec![],
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     });
     doc.validate().expect("correction clip validates");
 }
@@ -719,6 +720,7 @@ fn triangle_diagnostics_normalise_the_bend_area_loss_away() {
         mesh_deform_tracks: vec![],
         events: vec![],
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     });
     doc.validate().expect("probe clip validates");
 

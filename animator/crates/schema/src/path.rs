@@ -15,9 +15,9 @@
 //!   point at authoring time.
 
 use serde::{Deserialize, Serialize};
-
+use crate::document::ScalarKey;
 use crate::geometry::Vec2;
-use crate::id::NodeId;
+use crate::id::{ConstraintId, NodeId};
 
 /// Inclusive upper bound on authored plus implicit segments in one path.
 pub const MAX_PATH_SEGMENTS: usize = 4096;
@@ -337,5 +337,77 @@ impl WeightedPathSpec {
             }
         }
         false
+    }
+}
+
+/// One keyable scalar channel of a path constraint's placement.
+///
+/// Both channels mirror a constant field of a `bone_path` or `weighted_path`
+/// constraint: `start` is the arc length of the first chain joint and
+/// `spacing` the distance between consecutive joints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathKeyChannel {
+    /// Arc length of the first chain joint, in rig units.
+    Start,
+    /// Distance between consecutive chain joints, in rig units.
+    Spacing,
+}
+
+impl PathKeyChannel {
+    /// Stable wire name, also used by validation and command messages.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Spacing => "spacing",
+        }
+    }
+
+    /// The authored keys of this channel in `track`.
+    #[must_use]
+    pub fn keys<'a>(self, track: &'a PathTrack) -> &'a [ScalarKey] {
+        match self {
+            Self::Start => &track.start,
+            Self::Spacing => &track.spacing,
+        }
+    }
+
+    /// The mutable key list of this channel in `track`.
+    #[must_use]
+    pub fn keys_mut<'a>(self, track: &'a mut PathTrack) -> &'a mut Vec<ScalarKey> {
+        match self {
+            Self::Start => &mut track.start,
+            Self::Spacing => &mut track.spacing,
+        }
+    }
+}
+
+/// Keyed placement of one path constraint along the timeline (schema v8).
+///
+/// The track is addressed by the constraint's stable id, so renaming or
+/// reordering the modifier stack keeps its keys. Each channel is the same
+/// continuous scalar channel a transform track uses: strictly increasing
+/// `time_s` inside `0..=duration_s`, holding before the first key and after
+/// the last one. A channel without keys keeps the constraint's authored
+/// constant, and the sampler interpolates the sampled values before it solves
+/// the path, so one clip can move a chain along its path and change its joint
+/// spacing over time. `spacing` keys must stay strictly positive, which the
+/// runtime preserves by never overshooting between two neighbouring keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathTrack {
+    pub constraint: ConstraintId,
+    #[serde(default)]
+    pub start: Vec<ScalarKey>,
+    #[serde(default)]
+    pub spacing: Vec<ScalarKey>,
+}
+
+impl PathTrack {
+    /// Whether neither channel carries a key, which the schema rejects.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.start.is_empty() && self.spacing.is_empty()
     }
 }

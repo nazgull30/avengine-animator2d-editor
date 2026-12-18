@@ -12,7 +12,7 @@ use crate::id::{
     MaskId, NodeId, PoseId, SkinId, SlotId,
 };
 use crate::mass::SegmentMass;
-use crate::path::{PathMode, PathSpec, WeightedPathSpec, path_mode_is_tangent};
+use crate::path::{PathMode, PathSpec, PathTrack, WeightedPathSpec, path_mode_is_tangent};
 use crate::point::ContactPoint;
 use crate::symmetry::SymmetricPair;
 
@@ -68,8 +68,16 @@ pub const SCHEMA_VERSION_V6: u32 = 6;
 /// [`SlotColorTrack`](crate::SlotColorTrack).
 pub const SCHEMA_VERSION_V7: u32 = 7;
 
+/// Opt-in keyed path placement schema version.
+///
+/// v8 is strictly additive over v1 to v7: every earlier document keeps
+/// parsing, validating and serializing byte-compatibly, and only a v8
+/// document may carry a [`PathTrack`](crate::PathTrack) that keys the `start`
+/// position or the `spacing` of a path constraint.
+pub const SCHEMA_VERSION_V8: u32 = 8;
+
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 7] = [
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 8] = [
     SCHEMA_VERSION,
     SCHEMA_VERSION_V2,
     SCHEMA_VERSION_V3,
@@ -77,6 +85,7 @@ pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 7] = [
     SCHEMA_VERSION_V5,
     SCHEMA_VERSION_V6,
     SCHEMA_VERSION_V7,
+    SCHEMA_VERSION_V8,
 ];
 
 /// Smallest accepted `SpringHistory::capacity`.
@@ -1212,6 +1221,14 @@ pub struct Clip {
     /// exactly as before. Requires schema v7.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub color_tracks: Vec<SlotColorTrack>,
+    /// Continuous per-constraint path placement curves, at most one track per
+    /// constraint. A keyed `start` moves the first chain joint along the path
+    /// and a keyed `spacing` changes the distance between consecutive joints;
+    /// both replace the constraint's constant field for that clip. Omitted by
+    /// default so clips without path keys serialize exactly as before.
+    /// Requires schema v8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_tracks: Vec<PathTrack>,
     #[serde(default)]
     pub events: Vec<EventKey>,
     /// Optional nonuniform playback-to-source time map (schema v5 only).

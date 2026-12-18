@@ -252,6 +252,7 @@ fn grid_document_with_tracks(tracks: Vec<MeshDeformTrack>) -> AnimDocument {
         mesh_deform_tracks: tracks,
         events: Vec::new(),
         color_tracks: Default::default(),
+        path_tracks: Default::default(),
     });
     document
 }

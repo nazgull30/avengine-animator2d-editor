@@ -283,6 +283,11 @@ suites live in `animator/mcp/tests` and are listed in the
   [Slot tint and color tracks](#slot-tint-and-color-tracks). Both are skipped
   at their default, and an older document that carries either is rejected with
   `VersionRestricted { minimum_version: 7, .. }`.
+- v8 is strictly additive over v1 to v7 and adds `Clip::path_tracks`,
+  described under
+  [Keyed path position and spacing](#keyed-path-position-and-spacing-v8). It is
+  skipped when empty, and an older document that carries a track is rejected
+  with `VersionRestricted { minimum_version: 8, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are ten deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -306,7 +311,7 @@ suites live in `animator/mcp/tests` and are listed in the
   = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `clip.color_tracks`, `textures`, `annotations`, `contact_points`,
+  `clip.color_tracks`, `clip.path_tracks`, `textures`, `annotations`, `contact_points`,
 
 ## Identifiers, units and coordinate space
 
@@ -447,6 +452,46 @@ evaluates and interpolates the value, so a native consumer needs no renderer.
 same values as undoable document commands and upgrade a legacy document to
 schema v7 in the same revision; `remove_slot_color_key` prunes a track once
 its last key is gone.
+
+#### Keyed path position and spacing (v8)
+
+A `bone_path` or `weighted_path` constraint places a chain at the constant arc
+length `start + i * spacing`. `Clip.path_tracks: Vec<PathTrack { constraint,
+start, spacing }>` keys both of those values on the clip clock, at most one
+track per constraint per clip, and is skipped when empty so a document
+without path keys keeps its exact RON and JSON bytes. `start` addresses the
+path position of the first chain joint and `spacing` the distance between
+consecutive joints; both are ordinary scalar channels with strictly
+increasing `time_s` in `0..=duration_s`, the same segment interpolation
+modes, and the usual hold before the first key and after the last one.
+
+Each channel is resolved independently, so a clip may key only the position
+or only the spacing. A channel without keys keeps the constraint's authored
+constant, and a constraint without a track behaves exactly as before. Both
+values are interpolated **before** the path is evaluated: the sampled
+`spacing` and `start` are the distances the runtime then samples the curve
+at, so an open path still clamps a keyed distance past either end and a
+closed path still wraps it with `rem_euclid`. Because the curve itself is
+resolved first for a `weighted_path`, a keyed placement moves along the live
+curve rather than a cached one.
+
+A keyed `spacing` must be finite and greater than zero, because the chain
+joints have to stay strictly ordered along the path. Validation rejects any
+`spacing` key at or below zero, a `start` key that is not finite, a track
+naming a constraint that is not a path constraint, an empty track and a
+second track for the same constraint. Between two keys the runtime never
+overshoots the interval they span, so a cubic ease cannot drive a positive
+spacing to zero or below and sampling always succeeds on a validated
+document.
+
+`set_path_key` and `remove_path_key` author the values as undoable document
+commands and upgrade a legacy document to schema v8 in the same revision.
+`set_path_key` replaces an existing key at the same time and refuses a
+non-path constraint or an invalid spacing; `remove_path_key` prunes an empty
+channel and then the track once both channels are gone. Layered `mix` and
+`crossfade` resolve a path track from the highest-order active layer's clip
+and local time, the same temporal driver the `foot_lock` windows and the
+`spring_bone` replay use, and the constraint pass then runs once.
 
 ### Mesh attachments
 
@@ -1159,8 +1204,10 @@ Per-clip influence (v2):
 
 A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 `transform_tracks`, `attachment_tracks`, `draw_order_tracks`,
-`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks))
-and `events`.
+`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks)),
+`path_tracks` (v8, see
+[Keyed path position and spacing](#keyed-path-position-and-spacing-v8)) and
+`events`.
 
 - `NodeTransformTrack` targets one node (at most one track per node per clip)
   with independent `translation: Vec<Vec2Key>`, `rotation: Vec<ScalarKey>` and
@@ -1347,7 +1394,8 @@ MCP surface reads them only through one bounded
 - identifier grammar and uniqueness in each namespace;
 - skeleton non-empty, known parents, no self-parent, no cycle, exactly one root;
 - every node, layer, mask, slot, skin, attachment, constraint, clip, pose,
-  track and event reference, including `clip.influence_tracks.constraint` and
+  track and event reference, including `clip.influence_tracks.constraint`,
+  `clip.color_tracks.slot`, `clip.path_tracks.constraint` and
   `clip.mesh_deform_tracks.attachment`;
 - attachment geometry invariants (including mesh vertex/UV/triangle
   consistency), default-skin `slot.default_attachment`, constraint ranges, key

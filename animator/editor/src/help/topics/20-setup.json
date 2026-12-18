@@ -219,6 +219,20 @@
           "Toggle **Closed path** for a loop. An open path clamps the last joints and a closed one wraps them.",
           "**Chain scale** pins the first joint to the path and stretches each bone until its tip reaches the next sampled point, so the chain spans the curve instead of keeping its authored lengths. The last bone keeps its scale and follows the tangent."
         ]
+      },
+      {
+        "title": "Key the path position and spacing",
+        "steps": [
+          "Select a clip in **Animate**, open **Modifier stack** and expand a **Bone path** or **Weighted path** entry.",
+          "The **Path keys** group lists two channels. **Path position** is the distance along the path where the first joint sits; **Spacing** is the distance between consecutive joints.",
+          "Set the playhead, type a value and press **Add path position key** or **Add spacing key**. **Path position** accepts any value and **Spacing** must stay above zero.",
+          "At a time that already holds a key the button reads **Update**. Click a key row to seek to its exact time or use its trash button to delete it."
+        ],
+        "tips": [
+          "Both channels are independent, so you can key only the position and keep the authored spacing. A channel without keys uses the value in the modifier entry.",
+          "Keys interpolate before the chain is placed, so an open path still clamps a keyed distance past either end and a closed one still wraps it.",
+          "Keying either channel upgrades the project to schema v8 in the same undo step, and Undo restores the previous version."
+        ]
       }
     ]
   }
