@@ -11,7 +11,11 @@
 // Every shipped pack is opened from the menu: its label, licence marker, skin,
 // first clip and clip list are checked, the fitted camera must frame the whole
 // rig, and the raptor's jump is sampled across its arc because the reviewed rig
-// was re-authored upright.
+// was re-authored upright. Vine is the exception among the rest captures: it
+// opens on its seed frame of the growth clip, so its seed is checked for a
+// visible, unclipped subject. Opening or fitting a clip frames its whole
+// extent, so Vine's grown shape and both sway extremes stay padded without
+// a Fit press, and the explicit Fit checks are retained.
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -102,7 +106,51 @@ function assertFramed(subject, what) {
     `${what}: the rig is clipped by the stage edge (${subject.bounds})`,
   );
 }
+
+/**
+ * A growth pack opens on its seed frame: `Grow` keys the path `spacing` from
+ * 0.0074 to 90.7, so the chain is deliberately collapsed and the rest capture
+ * paints a small subject. What must still hold is that the seed is drawn
+ * inside the stage, is smaller than the settled clip the growth block checks,
+ * and is not an empty stage.
+ */
+function assertSeed(subject, what) {
+  const [left, right, top, bottom] = subject.bounds;
+  assert.ok(subject.count > 0, `${what}: nothing visible`);
+  assert.ok(left > 1 && top > 1, `${what}: the seed touches the stage edge (${subject.bounds})`);
+  assert.ok(
+    right < subject.width - 2 && bottom < subject.height - 2,
+    `${what}: the seed is clipped by the stage edge (${subject.bounds})`
+  );
+  assert.ok(
+    subject.count < subject.area * 0.01,
+    `${what}: ${subject.count} of ${subject.area} stage pixels is not a seed`
+  );
+}
+
+/**
+ * A whole-clip fit keeps the painted subject off every stage edge. The
+ * margin is in captured stage pixels, which is what the viewer sees.
+ */
+function assertPadded(subject, what, margin = 12) {
+  const [left, right, top, bottom] = subject.bounds;
+  assert.ok(subject.count > 0, `${what}: nothing visible`);
+  assert.ok(left >= margin, `${what}: ${left}px left margin`);
+  assert.ok(
+    subject.width - 1 - right >= margin,
+    `${what}: ${subject.width - 1 - right}px right margin`,
+  );
+  assert.ok(top >= margin, `${what}: ${top}px top margin`);
+  assert.ok(
+    subject.height - 1 - bottom >= margin,
+    `${what}: ${subject.height - 1 - bottom}px bottom margin`,
+  );
+}
 const [dir, dist = "dist", mode = "packs", looseFile = fixtures] = process.argv.slice(2);
+// The same picker and framing checks run at a smaller viewport when asked.
+const viewport = process.env.VIEWPORT === "small"
+  ? { width: 1280, height: 800 }
+  : { width: 1440, height: 900 };
 assert(dir && ["packs", "empty"].includes(mode),
   "Usage: node tests/example-picker.mjs <capture-dir> [dist-dir] [packs|empty] [rig.json]");
 await mkdir(dir, { recursive: true });
@@ -116,7 +164,7 @@ try {
     executablePath: process.env.CHROMIUM_PATH,
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
   });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -290,7 +338,7 @@ try {
         licensed: true,
       },
       { id: "tank", label: "Tank", skin: "tank", first: "drive", opens: "drive", art: true, licensed: true },
-      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", art: true, licensed: true },
+      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", art: true, licensed: true, seed: true },
     ];
     let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
@@ -313,7 +361,17 @@ try {
       // The fitted camera frames the whole rest pose: an opened pack that is
       // turned, offset or scaled wrongly lands at or past the stage edge.
       const rest = await stageSubject(page, canvas, `${dir}/${pack.id}-rest.png`);
-      assertFramed(rest, `${pack.label} rest pose`);
+      if (pack.seed) assertSeed(rest, `${pack.label} seed frame`);
+      else assertFramed(rest, `${pack.label} rest pose`);
+      if (index === 0) {
+        // The transport keeps Analyze clickable at every window size.
+        const analyze = page.getByRole("button", { name: "Analyze", exact: true });
+        await analyze.click();
+        const dialog = page.getByRole("dialog", { name: "Motion analysis" });
+        await dialog.waitFor();
+        await page.getByRole("button", { name: "Close analysis" }).click();
+        await dialog.waitFor({ state: "hidden" });
+      }
       for (const value of clips) {
         await clip.selectOption(value);
         assert.equal(await clip.inputValue(), value);
@@ -347,6 +405,109 @@ try {
             `Raptor jump frame ${frame}: the rider left the stage (${jumping.bounds})`,
           );
           if (frame === 0 || frame === end) assertFramed(jumping, `Raptor jump frame ${frame}`);
+        }
+        await clip.selectOption(pack.opens);
+        await settle();
+      }
+      if (pack.id === "stretchyman") {
+        // A stride travels much farther than the clip's first pose, so the
+        // camera is still automatic when Sneak is chosen: the clip switch alone
+        // frames every sampled stride frame without a Fit press.
+        const fit = button("Fit");
+        await clip.selectOption("sneak");
+        await settle();
+        const end = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(end >= 44, `the sneak clip spans ${end} frames`);
+        for (const frame of [0, 11, 22, 33, 44]) {
+          await seek(frame);
+          assertPadded(
+            await stageSubject(page, canvas, `${dir}/stretchyman-sneak-${frame}-open.png`),
+            `Stretchyman sneak frame ${frame} before Fit`,
+          );
+        }
+        // A manual zoom ends automatic framing: switching clips keeps the view
+        // exactly where the user put it, and an explicit Fit frames the whole
+        // live clip again.
+        const scale = page.locator(".toolbar code");
+        await button("Zoom in").click();
+        const zoomed = await scale.innerText();
+        await clip.selectOption(pack.opens);
+        await settle();
+        await clip.selectOption("sneak");
+        await settle();
+        assert.equal(
+          await scale.innerText(),
+          zoomed,
+          "manual zoom survives a clip switch",
+        );
+        await fit.click();
+        await settle();
+        await seek(44);
+        assertPadded(
+          await stageSubject(page, canvas, `${dir}/stretchyman-sneak-44-fit.png`),
+          "Stretchyman sneak frame 44 after Fit",
+        );
+        await clip.selectOption(pack.opens);
+        await settle();
+      }
+      if (pack.id === "vine") {
+        // `Grow` extends the stem from a collapsed seed and `Sway` loops the
+        // settled stem. Opening the pack and choosing either clip fits the
+        // whole live clip, so all of Grow and Sway stay inside the stage with
+        // padding without pressing Fit. The explicit Fit checks still run.
+        const fit = button("Fit");
+        await clip.selectOption("grow");
+        await settle();
+        const end = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(end > 24, `the grow clip spans ${end} frames`);
+        let grown;
+        for (const frame of [0, Math.round(end / 2), end]) {
+          await seek(frame);
+          const open = await stageSubject(
+            page, canvas, `${dir}/vine-grow-${frame}-open.png`
+          );
+          assertPadded(open, `Vine grow frame ${frame} before Fit`);
+          if (frame === end) grown = open;
+        }
+        assert.ok(
+          grown.count > grown.area * 0.01,
+          `Vine grown shape: ${grown.count} visible pixels of ${grown.area}`
+        );
+        assert.ok(
+          grown.count > rest.count * 20,
+          `Vine grew from ${rest.count} to ${grown.count} pixels`
+        );
+        await clip.selectOption("sway");
+        await settle();
+        const swayEnd = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(swayEnd > 24, `the sway clip spans ${swayEnd} frames`);
+        const swayFrames = [0, Math.round(swayEnd / 2), swayEnd];
+        for (const frame of swayFrames) {
+          await seek(frame);
+          assertPadded(
+            await stageSubject(page, canvas, `${dir}/vine-sway-${frame}-open.png`),
+            `Vine sway frame ${frame} before Fit`,
+          );
+        }
+        await clip.selectOption("grow");
+        await settle();
+        await seek(end);
+        await fit.click();
+        await settle();
+        assertFramed(
+          await stageSubject(page, canvas, `${dir}/vine-grow-${end}-fit.png`),
+          "Vine grown shape after Fit"
+        );
+        await clip.selectOption("sway");
+        await settle();
+        for (const frame of swayFrames) {
+          await seek(frame);
+          await fit.click();
+          await settle();
+          assertFramed(
+            await stageSubject(page, canvas, `${dir}/vine-sway-${frame}.png`),
+            `Vine sway frame ${frame}`
+          );
         }
         await clip.selectOption(pack.opens);
         await settle();

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Application, Circle, Container, Graphics, Rectangle } from "pixi.js";
+import { Application, Bounds, Circle, Container, Graphics, Rectangle } from "pixi.js";
 import { destroyApp } from "./pixiApp";
 import { registerScreenshotStage } from "./bridge/screenshot";
 import { rig, held, type Transform } from "./model";
@@ -13,6 +13,8 @@ import type { Brush } from "./weightStroke";
 import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
+import { sampleForStage } from "./sampleForStage";
+import { fitSampleTimes } from "./fitSample";
 import { outlineFromPixels } from "./silhouetteBalance";
 
 const ink = 0x192331,
@@ -105,6 +107,8 @@ export type Camera = {
   zoom: number;
   center?: { x: number; y: number }; // Y-down stage units.
   fit?: "open" | "request";
+  // Automatic framing: a clip change refits the view until a manual zoom or pan.
+  follow?: boolean;
 };
 
 export function zoomBy(camera: Camera, factor: number): Camera {
@@ -131,6 +135,7 @@ function fitCamera(
   pixelsPerUnit: number,
   preserveOrbit: boolean,
   posing?: StagePosing,
+  motion?: { bounds: Bounds; nodes: readonly StageSample["nodes"][number][] },
 ): Camera {
   // Use the rendered geometry (including pivots and image placeholders), not
   // the overlay bounds: handles have a screen-space radius independent of zoom.
@@ -143,6 +148,16 @@ function fitCamera(
     bounds.maxY = Math.max(bounds.maxY, -y);
   }
   for (const { world } of sample.nodes) include(world.tx, world.ty);
+  if (motion) {
+    const extra = motion.bounds;
+    if (extra.isValid) {
+      bounds.minX = Math.min(bounds.minX, extra.minX);
+      bounds.maxX = Math.max(bounds.maxX, extra.maxX);
+      bounds.minY = Math.min(bounds.minY, extra.minY);
+      bounds.maxY = Math.max(bounds.maxY, extra.maxY);
+    }
+    for (const { world } of motion.nodes) include(world.tx, world.ty);
+  }
   if (posing && "pathId" in posing) {
     const { start, segments } = posing.constraint.path;
     include(start.x, start.y);
@@ -158,7 +173,8 @@ function fitCamera(
     if (!enabled || (kind.kind !== "ik" && kind.kind !== "two_bone_ik") || !kind.pole) continue;
     include(kind.pole.x, kind.pole.y);
   }
-  if (!bounds.isValid) return { x: 0, y: 0, zoom: 1, center: { x: 0, y: 0 } };
+  if (!bounds.isValid)
+    return { x: 0, y: 0, zoom: 1, center: { x: 0, y: 0 }, follow: true };
   if (
     preserveOrbit &&
     pixelsPerUnit === 1 &&
@@ -179,8 +195,11 @@ function fitCamera(
     y: 0,
     zoom: Number.isFinite(scale) ? scale / pixelsPerUnit : 1,
     center: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
+    follow: true,
   };
 }
+
+/** Even frames sampled once for an open or requested fit of the live clip. */
 type Props = (
   | {
       sample?: undefined;
@@ -263,6 +282,11 @@ export function scene(app: Application) {
   const sampled = sampleLayers(art);
   const motion = overlayLayers(art);
   const ghostPose = sampleLayers(art);
+  // A hidden copy of the sampled layers measures the clip extent a fit needs
+  // without touching the live stage or rendering intermediate frames.
+  const fitting = sampleLayers(art);
+  fitting.body.visible = fitting.overlay.visible = false;
+  fitting.body.eventMode = fitting.overlay.eventMode = "none";
   ghostPose.body.tint = 0x9fe8ff;
   ghostPose.body.alpha = 0.3;
   ghostPose.overlay.alpha = 0.55;
@@ -276,6 +300,8 @@ export function scene(app: Application) {
     motion.ghosts,
     ghostPose.body,
     ghostPose.overlay,
+    fitting.body,
+    fitting.overlay,
     sampled.body,
     sampled.overlay,
     motion.trail,
@@ -382,6 +408,34 @@ export function scene(app: Application) {
       if (overlays?.balance?.balanceError)
         diagnostics.push(overlays.balance.balanceError);
       if (p.camera.fit && width && height) {
+        // An open or requested fit frames the whole live clip, so scrubbing or
+        // choosing another clip does not push the rig off stage after a fit.
+        let motion: { bounds: Bounds; nodes: readonly StageSample["nodes"][number][] } | undefined;
+        const posing = p.posing;
+        const clip = posing?.clip;
+        if (!orbit && posing && clip) {
+          const bounds = new Bounds();
+          const nodes: StageSample["nodes"][number][] = [];
+          for (const time_s of fitSampleTimes(clip.duration_s, posing.time_s)) {
+            if (Math.abs(time_s - posing.time_s) < 1e-6) continue;
+            const frame = sampleForStage(posing.session, {
+              clip: clip.id,
+              pose: null,
+              skin: posing.skin,
+              time_s,
+            });
+            fitting.update(frame, () => {}, () => {}, p.images);
+            const frameBounds = fitting.body.getLocalBounds();
+            if (frameBounds.isValid) {
+              bounds.minX = Math.min(bounds.minX, frameBounds.minX);
+              bounds.maxX = Math.max(bounds.maxX, frameBounds.maxX);
+              bounds.minY = Math.min(bounds.minY, frameBounds.minY);
+              bounds.maxY = Math.max(bounds.maxY, frameBounds.maxY);
+            }
+            nodes.push(...frame.nodes);
+          }
+          if (bounds.isValid) motion = { bounds, nodes };
+        }
         p.setCamera(
           fitCamera(
             sampled.body,
@@ -391,6 +445,7 @@ export function scene(app: Application) {
             units,
             orbit && p.camera.fit === "open",
             p.bones && !p.preview ? p.posing : undefined,
+            motion,
           ),
         );
         return diagnostics;
@@ -502,12 +557,13 @@ export function Stage(props: Props) {
         backgroundPosition: `calc(50% + ${(x % step) + step / 2}px) calc(50% + ${(y % step) + step / 2}px)`,
       }}
       onWheel={(e) =>
-        setCamera(
-          zoomBy(
+        setCamera({
+          ...zoomBy(
             c,
             Math.exp(-Math.max(-500, Math.min(500, e.deltaY)) * 0.0015),
           ),
-        )
+          follow: false,
+        })
       }
       onPointerDown={(e) => {
         if (props.pan || e.button === 1 || e.altKey) {
@@ -517,7 +573,7 @@ export function Stage(props: Props) {
       }}
       onPointerMove={(e) => {
         const d = drag.current;
-        if (d) setCamera({ ...d, x: d.x + e.clientX, y: d.y + e.clientY });
+        if (d) setCamera({ ...d, x: d.x + e.clientX, y: d.y + e.clientY, follow: false });
       }}
       onLostPointerCapture={() => (drag.current = null)}
     >
