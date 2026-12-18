@@ -43,8 +43,9 @@ import {
 import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 import { composeScope } from './scope.mjs';
+import { composeNativePreview } from './native-preview.mjs';
 
-/** Advertised tool definitions, all twenty with the bridge-only ones last. */
+/** Advertised tool definitions, with mode-only entries last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
 const FACTORY_MODULES = {
@@ -519,6 +520,9 @@ export async function main({
     // additive target tools are then composed above them.
     owner = composeScope(owner, { mode, env });
     owner = composeTargets(owner);
+    // The standalone native preview is composed above the private store: bridge
+    // mode passes through so the connected editor keeps `animator_preview`.
+    owner = composeNativePreview(owner, { mode, env });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

@@ -4888,6 +4888,89 @@
     }
   },
   {
+    "name": "animator_native_preview",
+    "description": "Standalone native preview: render the current private document at requested times or frames through the configured local Rust sidecar, without a browser. Returns revision/times text and one MCP PNG image.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "times_s"
+          ]
+        },
+        {
+          "required": [
+            "frames"
+          ]
+        }
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Project folder relative to the configured asset root; used only to locate texture bytes."
+        },
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional clip id; absent uses the first clip."
+        },
+        "skin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional skin id."
+        },
+        "times_s": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "number",
+            "minimum": 0
+          },
+          "description": "One to twelve finite nonnegative sample times in seconds."
+        },
+        "frames": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "uniqueItems": false,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "description": "One to twelve integer frames 0..1000000 at 24 fps instead of times_s."
+        },
+        "cell_width": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512,
+          "default": 256
+        },
+        "cell_height": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512,
+          "default": 256
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "description": "Grid columns; defaults to min(4, sample count)."
+        }
+      }
+    }
+  },
+  {
     "name": "animator_preview",
     "description": "Bridge-only: render the current document at requested times or frames in the browser, optionally with diagnostic overlays. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {

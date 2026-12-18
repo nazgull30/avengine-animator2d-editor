@@ -1,0 +1,78 @@
+# Native preview sidecar
+
+An isolated host that turns one animator document revision into a bounded PNG
+grid through the production `avengine-animator-render` draw list, without React,
+Node rendering, a browser or a window. The standalone MCP server spawns this
+prebuilt binary for `animator_native_preview` and keeps the document itself.
+
+## Contract
+
+The process reads one JSON request from stdin and writes either PNG bytes to
+stdout with exit 0, or one `{ "ok": false, "error": { "code", "message" } }`
+object to stdout with exit 1. It never writes a project and never opens the
+document file: the caller sends the exact document JSON the private store holds.
+
+| Field | Bound |
+| --- | --- |
+| request body | at most 64 MiB |
+| `times_s` | 1..=12 finite nonnegative seconds |
+| `cell_width`, `cell_height` | 64..=512 pixels |
+| `columns` | 1..=6 |
+| sheet | at most 12 * 512 * 512 pixels |
+| PNG response | at most 32 MiB |
+
+Texture paths come from the document and are resolved under one canonical
+project root. Absolute paths, `..` escapes and symlinks that resolve outside the
+root are refused before any file is read. Decoding accepts 8-bit RGB/RGBA PNG
+and expands palette, alpha and 16-bit inputs like the parity host.
+
+The host selects the backend with `AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND`
+(`metal` default, or `primary`, `vulkan`, `dx12`, `gl`). The renderer still owns
+no adapter, device, target, pass or submission.
+
+## Commands
+
+Run from the repository root. The sidecar is not built implicitly by the Node
+server, which never runs Cargo.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
+cargo test  --offline --manifest-path consumers/native-preview/Cargo.toml
+```
+
+## Verified receipts
+
+Measured on an Apple M1 running macOS, Rust 1.99.1, `wgpu 30.0.1` with the
+Metal backend. `cargo test --offline` reported six passing tests:
+
+- `examples/fabric` (`breeze`, 0.3 s and 0.6 s, 128 px cells) decoded as a
+  `256x128` 8-bit RGBA PNG with more than a thousand covered pixels and both
+  cream and navy palette families, proving the decoded texture reached the GPU;
+- a repeat render of the same request is byte identical;
+- `reference/marionette` (`wave`, 0.0/0.75/1.4 s) decoded as a `384x128` sheet
+  with the mask clipped poses differing by more than 500 pixels between cells,
+  and a repeat render is byte identical;
+- cell, column, sample-count, NaN and negative-time bounds are refused before an
+  adapter is created;
+- an invalid document and a missing root are refused;
+- a symlink and a `..` texture path cannot leave the project root;
+- an empty backend mask returns `native_preview_unavailable`.
+
+The Node suite `animator/mcp/tests/standalone-native-preview.mjs` covers strict
+arguments, allowed-root containment, explicit unavailable/backend failures,
+timeouts, the immutable document and revision, and dispatch through the real
+stdio server.
+
+## Scope and limitations
+
+- Metal is the only measured backend. Vulkan, DX12 and GL paths compile through
+  the same host but are unverified here.
+- The sidecar renders geometry, textures, tint, blend modes and slot-range
+  masks; it has no editor overlay pass, so `overlays`, `bones` and `node` are
+  explicit argument errors.
+- The fitted camera uses the editor's 16 px contain margin over the union of the
+  sampled poses. It does not read the user's current editor camera.
+- No sidecar file is committed; a host builds or ships it and points
+  `AVENGINE_ANIMATOR_NATIVE_PREVIEW` at the absolute binary path.

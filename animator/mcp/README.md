@@ -33,6 +33,14 @@ bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW` names the absolute prebuilt native preview
+sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed project
+root; when both are set, standalone `animator_native_preview` renders the
+current private document without a browser. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS`
+optionally bounds one render between 1 and 120000 ms (default 20000), and
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND` selects `metal` (default),
+`primary`, `vulkan`, `dx12` or `gl` in the sidecar's host environment. Only the
+host sets these; no tool argument chooses the executable or the root.
 
 ## Files
 
@@ -46,9 +54,10 @@ clip and mask is then refused before the store is touched.
 | `scope.mjs` | Bounded clip-note pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
+| `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty `tools/list` definitions, bridge-only tools last |
+| `tools.json` | The single copy of the twenty-one `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -65,13 +74,17 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty definitions. Standalone mode filters the
-six bridge-only names, so it advertises the fourteen tools it can actually
-serve; bridge mode advertises all twenty and also accepts `animator_preview`,
+`tools/list` advertises all twenty-one definitions. Standalone mode filters the
+six bridge-only names and advertises the fifteen tools it can actually serve,
+including `animator_native_preview`; bridge mode filters that native name and
+advertises the other twenty, including `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
-results and error codes, and the additive names, `animator_checkpoint` and
-`animator_variants` are the only additions — no protocol revision changes. The one additive argument is
+results and error codes; the additive names, `animator_checkpoint`,
+`animator_variants` and `animator_native_preview` are the only additions — no
+protocol revision changes. `animator_native_preview` is a standalone-only name
+because a connected editor already serves `animator_preview` from its live
+stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
 `sample` members that compare two proposals; each changes nothing when it is
 omitted. See [Previewing a batch](#previewing-a-batch) and
@@ -2518,6 +2531,45 @@ Failure text for a colliding clip id:
    are protocol errors: the server sends close `1002` and marks the bridge
    disconnected.
 
+### Standalone native preview
+
+`tools/list` advertises `animator_native_preview` only in standalone mode. It
+renders the exact document JSON and revision the private store holds, including
+unsaved edits, through the prebuilt Rust sidecar in
+[`consumers/native-preview`](../../consumers/native-preview/README.md). The
+renderer stays engine-neutral; the sidecar host owns the wgpu adapter, device,
+target, pass, readback and PNG encoding.
+
+The closed schema takes `project` (required, relative to
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`), optional `clip` and `skin`, exactly
+one of `times_s` or `frames`, and optional `cell_width`, `cell_height` and
+`columns`. `times_s` holds 1..12 finite nonnegative seconds; `frames` holds
+1..12 integers 0..1000000 at 24 fps and the success text echoes the resolved
+`times_s`. Cells are 64..512 pixels per side (default 256), columns are 1..6
+(default `min(4, sample count)`), and the sheet never exceeds 12 * 512 * 512
+pixels. `overlays`, `bones` and `node` are refused with an explicit
+`invalid_argument` because the native renderer has no editor overlay pass.
+
+Success returns the bridge preview's two-item shape: compact text
+`{ "ok": true, "revision": N, "times_s": [...] }` and one standard MCP PNG
+image. The tool never calls `animator_apply`, `animator_undo` or `animator_redo`,
+so the revision, document and history are unchanged. A missing sidecar, root or
+adapter, or a render failure, is one canonical failure envelope with
+`native_preview_unavailable` or `native_preview_failed`; an absolute project or
+a symlink that resolves outside the allowed root is `unsafe_asset` and the
+sidecar never starts. There is no Chromium fallback in a private session.
+
+Build the sidecar once from the repository root (it is not built implicitly by
+the Node server, which never runs Cargo):
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
+AVENGINE_ANIMATOR_NATIVE_PREVIEW="$PWD/runs/target/debug/avengine-animator-native-preview" \
+AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
+node animator/mcp/server.mjs
+```
+
 ### Bridge-only preview tool
 
 `tools/list` advertises `animator_preview` only when the server runs in bridge
@@ -2710,6 +2762,7 @@ node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint orde
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
+node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer

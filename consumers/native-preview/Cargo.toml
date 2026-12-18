@@ -1,0 +1,22 @@
+[package]
+name = "avengine-animator-native-preview"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Isolated native preview sidecar that renders the current animator document to a bounded PNG grid through one caller-owned wgpu device"
+
+# Its own workspace root so the sidecar is not a member of animator/Cargo.toml
+# and does not share a build with the editor or the parity consumers.
+[workspace]
+
+[dependencies]
+avengine-animator-render = { path = "../../animator/crates/render", features = ["wgpu"] }
+avengine-animator-runtime = { path = "../../animator/crates/runtime" }
+avengine-animator-schema = { path = "../../animator/crates/schema" }
+png = "=0.18.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The host chooses the backend. Metal is the machine the receipt was measured
+# on; no animator crate names it. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND`
+# lets a host select another wgpu backend without a rebuild.
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }

@@ -22,3 +22,4 @@ animator/editor/dist/
 /consumers/native-drawlist/Cargo.lock
 /consumers/native-render-host/Cargo.lock
 /consumers/native-frame-parity/Cargo.lock
+/consumers/native-preview/Cargo.lock
