@@ -93,6 +93,7 @@ import { RigSetup, SetupBones } from "./RigSetup";
 import { RigSemantics } from "./RigSemantics";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
+import { createBundledPackAssets } from "./examples/bundledCharacters";
 import { requiredImageIds } from "./assets/ImageBindings";
 import { SlotSetup } from "./SlotSetup";
 import { keyedTranslationHandles, previewGesture } from "./gizmo/pose";
@@ -2139,10 +2140,23 @@ const container = document.getElementById("root")!;
 installTooltips(container);
 const root = createRoot(container);
 createAnimatorSession()
-  .then((session) => {
+  .then(async (session) => {
     try {
+      // Orbit's illustration ships as portable artwork in the `orbit` example
+      // pack, so the demo and the example draw the same document art instead of
+      // a renderer-owned painter. A build without the example tree, or a failed
+      // fetch, still opens the rig: unbound parts stay reported and nothing
+      // throws, exactly like a project with missing artwork.
+      let images: ImageAssets | undefined;
+      try {
+        images = await createBundledPackAssets(JSON.parse(orbit), "orbit");
+      } catch {
+        images = undefined;
+      }
       session.loadJson(orbit);
-      root.render(<Workspace initial={{ session, filename: "orbit.json" }} />);
+      root.render(
+        <Workspace initial={{ session, filename: "orbit.json", images }} />,
+      );
     } catch (error) {
       session.dispose();
       throw error;

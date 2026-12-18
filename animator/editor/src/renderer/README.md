@@ -87,6 +87,7 @@ size without a per-frame readback.
 | Surface lost or outdated | Reconfigured in place; prepared frames and textures are kept |
 | Canvas context lost, then restored | The lost host is discarded and a new generation is built on a fresh canvas with the current document, plan and playhead |
 | Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
+| Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try WebGPU** retry |
 | Import or exception | Fallback with the exception message |
 
 A fallback ends the current presentation only: the stored preference is left
@@ -201,7 +202,9 @@ webgpu canvas pixels: 760x196, 144 colours, 20.4% non-uniform, 100.0% opaque
 repeat switch:  144 colours, 20.4% non-uniform
 unsaved edit:   note survived both switches, document name unchanged
 fallback copy:  93 characters with neither backend; WebGL2 takes over when
-                 WebGPU is missing or refused; a lost device: 90 characters
+                 WebGPU is missing or refused; a lost device rebuilds on one
+                 replacement device with 506 colours presented again; a device
+                 with no replacement keeps the preference and presents PixiJS
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror

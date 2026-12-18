@@ -203,9 +203,14 @@ export function ProjectFiles({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  function confirmDiscard(filename: string, warnBound: boolean) {
+  function confirmDiscard(filename: string) {
+    // Bound artwork is project data, not a local edit: a bundled example, a
+    // portable folder and the default demo carry their own images, and opening
+    // another project rebinds its own. Only an unsaved change can be lost, so
+    // only an unsaved change asks, while the sentence still names the bindings
+    // that will be replaced.
     const bound = registry.ids().length > 0;
-    return !(unsaved.current || (warnBound && bound)) || window.confirm(
+    return !unsaved.current || window.confirm(
       (bound ? "Local image bindings will be cleared. " : "") +
         (unsaved.current ? "Discard unsaved changes and open " : "Open ") +
         `${filename}?`,
@@ -217,7 +222,7 @@ export function ProjectFiles({
     async confirmOpen() {
       const base = stamp();
       await recovery.flush();
-      return !!current(base) && !busy() && !registry.loading && confirmDiscard("animator.ron", false);
+      return !!current(base) && !busy() && !registry.loading && confirmDiscard("animator.ron");
     },
   }));
 
@@ -240,7 +245,7 @@ export function ProjectFiles({
           : (draft?.project_label ?? file?.name ?? "Untitled.json");
     // Ask before the work starts for an example; its popup must not sit behind
     // a browser confirmation. Other sources keep their existing check.
-    if (example && !confirmDiscard(filename, true)) return;
+    if (example && !confirmDiscard(filename)) return;
     setReading(true);
     const controller = example ? beginLoading(exampleLabel(source)) : null;
     if (controller)
@@ -344,7 +349,7 @@ export function ProjectFiles({
         return;
       }
       // Example confirmation already ran before reading; other sources check here.
-      if (!example && !confirmDiscard(filename, !source || !!draft)) return;
+      if (!example && !confirmDiscard(filename)) return;
       if (draft) disconnectForRecovery();
       if (controller) abortIfRequested(controller.signal);
       opened({

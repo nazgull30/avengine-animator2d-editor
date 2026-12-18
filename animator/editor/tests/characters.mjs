@@ -66,6 +66,11 @@ try {
   assert.equal(await footer.innerText(), dirty);
   assert.equal(await clip.inputValue(), "wave");
   await choose("accept");
+  // The open binds the example's portable artwork after the document loads, so
+  // wait for the remounted project before screenshotting its stage canvas.
+  await page.waitForFunction(
+    () => document.querySelector(".documentName")?.textContent?.trim() === "Orbit",
+  );
   await canvas.waitFor();
   assert.equal(await clip.inputValue(), "wave");
   assert.doesNotMatch(await footer.innerText(), /missing|Cannot/);

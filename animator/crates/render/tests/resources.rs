@@ -14,8 +14,8 @@ mod gpu {
     use std::sync::Mutex;
 
     use avengine_animator_render::{
-        DrawItem, DrawList, Geometry, PreparedFrame, RenderResources, TargetFormat, TextureBinding,
-        TextureColorSpace, TextureImage,
+        BatchTexture, DrawItem, DrawList, Geometry, PreparedFrame, RenderResources, TargetFormat,
+        TextureBinding, TextureColorSpace, TextureImage,
     };
     use avengine_animator_schema::{AssetId, BlendMode, SlotColor};
     use wgpu::{Device, Queue};
@@ -391,5 +391,36 @@ mod gpu {
             .require(&asset)
             .expect("re-uploaded on the new device");
         assert_eq!(entry.size(), [2, 2]);
+    }
+
+    /// A document may name artwork the host never uploaded: a missing file, a
+    /// failed decode or an image edited away. The batch must resolve to the
+    /// placeholder, not to an error, so one absent file cannot fail a frame.
+    #[test]
+    fn a_batch_naming_unuploaded_artwork_resolves_to_the_placeholder() {
+        let Some(mut host) = require_host(1) else {
+            return;
+        };
+        let resident: AssetId = "resident".into();
+        let absent: AssetId = "absent".into();
+        let white = solid("resident", 1, 1, [255, 255, 255, 255]);
+        host.resources.load(&host.device, &host.queue, [&white]);
+        assert!(matches!(
+            host.resources.batch_texture(&resident),
+            BatchTexture::Resident(_)
+        ));
+        match host.resources.batch_texture(&absent) {
+            BatchTexture::Missing(asset) => assert_eq!(asset, &absent),
+            BatchTexture::Resident(_) => panic!("an unuploaded asset resolved to a texture"),
+        }
+        // The receipt stays a draw, not an error: the item keeps its geometry.
+        let frame = list(vec![quad(
+            "absent",
+            [4.0, 4.0],
+            [4.0, 4.0],
+            SlotColor::new(1.0, 1.0, 1.0, 1.0),
+        )]);
+        let format = TargetFormat::new(wgpu::TextureFormat::Rgba8Unorm).expect("format");
+        PreparedFrame::prepare(&host.device, &host.queue, format, &frame).expect("prepare");
     }
 }

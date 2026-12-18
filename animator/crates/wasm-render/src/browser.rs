@@ -9,8 +9,9 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use avengine_animator_render::{
-    BatchKey, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
-    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, Presentation, RenderResources,
+    BatchKey, BatchTexture, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches,
+    MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame,
+    Presentation, RenderResources,
     SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
@@ -202,7 +203,11 @@ pub struct BrowserRenderer {
     /// Host presentation for the next plan frame, or `None` for the recipe default.
     view: Option<PaneView>,
     frames: Vec<PreparedFrame>,
+    /// Batches the last [`BrowserRenderer::draw`] recorded.
     batches: Cell<u32>,
+    /// Textured batches the last [`BrowserRenderer::draw`] drew on the white
+    /// placeholder because their asset was never uploaded.
+    missing: Cell<u32>,
 }
 
 /// One canvas event listener: its event name, so [`Drop`] can detach it, and the
@@ -468,6 +473,7 @@ impl BrowserRenderer {
             #[cfg(feature = "webgl")]
             context_listeners: Vec::new(),
             batches: Cell::new(0),
+            missing: Cell::new(0),
         }
     }
 
@@ -629,6 +635,17 @@ impl BrowserRenderer {
     #[must_use]
     pub fn last_batches(&self) -> u32 {
         self.batches.get()
+    }
+
+    /// Textured batches the last [`BrowserRenderer::draw`] drew on the host's
+    /// white texel because their asset was never uploaded.
+    ///
+    /// A missing artwork file is reported here instead of failing the frame, so
+    /// a placeholder silhouette is visible in the receipt rather than silent.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn missing_texture_batches(&self) -> u32 {
+        self.missing.get()
     }
 
     /// Sample one clip, build its shared Rust frame and prepare its buffers.
@@ -857,6 +874,7 @@ impl BrowserRenderer {
             return 3;
         };
         self.batches.set(0);
+        self.missing.set(0);
         let target_px = [self.width as f32, self.height as f32];
         let host = BatchHost {
             device: &self.device,
@@ -866,6 +884,7 @@ impl BrowserRenderer {
             resources: &self.resources,
             target_px,
             batches: &self.batches,
+            missing: &self.missing,
         };
         let mut encoder = self
             .device
@@ -1679,6 +1698,7 @@ struct BatchHost<'a> {
     resources: &'a RenderResources,
     target_px: [f32; 2],
     batches: &'a Cell<u32>,
+    missing: &'a Cell<u32>,
 }
 
 impl HostBatches for BatchHost<'_> {
@@ -1691,13 +1711,17 @@ impl HostBatches for BatchHost<'_> {
     ) {
         self.batches.set(self.batches.get() + 1);
         let (view, texture_px) = match &key.texture {
-            Some(asset) => {
-                let texture = self
-                    .resources
-                    .require(asset)
-                    .expect("every textured batch has a resident asset");
-                (texture.view(), texture.size())
-            }
+            Some(asset) => match self.resources.batch_texture(asset) {
+                BatchTexture::Resident(texture) => (texture.view(), texture.size()),
+                // A document may name artwork this host never received. The
+                // PixiJS stage draws that attachment as an untextured
+                // silhouette, so the host binds its own white texel and counts
+                // the batch instead of trapping the whole frame.
+                BatchTexture::Missing(_) => {
+                    self.missing.set(self.missing.get() + 1);
+                    (&self.pipelines.white, [1, 1])
+                }
+            },
             None => (&self.pipelines.white, [1, 1]),
         };
         let uniforms = match kind {

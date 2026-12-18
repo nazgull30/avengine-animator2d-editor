@@ -107,7 +107,7 @@ pub use gpu_atlas::{
 mod resources;
 
 #[cfg(feature = "wgpu")]
-pub use resources::{RenderResources, ResourceStats};
+pub use resources::{BatchTexture, RenderResources, ResourceStats};
 
 #[cfg(feature = "wgpu")]
 mod wgpu_bridge;

@@ -48,6 +48,18 @@ The `webgpu/` package is fetched once on the WebGPU path and never on the
 WebGL2 path. The `webgl2/` package is fetched once on the fallback path. The
 PixiJS canvas is `visibility: hidden` while the Rust stage presents, so a blank
 Rust canvas cannot be masked by PixiJS.
+The matrix above never edits a rig after a switch. That gap now has its own
+focused check: from `animator/editor` run
+`node tests/rust-stage-live-edits.mjs ../../runs/rust-stage-live-edits` after
+`npm run build:pages`. It switches Orbit → Ribbon, grabs the first cubic
+tangent (`1 control1`) of the Ribbon bone path, drags it 36×24 px, cancels
+with Escape, drags again, checks one Undo and one Redo, then opens the
+pennant mesh fixture and moves vertex 0, and finally switches back to Orbit
+and changes the Head rest angle from 0 to 42. One run on WebGPU (Metal)
+measured a committed tangent delta of +22.77 / −15.18 rig units at a stage
+scale of 1.58, 12 stage paints during the uncommitted preview, one revision
+per commit, no revision from Escape, and no page error on any backend
+switch.
 
 ## Findings
 

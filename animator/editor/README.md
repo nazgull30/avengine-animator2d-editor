@@ -24,6 +24,7 @@ To verify, build the editor and run `NODE_PATH="$PWD/../../runs/node_modules" no
 Release to commit one undoable change, or press **Escape** to cancel. This edits the path for all clips, not animation keys. Alt-drag to pan. Collapse the entry to return to joint or mesh tools. Create constraints and set chain, spacing, start distance and open/closed state in the document or through MCP; stage edits preserve those settings.
 
 After building, run `node tests/path-stage.mjs dist ../../runs/path-stage` from `animator/editor` with the Playwright setup below. It checks open and closed synthetic paths, both cubic tangent handles, the previewed pose matching the committed one, live pose displacement, cancellation, undo/redo, JSON reload and a line edit on a disposable Orbit copy.
+The same gestures are checked on the Rust stage after project switches: `node tests/rust-stage-live-edits.mjs ../../runs/rust-stage-live-edits` serves the built `dist`, switches Orbit → Ribbon, previews and cancels a bone-path tangent drag with Escape, checks that one Undo reverts it, then moves a mesh vertex after opening a second project and edits a rest-pose joint after switching back to Orbit, reading the stage receipts (`data-revision`, `data-draft`, `data-paints`) instead of pixels. It presents on WebGPU and, with `AVENGINE_FORCE_WEBGL2=1`, runs the same edits on the WebGL2 fallback backend.
 
 **Modifier type** appends one of eight entries — Look at, Rotation limit, Spring bone, Foot lock, Two-bone IK, Copy transform, Parameter driver or Weighted path — to the end of the stack for the selected joint. Legacy IK and transform entries keep their original form and parameters, and an entry that cannot be enabled keeps its checkbox disabled. Parameter drivers run first in dependency order. The remaining entries evaluate top to bottom, each on the pose left by the entries above it. The checkbox enables an entry and **Base influence %** is its constant weight; the **Influence** block keys that weight for the active clip only, with keys replacing the base value and the base value holding where the clip has no keys. A disabled or zero-weight entry is skipped. Deleting an entry removes its influence keys from every clip. Each action is one undo step, and the first action that needs an extended entry, an influence key or a bake upgrades the document to at least schema v2 in that same revision; only the [schema](../README.md#constraints-ik-and-the-modifier-stack) and [command](../crates/document/README.md#modifier-stack-constraints) references define the fields.
 
@@ -90,7 +91,7 @@ Open the flag beside the frame rate to see the last 12 [WASM playback events](..
 
 Use **Notes** on the joint-track rows or its **+** to add free-form commentary anchored to the current clip and playhead. Click a note marker to seek its exact time and edit its seconds or text; **Delete note** removes only that entry. Notes are stored in the document's `clip_notes` list with the clip ID, so different clips stay isolated, renaming a clip keeps its notes, and projects without the field open with zero notes. Each edit is one undo step. After building, run `node tests/notes.mjs <capture-dir>` with external Playwright and Chromium to cover legacy documents, add/edit/delete, validation, undo/redo, JSON reopen, clip isolation, rename and track locks.
 
-Setup shows frame zero and the [image bindings panel](src/assets/README.md). Orbit has no image attachments. Animate shows the Wave clip; drag the ruler or tracks to scrub, use Space to play/pause and arrow keys to step. The clock reads seconds:frames at 24 fps. Joint rows summarize all three transform channels. Preview hides the editing overlays.
+Setup shows frame zero and the [image bindings panel](src/assets/README.md). Orbit binds its illustrated parts from the `orbit` example pack, the same portable `textures` map any project uses. Animate shows the Wave clip; drag the ruler or tracks to scrub, use Space to play/pause and arrow keys to step. The clock reads seconds:frames at 24 fps. Joint rows summarize all three transform channels. Preview hides the editing overlays.
 
 In **Graph**, select Position X/Y, Rotation or Scale X/Y to see the joint’s authored values against seconds, before the stack. Click a diamond to seek its exact time or scrub the plot in frames. **Outgoing** edits the segment from the highlighted key to the next one; the last key has no outgoing segment. Choose Stepped, Linear or Cubic Bézier. Drag either colored handle in the normalized easing plot (one undo per release), or edit its matching fields with Enter or blur; Escape cancels a field. X is clamped to 0–1, while Y may overshoot. Both components of a vector share the easing. Change key values in the Inspector and add or move keys in Animate.
 
@@ -482,17 +483,27 @@ stage canvas selects joints and pans with the same pointer rules as PixiJS. See
 selection, lifecycle, presentation, fallback, recovery, the evaluation plan and
 the single transport clock rules.
 
+Orbit's illustration is project data, not renderer code: the default demo and
+the `orbit` example declare `textures` and draw image attachments, generated from
+[`src/orbitArt.ts`](src/orbitArt.ts) by
+[`tools/orbit-artwork/generate.mjs`](tools/orbit-artwork/generate.mjs). PixiJS,
+both Rust backends, clean captures and exports therefore sample the same pixels;
+the older shape-only mapping in `Stage.tsx` remains only for documents without
+`textures`.
+
 ```sh
 node --test tests/renderer-choice.mjs     # choice, localized copy, package manifest
 node --test tests/renderer-backends.mjs    # order, fresh canvas, lifecycle, fallback package
 node --test tests/editor-camera.mjs        # camera, picking, DPR, mirror, pan
 npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
-node tests/webgpu-stage.mjs               # production pixels, both switches, failures
+node tests/webgpu-stage.mjs               # production pixels, both switches, device recovery, failures
 node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
+node tests/renderer-large-project.mjs      # generated large project on both Rust backends, placeholder batches, pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 NODE_PATH="$PWD/../../runs/node_modules" node tests/browser-renderer-compatibility.mjs  # browser/adapter matrix, recovery, switching, device counts, timing
+NODE_PATH="$PWD/../../runs/node_modules" node tests/orbit-artwork-colors.mjs  # Orbit foreground colours vs PixiJS on both Rust backends, switching, clean export
 ```
 
 Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):

@@ -92,9 +92,17 @@ try {
   await clips.filter({ hasText: "Reach" }).waitFor({ state: "attached" });
   assert.deepEqual(await clips.allTextContents(), ["Wave", "Reach"]);
   await capture("orbit");
-  // The example uses shapes. Give two of them distinct original PNGs so a
-  // replacement, dropped binding or re-encoded image is observable in the ZIP.
-  const textured = ron.replace('name: "Orbit",', `name: "Textured Orbit",
+  // The shipped example is illustrated. Derive the shape-only rig this scenario
+  // needs by dropping its artwork bindings, then give two envelopes distinct
+  // original PNGs so a replacement, dropped binding or re-encoded image is
+  // observable in the ZIP.
+  const shapes = ron
+    .replace(/\n {4}textures: \{[\s\S]*?\n {4}\},/, "")
+    .replace(
+      /kind: "image",\n(\s*)asset: "orbit\.[^"]+",\n\s*region: None,/g,
+      'kind: "rect",',
+    );
+  const textured = shapes.replace('name: "Orbit",', `name: "Textured Orbit",
     textures: {"left": "parts/left.png", "right": "parts/right.png"},`);
   await mkdir(resolve(project, "parts"), { recursive: true });
   let document = textured;
@@ -194,6 +202,13 @@ try {
   assert.equal(await button("Project").getAttribute("aria-expanded"), "false");
   // Start with an unbound v1 rig, then race a pending open with an image edit.
   const rig = JSON.parse(await readFile("demo/orbit.json", "utf8"));
+  // Strip the shipped portable artwork so this stays the unbound rig the race
+  // needs, then point one envelope at a texture the project does not carry.
+  delete rig.textures;
+  for (const skin of rig.skins)
+    for (const slot of skin.slots)
+      for (const entry of slot.attachments)
+        entry.kind = { kind: "rect", size: entry.kind.size };
   const attachment = rig.skins[0].slots[0].attachments[0];
   attachment.kind = {
     kind: "image",
