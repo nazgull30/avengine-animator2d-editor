@@ -23,6 +23,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { captureMetrics, decodePng } from "./png-metrics.mjs";
 
 const require = createRequire(import.meta.url);
 let webkit;
@@ -254,8 +255,8 @@ try {
 
   // 3. The built WebGL2 package on WebKit, when this checkout has one. WebKit
   // has no WebGPU, so this is the fallback path a real Safari 18 takes. Either
-  // the Rust host presents, or its init panics and the budget falls back; a
-  // third state - still starting - fails the run.
+  // the Rust host presents real pixels, or its init panics and the budget falls
+  // back; a third state - still starting - fails the run.
   const builtWebgl2 = await readFile(join(dist, "webgl2", "manifest.json"), "utf8")
     .then(() => true)
     .catch(() => false);
@@ -303,11 +304,36 @@ try {
       result.kind === "fallback" || result.backend === "webgl2",
       `WebKit neither presented nor fell back: ${JSON.stringify(result)}`,
     );
-    evidence.coverage.realWebgl2 = { ...result, elapsedMs, pageErrors };
+    // Real WebKit pixels, not a receipt: the presented canvas is read back as
+    // text metrics from a screenshot, so a blank or garbage surface fails here
+    // instead of being inferred from draw code and item count.
+    let metrics = null;
+    if (result.kind !== "fallback") {
+      const canvas = page.locator('[data-renderer="webgpu"] canvas').first();
+      await canvas.waitFor();
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        await page.evaluate(
+          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+        );
+        metrics = captureMetrics(decodePng(await canvas.screenshot()));
+        if (metrics.opaque > 0.9 && metrics.nonUniform > 0.02) break;
+        await page.waitForTimeout(200);
+      }
+      assert.ok(metrics.opaque > 0.9, `the WebKit canvas is opaque: ${JSON.stringify(metrics)}`);
+      assert.ok(
+        metrics.nonUniform > 0.02,
+        `the WebKit canvas presents artwork: ${JSON.stringify(metrics)}`,
+      );
+    }
+    evidence.coverage.realWebgl2 = { ...result, elapsedMs, metrics, pageErrors };
     note(
       `webkit ${evidence.browser} real WebGL2 package: ${result.backend ?? "fallback"} after ` +
         `${(elapsedMs / 1000).toFixed(1)} s; draw ${result.drawCode}, ${result.items} items, ` +
-        `${result.canvases} canvas; page errors ${pageErrors.length}`,
+        `${result.canvases} canvas; ` +
+        (metrics
+          ? `${metrics.colours} colours ${(metrics.nonUniform * 100).toFixed(1)}% non-uniform; `
+          : "no pixels presented; ") +
+        `page errors ${pageErrors.length}`,
     );
     await third.close();
   }
