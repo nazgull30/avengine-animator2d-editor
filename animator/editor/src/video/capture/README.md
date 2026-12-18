@@ -107,10 +107,13 @@ dialog and the `animator_export_video` bridge share. It keeps the existing
 - **One renderer**: video files and PNG sequences both capture here. A browser
   without WebGPU opens the same session on the WebGL2 fallback package, so a
   missing adapter is a capture error, not a reason to switch renderers.
-- **Document, not preview pose**: a capture evaluates the committed RON, so an
-  export renders that revision. The dialog no longer offers the editor preview
-  pose (mix layers, angle-preset degrees, mirroring) because no capture plan
-  can express one.
+- **Preview pose**: the dialog's `Use Preview` export installs the plan
+  [`preview.ts`](preview.ts) builds from the live Preview settings - the mix
+  layer stack, the crossfade, the angle modifier preset and the mirrored
+  surface - and reflects it once on X, so the posed preview renders through
+  the same session as the committed document without mutating it.
+- **Document by default**: without that plan a capture evaluates the
+  committed RON, so an export renders that revision.
 - **CLI and MCP**: both now reach the same selector, so their envelopes, caps,
   progress and cancellation shapes are unchanged.
 

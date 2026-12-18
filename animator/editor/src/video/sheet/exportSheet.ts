@@ -12,6 +12,7 @@ import type { ImageAssets } from "../../imageAssets";
 import type { AnimatorSession } from "../../session";
 import type { EncodedSheet } from "./encode";
 import type { SheetOptions } from "./plan";
+import type { PreviewCapture } from "../capture/preview";
 
 export type { SheetInfo } from "./encode";
 export type { SheetOptions } from "./plan";
@@ -31,7 +32,8 @@ export async function exportSpriteSheet(
   options: SheetOptions,
   signal: AbortSignal,
   progress: (fraction: number) => void,
+  preview?: PreviewCapture,
 ): Promise<EncodedSheet> {
   const { exportCaptureSheet } = await import("../../capture/export");
-  return exportCaptureSheet(session, images, options, signal, progress);
+  return exportCaptureSheet(session, images, options, signal, progress, preview ? { preview } : {});
 }

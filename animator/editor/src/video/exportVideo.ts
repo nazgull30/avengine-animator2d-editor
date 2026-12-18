@@ -13,10 +13,11 @@
  * `./render/fit`; the capture session and the encoder are imported lazily at the
  * point of use.
  *
- * An editor preview pose (mix layers, angle-preset degrees, mirroring) has no
- * capture-plan equivalent, because a capture evaluates the committed document.
- * The export therefore renders that document, and the dialog no longer offers a
- * posed preview of the file it is about to write.
+ * An editor Preview pose is not part of the document: a mix layer stack, a
+ * crossfade, the angle modifier and mirroring are preview-only state. A caller
+ * that owns that pose passes its capture plan, so the posed preview exports
+ * through the same session and the same encoder as the committed document;
+ * without a plan the export renders the document text itself.
  */
 import type { ImageAssets } from "../imageAssets";
 import type { AnimatorSession } from "../session";
@@ -29,12 +30,18 @@ export { VideoExportError } from "./render/plan";
 /**
  * Editor-only pose snapshot of the live Preview surface.
  *
- * Kept so the dialog and the bridge still share one shape; a capture renders the
- * document, so this no longer changes the pixels an export writes.
+ * `sample` is the pose the live stage draws, while `plan` names the same pose
+ * as the capture plan JSON the shared Rust renderer installs: a mix layer
+ * stack, a crossfade, one clean clip or the angle modifier. `plan` is optional
+ * because a caller that only samples the session has no capture plan to name,
+ * and then no export of the posed preview is offered.
+ *
+ * The dialog and the bridge share this one shape.
  */
 export type PreviewPose = {
   readonly clip: string;
   readonly mirrored: boolean;
+  readonly plan?: (skin: string) => string;
   readonly sample: (skin: string, time_s: number) => ReturnType<AnimatorSession["sample"]>;
 };
 
@@ -77,6 +84,7 @@ export async function exportVideo(
   options: VideoOptions,
   signal: AbortSignal,
   progress: (fraction: number) => void,
+  preview?: PreviewPose,
 ): Promise<EncodedVideo> {
   const settings = validateOptions(options);
   if (!signal || typeof signal.aborted !== "boolean") {
@@ -93,15 +101,18 @@ export async function exportVideo(
     throw new VideoExportError("invalid_input", "The session has no document to export");
   }
 
+  const { document, revision } = session.snapshot();
+  const skin = resolveSkin(document, options.skin);
+  // The posed preview, when the caller owns one for this exact export.
+  const posed = preview?.plan ? { plan: preview.plan(skin), mirrored: preview.mirrored } : undefined;
+
   // Entry names, one-based padding and the stored archive come from the shared
   // PNG worker, which captures its own reel through the same path.
   if (settings.format === "png") {
     const { exportCapturePngZip } = await import("../capture/export");
-    return exportCapturePngZip(session, images, options, signal, progress);
+    return exportCapturePngZip(session, images, options, signal, progress, posed ? { preview: posed } : {});
   }
 
-  const { document, revision } = session.snapshot();
-  const skin = resolveSkin(document, options.skin);
   const { format, size, fps, transparent, background, maxBytes } = settings;
   const reel = planReel(document, options.clip, fps, settings.repeats);
   const { editorCaptureSource } = await import("../capture/editor");
@@ -122,6 +133,7 @@ export async function exportVideo(
     skin,
     background: transparent ? "transparent" : (background as `#${string}`),
     signal,
+    ...(posed ? { plan: posed.plan, mirrored: posed.mirrored } : {}),
   });
   let failure: unknown = null;
 

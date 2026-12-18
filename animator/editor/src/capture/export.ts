@@ -24,6 +24,7 @@ import { decodePngBase64, capturePngSequence } from "./png";
 import { captureSpriteSheet, type CaptureSheet } from "./sheet";
 import type { CaptureSource } from "./frame";
 import { CaptureRequestError, type CaptureCamera } from "./request";
+import type { PreviewCapture } from "../video/capture/preview";
 import { zipPngEntries } from "../video/codec/png";
 import type { VideoOptions } from "../video/exportVideo";
 import type { EncodedVideo } from "../video/encode";
@@ -51,6 +52,13 @@ export type CaptureExportOptions = {
    * padding the preview uses; an automation caller may name one instead.
    */
   readonly camera?: CaptureCamera;
+  /**
+   * Posed Preview plan and mirroring, or omitted for the document text.
+   *
+   * A PNG archive and a sprite sheet render every frame through the same
+   * plan, so an export of the posed preview matches the video formats.
+   */
+  readonly preview?: PreviewCapture;
 };
 
 /** Whether the studio is presenting with the renderer that has a capture path. */
@@ -175,6 +183,9 @@ export async function exportCapturePngZip(
       alpha: settings.transparent ? 0 : 1,
       signal,
       onProgress: afterFit(progress),
+      ...(exportOptions.preview
+        ? { plan: exportOptions.preview.plan, mirror_x: exportOptions.preview.mirrored }
+        : {}),
     },
     exportOptions,
   );
@@ -248,6 +259,9 @@ export async function exportCaptureSheet(
       columns: settings.columns,
       signal,
       onProgress: afterFit(progress),
+      ...(exportOptions.preview
+        ? { plan: exportOptions.preview.plan, mirror_x: exportOptions.preview.mirrored }
+        : {}),
     },
     exportOptions,
   );

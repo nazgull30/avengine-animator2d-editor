@@ -13,6 +13,7 @@
 import type { ImageAssets } from "../../imageAssets";
 import type { AnimatorSession } from "../../session";
 import type { EncodedVideo } from "../encode";
+import type { PreviewCapture } from "./preview";
 import type { VideoOptions } from "../exportVideo";
 
 /** Inputs shared by the editor dialog and the bridge video job. */
@@ -22,6 +23,11 @@ export type SelectedVideoExport = {
   readonly options: VideoOptions;
   readonly signal: AbortSignal;
   readonly progress: (fraction: number) => void;
+  /**
+   * Posed Preview plan and mirroring this request renders, or `undefined`
+   * for the committed document text.
+   */
+  readonly preview?: PreviewCapture;
 };
 
 /**
@@ -33,10 +39,11 @@ export type SelectedVideoExport = {
 export async function exportSelectedVideo(
   request: SelectedVideoExport,
 ): Promise<EncodedVideo> {
+  const previewOptions = request.preview ? { preview: request.preview } : {};
   const { session, images, options, signal, progress } = request;
   if (options.format === "png") {
     const { exportCapturePngZip } = await import("../../capture/export");
-    return exportCapturePngZip(session, images, options, signal, progress);
+    return exportCapturePngZip(session, images, options, signal, progress, previewOptions);
   }
   const { document } = session.snapshot();
   const { editorCaptureSource } = await import("../../capture/editor");
@@ -50,5 +57,5 @@ export async function exportSelectedVideo(
     );
   }
   const { exportCaptureVideo } = await import("./export");
-  return exportCaptureVideo(source, document, options, undefined, signal, progress);
+  return exportCaptureVideo(source, document, options, undefined, signal, progress, undefined, request.preview);
 }

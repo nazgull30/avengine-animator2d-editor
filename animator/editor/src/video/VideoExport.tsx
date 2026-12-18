@@ -6,6 +6,7 @@ import type { GifTimeline } from "./codec/gif";
 import type { WebpTimeline } from "./codec/webp";
 import type { PreviewPose, VideoOptions } from "./exportVideo";
 import type { SheetInfo } from "./sheet/exportSheet";
+import type { PreviewCapture } from "./capture/preview";
 import { MAX_PADDING, MAX_CELL, MIN_CELL, type SheetOptions } from "./sheet/plan";
 import {
   DEFAULT_EXPORT_SETTINGS,
@@ -82,6 +83,7 @@ function VideoDialog({
   clips,
   clipLabels,
   clip: current,
+  previewPose,
   skins,
   skinLabels,
   skin: active,
@@ -91,6 +93,15 @@ function VideoDialog({
   const job = useRef<AbortController | null>(null);
   const [clip, setClip] = useState(current ?? "");
   const [skin, setSkin] = useState(active);
+  const [usePreview, setUsePreview] = useState(true);
+  // The posed preview applies only to the clip it was taken on, exactly like
+  // the Preview surface that produced it.
+  const matchingPreview = previewPose?.clip === clip ? previewPose : undefined;
+  /** Posed plan this export renders, or `undefined` for the document text. */
+  const posed =
+    usePreview && matchingPreview?.plan
+      ? { plan: matchingPreview.plan(skin), mirrored: matchingPreview.mirrored }
+      : undefined;
   const [format, setFormat] = useState<ExportFormat>(DEFAULT_EXPORT_SETTINGS.format);
   const [preset, setPreset] = useState<VideoOptions["preset"]>(
     DEFAULT_EXPORT_SETTINGS.preset,
@@ -243,9 +254,17 @@ function VideoDialog({
     settings: VideoOptions,
     signal: AbortSignal,
     progress: (fraction: number) => void,
+    posed: PreviewCapture | undefined,
   ) {
     const { exportCapturePngZip } = await import("../capture/export");
-    return exportCapturePngZip(session, images, settings, signal, progress);
+    return exportCapturePngZip(
+      session,
+      images,
+      settings,
+      signal,
+      progress,
+      posed ? { preview: posed } : {},
+    );
   }
 
   /** The sprite sheet: the same capture path, laid out by the shared plan. */
@@ -253,9 +272,17 @@ function VideoDialog({
     options: SheetOptions,
     signal: AbortSignal,
     progress: (fraction: number) => void,
+    posed: PreviewCapture | undefined,
   ) {
     const { exportCaptureSheet } = await import("../capture/export");
-    return exportCaptureSheet(session, images, options, signal, progress);
+    return exportCaptureSheet(
+      session,
+      images,
+      options,
+      signal,
+      progress,
+      posed ? { preview: posed } : {},
+    );
   }
   async function render() {
     if (job.current || result || !clips.length) return;
@@ -284,6 +311,7 @@ function VideoDialog({
           },
           signal,
           report,
+          posed,
         );
         if (signal.aborted) return;
         if (!blob.size || blob.size > maxBytes) {
@@ -311,13 +339,14 @@ function VideoDialog({
       // worker and the video formats share the selector's reel plan.
       const blob =
         format === "png"
-          ? await pngWithCapture(settings, signal, report)
+          ? await pngWithCapture(settings, signal, report, posed)
           : await exportSelectedVideo({
               session,
               images,
               options: settings,
               signal,
               progress: report,
+              preview: posed,
             });
       if (signal.aborted) return;
       const cap = isStatic(format) ? maxBytes : (bytes ?? maxBytes);
@@ -430,6 +459,18 @@ function VideoDialog({
                 ))}
               </select>
             </label>
+            {matchingPreview?.plan && (
+              <div className="videoBackground">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={usePreview}
+                    onChange={(event) => setUsePreview(event.target.checked)}
+                  />
+                  Use Preview
+                </label>
+              </div>
+            )}
             <div className="videoPair">
               <label>
                 Skin

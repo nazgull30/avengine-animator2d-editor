@@ -11,7 +11,8 @@
 
 use avengine_animator_render::{DrawList, Frame, Geometry, Presentation};
 use avengine_animator_runtime::{
-    CrossfadeRequest, DiscreteTrackPolicy, MixLayer, MixLayerMode, MixRequest, SampleRequest,
+    AngleModifierPreset, CrossfadeRequest, DiscreteTrackPolicy, MixLayer, MixLayerMode, MixRequest,
+    SampleRequest, sample_angle_modifier,
 };
 use avengine_animator_schema::{AnimDocument, ClipId, MaskId, PoseId, SkinId};
 use serde::Deserialize;
@@ -55,6 +56,22 @@ pub struct CrossfadePlan {
     pub mask: Option<MaskId>,
 }
 
+/// One additive angle-modifier pose applied to the primary clip.
+///
+/// The preset is the editor's own preview-only contract, the same JSON
+/// `sample_angle_json` takes, so a capture renders exactly the pose the editor
+/// preview shows. The plan carries no time: the fade envelope is resolved at
+/// the playhead of every sampled frame.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnglePlan {
+    /// Additive preset: clip, per-joint weights and signed degree limits.
+    pub preset: AngleModifierPreset,
+    /// Caller angle in degrees; `0` samples the clip unchanged.
+    #[serde(default)]
+    pub angle_deg: f64,
+}
+
 /// One browser evaluation request: active skin, pose, clip and optional mix.
 ///
 /// The plan carries no time: every layer time is relative to the playhead, so
@@ -78,6 +95,13 @@ pub struct Evaluation {
     /// Two-clip crossfade, or `None` for a layer stack.
     #[serde(default)]
     pub crossfade: Option<CrossfadePlan>,
+    /// Additive angle-modifier pose sampled on the primary clip, or `None`.
+    ///
+    /// Exclusive with `layers` and `crossfade`: the editor preview shows either
+    /// a mix, a crossfade or an angle pose, so a plan asking for both is
+    /// rejected instead of silently picking one.
+    #[serde(default)]
+    pub angle: Option<AnglePlan>,
 }
 
 fn unit_weight() -> f64 {
@@ -133,6 +157,24 @@ impl Evaluation {
             check_clip(&crossfade.clip)?;
             if let Some(mask) = &crossfade.mask {
                 check_mask(mask)?;
+            }
+        }
+        if let Some(angle) = &self.angle {
+            if !self.layers.is_empty() || self.crossfade.is_some() {
+                return Err("an angle pose cannot be combined with a mix".to_owned());
+            }
+            if !angle.angle_deg.is_finite() {
+                return Err("angle_deg must be finite".to_owned());
+            }
+            angle
+                .preset
+                .validate(document)
+                .map_err(|error| error.to_string())?;
+            if self.clip.as_ref() != Some(&angle.preset.clip) {
+                return Err(format!(
+                    "the angle preset targets clip {}",
+                    angle.preset.clip
+                ));
             }
         }
         Ok(())
@@ -209,6 +251,20 @@ pub fn frame_at(
             discrete_policy: DiscreteTrackPolicy::default(),
         };
         return Frame::from_mix(document, &request, presentation)
+            .map_err(|error| error.to_string());
+    }
+    if let Some(angle) = &evaluation.angle {
+        let request = SampleRequest {
+            clip: evaluation.clip.clone(),
+            pose: evaluation.pose.clone(),
+            skin: evaluation.skin.clone(),
+            time_s,
+        };
+        // The runtime applies the offsets before the constraint pass, exactly
+        // like the editor's own angle preview, so both render one pose.
+        let sampled = sample_angle_modifier(document, &request, &angle.preset, angle.angle_deg)
+            .map_err(|error| error.to_string())?;
+        return Frame::from_sampled(document, &sampled, presentation)
             .map_err(|error| error.to_string());
     }
     let request = SampleRequest {

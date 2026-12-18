@@ -20,6 +20,7 @@ import type { CaptureCamera } from "../../capture/request";
 import { throwIfAborted } from "../codec/errors";
 import { VideoExportError } from "../render/plan";
 import { frameAt, type Reel } from "../render/plan";
+import { mirroredCamera } from "./preview";
 
 /** Background a captured frame is composited onto. */
 export type CaptureVideoBackground = `#${string}` | "transparent";
@@ -57,6 +58,10 @@ export type CaptureVideoOptions = {
   readonly skin: string;
   /** Named pose applied before each clip, or `null`. */
   readonly pose?: string | null;
+  /** Explicit evaluation plan JSON, installed instead of the clip plan. */
+  readonly plan?: string;
+  /** True when the frames are the mirrored Preview surface. */
+  readonly mirrored?: boolean;
   /** Presentation camera in target pixels; omitted fits every reel clip. */
   readonly camera?: CaptureCamera;
   readonly background: CaptureVideoBackground;
@@ -140,6 +145,7 @@ async function fitCamera(
     skin,
     pose: options.pose ?? null,
     frames,
+    ...(options.plan ? { plan: options.plan } : {}),
   });
 }
 
@@ -166,7 +172,10 @@ export async function openCaptureVideoFrames(
   });
   let camera: CaptureCamera;
   try {
-    camera = options.camera ?? (await fitCamera(session, options));
+    const fitted = options.camera ?? (await fitCamera(session, options));
+    // A mirrored Preview surface reflects the finished frame once about its
+    // own vertical centre, so the export keeps the fitted content in place.
+    camera = options.mirrored ? mirroredCamera(fitted, size) : fitted;
   } catch (error) {
     session.close();
     throw error;
@@ -216,6 +225,7 @@ export async function openCaptureVideoFrames(
         clip: frame.clip,
         skin,
         pose: options.pose ?? null,
+        ...(options.plan ? { plan: options.plan } : {}),
         time_s: frame.time_s,
         camera,
         // The source owns the background: the capture leaves it clear and this
