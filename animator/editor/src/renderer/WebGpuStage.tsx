@@ -94,6 +94,14 @@ export type WebGpuStageProps = {
     ids(): readonly string[];
     decoded(id: string): DecodedImage | undefined;
   };
+  /**
+   * Image-asset generation: bumps when a file binds or finishes decoding.
+   *
+   * The stage uploads art as it becomes available, so artwork bound after
+   * the generation opened still reaches the pixels instead of leaving the
+   * slot on the host's white placeholder for the rest of the generation.
+   */
+  assets_generation?: number;
   /** Editor camera shared with the Canvas2D overlays and the hit test. */
   camera: Camera;
   /** Document rig units per CSS pixel conversion. */
@@ -137,6 +145,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
   /** Uploads for one generation, so a paint waits for its textures. */
   const uploads = React.useRef<Promise<void>>(Promise.resolve());
   const present = React.useRef<() => void>(() => {});
+  /** Take artwork that decoded after the generation opened. */
+  const refreshAssets = React.useRef<() => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
   const paints = React.useRef(0);
@@ -375,6 +385,37 @@ export function WebGpuStage(props: WebGpuStageProps) {
     };
     present.current = schedule;
 
+    // Artwork can become available after a generation opened: a bound file
+    // decodes asynchronously and a restored project may hand over its images
+    // later. Upload whatever became resident since the last pass and repaint,
+    // so a palette-mapped slot never samples the white placeholder - whose
+    // unit luminance would resolve the two-color tint to its light end - for
+    // the rest of the generation.
+    const uploadDecoded = () => {
+      const generation = active.current;
+      if (!alive() || !generation || !generation.ready) return;
+      const pending = props_.current.assets
+        .ids()
+        .filter(
+          (id) =>
+            !generation.uploaded.has(id) &&
+            props_.current.assets.decoded(id) !== undefined,
+        );
+      if (pending.length === 0) return;
+      uploads.current = uploads.current
+        .then(async () => {
+          for (const id of pending) {
+            if (active.current !== generation) return;
+            if (generation.uploaded.has(id)) continue;
+            await upload(generation, id);
+          }
+        })
+        .then(() => {
+          if (active.current === generation) schedule();
+        });
+    };
+    refreshAssets.current = uploadDecoded;
+
     const resize = () => {
       const generation = active.current;
       if (!generation || !alive()) return;
@@ -490,6 +531,9 @@ export function WebGpuStage(props: WebGpuStageProps) {
         await uploads.current;
         if (active.current !== generation) return;
         generation.ready = true;
+        // An image that decoded while the generation was still opening was
+        // skipped by the first pass; take it before the first paint.
+        uploadDecoded();
         observer ??= new ResizeObserver(resize);
         observer.observe(container);
         watchRatio();
@@ -646,6 +690,16 @@ export function WebGpuStage(props: WebGpuStageProps) {
   React.useEffect(() => {
     if (host.current) host.current.dataset.revision = String(props.revision ?? 0);
   }, [props.revision]);
+
+  // Artwork that decodes after the generation opened - a freshly bound file, a
+  // restored project, a re-imported asset - is uploaded here instead of
+  // staying a white placeholder. A missing texture flattens the two-color
+  // tint, so an un-uploaded image turns a keyed dark end into a document-only
+  // change while its light end keeps drawing.
+  React.useEffect(() => {
+    refreshAssets.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.assets_generation]);
 
   // Zoom and pan paint from the same shared transform as the overlays.
   const cameraKey = JSON.stringify([

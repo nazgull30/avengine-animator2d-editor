@@ -11,7 +11,7 @@ use crate::document::{
     MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset,
     ParameterChannel, Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
 };
-use crate::color::{SlotColor, SlotColorKey};
+use crate::color::{SlotColor, SlotColorKey, SlotTintLayer};
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
 use crate::path::{
@@ -3257,6 +3257,72 @@ fn validate_locked_keys(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_color_keys` list.
+///
+/// Slot tint key locks are a v7 construct: a document carrying them must
+/// declare v7, because only a v7 document may hold the color track they name.
+/// The field is skipped while empty, so a legacy rig keeps validating and
+/// keeps its exact bytes. Each entry must name an existing clip and slot and an
+/// existing key of that slot's track for the addressed layer at the exact time;
+/// the same clip, slot, layer and time may appear only once. The list order is
+/// the authored order and is not normalized because the lock list is replaced
+/// as a whole by `set_locked_color_keys`.
+fn validate_locked_color_keys(doc: &AnimDocument, version: u32) -> Result<(), ValidationError> {
+    if doc.locked_color_keys.is_empty() {
+        return Ok(());
+    }
+    require_version_at(version, SCHEMA_VERSION_V7, "locked_color_keys", "slot tint key lock")?;
+    let slot_ids: HashSet<&str> = doc.slots.iter().map(|slot| slot.id.as_str()).collect();
+    let mut seen: HashSet<(&str, &str, SlotTintLayer, u64)> = HashSet::new();
+    for (i, key) in doc.locked_color_keys.iter().enumerate() {
+        let path = format!("locked_color_keys[{i}]");
+        let Some(clip) = doc.clips.iter().find(|clip| clip.id == key.clip) else {
+            return Err(ValidationError::UnknownReference {
+                kind: "clip",
+                from: format!("{path}.clip"),
+                target: key.clip.0.clone(),
+            });
+        };
+        check_reference(
+            "slot",
+            &format!("{path}.slot"),
+            key.slot.as_str(),
+            slot_ids.contains(key.slot.as_str()),
+        )?;
+        validate_time(key.time_s, &path, clip.duration_s)?;
+        let exists = clip
+            .color_tracks
+            .iter()
+            .find(|track| track.slot == key.slot && track.layer == key.layer)
+            .is_some_and(|track| track.keys.iter().any(|entry| entry.time_s == key.time_s));
+        if !exists {
+            return Err(ValidationError::InvalidValue {
+                path,
+                message: "no slot tint key exists at this clip, slot, layer and time".to_owned(),
+            });
+        }
+        if !seen.insert((
+            key.clip.as_str(),
+            key.slot.as_str(),
+            key.layer,
+            key.time_s.to_bits(),
+        )) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked color key",
+                path: format!("locked_color_keys[{i}]"),
+                target: format!(
+                    "{}:{}:{:?}@{}",
+                    key.clip.as_str(),
+                    key.slot.as_str(),
+                    key.layer,
+                    key.time_s
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `locked_time_ranges` list.
 ///
 /// Time range locks are version-neutral: every supported schema version may
@@ -3485,6 +3551,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_locked_tracks(doc)?;
     validate_locked_keys(doc)?;
     validate_locked_time_ranges(doc)?;
+    validate_locked_color_keys(doc, version)?;
     validate_clip_notes(doc)?;
     Ok(())
 }

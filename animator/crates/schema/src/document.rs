@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::annotation::ObjectAnnotation;
-use crate::color::{SlotColor, SlotColorTrack};
+use crate::color::{SlotColor, SlotColorTrack, SlotTintLayer};
 use crate::geometry::{Pivot, Transform2d, Units, Vec2};
 use crate::id::{
     AssetId, AttachmentId, ClipId, ClipMaskId, ConstraintId, CorrectiveShapeId, EventId, LayerId,
@@ -268,6 +268,17 @@ pub struct AnimDocument {
     /// validating. See `animator/README.md` ("Time range locks").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_time_ranges: Vec<LockedTimeRange>,
+    /// Optional per-key authoring locks for slot tint keys.
+    ///
+    /// Each entry names one existing clip, slot, tint layer and exact
+    /// `time_s` whose [`SlotColorKey`](crate::SlotColorKey) value and interpolation are protected
+    /// from document commands. Other keys of the same track and layer stay
+    /// editable, and the light and dark layers of one slot are locked
+    /// independently. Only a schema v7 document may carry a slot color track,
+    /// so a non-empty list requires v7 while an empty one is omitted and
+    /// keeps legacy bytes unchanged. See `animator/README.md` ("Key locks").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_color_keys: Vec<LockedColorKey>,
     /// Optional free-form authoring notes anchored to a clip and time.
     ///
     /// Each entry names one existing clip by its stable id and carries a time
@@ -1062,6 +1073,25 @@ pub struct LockedKey {
     pub clip: ClipId,
     pub node: NodeId,
     pub channel: TransformChannel,
+    pub time_s: f64,
+}
+
+/// One slot tint keyframe protected from authored edits.
+///
+/// A key is identified by its clip, slot, tint layer and exact `time_s`,
+/// which is the same address the slot tint commands use. Naming a layer and
+/// time rather than a value keeps a lock value-free: the document's current
+/// key is the locked key, so no duplicate state can drift. The light and dark
+/// layers of one slot stay independent, so locking a light key never protects
+/// the dark key at the same time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedColorKey {
+    pub clip: ClipId,
+    pub slot: SlotId,
+    /// Which tint end this lock protects; omitted for the default light end.
+    #[serde(default, skip_serializing_if = "SlotTintLayer::is_light")]
+    pub layer: SlotTintLayer,
     pub time_s: f64,
 }
 

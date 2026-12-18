@@ -14,6 +14,7 @@ import type {
   Interpolation,
   JointAngleLimit,
   LockedKey,
+  LockedColorKey,
   LockedTimeRange,
   LockedTrack,
   MaskId,
@@ -32,7 +33,9 @@ import type {
   Sample,
   SkinId,
   SlotId,
+  SlotColor,
   SlotRange,
+  SlotTintLayer,
   SlotRangeMask,
   Vec2,
 } from "./types";
@@ -168,7 +171,38 @@ export type LockCommand =
   | { type: "set_locked_bones"; nodes: NodeId[] }
   | { type: "set_locked_tracks"; tracks: LockedTrack[] }
   | { type: "set_locked_keys"; keys: LockedKey[] }
-  | { type: "set_locked_time_ranges"; ranges: LockedTimeRange[] };
+  | { type: "set_locked_time_ranges"; ranges: LockedTimeRange[] }
+  | { type: "set_locked_color_keys"; keys: LockedColorKey[] };
+
+
+/**
+ * Per-slot two-color tint authoring in the document store.
+ *
+ * A static dark end is `null` when removed. Color keys address one tint end
+ * explicitly, so a light key and a dark key at the same time are independent
+ * edits. `reset_slot_tint` clears both ends and every key of that slot in all
+ * clips; use `set_slot_dark_tint { dark_tint: null }` to remove only the dark
+ * end of one slot's setup color.
+ */
+export type SlotTintCommand =
+  | { type: "set_slot_dark_tint"; slot: SlotId; dark_tint: SlotColor | null }
+  | {
+      type: "set_slot_color_key";
+      clip: ClipId;
+      slot: SlotId;
+      layer: SlotTintLayer;
+      time_s: number;
+      color: SlotColor;
+      interpolation?: Interpolation;
+    }
+  | {
+      type: "remove_slot_color_key";
+      clip: ClipId;
+      slot: SlotId;
+      layer: SlotTintLayer;
+      time_s: number;
+    }
+  | { type: "reset_slot_tint"; slot: SlotId };
 
 export type MotionVariantChannel = {
   node: NodeId;
@@ -218,6 +252,7 @@ export type Command =
   | SymmetryCommand
   | ContactPointCommand
   | { type: "set_node_parent"; node: NodeId; parent: NodeId | null }
+  | SlotTintCommand
   | { type: "set_node_inheritance"; node: NodeId; inherit_rotation: boolean; inherit_scale: boolean }
   | SetKeyframeCommand
   | MoveKeyframeCommand

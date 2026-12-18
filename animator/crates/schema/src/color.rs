@@ -166,13 +166,17 @@ impl Default for SlotColor {
 ///
 /// `Light` is the legacy RGBA multiplier and the default, so a track written
 /// without a layer keeps its exact serialized bytes and meaning. A slot may
-/// carry at most one track per layer.
+/// carry at most one track per layer. The variant names stay capitalized
+/// because that is the spelling earlier documents already serialize; the
+/// lowercase aliases let JSON commands accept `light` and `dark` too.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SlotTintLayer {
     /// Light end of the palette map, applied to the brightest pixels.
     #[default]
+    #[serde(alias = "light")]
     Light,
     /// Dark end of the palette map, applied to the darkest pixels.
+    #[serde(alias = "dark")]
     Dark,
 }
 

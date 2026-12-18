@@ -1390,6 +1390,23 @@ authored through `animator_apply` with `set_slot_color_key` and
 require schema v7 and upgrade an older document in the same revision. The
 `animator_variants` slot comparison includes `tint`.
 
+The optional dark end of the two-color palette map is authored on the same
+surfaces. `animator_patch` accepts `dark_tint` on slot `create` and `update`
+with the same closed channel shape as `tint`, and `null` clears it; a slot
+target reports `dark_tint` (`null` when absent) and a clip target reports
+`color_track_count` plus `dark_color_track_count`. `animator_sample` reports
+the evaluated dark end on `slots` and `drawables` and omits it when the slot has
+none. `animator_apply` accepts `set_slot_dark_tint { slot, dark_tint }` (with
+`null` to clear), a `layer` of `light` or `dark` on `set_slot_color_key` and
+`remove_slot_color_key`, `reset_slot_tint { slot }` to clear both ends and drop
+every track of that slot in one undoable revision, and
+`set_locked_color_keys { keys }` with `{ clip, slot, layer, time_s }` entries
+that protect individual tint keys; the light and dark layers lock
+independently. Any command that changes a locked tint key, including
+`reset_slot_tint`, is refused as `invalid_argument` until the key is unlocked.
+A patch that adds a dark end or a tint key upgrades the document to schema v7,
+and a legacy document without either keeps its exact bytes.
+
 ## Keyed path position and spacing
 
 A `bone_path` or `weighted_path` constraint places a chain at the constant arc
