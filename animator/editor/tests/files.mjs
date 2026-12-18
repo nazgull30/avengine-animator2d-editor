@@ -354,12 +354,9 @@ try {
   await waitFit();
   const largeZoom = parseFloat(await zoom.innerText());
   assert(Math.abs((largeZoom * 1000) / scaledZoom - 1) < 0.01);
-  // The target has no geometry. Click just outside its visible dot.
-  const scale = (box.height - 96) / 2.25;
-  await page.mouse.click(
-    cx + (1.5 - 0.525) * scale + 8,
-    cy + (1.125 - 0.5) * scale,
-  );
+  // The target has no geometry, so its screen point moves with the fitted
+  // clip extent; choose it by name instead of a fixed stage coordinate.
+  await selectJoint("IK Target");
   assert.equal(await page.locator(".identity small").innerText(), "ik_target");
   await capture("large");
   console.log({ initialZoom, scaledZoom, largeZoom, box });

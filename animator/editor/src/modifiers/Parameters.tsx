@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { chains, modifierLabels, outside } from "./defaults";
-import type { Chain, Coefficients, LockWindow, ParametersProps, Point, RigNode } from "./types";
+import type {
+  Chain, Coefficients, LockWindow, ParametersProps, PathInfluence, Point, RigNode, WeightedPath,
+  WeightedPoint, WeightedSegment,
+} from "./types";
 import "./parameters.css";
 
 type Field<T> = { label: string; value: T; change: (next: T) => void; hint?: string };
@@ -84,6 +87,103 @@ function Windows({ value, change, duration }: Omit<Field<LockWindow[]>, "label">
     <button type="button" disabled={gap < 0} title={gap < 0 ? "Shorten a window to make room" : "Insert in available clip time"}
       onClick={insert}>+ Add window</button>
   </div>;
+}
+
+const sumWeight = (entries: readonly PathInfluence[]) =>
+  entries.reduce((total, entry) => total + (Number.isFinite(entry.weight) ? entry.weight : 0), 0);
+
+/** Point editors and per-point driver-bone influences for a weighted path. */
+function WeightedFields({ v, nodes, onChange }: {
+  v: WeightedPath; nodes: readonly RigNode[]; onChange: (next: WeightedPath) => void;
+}) {
+  const segmentAt = (index: number, update: (segment: WeightedSegment) => WeightedSegment) =>
+    onChange({ ...v, path: { ...v.path, segments: v.path.segments.map((s, i) => i === index ? update(s) : s) } });
+  const equalized = (point: WeightedPoint, influences: PathInfluence[]): WeightedPoint => ({
+    ...point,
+    influences: influences.map(entry => ({ ...entry, weight: Number((1 / influences.length).toFixed(12)) })),
+  });
+  const addInfluence = (point: WeightedPoint) => {
+    const list = point.influences ?? [];
+    const used = new Set(list.map(entry => entry.node));
+    const node = nodes.find(entry => !used.has(entry.id))?.id ?? nodes[0]?.id;
+    if (!node) return point;
+    return equalized(point, [...list, { node, weight: 1 }]);
+  };
+  const removeInfluence = (point: WeightedPoint, index: number) => {
+    const list = (point.influences ?? []).filter((_, i) => i !== index);
+    return list.length ? equalized(point, list) : { ...point, influences: [] };
+  };
+  const setWeight = (point: WeightedPoint, index: number, weight: number): WeightedPoint => {
+    const list = point.influences ?? [];
+    if (list.length <= 1) return { ...point, influences: list.map((entry, i) => i === index ? { ...entry, weight: 1 } : entry) };
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0));
+    const rest = Number(((1 - clamped) / (list.length - 1)).toFixed(12));
+    return { ...point, influences: list.map((entry, i) => i === index ? { ...entry, weight: clamped } : { ...entry, weight: rest }) };
+  };
+  const PointFields = ({ label, point, set }: { label: string; point: WeightedPoint; set: (next: WeightedPoint) => void }) =>
+    <fieldset className="mp-weighted-point">
+      <legend>{label}</legend>
+      <Vector label="Point" value={point.point} change={p => set({ ...point, point: p })} />
+      {(point.influences ?? []).map((influence, index) => <div className="mp-pair" key={`${influence.node}-${index}`}>
+        <Choice label="Driver" nodes={nodes} value={influence.node}
+          change={node => set({ ...point, influences: (point.influences ?? []).map((e, i) => i === index ? { ...e, node } : e) })} />
+        <Numeric label="Weight" value={influence.weight} valid={n => n >= 0 && n <= 1}
+          change={n => set(setWeight(point, index, n))} />
+        <button type="button" aria-label={`Remove driver ${index + 1}`} onClick={() => set(removeInfluence(point, index))}>×</button>
+      </div>)}
+      <div className="mp-pair">
+        <button type="button" disabled={!nodes.length} onClick={() => set(addInfluence(point))}>+ driver</button>
+        <button type="button" disabled={!point.influences?.length} onClick={() => set(equalized(point, [...(point.influences ?? [])]))}>Normalize</button>
+        <small>{point.influences?.length ? `sum ${Number(sumWeight(point.influences).toFixed(6))}` : "free point"}</small>
+      </div>
+    </fieldset>;
+  const points: { label: string; point: WeightedPoint; set: (next: WeightedPoint) => void }[] = [
+    { label: "Start", point: v.path.start, set: p => onChange({ ...v, path: { ...v.path, start: p } }) },
+  ];
+  v.path.segments.forEach((segment, index) => {
+    if (segment.kind === "cubic") {
+      points.push({ label: `Segment ${index + 1} control 1`, point: segment.control1,
+        set: p => segmentAt(index, s => s.kind === "cubic" ? { ...s, control1: p } : s) });
+      points.push({ label: `Segment ${index + 1} control 2`, point: segment.control2,
+        set: p => segmentAt(index, s => s.kind === "cubic" ? { ...s, control2: p } : s) });
+    }
+    points.push({ label: `Segment ${index + 1} end`, point: segment.to,
+      set: p => segmentAt(index, s => ({ ...s, to: p })) });
+  });
+  const last = v.path.segments.at(-1)?.to.point ?? v.path.start.point;
+  return <>
+    <label title="Comma-separated contiguous root-to-tip chain"><span>Chain</span>
+      <input defaultValue={v.chain.join(", ")} aria-label="Chain" onBlur={event => {
+        const chain = event.currentTarget.value.split(",").map(id => id.trim()).filter(Boolean);
+        if (chain.length) onChange({ ...v, chain }); else event.currentTarget.value = v.chain.join(", ");
+      }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>
+    <div className="mp-pair">
+      <Numeric label="Spacing" value={v.spacing} valid={n => n > 0} change={spacing => onChange({ ...v, spacing })} />
+      <Numeric label="Start length" value={v.start} change={start => onChange({ ...v, start })} />
+    </div>
+    <label title="Tangent seats each joint on its sample; chain scale spans each sample with the preceding bone">
+      <span>Placement</span>
+      <select aria-label="Placement" value={v.mode ?? "tangent"}
+        onChange={event => onChange({ ...v,
+          mode: event.currentTarget.value === "chain_scale" ? "chain_scale" : undefined })}>
+        <option value="tangent">Tangent</option>
+        <option value="chain_scale">Chain scale</option>
+      </select>
+    </label>
+    <Toggle label="Closed path" value={!!v.path.closed}
+      change={closed => onChange({ ...v, path: { ...v.path, closed } })} />
+    {points.map(({ label, point, set }) => <PointFields key={label} label={label} point={point} set={set} />)}
+    <div className="mp-pair">
+      <button type="button" onClick={() => onChange({ ...v, path: { ...v.path, segments: [...v.path.segments,
+        { kind: "line", to: { point: { x: last.x + 3, y: last.y } } }] } })}>+ line segment</button>
+      <button type="button" onClick={() => onChange({ ...v, path: { ...v.path, segments: [...v.path.segments,
+        { kind: "cubic", control1: { point: { x: last.x + 1, y: last.y + 1 } },
+          control2: { point: { x: last.x + 2, y: last.y + 1 } }, to: { point: { x: last.x + 3, y: last.y } } }] } })}>+ cubic segment</button>
+      <button type="button" disabled={v.path.segments.length <= 1}
+        onClick={() => onChange({ ...v, path: { ...v.path, segments: v.path.segments.slice(0, -1) } })}>− segment</button>
+    </div>
+    <small>Weights normalize to one. A driver may not sit in the chain it seats.</small>
+  </>;
 }
 
 export function Parameters({ value: v, nodes, duration, onChange, disabled }: ParametersProps) {
@@ -190,6 +290,8 @@ export function Parameters({ value: v, nodes, duration, onChange, disabled }: Pa
         return <>{endpoint("driver", "Driver")}{endpoint("target", "Target")}
           <small>Local values clamp at both ends. Use distinct driver endpoints.</small></>;
       }
+      case "weighted_path":
+        return <WeightedFields v={v} nodes={nodes} onChange={onChange} />;
       case "copy_transform": {
         const coefficient = (key: keyof Coefficients, label: string) => {
           return <Numeric label={label} hint="0 leaves the channel unchanged; 1 copies fully" valid={unit}

@@ -1168,6 +1168,11 @@ pub fn retarget_clip(
         // topology into a different document.
         mesh_deform_tracks: Vec::new(),
         events,
+        color_tracks: Default::default(),
+        // Path keys address source constraint ids and `start`/`spacing` values
+        // of the source stack, so a retargeted clip starts without them rather
+        // than carrying placement that no target constraint owns.
+        path_tracks: Default::default(),
     };
 
     let mut staged = target.clone();

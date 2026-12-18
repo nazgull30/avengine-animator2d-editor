@@ -236,6 +236,8 @@ fn clip_fixture() -> AnimDocument {
         influence_tracks: vec![],
         mesh_deform_tracks: vec![],
         events: vec![],
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
     });
     doc.validate().expect("clip fixture validates");
     doc

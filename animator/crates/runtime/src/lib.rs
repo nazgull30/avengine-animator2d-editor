@@ -40,8 +40,8 @@ use std::fmt;
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
     ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
-    Pivot, PoseId,
-    ScalarKey, SkinId, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
+    PathTrack, Pivot, PoseId,
+    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 use clip_time::source_time;
@@ -432,6 +432,11 @@ pub struct SlotSample {
     /// Effective per-slot compositing mode; omitted when `normal` source-over.
     #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
     pub blend_mode: BlendMode,
+    /// Effective straight RGBA multiplier for this slot, combining the slot's
+    /// static tint with any keyed clip color. Omitted when it is the identity
+    /// white, so legacy samples keep their exact JSON bytes.
+    #[serde(default, skip_serializing_if = "SlotColor::is_white")]
+    pub tint: SlotColor,
     /// Resolved attachment id in the active skin, `None` when hidden.
     pub attachment_id: Option<AttachmentId>,
     pub pivot: Option<Pivot>,
@@ -458,6 +463,9 @@ pub struct Drawable {
     /// Effective per-slot compositing mode; omitted when `normal` source-over.
     #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
     pub blend_mode: BlendMode,
+    /// Effective straight RGBA multiplier; omitted when it is the identity.
+    #[serde(default, skip_serializing_if = "SlotColor::is_white")]
+    pub tint: SlotColor,
     pub pivot: Pivot,
     pub kind: AttachmentKind,
     pub attachment_world: Affine2,
@@ -792,6 +800,60 @@ fn keyed_influence_track<'a>(
             .find(|track| &track.constraint == constraint)
     })
     .filter(|track| !track.keys.is_empty())
+}
+
+/// The keyed path placement track for `constraint`, if the clip owns one.
+///
+/// A track whose channels are both empty is ignored, so a reader never
+/// reports such an entry as keyed. At most one track exists per constraint,
+/// which validation guarantees.
+fn keyed_path_track<'a>(
+    clip: Option<&'a Clip>,
+    constraint: &ConstraintId,
+) -> Option<&'a PathTrack> {
+    clip.and_then(|clip| {
+        clip.path_tracks
+            .iter()
+            .find(|track| &track.constraint == constraint)
+    })
+    .filter(|track| !track.is_empty())
+}
+
+/// Effective `spacing` and `start` of one path constraint at the clip-local
+/// sample time.
+///
+/// Each channel is resolved independently: a keyed channel replaces the
+/// constraint's authored constant and an unkeyed one keeps it, so a clip can
+/// key only the position or only the spacing. Channel values are interpolated
+/// before the path is solved. A keyed `spacing` never overshoots between two
+/// neighbouring keys, so a cubic ease cannot drive the joint distance to zero
+/// or through it; `start` interpolates like any other scalar channel and is
+/// then clamped by an open path or wrapped by a closed one when the distance
+/// is sampled.
+fn path_placement(
+    context: Option<InfluenceContext<'_>>,
+    constraint: &ConstraintId,
+    spacing: f64,
+    start: f64,
+) -> (f64, f64) {
+    let Some(track) = context
+        .and_then(|context| context.clip)
+        .and_then(|clip| keyed_path_track(Some(clip), constraint))
+    else {
+        return (spacing, start);
+    };
+    let time_s = context.map_or(0.0, |context| context.time_s);
+    let spacing = if track.spacing.is_empty() {
+        spacing
+    } else {
+        sample_bounded_scalar_channel(&track.spacing, time_s)
+    };
+    let start = if track.start.is_empty() {
+        start
+    } else {
+        sample_scalar_channel(&track.start, time_s)
+    };
+    (spacing, start)
 }
 
 /// Effective influence of one modifier-stack entry at a clip-local `time_s`.
@@ -1223,7 +1285,13 @@ fn apply_constraints(
                 path,
                 spacing,
                 start,
+                mode,
             } => {
+                // Keyed placement is interpolated first, then the evaluated
+                // path is solved with the sampled distance and spacing, so an
+                // open path still clamps and a closed path still wraps.
+                let (spacing, start) =
+                    path_placement(influence, &constraint.id, *spacing, *start);
                 let solved = modifier::solve_bone_path(
                     &solve_context,
                     &constraint.id,
@@ -1231,8 +1299,35 @@ fn apply_constraints(
                     &worlds,
                     chain,
                     path,
-                    *spacing,
-                    *start,
+                    spacing,
+                    start,
+                    *mode,
+                )?;
+                for (index, candidate) in solved {
+                    locals[index] = blend_transform(pre[index], candidate, weight);
+                }
+            }
+            ConstraintKind::WeightedPath {
+                chain,
+                path,
+                spacing,
+                start,
+                mode,
+            } => {
+                // The live curve is resolved before this entry solves it; the
+                // keyed placement is interpolated on the same pre-solve step.
+                let (spacing, start) =
+                    path_placement(influence, &constraint.id, *spacing, *start);
+                let solved = modifier::solve_weighted_path(
+                    &solve_context,
+                    &constraint.id,
+                    locals,
+                    &worlds,
+                    chain,
+                    path,
+                    spacing,
+                    start,
+                    *mode,
                 )?;
                 for (index, candidate) in solved {
                     locals[index] = blend_transform(pre[index], candidate, weight);
@@ -2147,11 +2242,13 @@ fn forward_kinematics(document: &AnimDocument, locals: &[Transform2d]) -> Vec<No
         .collect()
 }
 
-/// Discrete attachment/draw-order selections for slots from one or more layers.
+/// Discrete attachment/draw-order selections plus continuous slot tints
+/// resolved from one or more layers.
 #[derive(Clone, Debug, Default)]
 struct DiscreteTracks {
     attachments: HashMap<SlotId, Option<AttachmentId>>,
     draw_orders: HashMap<SlotId, i32>,
+    colors: HashMap<SlotId, SlotColor>,
 }
 
 fn clip_discrete_tracks(
@@ -2183,6 +2280,14 @@ fn clip_discrete_tracks(
                 .insert(track.slot.clone(), key.draw_order);
         }
     }
+    for track in &clip.color_tracks {
+        if !mask_allows_slot(clip_mask, &track.slot) || track.keys.is_empty() {
+            continue;
+        }
+        tracks
+            .colors
+            .insert(track.slot.clone(), sample_slot_color_channel(&track.keys, time_s));
+    }
     tracks
 }
 
@@ -2212,6 +2317,17 @@ fn resolve_slots(
         .slots
         .iter()
         .map(|slot_skin| (slot_skin.slot.as_str(), slot_skin))
+        .collect();
+    // Attachment ids are unique document-wide but each skin owns its own ids
+    // for the same artwork, so a slot selection that names an id from another
+    // skin would vanish. The attachment name is the identity that stays stable
+    // across outfits, so resolution falls back to it inside the active skin.
+    let attachment_names: HashMap<&str, &str> = document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .map(|attachment| (attachment.id.as_str(), attachment.name.as_str()))
         .collect();
 
     // Resolve slot range clipping masks first: their transformed outlines are
@@ -2271,11 +2387,24 @@ fn resolve_slots(
 
         let resolved = effective_attachment.and_then(|id| {
             let slot_skin = slot_skin_by_slot.get(slot.id.as_str())?;
-            slot_skin
+            // The exact id wins, so a track keyed to the active skin keeps its
+            // attachment; otherwise the same artwork is found by name in this
+            // skin, which is how selecting another outfit repaints the slot.
+            let attachment = slot_skin
                 .attachments
                 .iter()
                 .find(|attachment| attachment.id == id)
-                .map(|attachment| (id, attachment))
+                .or_else(|| {
+                    let name = *attachment_names.get(id.as_str())?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    slot_skin
+                        .attachments
+                        .iter()
+                        .find(|attachment| attachment.name == name)
+                })?;
+            Some((attachment.id.clone(), attachment))
         });
 
         let layer_visible = layer.visible;
@@ -2305,6 +2434,7 @@ fn resolve_slots(
             None => (None, None, None, None),
         };
 
+        let tint = discrete.colors.get(&slot.id).copied().unwrap_or(slot.tint);
         if visible {
             drawables.push((
                 layer_position,
@@ -2316,6 +2446,7 @@ fn resolve_slots(
                     layer: slot.layer.clone(),
                     draw_order,
                     blend_mode: slot.blend_mode,
+                    tint,
                     pivot: pivot.expect("visible slot has pivot"),
                     kind: kind.clone().expect("visible slot has kind"),
                     attachment_world: attachment_world.expect("visible slot has matrix"),
@@ -2330,6 +2461,7 @@ fn resolve_slots(
             layer: slot.layer.clone(),
             draw_order,
             blend_mode: slot.blend_mode,
+            tint,
             attachment_id,
             pivot,
             kind,
@@ -2387,6 +2519,33 @@ pub(crate) fn sample_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
     left.value + (right.value - left.value) * eased
 }
 
+/// Sample a scalar channel that must stay between its neighbouring keys.
+///
+/// The sampled value uses the same segment interpolation as
+/// [`sample_scalar_channel`] and is then clamped to the closed interval spanned
+/// by the two keys around the sample time. A cubic ease can overshoot the
+/// values it interpolates, so a positive-only channel such as path spacing
+/// reads the overshoot as the nearer key value instead of crossing zero.
+pub(crate) fn sample_bounded_scalar_channel(keys: &[ScalarKey], time_s: f64) -> f64 {
+    if keys.len() == 1 || time_s <= keys[0].time_s {
+        return keys[0].value;
+    }
+    let last = &keys[keys.len() - 1];
+    if time_s >= last.time_s {
+        return last.value;
+    }
+    let index = keys
+        .iter()
+        .position(|key| key.time_s > time_s)
+        .expect("time inside key range");
+    let left = &keys[index - 1];
+    let right = &keys[index];
+    let sampled = sample_scalar_channel(keys, time_s);
+    let low = left.value.min(right.value);
+    let high = left.value.max(right.value);
+    sampled.clamp(low, high)
+}
+
 pub(crate) fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
     if time_s < keys[0].time_s {
         return keys[0].value;
@@ -2408,6 +2567,33 @@ pub(crate) fn sample_vec2_channel(keys: &[Vec2Key], time_s: f64) -> Vec2 {
         left.value.x + (right.value.x - left.value.x) * eased,
         left.value.y + (right.value.y - left.value.y) * eased,
     )
+}
+
+/// Sample one continuous slot tint track at `time_s`.
+///
+/// Before the first key the first color holds and after the last key the
+/// last color holds, exactly like scalar and vector channels. Between two
+/// keys the color is interpolated channel-wise in straight RGBA with the
+/// left key's segment interpolation, so `stepped` holds the left color and a
+/// cubic segment eases all four channels by the same parameter.
+pub(crate) fn sample_slot_color_channel(keys: &[SlotColorKey], time_s: f64) -> SlotColor {
+    if time_s < keys[0].time_s {
+        return keys[0].color;
+    }
+    let last = &keys[keys.len() - 1];
+    if time_s >= last.time_s {
+        return last.color;
+    }
+    let index = keys
+        .iter()
+        .position(|key| key.time_s > time_s)
+        .expect("time inside key range");
+    let left = &keys[index - 1];
+    let right = &keys[index];
+    let dt = right.time_s - left.time_s;
+    let u = (time_s - left.time_s) / dt;
+    let eased = eased_parameter(left.interpolation, u);
+    left.color.lerp(right.color, eased)
 }
 
 /// Map normalized segment time `u` in `[0, 1]` to the eased interpolation

@@ -28,8 +28,14 @@ and portable folder are all published from one revision.
   production bundle and opens a browser tab on loopback.
 - Reproducible portable ZIP that runs offline on Node 22.12 alone, with no
   `npm install` and no Rust toolchain.
-- Three example packs (Orbit, Fabric and Ribbon), committed reference pose and
-  pixel metrics, and a static GitHub Pages build.
+- Ten example packs: the original Orbit, Fabric and Ribbon rigs, plus the
+  licensed Vine, Tank, Stretchyman, Spineboy, Raptor, Owl and Mix and Match rigs,
+  which keep their upstream terms in `license.txt` beside `animator.ron` and are
+  marked **Noncommercial art** in the picker.
+- Committed reference pose and pixel metrics, and a static GitHub Pages build.
+- Portable project saving that carries a pack's `license.txt` into the written
+  folder or ZIP byte for byte, and repository rules that keep
+  `examples/*/license.txt` out of line-ending conversion.
 
 ### Limitations
 
@@ -48,5 +54,7 @@ and portable folder are all published from one revision.
   follow-ups and the checks that were run.
 - `docs/releasing.md` records the repeatable version, tag and GitHub Release
   procedure.
+- `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
+  the noncommercial limits of the licensed packs.
 
 [0.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v0.1.0

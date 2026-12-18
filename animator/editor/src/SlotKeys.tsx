@@ -3,6 +3,32 @@ import { Diamond, Trash2 } from "lucide-react";
 import type { MeshKeyCommand } from "./session/commands";
 import type { AnimDocument, Clip, SlotSample } from "./session/types";
 
+/// Straight RGBA tint typed for the editor's color and opacity controls.
+type Tint = { r: number; g: number; b: number; a: number };
+const WHITE: Tint = { r: 1, g: 1, b: 1, a: 1 };
+
+function hexOf({ r, g, b }: Tint) {
+  const channel = (value: number) =>
+    Math.round(Math.min(1, Math.max(0, value)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+
+function tintOf(hex: string, alpha: number, fallback: Tint): Tint {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return fallback;
+  return {
+    r: parseInt(hex.slice(1, 3), 16) / 255,
+    g: parseInt(hex.slice(3, 5), 16) / 255,
+    b: parseInt(hex.slice(5, 7), 16) / 255,
+    a: Math.min(1, Math.max(0, alpha)),
+  };
+}
+
+function isWhite({ r, g, b, a }: Tint) {
+  return r === 1 && g === 1 && b === 1 && a === 1;
+}
+
 // A null key removes the entry; a key with a null attachment explicitly hides it.
 function change<K extends { time_s: number }>(
   tracks: { slot: string; keys: K[] }[],
@@ -214,6 +240,16 @@ export function SlotKeys({
           </button>
         </div>
       ))}
+      <TintKeys
+        key={`tint:${id}:${revision}`}
+        clip={clip}
+        slot={id}
+        sample={sample}
+        time={time}
+        blocked={!!blocked}
+        seek={seek}
+        commit={commit}
+      />
       {mesh?.kind.kind === "mesh" && (
         <MeshKeys key={mesh.id} attachment={mesh.id} count={mesh.kind.vertices.length}
           {...{ clip, time, revision, seek, previewMesh, editMesh }} disabled={!!blocked} />
@@ -295,6 +331,117 @@ function MeshKeys({ attachment, count, clip, time, revision, seek, previewMesh, 
           </button>
           <button disabled={disabled} aria-label={`Delete mesh key at ${k.time_s}s`}
             onClick={() => editMesh({ type: "remove_mesh_deform_key", ...target, time_s: k.time_s })}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/// Continuous slot tint authoring: one color key at the playhead plus the
+/// ordered key list. Values are straight RGBA; the runtime interpolates
+/// them, so the stage shows the evaluated result without extra previews.
+function TintKeys({ clip, slot, sample, time, blocked, seek, commit }: {
+  clip: Clip;
+  slot: string;
+  sample: SlotSample;
+  time: number;
+  blocked: boolean;
+  seek: (time: number) => void;
+  commit: (clip: Clip) => void;
+}) {
+  const keys = clip.color_tracks?.find((track) => track.slot === slot)?.keys ?? [];
+  const current = keys.find((key) => key.time_s === time);
+  const shown = sample.tint ?? current?.color ?? WHITE;
+  const write = (color: Tint | null) => {
+    const next = keys.filter((key) => key.time_s !== time);
+    if (color) next.push({ time_s: time, color, interpolation: { mode: "linear" } });
+    next.sort((a, b) => a.time_s - b.time_s);
+    const tracks = (clip.color_tracks ?? []).filter((track) => track.slot !== slot);
+    if (next.length) tracks.push({ slot, keys: next });
+    commit({ ...clip, color_tracks: tracks.length ? tracks : undefined });
+  };
+  return (
+    <div role="group" aria-label="Slot tint">
+      <h3>
+        Slot tint <small>{keys.length}</small>
+      </h3>
+      <small>Straight RGBA multiplier · {time.toFixed(3)}s</small>
+      <form
+        key={`${clip.id}:${slot}:${time}:${current ? "key" : "new"}`}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (blocked) return;
+          const form = new FormData(event.currentTarget);
+          const color = tintOf(
+            String(form.get("color")),
+            Number(form.get("alpha")),
+            shown,
+          );
+          write(isWhite(color) ? WHITE : color);
+        }}
+        onReset={() => {
+          if (!blocked && current) write(null);
+        }}
+      >
+        <label>
+          Color
+          <input
+            name="color"
+            type="color"
+            defaultValue={hexOf(shown)}
+            disabled={blocked}
+          />
+        </label>
+        <label>
+          Opacity
+          <input
+            name="alpha"
+            type="number"
+            step="any"
+            min={0}
+            max={1}
+            required
+            defaultValue={shown.a}
+            disabled={blocked}
+          />
+        </label>
+        <button disabled={blocked}>{current ? "Update key" : "Key tint"}</button>
+        {current && (
+          <button type="reset" disabled={blocked}>
+            Remove key
+          </button>
+        )}
+        {keys.length > 0 && (
+          <button
+            type="button"
+            disabled={blocked}
+            aria-label="Clear slot tint track"
+            onClick={() => commit({ ...clip, color_tracks: undefined })}
+          >
+            Clear track
+          </button>
+        )}
+      </form>
+      {keys.map((key) => (
+        <div className="slotKeyRow" key={key.time_s}>
+          <button aria-current={key.time_s === time} onClick={() => seek(key.time_s)}>
+            <span>{Number(key.time_s.toFixed(5))}s</span>
+            <span>
+              {hexOf(key.color)} · a {Number(key.color.a.toFixed(3))}
+            </span>
+          </button>
+          <button
+            disabled={blocked}
+            aria-label={`Delete tint key at ${key.time_s}s`}
+            onClick={() => {
+              const next = keys.filter((entry) => entry.time_s !== key.time_s);
+              const tracks = (clip.color_tracks ?? []).filter((track) => track.slot !== slot);
+              if (next.length) tracks.push({ slot, keys: next });
+              commit({ ...clip, color_tracks: tracks.length ? tracks : undefined });
+            }}
+          >
             <Trash2 size={13} />
           </button>
         </div>

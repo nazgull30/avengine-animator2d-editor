@@ -62,6 +62,13 @@ export {
 /** The document file name at the project root. Paths are relative to it. */
 export const DOCUMENT_PATH = "animator.ron";
 
+/**
+ * The third-party terms a licensed project keeps beside its document. It is
+ * copied byte for byte and is never treated as project data: it carries no
+ * asset id, no path grammar rule and no re-encoding.
+ */
+export const LICENSE_PATH = "license.txt";
+
 export type TextureMap = Readonly<Record<string, string>>;
 
 export type ProjectFileInfo = {
@@ -426,6 +433,13 @@ export type ProjectSaveInput = {
   readonly textures?: TextureMap;
   /** Bytes for declared paths the source project does not already hold. */
   readonly readTexture?: TextureBytesSource;
+  /**
+   * Exact `license.txt` bytes a save must carry, when the caller holds them
+   * already: a rig offered by an example pack has no project source on disk,
+   * so the terms travel with the open project instead. Nullish keeps the
+   * source project's own `license.txt`, if it has one.
+   */
+  readonly license?: Uint8Array | null;
 };
 
 export type ProjectWriteFile = {
@@ -494,6 +508,35 @@ async function textureBytes(
 }
 
 /**
+ * Exact `license.txt` bytes a save must carry, or undefined when the project
+ * has none. Explicit bytes win because a rig opened from an example pack holds
+ * its terms in memory; otherwise the source project's own file is reused
+ * unchanged. Third-party text is never re-encoded, so CRLF and every other byte
+ * survive a folder write and a ZIP export alike.
+ */
+async function licenceBytes(
+  source: ProjectSource | null,
+  input: ProjectSaveInput,
+  limits: PortableIoLimits,
+  reused: string[],
+): Promise<Uint8Array | undefined> {
+  if (input.license != null) {
+    if (!(input.license instanceof Uint8Array))
+      fail("read_failed", `${LICENSE_PATH} must be bytes, not ${typeof input.license}`, {
+        path: LICENSE_PATH,
+      });
+    const bytes = new Uint8Array(input.license);
+    checkLimit(bytes.length, limits.maxDocumentBytes, LICENSE_PATH, LICENSE_PATH);
+    return bytes;
+  }
+  if (!source?.files.some(({ path }) => path === LICENSE_PATH)) return undefined;
+  const bytes = await source.readFile(LICENSE_PATH);
+  checkLimit(bytes.length, limits.maxDocumentBytes, LICENSE_PATH, LICENSE_PATH);
+  reused.push(LICENSE_PATH);
+  return new Uint8Array(bytes);
+}
+
+/**
  * Collect every byte a save needs before anything is written, so a missing or
  * oversized texture fails without a partially updated folder. Texture paths are
  * written in sorted order and `animator.ron` last. `source` may be null for
@@ -542,6 +585,15 @@ export async function planProjectWrite(
     totalBytes += bytes.length;
     checkLimit(totalBytes, limits.maxTotalBytes, "project size", path);
     writes.push({ path, bytes });
+  }
+  // The licence sits next to the document and travels with it: source bytes,
+  // or the terms the open project was offered with. Either way it is written
+  // unchanged, line endings included.
+  const licence = await licenceBytes(source, input, limits, reused);
+  if (licence) {
+    totalBytes += licence.length;
+    checkLimit(totalBytes, limits.maxTotalBytes, "project size", LICENSE_PATH);
+    writes.push({ path: LICENSE_PATH, bytes: licence });
   }
   totalBytes += documentBytes.length;
   checkLimit(totalBytes, limits.maxTotalBytes, "project size", DOCUMENT_PATH);

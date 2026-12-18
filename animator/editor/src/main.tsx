@@ -319,6 +319,15 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
+  // An automatic camera keeps the whole live clip framed. Choosing another clip
+  // refits once, while a manual zoom or pan leaves the view where the user put
+  // it and keeps it there across clip switches.
+  const followedClip = useRef(clipId);
+  useEffect(() => {
+    if (followedClip.current === clipId) return;
+    followedClip.current = clipId;
+    if (camera.follow) setCamera((current) => ({ ...current, fit: "request" }));
+  }, [clipId, camera.follow]);
   const [layout, setLayout] = useState<LayoutState>(() =>
     loadLayout(browserLayoutStorage(), {
       width: innerWidth,
@@ -551,7 +560,12 @@ function AnimatorEditor({
         current() {
           if (!portableGuard.current || portableGuard.current.busy() || images.loading)
             throw Error("Local project or image work pending");
-          return { session, images, epoch: assetEpoch.current + images.loadStarts };
+          return {
+            session,
+            images,
+            epoch: assetEpoch.current + images.loadStarts,
+            license: project.license,
+          };
         },
         confirmOpen: async () => portableGuard.current?.confirmOpen() ?? false,
         open: opened,
@@ -581,7 +595,7 @@ function AnimatorEditor({
           if (patch.fit) setCamera({ ...camera, fit: "request" });
           else if (patch.zoom !== undefined || patch.pan) {
             const next = patch.zoom === undefined ? camera : zoomBy(camera, patch.zoom / camera.zoom);
-            setCamera({ ...next, ...patch.pan, fit: undefined });
+            setCamera({ ...next, ...patch.pan, fit: undefined, follow: false });
           }
         },
         seek(time) {
@@ -1095,13 +1109,13 @@ function AnimatorEditor({
             <Tool
               icon={Minus}
               label="Zoom out"
-              onClick={() => setCamera(zoomBy(camera, 1 / 1.1))}
+              onClick={() => setCamera({ ...zoomBy(camera, 1 / 1.1), follow: false })}
             />
             <code>{Number((camera.zoom * 100).toPrecision(3))}%</code>
             <Tool
               icon={Plus}
               label="Zoom in"
-              onClick={() => setCamera(zoomBy(camera, 1.1))}
+              onClick={() => setCamera({ ...zoomBy(camera, 1.1), follow: false })}
             />
             <em />
             <Tool
@@ -1475,7 +1489,12 @@ function AnimatorEditor({
                   commit={(next) => mutate(() => {
                     session.apply(revision, {
                       type: "replace_document",
-                      document: { ...doc, clips: doc.clips.map(c => c === clip ? next : c) },
+                      document: {
+                        ...doc,
+                        schema_version:
+                          next.color_tracks?.length && doc.schema_version < 7 ? 7 : doc.schema_version,
+                        clips: doc.clips.map(c => c === clip ? next : c),
+                      },
                     });
                   })}
                 />

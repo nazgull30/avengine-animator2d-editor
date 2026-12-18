@@ -1,8 +1,8 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the nineteen `tools/list` definitions:
+//! `tools.json` is the single copy of the twenty `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
-//! checkpoint and IK reach tools that both modes serve, then the bridge-only
+//! checkpoint, IK reach and motion variant tools that both modes serve, then the bridge-only
 //! entries last (the previous transport tools and the additive live-view tool). These checks keep
 //! it structurally valid, keep the shared `$defs` reference block resolvable and
 //! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
@@ -239,6 +239,10 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'motion_variants_request',
     'proposed_key_edit',
     'proposed_edit_selection',
+    'weighted_influence',
+    'weighted_point',
+    'weighted_path_segment',
+    'weighted_path',
   ]);
   assert.deepEqual(apply.inputSchema.$defs.noise_channel.required, [
     'node',
@@ -540,6 +544,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'copy_transform',
     'bone_path',
     'parameter_driver',
+    'weighted_path',
   ]);
   assert.equal(new Set(kinds).size, kinds.length);
 
@@ -598,14 +603,29 @@ test('animator_apply advertises the document command and constraint shapes', () 
   assert.deepEqual(Object.keys(bonePath.properties).sort(), [
     'chain',
     'kind',
+    'mode',
     'path',
     'spacing',
     'start',
   ]);
+  // Placement mode is optional and defaults to tangent, so no earlier
+  // document needs a schema version bump for it.
+  assert.deepEqual(bonePath.properties.mode, {
+    description: 'Placement: omitted keeps tangent.',
+    enum: ['tangent', 'chain_scale'],
+    type: 'string',
+  });
+  assert.ok(!bonePath.required.includes('mode'), 'placement mode must stay optional');
   assert.equal(bonePath.properties.chain.minItems, 1);
   assert.equal(bonePath.properties.chain.maxItems, 256);
   assert.deepEqual(bonePath.properties.chain.items, { type: 'string' });
   assert.equal(bonePath.properties.spacing.exclusiveMinimum, 0);
+  const weightedPath = defs.kinds.oneOf.find(
+    (variant) => variant.properties.kind.const === 'weighted_path',
+  );
+  assert.ok(weightedPath !== undefined, 'tools.json is missing the weighted_path kind');
+  assert.deepEqual(weightedPath.properties.mode, bonePath.properties.mode);
+  assert.ok(!weightedPath.required.includes('mode'), 'weighted placement mode must stay optional');
   assert.deepEqual(bonePath.properties.path, { $ref: '#/$defs/path' });
   const path = defs.path;
   assert.equal(path.additionalProperties, false);
@@ -1345,9 +1365,10 @@ test('the advertised list stays inside its size budget', () => {
   // legacy ceiling to 36 KiB; that definition is discoverable rather than hidden
   // behind the scope gate. The rig summary mode adds only its enum member
   // and reuses the existing `limit` property while the inspect description was
-  // tightened to keep that headroom. The additive projection measures 10137 B
-  // inside 10 KiB (103 B of headroom against 10240 B), so the next addition
-  // there must also reclaim bytes.
+  // tightened to keep that headroom. The additive projection measures 10210 B
+  // inside 10 KiB (30 B of headroom against 10240 B), so the next addition
+  // there must also reclaim bytes. The slot tint reference and its two closed
+  // create/update uses fit by compacting the two target tool descriptions.
   //
   // The checkpoint, IK reach and motion-variant tools are advertised in both
   // modes and their definitions are shared, so each is budgeted on its own
@@ -1367,11 +1388,11 @@ test('the advertised list stays inside its size budget', () => {
   // the full list at 62476 B, i.e. 52 KiB plus the documented 2 KiB checkpoint,
   // 2 KiB reach and 2 KiB variant caps. The lock family stays inside the merged
   // legacy ceiling rather than the bridge one.
-  const legacyKiB = 36; // 36864 B, 540 B of headroom over 36324 B
+  const legacyKiB = 38; // 38912 B; the weighted path constraint adds its shared defs and kind arm
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
-  const bridgeKiB = 57; // 58368 B, 508 B of headroom over 57860 B
+  const bridgeKiB = 59; // 60416 B; the weighted path constraint widens the shared apply schema
   const bridgeTools = tools.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&

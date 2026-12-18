@@ -9,7 +9,7 @@
         "paragraphs": [
           "Control with Z, or Command with Z on macOS, undoes the last accepted edit. Adding Shift redoes. Both are ignored while a text field has focus, so typing inside a numeric field is never hijacked.",
           "Undo and redo are also available as toolbar buttons and they always operate on the shared history, including edits that arrived through a connected server.",
-          "The keyboard button in the toolbar opens Keyboard shortcuts, where every command can be rebound, reset alone or reset all at once. A combination already in use is refused with the name of its command, the set persists in this browser, and Escape stays reserved for closing dialogs and cancelling a drag."
+          "The keyboard button in the header opens Keyboard shortcuts, where every command can be rebound, reset alone or reset all at once. A combination already in use is refused with the name of its command, the set persists in this browser, and Escape stays reserved for closing dialogs and cancelling a drag."
         ]
       },
       {
@@ -23,7 +23,7 @@
       {
         "title": "Help and dialogs",
         "paragraphs": [
-          "F1 opens the Help guide from anywhere in the editor and pauses playback at the current playhead. The **Help** button in the toolbar opens the same guide.",
+          "F1 opens the Help guide whenever no other dialog is open and pauses playback at the current playhead. The question-mark **Help** button in the header opens the same guide, and an open dialog keeps F1 for itself.",
           "Escape closes the guide and returns focus to the editor. It also closes the layer manager, the pose library, the analysis panel and the event, pose and clip dialogs, discarding their drafts rather than saving them.",
           "While the guide has focus it keeps the playback and step keys, so the clip cannot move behind the panel."
         ]
@@ -76,6 +76,13 @@
         "paragraphs": [
           "Motion analysis, onion skin, motion trails, motion paths and the mixer are measurements and previews. Analysis is sampled on a uniform grid and reports the worst sampled value, not a mathematical maximum of a continuous curve. The mixer and the overlays write nothing.",
           "Event playback allows at most one million events in a single advance and refuses a larger range rather than truncating it."
+        ]
+      },
+      {
+        "title": "Local drafts",
+        "paragraphs": [
+          "The **Autosave & recovery** history button keeps the current project as a JSON draft in this browser after accepted edits. A draft is not a saved file: **Restore** opens an unsaved copy, **Save** writes that copy and **Delete** removes it. Images, reference media, MCP settings, video jobs and undo history are never stored, and clearing site data removes drafts.",
+          "A draft can fill local storage; the panel reports a full store and asks you to delete old drafts or save a file. Restore disconnects MCP so a remote client cannot overwrite the recovered copy."
         ]
       }
     ]
@@ -140,7 +147,7 @@
         "title": "A save looks wrong",
         "paragraphs": [
           "The browser cannot confirm that a download finished, so check the file yourself before closing the tab. The download never overwrites the file you opened.",
-          "If the reopened project looks different, look for missing image bindings first and for unsaved edits that were never in the download second. Reloading the page always returns to the default project."
+          "If the reopened project looks different, look for missing image bindings first and for unsaved edits that were never in the download second. Reloading the page returns to the default project, but an **Autosave & recovery** draft may still hold the unsaved copy."
         ]
       }
     ]

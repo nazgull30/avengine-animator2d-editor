@@ -32,10 +32,31 @@
         ]
       },
       {
+        "title": "Tint and opacity",
+        "paragraphs": [
+          "**Slot tint** in **Setup → Slots** sets a straight RGBA multiplier for the shared slot, and **Animate → Slot keys → Slot tint** keys the same value at the playhead. White with opacity 1 is the default and is stored by omission.",
+          "Opacity and color interpolate together between keys, so a key with opacity 0 hides the attachment and a later key restores it. A keyed color replaces the slot tint for that clip only. Existing blend modes still apply to the tinted source.",
+          "The stage and export apply the evaluated multiplier to sprites and meshes, and a tinted document is upgraded to format version 7 in the same undo step."
+        ]
+      },
+      {
         "title": "Read only cases",
         "paragraphs": [
           "Locked layers and slots excluded by a layer mask or the clip mask are read only here. Unlock the layer, or widen the mask, before trying to key the slot.",
           "Slot keys are clip data. They survive renames of the slot and they keep resolving by identifier rather than by position in a list."
+        ]
+      },
+      {
+        "title": "Mesh deformation keys",
+        "steps": [
+          "Open **Fabric** from **Examples**, keep **Breeze** selected in **Animate** and select **Anchor**, the bone of the Cloth slot.",
+          "Find **Mesh deformation** below the transform fields, choose a **Vertex** and set **Offset X** and **Offset Y**.",
+          "Press **Set key** to write the offset at the playhead. On a key that already exists the button reads **Update**.",
+          "Move the playhead, change the offsets and press **Set key** again. **Cancel** restores the pose, and a saved key can be selected or deleted from its row."
+        ],
+        "paragraphs": [
+          "The panel appears when the selected joint owns a mesh attachment, the clip is active and the layer is unlocked and not excluded by a mask. Fabric's Cloth slot is a mesh with 20 vertices and weighted bone influences.",
+          "Editing an offset previews the deformed mesh on the stage immediately; the preview is not written until **Set key** or **Update** is pressed. **Move to (s)** and **Move** retime the key, and the key rows under the form seek to or delete a key."
         ]
       }
     ]
@@ -181,7 +202,7 @@
       {
         "title": "Choose a source and a clip",
         "steps": [
-          "In **Animate**, press **Transfer clip** beside **Clip settings**. On an empty rig the same button sits beside **New clip**.",
+          "In **Animate**, press the **Transfer clip** icon beside the clip selector, after **Time map**. On an empty rig the same button sits beside **New clip**.",
           "Choose an external `.ron` or `.json` project as the source.",
           "Choose the source clip.",
           "Give the copy a unique identifier. The authored name is kept."
@@ -404,6 +425,112 @@
           "Only grant access to a trusted server. A connected server can read, export and change the active project, and it inherits the same undo history you do.",
           "The secret must be at least sixteen bytes without control characters and is sent once during the handshake. A missing or wrong secret leaves the connection closed, and a disconnect makes further tool calls fail instead of moving edits somewhere else.",
           "Automation changes are ordinary revisions, so a remote edit is visible in **Undo** and is reversible like any edit you make yourself."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "editing-locks",
+    "title": "Editing locks",
+    "summary": "Protecting a bone, track, key or time range, and what each lock refuses while the rest of the clip stays editable.",
+    "sections": [
+      {
+        "title": "Open Editing locks",
+        "paragraphs": [
+          "In **Animate**, select a joint and open its inspector. **Editing locks** sits below the transform fields and above the clip editors, with groups for **Protected bones**, **Protected tracks**, **Protected keys** and **Protected time ranges**.",
+          "A bone lock protects the node record, every clip track and every pose entry. A track lock protects one node in one clip, a key lock pins one value and its interpolation, and a time range protects timing in one clip."
+        ]
+      },
+      {
+        "title": "Lock and unlock",
+        "paragraphs": [
+          "Use **Lock selected bone**, **Lock selected track** or the **Lock** button beside a key. Enter **Range start** and **Range end** and press **Protect time range** for a span. Unlock buttons name their target, such as **Unlock bone Upper arm.R**, **Unlock track Upper arm.R in Wave** or **Unlock time range 0.5s to 1s in Wave**.",
+          "Each lock or unlock is one undo step. A lock is part of the project and survives save and reopen, but it does not change any pose or key by itself."
+        ]
+      },
+      {
+        "title": "What a lock refuses",
+        "paragraphs": [
+          "A locked bone refuses transform edits, pose stamps, transfers and deletes that would change it. A locked track still refuses creating a track in that clip. A locked key keeps its value and interpolation while other keys on the same channel stay editable.",
+          "A protected time range is timing only: keys inside it cannot be inserted, removed or moved across a boundary, while values at already keyed times stay editable. A locked layer or slot is separate and makes its own controls read only."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Select a joint with a Rotation key, find the key under **Protected keys** and press its **Lock** button.",
+          "Try to move or delete the key and confirm that the lock refuses the change.",
+          "Press **Unlock** on the same key and move it again."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "motion-variants",
+    "title": "Motion variants",
+    "summary": "Seeded procedural variations of a clip, the channels and amplitudes that shape them, and the isolated preview before one is baked.",
+    "sections": [
+      {
+        "title": "Open Motion variants",
+        "paragraphs": [
+          "In **Animate** or **Graph**, press the **Motion variants** icon beside the clip selector. The dialog works on one **Base clip** and starts from the active clip.",
+          "**Motion variants** generates new motion from noise channels. It is not the attachment variant editor in **Setup**, and it does not change a skin."
+        ]
+      },
+      {
+        "title": "Configure the channels",
+        "paragraphs": [
+          "Set **Seed**, **Variant count**, **Key interval (s)**, **Sample count** and **Support joint**. Each variant seeds independent offsets per channel, and the support point stays at its base position.",
+          "Under **Noise channels**, choose a **Channel joint** and its **Rotation amplitude (°)**, **X amplitude (units)** and **Y amplitude (units)**. Use **Add channel** for another joint and **Remove** to drop one."
+        ]
+      },
+      {
+        "title": "Preview and compare",
+        "steps": [
+          "Press **Preview variants**. The list shows each variant, its seed, its support drift and its sample count.",
+          "Read the **Variant 1 vs 2** summary to see how many sampled channel values differ and where the first differences occur.",
+          "Choose a variant under **Bake variant** and check **Interval start (s)**, **Interval end (s)** and **Bake fps**."
+        ]
+      },
+      {
+        "title": "Bake and limits",
+        "paragraphs": [
+          "**Bake interval** writes the selected variant into the base clip as one undoable revision. The preview never changes the document until it is baked, and **Close** discards it.",
+          "The dialog accepts at most sixteen variants and eight sampled times, and bake fps runs from one to one hundred twenty. A bake outside the clip duration is refused instead of writing keys past the end."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rehearsal-and-versions",
+    "title": "Rehearsal and versions",
+    "summary": "Previewing a clip queue or two clips side by side in Preview, and comparing the current document with its session baseline.",
+    "sections": [
+      {
+        "title": "Rehearse transitions",
+        "steps": [
+          "Open **Preview** and find **Clip mixer**.",
+          "Press **Transitions** to open **Clip rehearsal**.",
+          "Use **Add clip**, **Move N up**, **Move N down** and **Remove N** to build the queue, and set **Fade (s)** or **Fade into N (s)** and **Easing into N** at each boundary.",
+          "Press **Play** or **Replay**, scrub **Rehearsal time**, and close with **Close rehearsal**."
+        ],
+        "paragraphs": [
+          "**Transitions** plays the clips in order with a fade at each boundary. **Compare** switches to **Clip A** and **Clip B** side by side, with **Timing** set to **Normalized** or **Absolute seconds**, an optional **B offset (s)** and a **Bones** checkbox.",
+          "Both modes sample isolated sessions. They pause the primary timeline when opened and write nothing to the project."
+        ]
+      },
+      {
+        "title": "Compare versions",
+        "paragraphs": [
+          "Press **Versions** beside **Transitions** in **Clip mixer**. The dialog compares the current document with the session baseline captured when the session started.",
+          "**Swap A/B** changes which version is shown first, the **Versions time** slider scrubs both sides together and **Replace baseline** captures the current state as the new comparison. Rendering and scrubbing use isolated copies, so neither undo history changes."
+        ]
+      },
+      {
+        "title": "What stays preview only",
+        "paragraphs": [
+          "Rehearsal and versions are previews. Closing with **Close rehearsal**, **Close versions** or Escape discards them, and the primary clip, playhead and history are left as they were.",
+          "The only review tool in this chapter that writes a document is **Bake interval** in **Motion variants**."
         ]
       }
     ]

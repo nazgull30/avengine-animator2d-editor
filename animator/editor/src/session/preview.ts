@@ -577,7 +577,7 @@ const NODE_FIELDS = [
 ] as const;
 
 /** Effective slot state fields compared on every sampled slot. */
-const SLOT_FIELDS = ["attachment_id", "blend_mode", "draw_order", "visible"] as const;
+const SLOT_FIELDS = ["attachment_id", "blend_mode", "draw_order", "tint", "visible"] as const;
 
 /** World matrix fields, compared as one flag rather than as six numbers. */
 const WORLD_FIELDS = ["m11", "m12", "m21", "m22", "tx", "ty"] as const;
@@ -606,6 +606,7 @@ function slotChannels(slot: unknown): Record<(typeof SLOT_FIELDS)[number], unkno
     attachment_id: value.attachment_id ?? null,
     blend_mode: value.blend_mode ?? "normal",
     draw_order: value.draw_order ?? null,
+    tint: isRecord(value.tint) ? JSON.stringify(value.tint) : null,
     visible: value.visible ?? null,
   };
 }

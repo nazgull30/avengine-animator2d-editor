@@ -2,6 +2,11 @@
 # WASM package builds from the same bytes, on any host.
 Cargo.lock text eol=crlf
 Cargo.toml text eol=crlf
+# Example licences are third-party text reproduced byte for byte, line endings
+# included, so a ZIP built from the working tree matches the upstream file and
+# the committed blob. The scope is one file per example pack; art and the rig
+# document keep the normal text handling.
+examples/*/license.txt -text
 # Binary artifacts are never line-ending converted or diffed as text.
 *.gif filter=lfs diff=lfs merge=lfs -text
 *.mp4 filter=lfs diff=lfs merge=lfs -text
@@ -10,3 +15,5 @@ Cargo.toml text eol=crlf
 *.webp filter=lfs diff=lfs merge=lfs -text
 *.zip filter=lfs diff=lfs merge=lfs -text
 *.webm filter=lfs diff=lfs merge=lfs -text
+# The owl example ships Esoteric Software's license byte for byte, CRLF inside.
+examples/owl/license.txt -text

@@ -223,6 +223,8 @@ fn clip_with(
             keys,
         }],
         events: vec![],
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
     }
 }
 

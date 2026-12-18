@@ -3,18 +3,20 @@
 //   node tests/ribbon-demo.mjs <capture-dir> [dist-dir]
 //
 // The example is original art plus a six-bone chain pinned to an authored cubic
-// path by `bone_path` constraints: `examples/ribbon/` holds the rig document and
-// the two generated PNGs its own `textures` map names. This test opens it the
-// way a user does, from the **Characters** picker, and reads text metrics from
-// the stage pixels rather than comparing an image:
+// path by one `bone_path` constraint: `examples/ribbon/` holds the schema v8
+// rig document and the three generated PNGs its own `textures` map names. Its
+// path position is a keyed `start` channel, so the chain slides along the curve
+// instead of cross-fading several pinned copies. This test opens it the way a
+// user does, from the **Examples** picker, and reads text metrics from the
+// stage pixels rather than comparing an image:
 //
 //   1. texture binding: the stage shows the mint and coral ribbon and the gold
 //      and ember lantern, colours that only the generated PNGs contain, so an
 //      unbound texture cannot pass;
-//   2. travel along the curve: the **Travel** clip fades between `bone_path`
-//      entries placed at increasing arc lengths, so the ribbon centroid must
-//      move right along the path while its height rises and then falls, which a
-//      straight slide or a frozen rig cannot produce;
+//   2. travel along the curve: the **Travel** clip keys `start` at five arc
+//      lengths, so the ribbon centroid must move right along the path while its
+//      height rises and then falls, which a straight slide or a frozen rig
+//      cannot produce;
 //   3. reopen: a page reload and a second open reproduce the frame-0 metrics,
 //      so the project survives a round trip.
 //
@@ -41,7 +43,9 @@ const INDIGO = [0x2b, 0x3a, 0x6b];
 const SILVER = [0xcf, 0xd8, 0xff];
 /** Four seconds of **Travel** at 24 fps. */
 const TRAVEL_END_FRAME = 96;
-/** Frames at the five authored arc-length stops, then one mid-fade frame. */
+/** Two seconds of **Hover** at 24 fps. */
+const HOVER_END_FRAME = 48;
+/** Frames at the five keyed arc-length stops. */
 const STOPS = [0, 12, 24, 36, 48];
 
 /** One stage capture reduced to colour counts and shape metrics. */
@@ -134,8 +138,8 @@ try {
   const clip = page.getByRole("combobox", { name: "Clip", exact: true });
   const ruler = page.getByRole("slider", { name: "Frame", exact: true });
 
-  const settle = () =>
-    page.evaluate(
+  const settle = (on = page) =>
+    on.evaluate(
       () =>
         new Promise((resolve) =>
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
@@ -145,7 +149,7 @@ try {
   async function openRibbon(on) {
     await on.goto(server.resolvedUrls.local[0]);
     await on.locator(".stage canvas").waitFor();
-    await on.getByRole("button", { name: "Characters", exact: true }).click();
+    await on.getByRole("button", { name: "Examples", exact: true }).click();
     const item = on.getByRole("menuitem", { name: "Ribbon", exact: true });
     await item.waitFor();
     await item.click();
@@ -166,11 +170,11 @@ try {
   }
 
   /** Seek by clicking the shared ruler strip, the editor's own scrub path. */
-  async function seek(frame) {
+  async function seek(frame, end = TRAVEL_END_FRAME) {
     const box = await ruler.boundingBox();
     assert(box && box.width > 0, "the frame ruler is visible");
     await page.mouse.click(
-      box.x + (box.width * frame) / TRAVEL_END_FRAME,
+      box.x + (box.width * frame) / end,
       box.y + box.height / 2,
     );
     await settle();
@@ -212,8 +216,8 @@ try {
     assert(metrics.silver > 3000, `frame ${label} keeps the moon (${metrics.silver})`);
   }
 
-  // The five stops pin the chain at increasing arc length, so the ribbon walks
-  // right across the stage. A frozen rig or an unbound document fails here.
+  // The keyed stops place the chain at increasing arc length, so the ribbon
+  // walks right across the stage. A frozen rig or an unbound document fails here.
   const steps = [first, middle, third, last].map((metrics, index) => {
     const previous = frames[index].metrics;
     return Math.round((metrics.centroid[0] - previous.centroid[0]) * 100) / 100;
@@ -260,6 +264,42 @@ try {
     );
   }
 
+  // **Hover** holds the same keyed `start` at the top of the arch for its whole
+  // two seconds, so the ribbon must stay put while the head key swings the
+  // lantern. It reuses the stop frames at the shorter clip's own timeline.
+  await clip.selectOption("hover");
+  await settle();
+  assert.equal(await clip.inputValue(), "hover");
+  const hoverFrames = [];
+  for (const [index, frame] of STOPS.entries()) {
+    await seek(index ? frame : 0, HOVER_END_FRAME);
+    const metrics = await stageMetrics(
+      page,
+      canvas,
+      `${dir}/ribbon-hover-frame-${String(frame).padStart(2, "0")}.png`,
+    );
+    hoverFrames.push({ frame, metrics });
+  }
+  for (const { frame, metrics } of hoverFrames) {
+    assert(
+      metrics.ribbon > 2500 && metrics.gold > 200 && metrics.ember > 200,
+      `hover frame ${frame} shows the ribbon and its lantern (${metrics.ribbon})`
+    );
+    assert(
+      Math.abs(metrics.centroid[0] - middle.centroid[0]) < 8 &&
+        Math.abs(metrics.centroid[1] - middle.centroid[1]) < 8,
+      `hover frame ${frame} holds the arch top (${metrics.centroid} vs ${middle.centroid})`
+    );
+  }
+  // Hover's head key rotates the lantern around its own pivot, so the badge keeps
+  // one gold and ember centroid while its orientation changes, and the ribbon
+  // above stays pinned by the keyed arc length.
+  const lampPixels = hoverFrames.map((entry) => entry.metrics.lamp);
+  assert(
+    Math.min(...lampPixels) > 300 && Math.max(...lampPixels) < 6000,
+    `Hover keeps one lantern badge (${lampPixels})`
+  );
+
   const second = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   second.setDefaultTimeout(15000);
   second.on("pageerror", (error) => errors.push(error.message));
@@ -270,12 +310,27 @@ try {
     `${dir}/ribbon-reopened.png`,
   );
   assert.deepEqual(reopened, start, "a reload and a second open reproduce frame 0");
+  const hoverClip = second.getByRole("combobox", { name: "Clip", exact: true });
+  await hoverClip.selectOption("hover");
+  await settle(second);
+  const reopenedHover = await stageMetrics(
+    second,
+    second.locator(".stage canvas"),
+    `${dir}/ribbon-hover-reopened.png`,
+  );
+  assert.deepEqual(
+    reopenedHover,
+    hoverFrames[0].metrics,
+    "a second open reproduces Hover frame 0"
+  );
   assert.deepEqual(errors, []);
   console.log({
     options,
     stops: frames.map((entry) => [entry.frame, entry.metrics.centroid]),
     steps,
     stepsToLamp: last.lampCentroid[0] - start.lampCentroid[0],
+    hover: hoverFrames.map((entry) => [entry.frame, entry.metrics.centroid]),
+    lampPixels,
   });
 } finally {
   await browser?.close();

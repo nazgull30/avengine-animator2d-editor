@@ -44,6 +44,11 @@ re-implements its path or limit checks.
   `write_failed` with `partial` and leaves the previous document in place.
 - Old v1 and v2 documents open unchanged; `textures` is optional and
   `bindTextures({})` is valid.
+- Third-party terms travel with the project. `license.txt` beside the document
+  is written byte for byte: a save reuses the source file unchanged, and a
+  caller that holds the terms already (a rig opened from an example pack) passes
+  them as `license` in `planProjectWrite`. They sit before `animator.ron`, are
+  bounded like the document, and a project without them writes none.
 
 ## Checks
 

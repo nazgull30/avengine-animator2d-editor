@@ -6,6 +6,7 @@ import {
 } from "../projectImages";
 import { createAnimatorSession, type AnimatorSession } from "../session";
 import {
+  LICENSE_PATH,
   planProjectWrite,
   type DirectoryHandleLike,
   type ProjectSource,
@@ -47,9 +48,12 @@ export async function readImages(source: ProjectSource, textures: TextureMap) {
 
 // All declared images were decoded into immutable Files before publishing the
 // project. Never re-read a folder (which may have changed) to supply save bytes.
+// `license` carries the terms the project was opened with, so a rig offered by a
+// licensed example keeps them beside its document on a folder save and a ZIP.
 export async function prepareWrite(
   session: AnimatorSession,
   images: ImageAssets,
+  license?: Uint8Array,
 ) {
   const { document } = session.snapshot();
   const declared = { ...document.textures };
@@ -73,10 +77,23 @@ export async function prepareWrite(
       documentText: scratch.exportRon().document,
       textures,
       readTexture: plan.readTexture,
+      license,
     });
   } finally {
     scratch.dispose();
   }
+}
+
+/**
+ * Exact `license.txt` bytes a portable project holds, or undefined when it has
+ * none. The file is third-party text: it is read once here so a save or export
+ * writes the same bytes without ever re-reading a folder that may have moved.
+ */
+export async function projectLicense(
+  source: ProjectSource,
+): Promise<Uint8Array | undefined> {
+  if (!source.files.some(({ path }) => path === LICENSE_PATH)) return undefined;
+  return new Uint8Array(await source.readFile(LICENSE_PATH));
 }
 
 export function downloadBlob(name: string, blob: Blob) {

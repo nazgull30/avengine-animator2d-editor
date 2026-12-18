@@ -4,12 +4,17 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { preview } from "vite";
 import { unzipSync } from "fflate";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const [outDir, evidence, example = "../../examples/orbit"] = process.argv.slice(2);
 const project = resolve(evidence, "textured");
+// The committed terms of the licensed example the picker offers.
+const tankLicencePath = fileURLToPath(
+  new URL("../../../examples/tank/license.txt", import.meta.url),
+);
 await mkdir(evidence, { recursive: true });
 const server = await preview({
   build: { outDir: resolve(outDir) },
@@ -227,6 +232,51 @@ try {
   await ready();
   assert.equal(await page.locator("footer .missing").count(), 0);
   assert.equal(await page.locator(".documentName").textContent(), "Orbit");
+  // A licensed example keeps its third-party terms through every step the
+  // picker starts: the exported ZIP, a reopen with a second export, and a
+  // folder save that is opened again. The bytes are compared against the
+  // committed pack, so a rewrite of the CRLF text would fail here.
+  const tankLicense = await readFile(tankLicencePath);
+  page.on("dialog", (dialog) => dialog.accept());
+  const openExample = async (label) => {
+    await page.getByRole("button", { name: "Examples", exact: true }).press("ArrowDown");
+    await page.getByRole("menuitem", { name: label }).click();
+    await ready();
+  };
+  await openExample("Tank");
+  const licensed = await archive("licensed");
+  assert.deepEqual(Buffer.from(licensed.entries["license.txt"]), tankLicense);
+  const order = Object.keys(licensed.entries);
+  assert.equal(order.at(-1), "animator.ron");
+  assert.equal(order.at(-2), "license.txt", "terms sit before the document");
+  await capture("licensed");
+  await input("Open Package", licensed.path);
+  await ready();
+  const reexported = await archive("licensed-reopened");
+  assert.deepEqual(reexported.entries, licensed.entries);
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle("licensed-project", { create: true });
+    window.showDirectoryPicker = async () => dir;
+  });
+  await menu("Save Project");
+  await ready();
+  const savedTerms = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle("licensed-project");
+    const file = await (await dir.getFileHandle("license.txt")).getFile();
+    return Array.from(new Uint8Array(await file.arrayBuffer()));
+  });
+  assert.deepEqual(Buffer.from(savedTerms), tankLicense);
+  await menu("Open Project folder");
+  await ready();
+  const folderTerms = await archive("licensed-folder");
+  assert.deepEqual(Buffer.from(folderTerms.entries["license.txt"]), tankLicense);
+  // A project that ships no terms exports none, so the licence never leaks
+  // from the pack that was open before the switch.
+  await openExample("Orbit");
+  const unlicensed = await archive("unlicensed");
+  assert.equal("license.txt" in unlicensed.entries, false);
   assert.deepEqual(errors, []);
   console.log(
     `Folder fallback → Chromium directory → ZIP → ZIP: ${paths.length} byte-identical textures. Replacement, cancel, loose save, keyboard, stale open and new binding passed.`,

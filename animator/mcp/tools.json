@@ -2255,6 +2255,14 @@
                 "kind": {
                   "const": "bone_path"
                 },
+                "mode": {
+                  "description": "Placement: omitted keeps tangent.",
+                  "enum": [
+                    "tangent",
+                    "chain_scale"
+                  ],
+                  "type": "string"
+                },
                 "path": {
                   "$ref": "#/$defs/path"
                 },
@@ -2317,6 +2325,48 @@
                 "target_channel",
                 "target_from",
                 "target_to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Seat a contiguous chain on a path whose points are driven by weighted skeleton bones. Requires schema v6.",
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "weighted_path"
+                },
+                "mode": {
+                  "description": "Placement: omitted keeps tangent.",
+                  "enum": [
+                    "tangent",
+                    "chain_scale"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "$ref": "#/$defs/weighted_path"
+                },
+                "spacing": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "start": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "path",
+                "spacing",
+                "start"
               ],
               "type": "object"
             }
@@ -2944,6 +2994,116 @@
             "end_s"
           ],
           "type": "object"
+        },
+        "weighted_influence": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "weight": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "node",
+            "weight"
+          ],
+          "type": "object"
+        },
+        "weighted_point": {
+          "additionalProperties": false,
+          "description": "Authored path point; optional driver-bone influences renormalize to one and the bind pose reproduces the point.",
+          "properties": {
+            "influences": {
+              "items": {
+                "$ref": "#/$defs/weighted_influence"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "point": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "point"
+          ],
+          "type": "object"
+        },
+        "weighted_path_segment": {
+          "description": "One authored weighted line or cubic path segment.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "line"
+                },
+                "to": {
+                  "$ref": "#/$defs/weighted_point"
+                }
+              },
+              "required": [
+                "kind",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/weighted_point"
+                },
+                "control2": {
+                  "$ref": "#/$defs/weighted_point"
+                },
+                "kind": {
+                  "const": "cubic"
+                },
+                "to": {
+                  "$ref": "#/$defs/weighted_point"
+                }
+              },
+              "required": [
+                "kind",
+                "control1",
+                "control2",
+                "to"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "weighted_path": {
+          "additionalProperties": false,
+          "description": "Path whose start and Bezier points may be driven by weighted skeleton bones.",
+          "properties": {
+            "closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "segments": {
+              "items": {
+                "$ref": "#/$defs/weighted_path_segment"
+              },
+              "maxItems": 4096,
+              "minItems": 1,
+              "type": "array"
+            },
+            "start": {
+              "$ref": "#/$defs/weighted_point"
+            }
+          },
+          "required": [
+            "start",
+            "segments"
+          ],
+          "type": "object"
         }
       },
       "additionalProperties": false,
@@ -3451,7 +3611,7 @@
   },
   {
     "name": "animator_select",
-    "description": "Read compact addressed targets by kinds, ids, clip, limit, cursor or role/tag filters; stale cursors refuse. Mesh fields return one byte-capped page; optional base_revision guards the read.",
+    "description": "Read addressed targets; revision guard.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3546,7 +3706,7 @@
   },
   {
     "name": "animator_patch",
-    "description": "Apply node, clip, slot, layer, event, annotation or build_skeleton operations atomically at base_revision; deleting an annotated object drops its annotation; refusals write nothing.",
+    "description": "Apply targets or build_skeleton atomically.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4339,6 +4499,9 @@
             },
             "blend_mode": {
               "$ref": "#/$defs/blendMode"
+            },
+            "tint": {
+              "$ref": "#/$defs/tint"
             }
           }
         },
@@ -4364,8 +4527,45 @@
             },
             "blend_mode": {
               "$ref": "#/$defs/blendMode"
+            },
+            "tint": {
+              "$ref": "#/$defs/tint"
             }
           }
+        },
+        "tint": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 4,
+              "properties": {
+                "r": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "g": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "b": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "a": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "transform": {
           "type": "object",

@@ -307,6 +307,8 @@ fn deform_clip(doc: &AnimDocument, id: &str, x: f64, y: f64) -> Clip {
             }],
         }],
         events: vec![],
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
     }
 }
 

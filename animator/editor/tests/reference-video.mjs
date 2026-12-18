@@ -60,7 +60,7 @@ try {
     return readFile(path);
   }
   await page.goto(server.resolvedUrls.local[0]);
-  await button('Characters').click();
+  await button('Examples').click();
   await page.getByRole('menuitem', { name: 'Orbit' }).click();
   await page.locator('footer .documentName[title="orbit.ron"]').waitFor();
   await stage.locator('canvas').waitFor();

@@ -244,8 +244,9 @@ suites live in `animator/mcp/tests` and are listed in the
   absent options and internally tagged enums (`kind` for attachment/constraint
   kinds, `mode` for interpolation).
 - `schema_version` is an integer. `1` is the default and legacy version; `2`
-  is the opt-in extension version, `3` adds linked mesh attachments and `4`
-  adds slot range clipping masks; any other value is rejected
+  is the opt-in extension version, `3` adds linked mesh attachments, `4` adds
+  slot range clipping masks, `5` adds clip time maps, `6` adds the weighted path
+  constraint and `7` adds the per-slot RGBA tint; any other value is rejected
   (`ValidationError::UnsupportedVersion`). Unknown fields on document structs
   are rejected (`deny_unknown_fields`).
 - v1 is preserved unchanged: every v1 document parses, validates and serializes
@@ -268,6 +269,25 @@ suites live in `animator/mcp/tests` and are listed in the
   It is skipped when empty, so every earlier document serializes byte-
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
+- v5 is strictly additive over v1 to v4 and adds the optional `clip.time_map`
+  described under [Clip time maps](#clip-time-maps). It is skipped when
+  absent, so every earlier document serializes byte-compatibly.
+- v6 is strictly additive over v1 to v5 and adds the `weighted_path`
+  constraint kind described under [Constraints](#constraints). Every earlier
+  document keeps parsing, validating and serializing unchanged, and a
+  document declaring `schema_version: 1` to `5` that carries a
+  `weighted_path` is rejected with `VersionRestricted { minimum_version: 6,
+  .. }`.
+- v7 is strictly additive over v1 to v6 and adds `Slot::tint` and
+  `Clip::color_tracks`, described under
+  [Slot tint and color tracks](#slot-tint-and-color-tracks). Both are skipped
+  at their default, and an older document that carries either is rejected with
+  `VersionRestricted { minimum_version: 7, .. }`.
+- v8 is strictly additive over v1 to v7 and adds `Clip::path_tracks`,
+  described under
+  [Keyed path position and spacing](#keyed-path-position-and-spacing-v8). It is
+  skipped when empty, and an older document that carries a track is rejected
+  with `VersionRestricted { minimum_version: 8, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are ten deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -287,13 +307,11 @@ suites live in `animator/mcp/tests` and are listed in the
   Validation is also available separately via `AnimDocument::validate`.
 - Defaults exist only where marked in the types (`name = ""`, optional vectors
   and maps empty, `Interpolation::Linear`, `Constraint::blend = 1.0`,
-  `Slot::blend_mode = normal`, `CopyCoefficients` channels = `1.0`). Omitted
+  `Slot::blend_mode = normal`, `Slot::tint = white`, `CopyCoefficients` channels
+  = `1.0`). Omitted
   optional/default fields deserialize to those values; emitted output includes
   every field except `clip.influence_tracks`, `clip.mesh_deform_tracks`,
-  `textures`, `annotations`, `contact_points`, `locked_bones`, `locked_tracks`,
-  `locked_keys`, `locked_time_ranges`, `clip_notes` and a normal
-  `Slot::blend_mode`, which are
-  skipped when empty or at their default, so older output is unchanged.
+  `clip.color_tracks`, `clip.path_tracks`, `textures`, `annotations`, `contact_points`,
 
 ## Identifiers, units and coordinate space
 
@@ -372,8 +390,10 @@ fields.
   The mode applies to the slot's whole attachment, not to a sub-region, and it
   does not change draw order or layer masks.
 - `Skin { id, name, slots: Vec<SlotSkin> }` groups `Attachment`s by slot.
-  `default_skin` must resolve; `slot.default_attachment`, when present, must be
-  an attachment of that slot in the default skin.
+  Each skin owns distinct attachment IDs for the same artwork, so a slot's
+  selection is matched by ID first and then by attachment `name` inside the
+  active skin. `default_skin` must resolve; `slot.default_attachment`, when
+  present, must be an attachment of that slot in the default skin.
 - `Attachment` has a document-unique `id`, `pivot: Pivot { offset, rotation_rad }`
   and `kind`:
   - `rect { size: Vec2 }` — centered at the pivot;
@@ -392,6 +412,86 @@ fields.
     [Linked mesh attachments](#linked-mesh-attachments).
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
+
+#### Slot tint and color tracks (v7)
+
+`Slot::tint: SlotColor { r, g, b, a }` is a straight (non-premultiplied)
+RGBA multiplier applied to one slot's source pixels:
+
+```text
+src_rgb'   = src_rgb   * tint.rgb
+src_alpha' = src_alpha * tint.a
+```
+
+Every channel is finite and within `0..=1`. White with alpha 1 is the
+identity and is skipped when serializing, so a document without a tint keeps
+its exact RON and JSON bytes. A renderer applies the multiplier to straight
+color *before* premultiplying, so a premultiplied pipeline stays consistent:
+`(src_rgb * tint.rgb) * (src_alpha * tint.a)`. The per-slot `blend_mode`
+formulas above then compose with the tinted straight source unchanged.
+Tinting never changes visibility, draw order, layer masks or clipping.
+
+`Clip.color_tracks: Vec<SlotColorTrack { slot, keys }>` is continuous, at
+most one track per slot per clip, and skipped when empty. A
+`SlotColorKey { time_s, color, interpolation }` uses the same strictly
+increasing `0..=duration_s` times and segment interpolation modes as scalar
+and vector channels. Before the first key the first color holds, after the
+last key the last color holds, and between keys all four channels interpolate
+linearly (or through the eased segment parameter) in straight RGBA. A keyed
+color replaces the slot's static `tint` for that clip, so fading to alpha 0
+hides the source and a later key restores it exactly. Clip and layer masks
+gate the track exactly like the other slot tracks. Layered `mix` and
+`crossfade` compose tints like scalar channels: `override` layers fade toward
+their sampled color, `additive` layers add `weight * (value - tint)` relative
+to the slot's static tint, and the result is clamped to `0..=1`.
+
+Native sampling carries the evaluated multiplier as `SlotSample::tint` and
+`Drawable::tint`; both are omitted at the identity white. The runtime
+evaluates and interpolates the value, so a native consumer needs no renderer.
+`set_slot_tint`, `set_slot_color_key` and `remove_slot_color_key` author the
+same values as undoable document commands and upgrade a legacy document to
+schema v7 in the same revision; `remove_slot_color_key` prunes a track once
+its last key is gone.
+
+#### Keyed path position and spacing (v8)
+
+A `bone_path` or `weighted_path` constraint places a chain at the constant arc
+length `start + i * spacing`. `Clip.path_tracks: Vec<PathTrack { constraint,
+start, spacing }>` keys both of those values on the clip clock, at most one
+track per constraint per clip, and is skipped when empty so a document
+without path keys keeps its exact RON and JSON bytes. `start` addresses the
+path position of the first chain joint and `spacing` the distance between
+consecutive joints; both are ordinary scalar channels with strictly
+increasing `time_s` in `0..=duration_s`, the same segment interpolation
+modes, and the usual hold before the first key and after the last one.
+
+Each channel is resolved independently, so a clip may key only the position
+or only the spacing. A channel without keys keeps the constraint's authored
+constant, and a constraint without a track behaves exactly as before. Both
+values are interpolated **before** the path is evaluated: the sampled
+`spacing` and `start` are the distances the runtime then samples the curve
+at, so an open path still clamps a keyed distance past either end and a
+closed path still wraps it with `rem_euclid`. Because the curve itself is
+resolved first for a `weighted_path`, a keyed placement moves along the live
+curve rather than a cached one.
+
+A keyed `spacing` must be finite and greater than zero, because the chain
+joints have to stay strictly ordered along the path. Validation rejects any
+`spacing` key at or below zero, a `start` key that is not finite, a track
+naming a constraint that is not a path constraint, an empty track and a
+second track for the same constraint. Between two keys the runtime never
+overshoots the interval they span, so a cubic ease cannot drive a positive
+spacing to zero or below and sampling always succeeds on a validated
+document.
+
+`set_path_key` and `remove_path_key` author the values as undoable document
+commands and upgrade a legacy document to schema v8 in the same revision.
+`set_path_key` replaces an existing key at the same time and refuses a
+non-path constraint or an invalid spacing; `remove_path_key` prunes an empty
+channel and then the track once both channels are gone. Layered `mix` and
+`crossfade` resolve a path track from the highest-order active layer's clip
+and local time, the same temporal driver the `foot_lock` windows and the
+`spring_bone` replay use, and the constraint pass then runs once.
 
 ### Mesh attachments
 
@@ -989,17 +1089,29 @@ v2 kinds, each requiring `schema_version: 2`:
   `coefficients { translation_x = 1.0, translation_y = 1.0, rotation = 1.0,
   scale_x = 1.0, scale_y = 1.0 }`; `1` copies fully, `0` leaves the channel
   untouched. `source` and `target` must differ.
-- `bone_path { chain, path, spacing, start }` — pins a contiguous root-to-tip
-  chain to an authored open or closed path. `chain` holds `1..=256` distinct,
-  known node ids with `chain[i].parent == chain[i - 1]`; `spacing` is a positive
-  finite length and `start` a finite arc length, so joint `i` sits at
-  `start + i * spacing` and takes the path tangent as its world rotation. The
-  path is `{ start: Vec2, segments, closed = false }` with `1..=4096`
-  `{ kind: "line", to }` or `{ kind: "cubic", control1, control2, to }`
-  segments; every point is finite and the whole path must not collapse to one
-  point. A closed path whose last point differs from `start` gets an implicit
-  closing line, an open path clamps distances into `0..=length` and a closed one
-  wraps with `rem_euclid`, so the same authored shape works for both.
+- `bone_path { chain, path, spacing, start, mode = "tangent" }` — pins a
+  contiguous root-to-tip chain to an authored open or closed path. `chain` holds
+  `1..=256` distinct, known node ids with `chain[i].parent == chain[i - 1]`;
+  `spacing` is a positive finite length and `start` a finite arc length, so
+  joint `i` sits at `start + i * spacing`. The path is `{ start: Vec2,
+  segments, closed = false }` with `1..=4096` `{ kind: "line", to }` or
+  `{ kind: "cubic", control1, control2, to }` segments; every point is finite
+  and the whole path must not collapse to one point. A closed path whose last
+  point differs from `start` gets an implicit closing line, an open path clamps
+  distances into `0..=length` and a closed one wraps with `rem_euclid`, so the
+  same authored shape works for both.
+
+  `mode` is optional and defaults to `tangent`: each joint takes the sampled
+  point as its world origin and the path tangent as its world rotation, and no
+  local scale changes. `mode: "chain_scale"` instead pins the root joint to the
+  first sample and keeps the authored segment lengths: every non-terminal bone
+  rotates and scales until its tip reaches the next sampled point, solved in its
+  inherited parent frame so a stretched ancestor never compounds, and the
+  terminal bone keeps its sampled scale while following the tangent. A
+  coincident next sample, a zero offset, a mirrored scale or a singular parent
+  frame falls back to the sampled transform. The field is omitted when tangent,
+  so a document authored before it existed keeps parsing, validating and
+  serializing byte-identically, and the mode adds no schema version.
 
 v3 kind, requiring `schema_version: 3`:
 
@@ -1024,6 +1136,33 @@ v3 kind, requiring `schema_version: 3`:
   b.translation_x -> a.rotation` is rejected with the parameter chain in the
   message). Together they guarantee the entries have a topological order, so no
   sampling call ever iterates.
+
+v6 kind, requiring `schema_version: 6`:
+
+- `weighted_path { chain, path, spacing, start, mode = "tangent" }` — same
+  placement and the same opt-in `chain_scale` mode as `bone_path`, but every
+  path point may be driven by weighted skeleton bones.
+  `path` is `{ start: weighted_point, segments, closed = false }`; a
+  `weighted_point` is `{ point: Vec2, influences = [] }` and each influence is
+  `{ node, weight }` with a known `node` and a finite `weight` in `(0, 1]`.
+  `segments` holds `1..=4096` `{ kind: "line", to }` or `{ kind: "cubic",
+  control1, control2, to }` weighted segments. A point carries `0..=16`
+  distinct influences whose weights sum to `1` within `1e-6`, so the point is a
+  convex combination and the bind pose reproduces the authored curve exactly.
+
+  The live point maps each `point` through its driver's bind-local frame,
+  `world_pose(node) * inverse(world_rest(node))`, and sums the results weighted
+  by their normalized influences; singular or non-finite contributions are
+  skipped and the remaining weights renormalize, and a point with no usable
+  influence keeps its authored position. The live curve is resolved **before**
+  the chain is seated, using the same arc-length placement, spacing, mode,
+  clamping and `rem_euclid` wrapping as `bone_path`.
+
+  A driver location that the constraint itself writes would make the curve
+  depend on the pose it produces. Validation walks each driver's ancestors and
+  rejects, atomically, any driver that is a chain member or a descendant of
+  one, alongside unknown or duplicate drivers, non-positive or unnormalized
+  weights, and a path that collapses to a point.
 
 Per-clip influence (v2):
 
@@ -1064,7 +1203,11 @@ Per-clip influence (v2):
 ### Clips, keys, events and discrete tracks
 
 A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
-`transform_tracks`, `attachment_tracks`, `draw_order_tracks` and `events`.
+`transform_tracks`, `attachment_tracks`, `draw_order_tracks`,
+`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks)),
+`path_tracks` (v8, see
+[Keyed path position and spacing](#keyed-path-position-and-spacing-v8)) and
+`events`.
 
 - `NodeTransformTrack` targets one node (at most one track per node per clip)
   with independent `translation: Vec<Vec2Key>`, `rotation: Vec<ScalarKey>` and
@@ -1087,7 +1230,9 @@ A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
   Events are not required to be sorted. For looping clips event times must be
   strictly less than `duration_s`.
 - All referenced nodes, slots, masks and attachments must exist. Attachment IDs
-  in tracks may belong to any skin; resolution uses the active skin.
+  in tracks may belong to any skin; resolution uses the active skin, falling
+  back to the attachment `name` when the active skin carries a different ID for
+  the same part.
 
 #### Sparse mesh deformation tracks (v2)
 
@@ -1249,7 +1394,8 @@ MCP surface reads them only through one bounded
 - identifier grammar and uniqueness in each namespace;
 - skeleton non-empty, known parents, no self-parent, no cycle, exactly one root;
 - every node, layer, mask, slot, skin, attachment, constraint, clip, pose,
-  track and event reference, including `clip.influence_tracks.constraint` and
+  track and event reference, including `clip.influence_tracks.constraint`,
+  `clip.color_tracks.slot`, `clip.path_tracks.constraint` and
   `clip.mesh_deform_tracks.attachment`;
 - attachment geometry invariants (including mesh vertex/UV/triangle
   consistency), default-skin `slot.default_attachment`, constraint ranges, key
@@ -1336,7 +1482,10 @@ pose_id?, time_s)` and must not mutate the document.
 7. **Attachment resolution and slots.** Effective attachment is the last
    attachment key with `time_s <= t` (wrapped time; no key uses
    `slot.default_attachment`); `None` hides the slot. Resolve the attachment ID
-   in the active skin for that slot; if absent, hide the slot (not an error).
+   in the active skin for that slot. Each skin owns its own attachment IDs, so
+   when the selected ID belongs to another skin, resolve the attachment with
+   the same non-empty `name` in the active skin; if neither an ID nor a name
+   matches, hide the slot (not an error).
    Attachment matrix is `bone_world * T(pivot.offset) * R(pivot.rotation_rad)`;
    primitive geometry is drawn in that space. `image` pivot and size are in rig
    units per `units`.

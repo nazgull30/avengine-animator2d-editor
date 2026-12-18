@@ -15,7 +15,9 @@
 //   future format are reduced to the documented defaults and a profile with no
 //   usable name is dropped.
 // - Storage is best effort: a quota or private-window failure keeps the
-//   in-memory list and only the next reload falls back to the defaults.
+//   in-memory list and only the next reload falls back to the defaults, and a
+//   page that blocks `localStorage` access outright still opens the dialog on
+//   the defaults instead of failing while the store initializes.
 
 import { useSyncExternalStore } from "react";
 import {
@@ -208,10 +210,22 @@ export function normalizeExportProfilesState(value: unknown): ExportProfilesStat
   return { profiles, selected };
 }
 
-function load(): ExportProfilesState {
-  if (typeof localStorage === "undefined") return { profiles: [], selected: null };
+/** Browser storage, or `null` when the page has none (private mode, tests). */
+function browserStorage(): Storage | null {
   try {
-    const raw = localStorage.getItem(EXPORT_PROFILES_STORAGE_KEY);
+    const storage = (globalThis as { localStorage?: Storage }).localStorage;
+    return storage && typeof storage.getItem === "function" ? storage : null;
+  } catch {
+    // Accessing `localStorage` throws when storage is blocked by policy.
+    return null;
+  }
+}
+
+function load(): ExportProfilesState {
+  const storage = browserStorage();
+  if (!storage) return { profiles: [], selected: null };
+  try {
+    const raw = storage.getItem(EXPORT_PROFILES_STORAGE_KEY);
     if (!raw) return { profiles: [], selected: null };
     return normalizeExportProfilesState(JSON.parse(raw));
   } catch {
@@ -228,9 +242,10 @@ function notify() {
 
 function commit(next: ExportProfilesState) {
   state = next;
-  if (typeof localStorage !== "undefined") {
+  const storage = browserStorage();
+  if (storage) {
     try {
-      localStorage.setItem(
+      storage.setItem(
         EXPORT_PROFILES_STORAGE_KEY,
         JSON.stringify({
           version: EXPORT_PROFILES_STORAGE_VERSION,

@@ -218,6 +218,8 @@ fn clip_with_keyed_offset(doc: &AnimDocument) -> Clip {
             }],
         }],
         events: vec![],
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
     }
 }
 

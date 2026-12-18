@@ -272,6 +272,8 @@ pub fn generate_chain_phase_clip(
         influence_tracks: Vec::new(),
         mesh_deform_tracks: Vec::new(),
         events: Vec::new(),
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)

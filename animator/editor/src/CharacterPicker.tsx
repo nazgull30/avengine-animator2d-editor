@@ -1,13 +1,31 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { BUNDLED_PACK_CHARACTERS } from "./examples/bundledCharacters";
+import {
+  BUNDLED_PACK_CHARACTERS,
+  hasBundledLicense,
+} from "./examples/bundledCharacters";
 import "./characterPicker.css";
 
+// An example whose art ships under third-party terms is still just its own name
+// here: the menu names the pack, never an upstream product or vendor. The entry
+// carries the licence notice instead, and the exact terms stay in the pack's own
+// `license.txt` beside `animator.ron`.
+// A pack's menu label is its directory with words separated and capitalised, so
+// `mix-and-match` reads like the document's own name, "Mix and Match": `and`
+// stays lower case unless it opens the label.
+const LOWERCASE_WORDS = new Set(["and", "of", "the"]);
 const characters = BUNDLED_PACK_CHARACTERS.map((id) => ({
   id,
   label: id
     .replace(/[_-]+/g, " ")
-    .replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    .split(" ")
+    .map((word, index) =>
+      index > 0 && LOWERCASE_WORDS.has(word)
+        ? word
+        : word.replace(/\b\w/g, (letter) => letter.toUpperCase()),
+    )
+    .join(" "),
+  licensed: hasBundledLicense(id),
 }));
 
 type Props = {
@@ -48,7 +66,7 @@ export function CharacterPicker({ disabled, onOpen }: Props) {
       <button
         ref={trigger}
         disabled={disabled}
-        title="Open an example rig with its animations"
+        title="Open a bundled example project with its animations"
         aria-haspopup="menu"
         aria-expanded={expanded}
         aria-controls={expanded ? id : undefined}
@@ -60,13 +78,13 @@ export function CharacterPicker({ disabled, onOpen }: Props) {
           }
         }}
       >
-        Characters <ChevronDown size={14} />
+        Examples <ChevronDown size={14} />
       </button>
       {expanded && (
         <div
           id={id}
           role="menu"
-          aria-label="Characters"
+          aria-label="Examples"
           onKeyDown={(event) => {
             const items = Array.from(event.currentTarget.querySelectorAll("button"));
             const index = items.indexOf(event.target as HTMLButtonElement);
@@ -93,18 +111,26 @@ export function CharacterPicker({ disabled, onOpen }: Props) {
             event.stopPropagation();
           }}
         >
-          {characters.map(({ id, label }, index) => (
+          {characters.map(({ id, label, licensed }, index) => (
             <button
               key={id}
               role="menuitem"
               tabIndex={-1}
               autoFocus={index === 0}
+              title={
+                licensed
+                  ? `Art under a noncommercial licence: read examples/${id}/license.txt before use`
+                  : undefined
+              }
               onClick={() => {
                 close();
                 onOpen(id);
               }}
             >
               {label}
+              {licensed && (
+                <span className="characterPicker-license">Noncommercial art</span>
+              )}
             </button>
           ))}
         </div>

@@ -56,15 +56,23 @@ const WEBP = new Uint8Array([
 const RIG_ROOT = "../../../../examples";
 
 /** A synthetic glob record pair, shaped exactly like Vite's own output. */
-function table(rigs, parts = {}) {
+function table(rigs, parts = {}, licenses = {}) {
   const documents = {};
   for (const rig of rigs) documents[`${RIG_ROOT}/${rig}/animator.ron`] = async () => `${rig}-doc`;
   const partLoaders = {};
   for (const [rig, paths] of Object.entries(parts))
     for (const [path, marker] of Object.entries(paths))
       partLoaders[`${RIG_ROOT}/${rig}/${path}`] = async () => `url://${marker}`;
-  return packs.rigTableFrom(documents, partLoaders);
+  // A licence only ever appears beside a rig document, mirroring the layout.
+  const licenseLoaders = {};
+  for (const [rig, text] of Object.entries(licenses))
+    licenseLoaders[`${RIG_ROOT}/${rig}/license.txt`] = async () => text;
+  return packs.rigTableFrom(documents, partLoaders, licenseLoaders);
 }
+
+const LICENSE_TEXT =
+  "Copyright (c) 2016, Example Holder LLC\r\n\r\n" +
+  "The images may not be used for commercial use of any kind.\r\n";
 
 function documentOf(skinIds, textures, assets) {
   return {
@@ -421,4 +429,52 @@ test("an already-aborted signal refuses to bind anything", async () => {
     }),
     /cancelled/,
   );
+});
+
+test("a licence attaches to its own pack and never invents one", async () => {
+  const rigTable = table(["orbit"], {}, { orbit: LICENSE_TEXT, ghost: LICENSE_TEXT });
+  // The stray licence for a directory with no document adds no character.
+  assert.deepEqual(Object.keys(rigTable), ["orbit"]);
+  assert.equal(rigTable.orbit.license !== undefined, true);
+  const pack = packs.createBundledPack(rigTable);
+  assert.deepEqual(pack.licensed, ["orbit"]);
+  assert.equal(await pack.licenseText("orbit"), LICENSE_TEXT);
+  assert.equal(await pack.licenseText("ghost"), undefined);
+  assert.equal(await pack.licenseText("../../../etc/passwd"), undefined);
+  // The text is forwarded verbatim, CRLF included; nothing reflows it.
+  assert.equal((await pack.licenseText("orbit")).includes("\r\n"), true);
+});
+
+test("a pack without a licence reports none instead of an empty file", async () => {
+  const pack = packs.createBundledPack(table(["orbit"], {}));
+  assert.deepEqual(pack.licensed, []);
+  assert.equal(await pack.licenseText("orbit"), undefined);
+});
+
+test("a source pack finds the licence beside its own document", async () => {
+  const bytes = new TextEncoder().encode(LICENSE_TEXT);
+  const source = (files) => ({
+    files,
+    async readFile(path) {
+      if (path === "animator.ron") return new TextEncoder().encode("()");
+      if (path === "license.txt" && files.some((file) => file.path === "license.txt"))
+        return bytes;
+      throw new Error(`no ${path}`);
+    },
+  });
+  const licensed = packs.createSourcePack(
+    source([
+      { path: "animator.ron", size: 2 },
+      { path: "license.txt", size: bytes.length },
+    ]),
+    { character: "orbit" },
+  );
+  assert.deepEqual(licensed.licensed, ["orbit"]);
+  assert.equal(await licensed.licenseText("orbit"), LICENSE_TEXT);
+
+  const plain = packs.createSourcePack(source([{ path: "animator.ron", size: 2 }]), {
+    character: "orbit",
+  });
+  assert.deepEqual(plain.licensed, []);
+  assert.equal(await plain.licenseText("orbit"), undefined);
 });

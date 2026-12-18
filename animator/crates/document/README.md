@@ -390,6 +390,33 @@ notification.
   it was the last key the whole track is pruned, because the schema rejects
   empty influence tracks. A missing track or key is `unknown_id`.
 
+### Keyed path position and spacing
+
+Two typed commands author `clip.path_tracks`, the schema v8 curves for one
+`bone_path` or `weighted_path` constraint's `start` and `spacing`. They
+address the constraint by its stable id, share the store contract (one staged
+clone, one revision, one notification, and no change at all on failure) and
+upgrade a legacy document to schema v8 in the same revision.
+
+- `set_path_key { clip, constraint, channel, time_s, value, interpolation? }` —
+  upsert one key at the exact `time_s` in the selected channel, creating the
+  track when absent and keeping keys time-sorted. `channel` is `start` for the
+  arc length of the first chain joint or `spacing` for the distance between
+  consecutive joints. `interpolation` defaults to `linear` and supports the
+  same forms as `set_keyframe`. Unknown clip or constraint is `unknown_id`; a
+  non-finite time or value, a `spacing` value at or below zero and a
+  constraint of another kind are `invalid_argument`; a time outside the clip
+  or a key that would break the schema key order fails whole-document
+  validation (`invalid_document`) and commits nothing.
+- `remove_path_key { clip, constraint, channel, time_s }` — remove that key.
+  When it was the channel's last key the channel stays empty and, once both
+  channels are empty, the whole track is pruned, because the schema rejects
+  empty tracks. A missing track or key is `unknown_id`.
+
+The sampled values are intermediates the runtime interpolates before it
+solves the path, so an open path clamps and a closed path wraps the sampled
+distance exactly as it does for the authored constants.
+
 ### Sparse mesh deformation keys
 
 Three typed commands author `clip.mesh_deform_tracks`, the sparse vertex
@@ -982,6 +1009,15 @@ and are never downgraded:
   `schema_version: 3`. A driver graph validation refuses (a self-dependency, a
   second writer for one parameter, or an indirect cycle) leaves the document,
   its version, its history and its subscribers untouched.
+- `add_constraint` or `update_constraint` with the v6 `kind` `weighted_path`
+  upgrades a document directly to `schema_version: 6`. Validation refuses
+  unknown or duplicate drivers, influences whose weights do not sum to one, and
+  a driver that is a chain member or a descendant of one, leaving the
+  document, its version, its history and its subscribers untouched. The
+  optional `mode` field of `bone_path` and `weighted_path` authors tangent
+  (the default, omitted from output) or `chain_scale` placement, so selecting
+  it changes no schema version, commits and undoes as one ordinary revision and
+  keeps a v2 or v6 document's old JSON and RON round-tripping byte-identically.
 - `create_linked_mesh_attachment` upgrades a v1 or v2 document directly to
   `schema_version: 3`, because a linked mesh is a v3 construct. The
   upgrade never passes through an intermediate version: the committed document
@@ -993,6 +1029,10 @@ and are never downgraded:
   `schema_version: 4`, because a slot range clipping mask is the only v4
   construct. Removing the last mask leaves the document at v4, and undo restores
   the previous version exactly.
+- `set_path_key` upgrades a v1 to v7 document directly to `schema_version: 8`,
+  because a keyed path position or spacing is the only v8 construct.
+  `remove_path_key` leaves the document at v8, and undo restores the previous
+  version exactly.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.
@@ -1009,8 +1049,8 @@ and are never downgraded:
 Clip duplicate, rename and duration changes remain `replace_document` edits. The
 commands above stay coherent under them: ids are stable across renames,
 duplicated clips carry their own copy of each influence track, and a shortening
-that would leave a transform, attachment, draw-order, influence or event key
-beyond the new `duration_s` is rejected atomically, so the host prunes the keys
+that would leave a transform, attachment, draw-order, influence, color or path
+key beyond the new `duration_s` is rejected atomically, so the host prunes the keys
 first (optionally inside one `batch`).
 
 Stable error codes: `stale_revision`, `invalid_argument`, `unknown_id`,

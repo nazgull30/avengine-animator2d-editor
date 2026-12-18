@@ -13,6 +13,8 @@ export type AssetView = {
   images: ImageAssets;
   // Monotonic, including local ghost selections and pending local image work.
   epoch: number;
+  // Terms the open project keeps beside its document; absent when unlicensed.
+  license?: Uint8Array;
 };
 export type AssetHost = {
   current(): AssetView;
@@ -314,7 +316,7 @@ export function createAssets(host: AssetHost) {
       if (ids.length > textureLimit || ids.some(id => (base.images.file(id)?.size ?? 0) > imageLimit) ||
           ids.reduce((sum, id) => sum + (base.images.file(id)?.size ?? 0), 0) > packageLimit)
         throw Error("Package texture limit exceeded");
-      const plan = await prepareWrite(base.session, base.images);
+      const plan = await prepareWrite(base.session, base.images, base.license);
       check(base);
       if (plan.totalBytes > packageLimit) throw Error("Package too large");
       const zip = buildProjectZip(plan);

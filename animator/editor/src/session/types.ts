@@ -127,7 +127,7 @@ export type SymmetricPair = {
 export type AnimDocument = {
   annotations?: ObjectAnnotation[];
   symmetric_pairs?: SymmetricPair[];
-  schema_version: 1 | 2 | 3 | 4 | 5;
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   name: string;
   units: Units;
   skeleton: Skeleton;
@@ -195,6 +195,16 @@ export type Node = {
  */
 export type BlendMode = "normal" | "additive" | "multiply" | "screen";
 
+/**
+ * Straight RGBA tint multiplier applied to one slot's source pixels.
+ *
+ * Every channel is within `0..=1`. White with alpha 1 is the identity and
+ * is omitted on the wire. The runtime evaluates the effective value for
+ * every slot and drawable; the renderer multiplies straight color and alpha
+ * before premultiplying.
+ */
+export type SlotColor = { r: number; g: number; b: number; a: number };
+
 export type Slot = {
   id: SlotId;
   name: string;
@@ -207,6 +217,8 @@ export type Slot = {
    * which keeps legacy documents unchanged.
    */
   blend_mode?: BlendMode;
+  /** Optional static RGBA tint; omitted on the wire for white. */
+  tint?: SlotColor;
 };
 
 export type Skin = {
@@ -317,16 +329,38 @@ export type Constraint = {
   kind: ConstraintKind;
 };
 
+export type PathMode = "tangent" | "chain_scale";
+
 export type BonePath = {
   kind: "bone_path";
   chain: NodeId[];
   start: number;
   spacing: number;
+  mode?: PathMode;
   path: {
     start: Vec2;
     closed?: boolean;
     segments: ({ kind: "line"; to: Vec2 } |
       { kind: "cubic"; control1: Vec2; control2: Vec2; to: Vec2 })[];
+  };
+};
+
+export type PathInfluence = { node: NodeId; weight: number };
+export type WeightedPathPoint = { point: Vec2; influences?: PathInfluence[] };
+export type WeightedPathSegment =
+  | { kind: "line"; to: WeightedPathPoint }
+  | { kind: "cubic"; control1: WeightedPathPoint; control2: WeightedPathPoint; to: WeightedPathPoint };
+
+export type WeightedPath = {
+  kind: "weighted_path";
+  chain: NodeId[];
+  spacing: number;
+  start: number;
+  mode?: PathMode;
+  path: {
+    start: WeightedPathPoint;
+    closed?: boolean;
+    segments: WeightedPathSegment[];
   };
 };
 
@@ -395,6 +429,16 @@ export type DrawOrderTrack = {
   keys: DrawOrderKey[];
 };
 
+/** One keyed slot tint, in straight RGBA and clip-local seconds. */
+export type SlotColorKey = {
+  time_s: number;
+  color: SlotColor;
+  interpolation: Interpolation;
+};
+
+/** Continuous per-slot RGBA tint track in one clip. */
+export type SlotColorTrack = { slot: SlotId; keys: SlotColorKey[] };
+
 export type EventKey = {
   time_s: number;
   id: EventId;
@@ -409,6 +453,20 @@ export type ClipNote = {
 };
 
 export type InfluenceTrack = { constraint: ConstraintId; keys: ScalarKey[] };
+
+/** One keyable scalar channel of a path constraint's placement. */
+export type PathKeyChannel = "start" | "spacing";
+
+/**
+ * Keyed `start` position and `spacing` of one path constraint in one clip.
+ * Each channel holds before its first key and after its last one, and an
+ * unkeyed channel keeps the constraint's authored constant.
+ */
+export type PathTrack = {
+  constraint: ConstraintId;
+  start: ScalarKey[];
+  spacing: ScalarKey[];
+};
 
 // Deformation data mirrors `MeshDeformTrack` in the schema. A track binds one
 // canonical concrete mesh attachment by id and records the exact ordered rest
@@ -446,6 +504,8 @@ export type Clip = {
   influence_tracks?: InfluenceTrack[];
   mesh_deform_tracks?: MeshDeformTrack[];
   time_map?: ClipTimeMap;
+  color_tracks?: SlotColorTrack[];
+  path_tracks?: PathTrack[];
   id: ClipId;
   name: string;
   duration_s: number;
@@ -490,6 +550,8 @@ export type SlotSample = {
   draw_order: number;
   /** Omitted on the wire for `normal`; see {@link BlendMode}. */
   blend_mode?: BlendMode;
+  /** Omitted on the wire for white; the evaluated straight RGBA multiplier. */
+  tint?: SlotColor;
   attachment_id: AttachmentId | null;
   pivot: Pivot | null;
   kind: AttachmentKind | null;
@@ -505,6 +567,8 @@ export type Drawable = {
   draw_order: number;
   /** Omitted on the wire for `normal`; see {@link BlendMode}. */
   blend_mode?: BlendMode;
+  /** Omitted on the wire for white; the evaluated straight RGBA multiplier. */
+  tint?: SlotColor;
   pivot: Pivot;
   kind: AttachmentKind;
   attachment_world: Affine2;

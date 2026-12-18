@@ -11,13 +11,15 @@ use crate::document::{
     MeshBoneWeightLock, MeshCorrectiveShape, MeshDeformKey, MeshGeometryBinding, MeshVertexOffset,
     ParameterChannel, Pose, ScalarKey, Skin, Slot, SpringHistory, TransformChannel, Vec2Key,
 };
+use crate::color::{SlotColor, SlotColorKey};
 use crate::geometry::{Transform2d, Vec2};
 use crate::id::{AttachmentId, NodeId, is_valid_id};
-use crate::path::{MAX_PATH_SEGMENTS, PathSpec};
+use crate::path::{MAX_PATH_POINT_INFLUENCES, MAX_PATH_SEGMENTS, PathSpec, WeightedPathSpec};
 use crate::point::ContactPoint;
 use crate::{
     MAX_SPRING_HISTORY_CAPACITY, MIN_SPRING_HISTORY_CAPACITY, SCHEMA_VERSION_V2, SCHEMA_VERSION_V3,
-    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SUPPORTED_SCHEMA_VERSIONS,
+    SCHEMA_VERSION_V4, SCHEMA_VERSION_V5, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7, SCHEMA_VERSION_V8,
+    SUPPORTED_SCHEMA_VERSIONS,
 };
 
 /// One full turn in radians; a rotation limit may not span more than this.
@@ -570,13 +572,14 @@ fn validate_slot_range_masks(
 
 fn validate_slots<'a>(
     doc: &'a AnimDocument,
+    version: u32,
     node_ids: &HashSet<&str>,
     layer_ids: &HashSet<&str>,
 ) -> Result<(HashSet<&'a str>, HashSet<String>), ValidationError> {
     let mut seen = HashSet::new();
     let mut slot_ids = HashSet::new();
     for (i, slot) in doc.slots.iter().enumerate() {
-        validate_slot_shape(slot, i, node_ids, layer_ids, &mut seen)?;
+        validate_slot_shape(slot, i, version, node_ids, layer_ids, &mut seen)?;
         slot_ids.insert(slot.id.as_str());
     }
     Ok((slot_ids, seen))
@@ -585,6 +588,7 @@ fn validate_slots<'a>(
 fn validate_slot_shape<'a>(
     slot: &'a Slot,
     i: usize,
+    version: u32,
     node_ids: &HashSet<&str>,
     layer_ids: &HashSet<&str>,
     seen: &mut HashSet<String>,
@@ -604,6 +608,28 @@ fn validate_slot_shape<'a>(
         slot.layer.as_str(),
         layer_ids.contains(slot.layer.as_str()),
     )?;
+    if !slot.tint.is_white() {
+        require_version_at(version, SCHEMA_VERSION_V7, &format!("{path}.tint"), "slot tint")?;
+    }
+    validate_slot_color(&format!("{path}.tint"), slot.tint)
+}
+
+/// Check one RGBA tint: every channel is finite and within `0..=1`.
+fn validate_slot_color(path: &str, color: SlotColor) -> Result<(), ValidationError> {
+    for (name, channel) in [
+        ("r", color.r),
+        ("g", color.g),
+        ("b", color.b),
+        ("a", color.a),
+    ] {
+        check_finite(&format!("{path}.{name}"), channel)?;
+        if !(0.0..=1.0).contains(&channel) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}.{name}"),
+                message: "tint channels must be within 0..=1".to_owned(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -1619,6 +1645,7 @@ fn validate_constraint<'a>(
             path: spec,
             spacing,
             start,
+            mode: _,
         } => {
             require_version(version, &format!("{path}.kind"), "bone_path constraint")?;
             validate_bone_path_chain(chain, node_ids, parents, &format!("{path}.kind.chain"))?;
@@ -1631,6 +1658,31 @@ fn validate_constraint<'a>(
             }
             check_finite(&format!("{path}.kind.start"), *start)?;
             validate_path_spec(spec, &format!("{path}.kind.path"))?;
+        }
+        ConstraintKind::WeightedPath {
+            chain,
+            path: spec,
+            spacing,
+            start,
+            mode: _,
+        } => {
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V6,
+                &format!("{path}.kind"),
+                "weighted_path constraint",
+            )?;
+            validate_bone_path_chain(chain, node_ids, parents, &format!("{path}.kind.chain"))?;
+            check_finite(&format!("{path}.kind.spacing"), *spacing)?;
+            if !(*spacing > 0.0) {
+                return Err(ValidationError::InvalidValue {
+                    path: format!("{path}.kind.spacing"),
+                    message: "must be greater than zero".to_owned(),
+                });
+            }
+            check_finite(&format!("{path}.kind.start"), *start)?;
+            validate_weighted_path_spec(spec, node_ids, &format!("{path}.kind.path"))?;
+            validate_weighted_path_cycles(chain, spec, parents, &format!("{path}.kind.path"))?;
         }
         ConstraintKind::ParameterDriver {
             driver,
@@ -1778,6 +1830,143 @@ fn validate_path_spec(spec: &PathSpec, path: &str) -> Result<(), ValidationError
             path: format!("{path}.segments"),
             message: "path collapses to a single point and has no direction".to_owned(),
         });
+    }
+    Ok(())
+}
+
+/// Validate one authored weighted path.
+///
+/// Every point and influence is checked: references must resolve, weights are
+/// finite and strictly positive, weighted points normalize to one within
+/// `MESH_BONE_INFLUENCE_SUM_TOLERANCE`, and the authored rest geometry is
+/// finite, bounded and not collapsed to a single point.
+fn validate_weighted_path_spec(
+    spec: &WeightedPathSpec,
+    node_ids: &HashSet<&str>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    check_vec2(&format!("{path}.start.point"), spec.start.point)?;
+    if spec.segments.is_empty() {
+        return Err(ValidationError::EmptyCollection {
+            path: format!("{path}.segments"),
+        });
+    }
+    if spec.segments.len() > MAX_PATH_SEGMENTS {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.segments"),
+            message: format!(
+                "holds {} segments but at most {MAX_PATH_SEGMENTS} are supported",
+                spec.segments.len()
+            ),
+        });
+    }
+    for (i, segment) in spec.segments.iter().enumerate() {
+        if !segment.is_finite() {
+            return Err(ValidationError::InvalidNumber {
+                path: format!("{path}.segments[{i}]"),
+            });
+        }
+    }
+    for (i, point) in spec.points().enumerate() {
+        validate_weighted_path_point(
+            point,
+            node_ids,
+            &format!("{path}.points[{i}]"),
+        )?;
+    }
+    if !spec.moves() {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.segments"),
+            message: "weighted path collapses to a single point and has no direction".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Validate one weighted path point and its driver-bone influences.
+fn validate_weighted_path_point(
+    point: &crate::path::WeightedPathPoint,
+    node_ids: &HashSet<&str>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    check_vec2(&format!("{path}.point"), point.point)?;
+    if point.influences.len() > MAX_PATH_POINT_INFLUENCES {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.influences"),
+            message: format!(
+                "holds {} influences but at most {MAX_PATH_POINT_INFLUENCES} are supported",
+                point.influences.len()
+            ),
+        });
+    }
+    if point.influences.is_empty() {
+        return Ok(());
+    }
+    let mut bones = HashSet::new();
+    for (i, influence) in point.influences.iter().enumerate() {
+        let item_path = format!("{path}.influences[{i}]");
+        let bone_path = format!("{item_path}.node");
+        check_reference(
+            "node",
+            &bone_path,
+            influence.node.as_str(),
+            node_ids.contains(influence.node.as_str()),
+        )?;
+        if !bones.insert(influence.node.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "node",
+                path: bone_path,
+                target: influence.node.0.clone(),
+            });
+        }
+        let weight_path = format!("{item_path}.weight");
+        check_finite(&weight_path, influence.weight)?;
+        if !(influence.weight > 0.0 && influence.weight <= 1.0) {
+            return Err(ValidationError::InvalidValue {
+                path: weight_path,
+                message: "weighted path influence weight must be within 0..=1 and greater than zero".to_owned(),
+            });
+        }
+    }
+    let total: f64 = point.influences.iter().map(|entry| entry.weight).sum();
+    if !total.is_finite() || (total - 1.0).abs() > MESH_BONE_INFLUENCE_SUM_TOLERANCE {
+        return Err(ValidationError::InvalidValue {
+            path: format!("{path}.influences"),
+            message: "weighted path influence weights must sum to 1".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Reject driver bones this constraint would write through the chain it places.
+///
+/// A weighted path evaluates its live curve before solving the chain, so a
+/// driver that is a chain member or a descendant of one would read a pose this
+/// same constraint writes. Walking each driver's ancestors against the chain
+/// set rejects that cycle atomically during validation.
+fn validate_weighted_path_cycles(
+    chain: &[NodeId],
+    spec: &WeightedPathSpec,
+    parents: &HashMap<&str, Option<&str>>,
+    path: &str,
+) -> Result<(), ValidationError> {
+    let chain_nodes: HashSet<&str> = chain.iter().map(NodeId::as_str).collect();
+    for (i, point) in spec.points().enumerate() {
+        for (j, influence) in point.influences.iter().enumerate() {
+            let mut cursor = Some(influence.node.as_str());
+            while let Some(node) = cursor {
+                if chain_nodes.contains(node) {
+                    return Err(ValidationError::InvalidValue {
+                        path: format!("{path}.points[{i}].influences[{j}].node"),
+                        message: format!(
+                            "weighted path driver {:?} is a chain member or descendant of one; the live curve would depend on the pose this constraint writes",
+                            influence.node.as_str()
+                        ),
+                    });
+                }
+                cursor = parents.get(node).copied().flatten();
+            }
+        }
     }
     Ok(())
 }
@@ -1949,6 +2138,33 @@ fn validate_scalar_keys(
     Ok(())
 }
 
+/// Validate one continuous slot tint track's keys: strictly increasing times
+/// inside `0..=duration_s`, a unit-range color and a valid interpolation.
+fn validate_slot_color_keys(
+    keys: &[SlotColorKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    let mut previous: Option<f64> = None;
+    for (i, key) in keys.iter().enumerate() {
+        let key_path = format!("{path}[{i}]");
+        validate_time(key.time_s, &key_path, duration_s)?;
+        if let Some(prev) = previous {
+            if key.time_s <= prev {
+                return Err(ValidationError::InvalidKeys {
+                    path: key_path,
+                    message: "key times must be strictly increasing".to_owned(),
+                });
+            }
+        }
+        previous = Some(key.time_s);
+        validate_slot_color(&format!("{key_path}.color"), key.color)?;
+        validate_interpolation(&format!("{key_path}.interpolation"), key.interpolation)?;
+    }
+    Ok(())
+}
+
+
 fn validate_influence_keys(
     keys: &[ScalarKey],
     path: &str,
@@ -1960,6 +2176,43 @@ fn validate_influence_keys(
             return Err(ValidationError::InvalidValue {
                 path: format!("{path}[{i}].value"),
                 message: "influence values must be within 0..=1".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate one keyed path `start` channel.
+///
+/// Times, finiteness and interpolation are the ordinary scalar-key rules. The
+/// value is an arc length, so any finite value is accepted: an open path
+/// clamps it to its endpoints and a closed path wraps it into `0..length` at
+/// sampling time, which keeps moving a chain past either end meaningful.
+fn validate_path_start_keys(
+    keys: &[ScalarKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    validate_scalar_keys(keys, path, duration_s)
+}
+
+/// Validate one keyed path `spacing` channel.
+///
+/// The constraint's constant spacing must be greater than zero so the chain
+/// joints are strictly ordered, and a keyed spacing carries the same rule: a
+/// zero or negative key would collapse or reverse the chain, so it is rejected
+/// instead of sampled.
+fn validate_path_spacing_keys(
+    keys: &[ScalarKey],
+    path: &str,
+    duration_s: f64,
+) -> Result<(), ValidationError> {
+    validate_scalar_keys(keys, path, duration_s)?;
+    for (i, key) in keys.iter().enumerate() {
+        if !(key.value > 0.0) {
+            return Err(ValidationError::InvalidValue {
+                path: format!("{path}[{i}].value"),
+                message: "path spacing keys must be greater than zero".to_owned(),
             });
         }
     }
@@ -2318,6 +2571,90 @@ source 0..={}",
                 &format!("{track_path}.keys"),
                 clip.duration_s,
                 vertex_count,
+            )?;
+        }
+
+        let mut color_slots = HashSet::new();
+        for (j, track) in clip.color_tracks.iter().enumerate() {
+            let track_path = format!("{path}.color_tracks[{j}]");
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V7,
+                &track_path,
+                "clip color_tracks",
+            )?;
+            check_reference(
+                "slot",
+                &format!("{track_path}.slot"),
+                track.slot.as_str(),
+                slot_ids.contains(track.slot.as_str()),
+            )?;
+            if !color_slots.insert(track.slot.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "slot",
+                    path: track_path,
+                    target: track.slot.0.clone(),
+                });
+            }
+            if track.keys.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.keys"),
+                });
+            }
+            validate_slot_color_keys(&track.keys, &format!("{track_path}.keys"), clip.duration_s)?;
+        }
+
+        let mut path_track_constraints = HashSet::new();
+        for (j, track) in clip.path_tracks.iter().enumerate() {
+            let track_path = format!("{path}.path_tracks[{j}]");
+            require_version_at(
+                version,
+                SCHEMA_VERSION_V8,
+                &track_path,
+                "clip path_tracks",
+            )?;
+            let constraint_path = format!("{track_path}.constraint");
+            check_reference(
+                "constraint",
+                &constraint_path,
+                track.constraint.as_str(),
+                constraint_ids.contains(track.constraint.as_str()),
+            )?;
+            if !path_track_constraints.insert(track.constraint.as_str()) {
+                return Err(ValidationError::DuplicateReference {
+                    kind: "constraint",
+                    path: track_path,
+                    target: track.constraint.0.clone(),
+                });
+            }
+            let is_path = doc.constraints.iter().any(|constraint| {
+                constraint.id == track.constraint
+                    && matches!(
+                        constraint.kind,
+                        ConstraintKind::BonePath { .. } | ConstraintKind::WeightedPath { .. }
+                    )
+            });
+            if !is_path {
+                return Err(ValidationError::InvalidValue {
+                    path: constraint_path,
+                    message: "path tracks require a bone_path or weighted_path constraint"
+                        .to_owned(),
+                });
+            }
+            if track.is_empty() {
+                return Err(ValidationError::EmptyCollection {
+                    path: format!("{track_path}.start/spacing"),
+                });
+            }
+            validate_path_start_keys(
+                &track.start,
+                &format!("{track_path}.start"),
+                clip.duration_s,
+            )?;
+            validate_path_spacing_keys(
+                &track.spacing,
+                &format!("{track_path}.spacing"),
+                clip.duration_s,
             )?;
         }
 
@@ -2857,7 +3194,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&doc.schema_version) {
         return Err(ValidationError::UnsupportedVersion {
             found: doc.schema_version,
-            supported: SCHEMA_VERSION_V5,
+            supported: SCHEMA_VERSION_V8,
         });
     }
     let version = doc.schema_version;
@@ -2867,7 +3204,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     let node_ids: HashSet<&str> = node_index.keys().copied().collect();
 
     let (layer_ids, mask_ids) = validate_layers_masks(doc, &node_ids)?;
-    let (slot_ids, _slot_seen) = validate_slots(doc, &node_ids, &layer_ids)?;
+    let (slot_ids, _slot_seen) = validate_slots(doc, version, &node_ids, &layer_ids)?;
 
     // Mask slot references are checked after slot ids are known.
     for (i, mask) in doc.masks.iter().enumerate() {

@@ -681,8 +681,8 @@ The reply keeps the preview envelope and adds two members:
 ```
 
 A node entry lists `rotation_rad`, `scale.x`, `scale.y`, `translation.x` and
-`translation.y`; a slot entry lists `attachment_id`, `blend_mode`, `draw_order`
-and `visible`. Only channels where the proposals disagree are listed, so an
+`translation.y`; a slot entry lists `attachment_id`, `blend_mode`, `draw_order`,
+`tint` and `visible`. Only channels where the proposals disagree are listed, so an
 all-empty answer says they sample the same pose however far both are from the
 original, and a proposal's own distance from the original is what its
 `change_count` and `clips` entry report. `world_changed` without `fields` marks
@@ -924,7 +924,7 @@ baking in
 
 `bone_path` is one of the `kind` payloads these commands carry, so creation,
 update and removal need no dedicated tool: `add_constraint` with
-`kind: {kind: "bone_path", chain, path, spacing, start}` appends it,
+`kind: {kind: "bone_path", chain, path, spacing, start, mode?}` appends it,
 `update_constraint` with a complete `kind` replaces it, and `delete_constraint`
 removes it in one revision. `chain` is a contiguous root-to-tip node chain of at
 most 256 joints, `path` is `{start, segments, closed?}` with at least one
@@ -932,10 +932,25 @@ most 256 joints, `path` is `{start, segments, closed?}` with at least one
 at most 4096 segments, `spacing` is a positive finite length and `start` is a
 finite arc length. Joint `i` sits at `start + i * spacing`; an open path clamps
 and a closed path wraps with `rem_euclid`, and the world rotation follows the
-path tangent. The same open or closed path is rejected when it is finite-empty
+path tangent. An optional `mode` of `"chain_scale"` pins the root joint to the
+first sample and rotates and scales each non-terminal bone until its tip reaches
+the next sampled point, while the terminal bone keeps its scale and follows the
+tangent; omitting it keeps `"tangent"`, the field stays out of the serialized
+document and no schema version changes. The same open or closed path is rejected
+when it is finite-empty
 or collapses to a single point, so validation never weakens for a closed cubic
 that bulges out and back.
 
+`weighted_path` is the schema v6 payload of the same three commands and needs
+no dedicated tool. It is `{kind: "weighted_path", chain, path, spacing,
+start, mode?}` where `path` is `{start: weighted_point, segments, closed?}` and a
+`weighted_point` is `{point, influences?}` with `0..=16` distinct
+`{node, weight}` entries whose weights sum to `1` within `1e-6`. Each point is
+mapped through its drivers' bind-local frames, so the bind pose reproduces the
+authored curve; the live curve is resolved before the chain is seated with the
+same spacing, clamping and wrapping rules as `bone_path`. Unknown or duplicate
+drivers, unnormalized weights, and a driver that is a chain member or a
+descendant of one (a cycle) are all refused atomically without a revision.
 `parameter_driver` is another payload of the same three commands, so a schema v3
 driver is authored, replaced and removed without a new tool. It maps one sampled
 local channel of `driver` onto one local channel of `target` over
@@ -1051,8 +1066,8 @@ switch command names, the reparent variant, the mask fields, the annotation
 operations, the jerk threshold, the limit reading, the pair or contact point
 commands, the symmetry inspection fields, the variant comparison arguments,
 the blend mode reference or the closed build_skeleton anchor and link shapes
-from discovery. The additive tools keep their 10 KiB budget (measured 10137 B,
-103 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
+from discovery. The additive tools keep their 10 KiB budget (measured 10210 B,
+30 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
 2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
 instead of being folded into either mode's ceiling, and the shared
 `animator_reach` tool is likewise budgeted on its own 2 KiB increment (measured
@@ -1329,6 +1344,52 @@ pixels belongs to the renderer.
 `normal` removes the field again. Any other value is refused as
 `invalid_value` before a revision is written, and the schema parser rejects it
 in a whole-document replacement as well.
+
+## Slot tint and color keys
+
+A slot may carry a straight RGBA multiplier, `Slot::tint { r, g, b, a }`,
+with every channel in `0..=1`; white with alpha 1 is the identity and is
+stored by omission. `animator_patch` accepts `tint` on slot `create` and
+`update`, and `null` or an identity white clears it. A tinted document is
+upgraded to schema v7 by that patch in one revision. `animator_select` slot
+targets report `tint` (`null` when absent) and clip targets report
+`color_track_count`; `animator_sample` reports the evaluated multiplier on
+`slots` and `drawables`, omitting it at the identity. Continuous keys are
+authored through `animator_apply` with `set_slot_color_key` and
+`remove_slot_color_key`; the last key removal prunes the track. Both commands
+require schema v7 and upgrade an older document in the same revision. The
+`animator_variants` slot comparison includes `tint`.
+
+## Keyed path position and spacing
+
+A `bone_path` or `weighted_path` constraint places a chain at the constant arc
+length `start + i * spacing`. A clip may key both values, and the sampler
+interpolates them before it solves the path, so an open path still clamps and
+a closed path still wraps the sampled distance. The format, validation and
+sampling rules are specified in
+[`../README.md#keyed-path-position-and-spacing-v8`](../README.md#keyed-path-position-and-spacing-v8).
+
+`animator_apply` accepts the two closed commands with typed references, so no
+dedicated tool is added and no legacy envelope changes:
+
+- `set_path_key { clip, constraint, channel, time_s, value, interpolation? }`
+  upserts one key in the `start` or `spacing` channel, creating the clip's
+  path track for that constraint when absent. `interpolation` defaults to
+  `linear`. A non-finite value, a `spacing` value at or below zero, a
+  non-finite time and a constraint that is not a path constraint are
+  `invalid_argument`; an unknown clip or constraint is `unknown_id`; a time
+  outside the clip fails whole-document validation as `invalid_document`.
+  Every refusal leaves the revision and the document untouched.
+- `remove_path_key { clip, constraint, channel, time_s }` removes that key and
+  prunes an empty channel and then the empty track. A missing track or key is
+  `unknown_id`.
+
+`set_path_key` requires schema v8 and upgrades an older document in the same
+revision, so the keyed document keeps resolving after a reopen. `animator_select`
+clip targets report `path_track_count`, the whole track is visible in an
+`animator_inspect` snapshot under `clips[].path_tracks`, and a patch that would
+leave a dangling, duplicate, empty or non-positive-spacing path track is
+refused before it writes a revision.
 
 ## Symmetric pairs
 
@@ -2636,6 +2697,7 @@ node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight comman
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
+node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers and chain-scale placement over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM

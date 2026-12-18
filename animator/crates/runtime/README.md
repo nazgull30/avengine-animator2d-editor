@@ -71,11 +71,18 @@ Implemented in this slice:
   collapsed and inverted triangles in the evaluated mesh draws of one clip with
   bounded findings (see below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
-  paths and the `bone_path` constraint that places a bone chain along one (see
-  below);
+  paths, the `bone_path` and `weighted_path` constraints that place a bone
+  chain along one, and their keyed `start`/`spacing` placement (see below);
 - dependency-ordered `parameter_driver` mapping of one sampled local channel
   onto another, with one writer per parameter and an acyclic writer graph (see
   the constraint conventions below).
+
+Slot attachment resolution reads the effective attachment ID (the selected
+track key or `slot.default_attachment`, `None` hiding the slot) and looks it up
+in the active skin. Skins own distinct IDs for the same artwork, so an ID that
+the active skin does not contain falls back to the attachment with the same
+non-empty `name` in that slot; without a match the slot stays hidden. An exact
+ID always wins, which keeps a track keyed to the active skin unchanged.
 
 Not implemented in this slice (separate follow-ups):
 
@@ -1021,15 +1028,64 @@ All constraint math is deterministic and platform independent.
     the first to be the direct child of its predecessor and rejects duplicate
     nodes; the runtime repeats that check and reports
     `SampleError::InvalidConstraint`.
-  - **Nothing stretches.** Only local translation and rotation change; every
-    local scale and every bone `length` is preserved. Solved rotations land on
-    the nearest `2*pi`-equivalent branch to the incoming local.
+  - **Tangent mode does not stretch.** `mode` defaults to `tangent`, where only
+    local translation and rotation change; every local scale and every bone
+    `length` is preserved. Solved rotations land on the nearest
+    `2*pi`-equivalent branch to the incoming local.
+  - **Chain-scale mode (`"chain_scale"`).** The opt-in mode keeps the chain's
+    authored segment lengths instead: the root joint is pinned to the first
+    sample and every non-terminal bone rotates and scales until its tip reaches
+    the next sampled point. Its child offset already resolves the authored
+    local offset in the parent frame, so one extra length factor applied to both
+    local scale axes and a rotation that turns that offset onto the sampled
+    chord spans the point exactly, while solving inside the parent frame keeps
+    an inherited ancestor scale from compounding. The terminal bone has no next
+    sample, so it keeps its sampled scale and follows the path tangent at its
+    own distance. A coincident next sample, a zero authored offset, a mirrored
+    scale (whose sign is kept) and a singular parent frame fall back to the
+    sampled transform instead of producing a non-finite result. Because the
+    field is serde-defaulted and omitted from output when tangent, documents
+    authored before the mode existed sample and round-trip byte-identically.
   - **Failure.** An unresolvable path (non-finite points, empty or fully
     zero-length path, too many segments or knots), a non-positive or non-finite
     `spacing`, a non-finite `start`, a singular parent world or a non-contiguous
     chain is an invalid constraint. Sampling is a pure function of the resolved
     path and the incoming pose, so repeated evaluation of one document at one
     time is bit-identical.
+- **Weighted path (schema v6).** `weighted_path` seats the same contiguous
+  chain on a path whose start, Bezier control and end points may be driven by
+  weighted skeleton bones. Each point maps its authored document position
+  through every influence's bind-local frame, `world_pose(node) *
+  inverse(world_rest(node))`, and sums the results weighted by the normalized
+  `weight`; the bind pose therefore reproduces the authored curve exactly.
+  Singular or non-finite contributions are skipped and the remaining weights
+  renormalize, and a point with no usable influence keeps its authored
+  position. The **live curve is resolved before the chain is placed**, then
+  the same arc-length placement, clamping, wrapping, chain-order and
+  no-stretch rules as `bone_path` apply. Document validation rejects any
+  driver that is a chain member or a descendant of one, because the live
+  curve would otherwise depend on the pose this constraint writes. The same
+  opt-in `mode` field selects tangent (the default) or `chain_scale`
+  placement, with the identical span, terminal and fallback rules.
+- **Keyed path placement (schema v8).** `Clip.path_tracks` keys one path
+  constraint's `start` and `spacing` on the clip clock. Each channel is an
+  ordinary continuous scalar channel, so it holds before its first key and
+  after its last one; a channel without keys keeps the constraint's authored
+  constant, and a constraint without a track samples exactly as before. Both
+  values are resolved **before** the path is sampled: `spacing` first, then
+  `start`, and the solved distances are the ones the constraint pass uses, so
+  an open path still clamps a keyed distance and a closed path still wraps it
+  with `rem_euclid`. The temporal driver is the sampled clip and its
+  clip-local time, which is the source time after any clip time map, so
+  direct seeking, looping and retiming all read the same keys. A keyed
+  `spacing` is sampled with the segment interpolation clamped into the closed
+  interval its two neighbouring keys span, so a cubic ease cannot overshoot a
+  positive spacing to zero or below and a validated document always samples.
+  `start` interpolates like any other scalar and may be any finite value.
+  Layered `mix` and `crossfade` resolve the track from the highest-order
+  active layer's clip and local time — the same temporal driver the
+  `foot_lock` windows and the `spring_bone` replay use — and the constraint
+  pass still runs once over the composite influence table.
 - **Spring bone.** `spring_bone` integrates a damped point mass whose rest
   position is the node's **unconstrained** animated world origin — the pose from
   node defaults, the named pose, the clip transform overlay and the caller's
@@ -2007,14 +2063,23 @@ let result: Sample = sample(&document, &request)?;
   - `nodes` follows document `skeleton.nodes` array order and carries each
     node's `id`, `parent`, sampled `local` `Transform2d` and `world` `Affine2`;
   - `slots` follows document `slots` array order and carries effective
-    `attachment_id`, `layer`, `draw_order`, `blend_mode`, `pivot`, attachment
-    `kind`, `attachment_world` and `visible`;
+    `attachment_id`, `layer`, `draw_order`, `blend_mode`, `tint`, `pivot`,
+    attachment `kind`, `attachment_world` and `visible`;
   - `drawables` contains only visible slots sorted for drawing and repeats the
-    slot's `blend_mode`. A sample omits `blend_mode` when it is `normal`, so the
-    legacy wire shape is unchanged; consumers treat an absent mode as
-    source-over. Sampling never composites pixels or inspects the framebuffer;
-    the renderer applies the alpha contract in the
-    [workspace schema guide](../../README.md#slots-skins-attachments-and-pivots).
+    slot's `blend_mode` and evaluated `tint`. A sample omits `blend_mode` when it
+    is `normal` and `tint` when it is the identity white, so the legacy wire
+    shape is unchanged; consumers treat an absent mode as source-over and an
+    absent tint as white with alpha 1. Sampling never composites pixels or
+    inspects the framebuffer; the renderer applies the alpha contract and the
+    straight tint multiplier in the
+    [workspace schema guide](../../README.md#slot-tint-and-color-tracks-v7).
+  - `tint` is the effective straight RGBA multiplier: the slot's static
+    `Slot::tint` unless a mask-allowed `Clip::color_tracks` track keys that
+    slot, in which case the sampled color replaces it. `stepped` holds the left
+    key, `linear` and `cubic_bezier` interpolate all four channels by the same
+    segment parameter, times before the first key use the first color and times
+    after the last key use the last. Layered `mix` and `crossfade` compose the
+    multiplier like a scalar channel, relative to the static tint.
 - `SampleError` is serde-tagged by `kind`: `non_finite_time`, `unknown_clip`,
   `unknown_skin`, `unknown_pose`, `invalid_constraint` (with `constraint` and
   `reason`) and `unsupported_constraint`. Every schema v2 kind has a solver, so
@@ -2183,11 +2248,16 @@ including a joint at full perimeter sampling the start, exact path positions
 under a rotated, translated and scaled parent, preserved local scale and bone
 length, bit-identical repeated sampling, influence blending from the incoming
 pose, a disabled entry leaving the pose untouched, and rejected non-contiguous
-chains, degenerate paths and non-positive spacing. Schema contract tests cover
-the v1 version gate, empty, over-long, unknown, duplicate and non-contiguous
-chains, non-positive or non-finite spacing and start, empty or non-finite
-paths, a path that collapses to one point, a bulging closed cubic that stays
-valid, and `PathSpec` JSON roundtrips.
+chains, degenerate paths and non-positive spacing. Chain-scale checks cover
+tangent identity after a RON reopen with the mode omitted, exact spanning of the
+next sample across a corner, terminal scale and tangent preservation, a doubled
+parent scale divided out of the local factor, a kept mirrored scale sign, a
+coincident-sample fallback without `NaN`, and a changing weighted curve at the
+bind and driven poses. Schema contract tests cover the v1 version gate, empty,
+over-long, unknown, duplicate and non-contiguous chains, non-positive or
+non-finite spacing and start, empty or non-finite paths, a path that collapses
+to one point, a bulging closed cubic that stays valid, default-mode omission
+with chain-scale roundtrips on v2 and v6, and `PathSpec` JSON roundtrips.
 
 `motion_variants` checks cover identical regeneration for the same request,
 preserved base-clip duration and verification grid, zero world-space support

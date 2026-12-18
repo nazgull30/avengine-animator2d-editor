@@ -1,6 +1,6 @@
 use avengine_animator_schema::{
     AnimDocument, AttachmentKind, ConstraintKind, ContractError, Interpolation, Transform2d,
-    ValidationError, Vec2, SCHEMA_VERSION_V5, SUPPORTED_SCHEMA_VERSIONS,
+    ValidationError, Vec2, SCHEMA_VERSION_V8, SUPPORTED_SCHEMA_VERSIONS,
 };
 
 const FIXTURE_RON: &str = include_str!("fixtures/rig_v1.ron");
@@ -142,12 +142,12 @@ fn parser_rejects_invalid_hierarchy_and_unsupported_version() {
     ));
 
     let mut doc = fixture();
-    doc.schema_version = SCHEMA_VERSION_V5 + 1;
+    doc.schema_version = SCHEMA_VERSION_V8 + 1;
     assert_eq!(
         doc.validate(),
         Err(ValidationError::UnsupportedVersion {
-            found: SCHEMA_VERSION_V5 + 1,
-            supported: SCHEMA_VERSION_V5
+            found: SCHEMA_VERSION_V8 + 1,
+            supported: SCHEMA_VERSION_V8
         })
     );
 }

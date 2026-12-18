@@ -80,7 +80,7 @@
         "title": "Asset IDs and image files",
         "paragraphs": [
           "For image artwork, enter a stable asset ID such as `arm.stripe` and then bind a local PNG or WebP file in the binding panel. Reusing an asset ID shares one file and one binding across every attachment that uses it.",
-          "Saved projects store asset IDs, not image bytes, so the same rebinding step is required after every open or reload. Bindings are local and sit outside undo history."
+          "Saved projects store asset IDs, not image bytes, so a loose RON or JSON needs rebinding after an open or reload. A project folder or package loads its images with the document. Bindings are local and sit outside undo history."
         ]
       },
       {
@@ -204,6 +204,34 @@
         ],
         "tips": [
           "A two joint chain has a closed form solution, so it reaches a sensible answer with few iterations. Longer chains need more iterations and a pole to stay stable."
+        ]
+      },
+      {
+        "title": "Drive a path with weighted bones",
+        "steps": [
+          "Open **Modifier stack**, choose **Weighted path** under **Modifier type** and click **+**. Adding it upgrades the project to schema v6.",
+          "Set the comma-separated **Chain** to a contiguous root-to-tip joint list, then set **Spacing** and **Start length**. **Placement** stays on **Tangent** until you opt into **Chain scale**.",
+          "Expand each path point and press **+ driver** to bind it to a joint. **Weight** splits the point between its drivers and **Normalize** restores equal shares. Add line or cubic segments to author endpoints and Bezier handles.",
+          "Scrub in **Animate**. Moving a driver joint deforms the live curve before the chain is seated on it."
+        ],
+        "tips": [
+          "Weights on one point always sum to one, so the bind pose reproduces the authored shape exactly. A driver that sits in the chain or below it is rejected as a cycle without changing the document.",
+          "Toggle **Closed path** for a loop. An open path clamps the last joints and a closed one wraps them.",
+          "**Chain scale** pins the first joint to the path and stretches each bone until its tip reaches the next sampled point, so the chain spans the curve instead of keeping its authored lengths. The last bone keeps its scale and follows the tangent."
+        ]
+      },
+      {
+        "title": "Key the path position and spacing",
+        "steps": [
+          "Select a clip in **Animate**, open **Modifier stack** and expand a **Bone path** or **Weighted path** entry.",
+          "The **Path keys** group lists two channels. **Path position** is the distance along the path where the first joint sits; **Spacing** is the distance between consecutive joints.",
+          "Set the playhead, type a value and press **Add path position key** or **Add spacing key**. **Path position** accepts any value and **Spacing** must stay above zero.",
+          "At a time that already holds a key the button reads **Update**. Click a key row to seek to its exact time or use its trash button to delete it."
+        ],
+        "tips": [
+          "Both channels are independent, so you can key only the position and keep the authored spacing. A channel without keys uses the value in the modifier entry.",
+          "Keys interpolate before the chain is placed, so an open path still clamps a keyed distance past either end and a closed one still wraps it.",
+          "Keying either channel upgrades the project to schema v8 in the same undo step, and Undo restores the previous version."
         ]
       }
     ]

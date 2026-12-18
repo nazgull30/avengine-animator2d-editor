@@ -10,6 +10,7 @@ import {
   directoryPicker,
   downloadBlob,
   prepareWrite,
+  projectLicense,
   readImages,
   type Folder,
   type OpenPortable,
@@ -27,6 +28,7 @@ import {
   createBundledPackAssets,
   hasBundledCharacter,
   loadBundledCharacterText,
+  loadBundledLicenseText,
   packCharacterOfDocument,
 } from "./examples/bundledCharacters";
 import { readPsdProject } from "./psd/project";
@@ -44,6 +46,12 @@ export type Project = {
   images?: ImageAssets;
   folder?: Folder;
   characterId?: string;
+  /**
+   * Exact `license.txt` bytes the project was opened with, when it has any:
+   * an example pack's terms, or a folder or package project's own file. Every
+   * save and export writes them beside the document unchanged.
+   */
+  license?: Uint8Array;
   /** One-off message the opened project wants shown above the workspace. */
   notice?: string;
 };
@@ -52,6 +60,18 @@ export type PortableGuard = {
   busy(): boolean;
   confirmOpen(): Promise<boolean>;
 };
+
+/**
+ * Exact `license.txt` bytes of one example pack, or undefined when the pack
+ * ships none. Third-party text is encoded as UTF-8 bytes and never edited, so
+ * an export carries the same line endings the file was committed with.
+ */
+async function exampleLicense(
+  id: string | undefined,
+): Promise<Uint8Array | undefined> {
+  const text = await loadBundledLicenseText(id);
+  return text === undefined ? undefined : new TextEncoder().encode(text);
+}
 
 export function ProjectFiles({
   project,
@@ -231,6 +251,12 @@ export function ProjectFiles({
           characterId = draft?.character_id ?? undefined;
         }
       }
+      // A licensed project keeps its terms beside its document: a portable
+      // source supplies its own bytes and an example pack supplies the text it
+      // was offered with. A project without a licence stays undefined.
+      const license = portable
+        ? await projectLicense(portable.source)
+        : await exampleLicense(characterId);
       await recovery.flush();
       // A remote replacement can remount us while the file is being read.
       if (!picker.current?.isConnected) return;
@@ -244,6 +270,7 @@ export function ProjectFiles({
         session: candidate,
         filename,
         characterId,
+        license,
         folder: portable?.folder,
         fresh: !source || !!draft || !!imported,
         initialClip,
@@ -285,7 +312,7 @@ export function ProjectFiles({
         await ensureWritePermission(target);
         check();
       }
-      const plan = await prepareWrite(session, registry);
+      const plan = await prepareWrite(session, registry, project.license);
       check();
       if (target) {
         await writeProjectDirectory(target, plan, {
