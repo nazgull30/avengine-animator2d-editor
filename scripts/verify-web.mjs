@@ -10,9 +10,10 @@
 // The check mounts the bundle below `/releases/v0.1.0/`, not at the HTTP root,
 // so every relative URL the Pages build emits is exercised the way a nested
 // static host serves it. A request outside that prefix, a failed resource, a
-// page error, a missing WebAssembly module, an unopened example pack or a
-// transport that does not advance fails the run. No image is inspected by eye:
-// playback is accepted from the transport's own text clock.
+// transport that does not advance fails the run. Play is pressed only once the
+// footer names the opened example, its popup is gone and its clip is selected,
+// then the clock must advance twice inside bounded timeouts. No image is
+// inspected by eye: playback is accepted from the transport's own text clock.
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -100,6 +101,89 @@ export function createNestedServer(rootDir, prefix) {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 
+const TRANSPORT_CLOCK = 'output[title="Seconds : frames"]';
+const READY_TIMEOUT_MS = 20000;
+const ADVANCE_TIMEOUT_MS = 10000;
+
+/** Parse the transport's `seconds:frames` text into a monotonic tick count. */
+export function clockTicks(text) {
+  const match = /^(\d+):(\d+)$/.exec(text.trim());
+  assert.ok(match, `unexpected transport clock ${JSON.stringify(text)}`);
+  return Number(match[1]) * 10000 + Number(match[2]);
+}
+
+/**
+ * Wait until one example pack is bound, not merely requested. The footer name
+ * changes only after the new document, its art and its licence are in place,
+ * so Play cannot land on the previous pack while the switch is still running.
+ */
+async function waitForExample(page, id, clipId) {
+  await page.waitForFunction(
+    (wanted) => document.querySelector("footer .documentName")?.title === wanted,
+    `${id}.ron`,
+    { timeout: READY_TIMEOUT_MS },
+  );
+  await page.waitForFunction(
+    () => !document.querySelector(".loadingPopover"),
+    undefined,
+    { timeout: READY_TIMEOUT_MS },
+  );
+  await page.waitForFunction(
+    (wanted) => {
+      const select = document.querySelector('select[aria-label="Clip"]');
+      return select?.value === wanted && select.options.length > 0;
+    },
+    clipId,
+    { timeout: READY_TIMEOUT_MS },
+  );
+}
+
+async function clockAdvance(page, previous, timeout) {
+  const handle = await page.waitForFunction(
+    (previousTicks) => {
+      const text = document.querySelector('output[title="Seconds : frames"]')?.textContent?.trim();
+      const match = /^(\d+):(\d+)$/.exec(text ?? "");
+      if (!match) return false;
+      const ticks = Number(match[1]) * 10000 + Number(match[2]);
+      return ticks > previousTicks ? { text, ticks } : false;
+    },
+    previous,
+    { timeout, polling: 50 },
+  );
+  return handle.jsonValue();
+}
+
+/**
+ * Start playback only after the pack is bound, then require two bounded
+ * advances of the transport clock. A relabel or a repaint cannot pass this,
+ * and a lost Play click is reported with the transport state instead of a
+ * generic timeout.
+ */
+async function playAndConfirm(page) {
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  const clock = page.locator(TRANSPORT_CLOCK);
+  const beforeText = (await clock.innerText()).trim();
+  const before = clockTicks(beforeText);
+  try {
+    await play.click();
+    await pause.waitFor({ timeout: ADVANCE_TIMEOUT_MS });
+    const first = await clockAdvance(page, before, ADVANCE_TIMEOUT_MS);
+    const second = await clockAdvance(page, first.ticks, ADVANCE_TIMEOUT_MS);
+    await pause.click();
+    return { before: beforeText, during: second.text };
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      documentName: document.querySelector("footer .documentName")?.title ?? null,
+      clip: document.querySelector('select[aria-label="Clip"]')?.value ?? null,
+      clock: document.querySelector('output[title="Seconds : frames"]')?.textContent ?? null,
+      label: document.querySelector('button[aria-label="Play"],button[aria-label="Pause"]')?.getAttribute("aria-label") ?? null,
+      popup: document.querySelector(".loadingPopover")?.textContent ?? null,
+    }));
+    throw new Error(`${error.message}; transport ${JSON.stringify(state)}`);
+  }
+}
+
 async function main() {
   const [distArg, captureArg = path.join(repo, "runs", "captures-web"), ...rest] = process.argv.slice(2);
   assert(distArg, "Usage: node scripts/verify-web.mjs <extracted-bundle-dir> [capture-dir] [--prefix /releases/v0.1.0]");
@@ -164,7 +248,6 @@ async function main() {
 
     const button = (name) => page.getByRole("button", { name, exact: true });
     const clip = page.getByRole("combobox", { name: "Clip", exact: true });
-    const clock = page.locator('output[title="Seconds : frames"]');
 
     // Orbit opens from the bundled example catalog and uses no artwork, so it
     // is the shortest path from the shared WebAssembly module to a moving rig.
@@ -172,46 +255,26 @@ async function main() {
     const menu = page.getByRole("menu", { name: "Examples" });
     await menu.waitFor();
     await menu.getByRole("menuitem", { name: /^Orbit/ }).click();
-    await clock.waitFor();
-    assert.equal(await clip.inputValue(), "wave");
+    await waitForExample(page, "orbit", "wave");
     const wasm = [...loaded.keys()].filter((name) => name.endsWith(".wasm"));
     assert.ok(wasm.length > 0, "the editor never requested its WebAssembly module");
     for (const resource of wasm) assert.equal(loaded.get(resource), 200, `${resource} did not return 200`);
 
-    const before = await clock.innerText();
-    await button("Play").click();
-    await page.waitForFunction(
-      (previous) => document.querySelector('output[title="Seconds : frames"]')?.textContent !== previous,
-      before,
-      { timeout: 10000 },
-    );
-    const during = await clock.innerText();
-    assert.notEqual(during, before, `playback did not advance from ${before}`);
+    const orbit = await playAndConfirm(page);
     await page.screenshot({ path: path.join(captureDir, "orbit-playback.png") });
-    await button("Pause").click();
 
     // Tank is the largest licensed pack: it proves the bundled art and the
     // noncommercial notice survive the nested static build.
     await button("Examples").press("ArrowDown");
     await page.getByRole("menu", { name: "Examples" }).getByRole("menuitem", { name: /^Tank/ }).click();
-    await page.waitForFunction(() => {
-      const select = document.querySelector('select[aria-label="Clip"]');
-      return select?.value === "drive";
-    });
+    await waitForExample(page, "tank", "drive");
     const options = await clip.locator("option").evaluateAll((items) => items.map((item) => item.value));
     assert.ok(options.includes("shoot"), "the Tank clips did not load");
     const images = [...loaded.keys()].filter((name) => /\.(png|webp)$/.test(name));
     assert.ok(images.length > 0, "the licensed example art never loaded");
     for (const resource of images) assert.equal(loaded.get(resource), 200, `${resource} did not return 200`);
-    const tankBefore = await clock.innerText();
-    await button("Play").click();
-    await page.waitForFunction(
-      (previous) => document.querySelector('output[title="Seconds : frames"]')?.textContent !== previous,
-      tankBefore,
-      { timeout: 10000 },
-    );
+    const tank = await playAndConfirm(page);
     await page.screenshot({ path: path.join(captureDir, "tank-playback.png") });
-    await button("Pause").click();
     assert.equal(errors.length, 0, `page errors after examples: ${errors.join("; ")}`);
 
     console.log(
@@ -220,8 +283,8 @@ async function main() {
         `PASS ${scripts.length} scripts and ${styles.length} stylesheets from ${mount}`,
         `PASS WebAssembly ${wasm.join(", ")}`,
         `PASS ${images.length} example images`,
-        `PASS Orbit wave playback ${before} -> ${during}`,
-        `PASS Tank drive clips and playback from ${tankBefore}`,
+        `PASS Orbit wave playback ${orbit.before} -> ${orbit.during}`,
+        `PASS Tank drive clips and playback ${tank.before} -> ${tank.during}`,
         `captures ${captureDir}`,
       ].join("\n"),
     );

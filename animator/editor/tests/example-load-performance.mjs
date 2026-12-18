@@ -10,7 +10,11 @@
 // timing: the script prints and stores the durations, request counts and bytes
 // it observed, and fails only when a pack does not finish opening, a request
 // fails, a repeat open refetches an example's own files, or an art pack asks
-// for none of its parts.
+// for none of its parts. Each duration also splits into `bind_ms`, from the
+// menu click until the footer names the new document, and `settle_ms`, the
+// two animation frames the test spends proving the packed frame painted. The
+// split separates real document, art and licence binding from that fixed wait;
+// a warm open with zero art refetches still reports both.
 //
 // Latency and bandwidth default to 40 ms and 40 Mbit/s. `LATENCY_MS`,
 // `DOWNLOAD_KBPS`, `UPLOAD_KBPS` and `EXAMPLES` (a comma-separated pack id list)
@@ -223,10 +227,16 @@ try {
         `${pack.id}.ron`,
         { timeout: 120000 },
       );
+      const bound = performance.now();
       await settle();
-      const ms = performance.now() - started;
+      const settled = performance.now();
       state.close();
-      return { ms, requests: await promise };
+      return {
+        ms: settled - started,
+        bind_ms: bound - started,
+        settle_ms: settled - bound,
+        requests: await promise,
+      };
     } catch (error) {
       state.close();
       throw error;
@@ -268,16 +278,18 @@ try {
       id: pack.id,
       label: pack.label,
       art: pack.art,
-      first: { ms: Math.round(first.ms), ...summarize(first.requests) },
-      repeat: { ms: Math.round(repeat.ms), ...summarize(repeat.requests) },
+      first: { ms: Math.round(first.ms), bind_ms: Math.round(first.bind_ms), settle_ms: Math.round(first.settle_ms), ...summarize(first.requests) },
+      repeat: { ms: Math.round(repeat.ms), bind_ms: Math.round(repeat.bind_ms), settle_ms: Math.round(repeat.settle_ms), ...summarize(repeat.requests) },
     };
     results.push(result);
     if (!jsonOnly)
       console.log(
         `${result.id.padEnd(16)}first ${String(result.first.ms).padStart(6)} ms ` +
+          `(bind ${String(result.first.bind_ms).padStart(4)} / settle ${String(result.first.settle_ms).padStart(3)}) ` +
           `${String(result.first.requests).padStart(3)} req ` +
           `${String(result.first.bytes).padStart(9)} B   repeat ` +
           `${String(result.repeat.ms).padStart(4)} ms ` +
+          `(bind ${String(result.repeat.bind_ms).padStart(4)} / settle ${String(result.repeat.settle_ms).padStart(3)}) ` +
           `${String(result.repeat.requests).padStart(2)} req`,
       );
   }
@@ -295,6 +307,10 @@ try {
       repeat_ms: results.reduce((sum, result) => sum + result.repeat.ms, 0),
       repeat_requests: results.reduce((sum, result) => sum + result.repeat.requests, 0),
       repeat_bytes: results.reduce((sum, result) => sum + result.repeat.bytes, 0),
+      first_bind_ms: results.reduce((sum, result) => sum + result.first.bind_ms, 0),
+      first_settle_ms: results.reduce((sum, result) => sum + result.first.settle_ms, 0),
+      repeat_bind_ms: results.reduce((sum, result) => sum + result.repeat.bind_ms, 0),
+      repeat_settle_ms: results.reduce((sum, result) => sum + result.repeat.settle_ms, 0),
     },
   };
   const output = join(runDir, "example-load-performance.json");
@@ -302,9 +318,11 @@ try {
   if (!jsonOnly) {
     console.log(
       `total            first ${String(report.totals.first_ms).padStart(6)} ms ` +
+        `(bind ${String(report.totals.first_bind_ms).padStart(5)} / settle ${String(report.totals.first_settle_ms).padStart(4)}) ` +
         `${String(report.totals.first_requests).padStart(3)} req ` +
         `${String(report.totals.first_bytes).padStart(9)} B   repeat ` +
         `${String(report.totals.repeat_ms).padStart(4)} ms ` +
+        `(bind ${String(report.totals.repeat_bind_ms).padStart(4)} / settle ${String(report.totals.repeat_settle_ms).padStart(3)}) ` +
         `${String(report.totals.repeat_requests).padStart(2)} req`,
     );
     console.log(`stored ${output}`);

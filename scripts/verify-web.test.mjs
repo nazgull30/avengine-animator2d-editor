@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { createNestedServer } from "./verify-web.mjs";
+import { clockTicks, createNestedServer } from "./verify-web.mjs";
 
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const PREFIX = "/releases/v0.1.0";
@@ -72,4 +72,12 @@ test("serves one bundle below a nested prefix and nowhere else", async () => {
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("transport clock ticks advance only on a later frame", () => {
+  assert.equal(clockTicks("00:00"), 0);
+  assert.equal(clockTicks("00:01"), 1);
+  assert.equal(clockTicks("01:00"), 10000);
+  assert.ok(clockTicks("01:01") > clockTicks("00:59"));
+  assert.throws(() => clockTicks("--"), /unexpected transport clock/);
 });
