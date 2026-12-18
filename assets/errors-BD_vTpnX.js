@@ -1,0 +1,1 @@
+class n extends Error{code;constructor(o,e){super(e),this.name="VideoEncodeError",this.code=o}}function t(){return new DOMException("Video encoding aborted","AbortError")}function d(r){if(r.aborted)throw t()}export{n as V,d as t};
