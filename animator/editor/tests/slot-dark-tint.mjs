@@ -119,6 +119,31 @@ const document = () => ({
       ],
       events: [],
     },
+    // Dark-only channel: the light end stays the slot's static tint while the
+    // dark end moves, so a stage or export difference can only come from the
+    // keyed dark end reaching the pixels.
+    {
+      id: "glow",
+      name: "Glow",
+      duration_s: 0.5,
+      looping: false,
+      mask: null,
+      transform_tracks: [],
+      attachment_tracks: [],
+      draw_order_tracks: [],
+      color_tracks: [
+        {
+          slot: "over",
+          layer: "Dark",
+          keys: [
+            tintKey(0, { r: 0.2, g: 0.2, b: 1, a: 1 }),
+            tintKey(0.25, { r: 1, g: 0.7, b: 0.1, a: 0.2 }),
+            tintKey(0.5, { r: 0.2, g: 0.2, b: 1, a: 1 }),
+          ],
+        },
+      ],
+      events: [],
+    },
   ],
 });
 
@@ -238,14 +263,14 @@ try {
     await (await pending).saveAs(path);
     return JSON.parse(await readFile(path, "utf8"));
   };
-  const exportFrame = async (tag) => {
+  const exportFrame = async (tag, clip = "flash") => {
     await click("Export Video");
     const dialog = page.getByRole("dialog", { name: "Export Video" });
     await dialog
       .locator("label")
       .filter({ hasText: /Clip/ })
       .locator("select")
-      .selectOption("flash");
+      .selectOption(clip);
     await dialog.getByLabel("PNG sequence", { exact: true }).check();
     await click("Export PNG sequence");
     const link = dialog.getByRole("link", { name: "Download PNG sequence" });
@@ -360,6 +385,80 @@ try {
     "restore",
     exportRestore,
   );
+
+  // Dark channel: artwork bound after the stage opened must reach the pixels.
+  // A slot drawn on the host's white placeholder samples unit luminance, which
+  // resolves the two-color tint to its light end, so a keyed dark end would
+  // move only the document. The glow clip keys the dark end alone.
+  const stage = page.locator(".stage");
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if ((await stage.getAttribute("data-missing-textures")) === "0") break;
+    await page.waitForTimeout(250);
+  }
+  assert.equal(
+    await stage.getAttribute("data-missing-textures"),
+    "0",
+    "the bound gradient reaches the stage",
+  );
+  await field("Clip").selectOption("glow");
+  await setPlayhead(0);
+  const glowFull = await stageOf();
+  await setPlayhead(0.25);
+  const glowShift = await changed(glowFull, await stageOf());
+  assert(
+    glowShift.count > 200,
+    `keyed dark end did not reach the stage: ${JSON.stringify(glowShift)}`,
+  );
+  await setPlayhead(0.5);
+  const glowRestore = await changed(glowFull, await stageOf());
+  assert(
+    glowRestore.count <= 40,
+    `keyed dark end did not restore: ${JSON.stringify(glowRestore)}`,
+  );
+
+  // The clip keys only the dark end; its light end stays the static tint, so
+  // the JSON cannot explain the pixels above.
+  const glowDocument = await save("glow");
+  const glowTracks = glowDocument.clips
+    .filter((clip) => clip.id === "glow")
+    .flatMap((clip) => clip.color_tracks ?? []);
+  assert.equal(glowTracks.length, 1, "one track for the dark-only clip");
+  assert.equal(glowTracks[0].layer, "Dark");
+  assert.equal(
+    glowDocument.clips.find((clip) => clip.id === "glow").color_tracks
+      .some((track) => track.layer === "Light"),
+    false,
+    "the glow clip keeps its light end constant",
+  );
+
+  // The PNG sequence export decodes the same dark-only trend.
+  const glowFrames = await exportFrame("glow", "glow");
+  const glowFirst = glowFrames[0];
+  const glowMid = glowFrames[Math.floor(glowFrames.length / 2)];
+  const glowLast = glowFrames.at(-1);
+  const glowExport = glowFirst.reduce(
+    (sum, channel, index) => sum + Math.abs(glowMid[index] - channel),
+    0,
+  );
+  const glowExportRestore = glowFirst.reduce(
+    (sum, channel, index) => sum + Math.abs(glowLast[index] - channel),
+    0,
+  );
+  assert(glowExport > 8, `exported frame misses the dark channel: ${glowFirst} vs ${glowMid}`);
+  assert(glowExportRestore <= 80, `exported dark end does not restore: ${glowFirst} vs ${glowLast}`);
+  console.log(
+    "dark channel",
+    "stage dark",
+    glowShift.count,
+    "export dark",
+    glowExport,
+    "restore",
+    glowExportRestore,
+  );
+
+  // The palette and authoring checks below belong to the flash clip.
+  await field("Clip").selectOption("flash");
+  await setPlayhead(0);
 
   // Palette swap: removing only the dark setup color of the selected slot
   // changes the darkest pixels and leaves the light end and keys in place.

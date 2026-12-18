@@ -1610,6 +1610,7 @@ function AnimatorEditor({
               plan={gpuPlan}
               time_s={setup ? 0 : time_s}
               assets={images}
+              assets_generation={imageGeneration}
               camera={camera}
               setCamera={setCamera}
               pixels_per_unit={doc.units.pixels_per_unit}

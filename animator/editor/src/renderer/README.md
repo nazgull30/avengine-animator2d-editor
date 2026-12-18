@@ -74,6 +74,15 @@ whose textured batch has no resident asset traps the WASM host, which looked
 like a stage failure and produced an early partial frame; the readiness flag
 removes both.
 
+Artwork can also become resident later: a file bound in **Setup** decodes
+asynchronously, and a restored project may hand its images over after the
+generation opened. The image-asset generation the stage receives bumps on every
+bind and decode, and each bump uploads whatever is now decoded and not yet
+resident before it repaints. Without that retry the slot would sample the
+host's white placeholder for the rest of the generation, and a two-color tint
+would resolve to its light end alone, so a keyed dark end would move only the
+document.
+
 ## Stage chrome: backdrop, grid and axes
 
 The pane paints its backdrop as the `#191c22` viewport colour, its work grid as
