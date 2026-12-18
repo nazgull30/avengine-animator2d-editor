@@ -23,7 +23,9 @@ import {
   MAX_BRIDGE_CAPTURE_SIDE,
   type ScreenshotHandler,
 } from "./capture/bridge";
-import { stageCapture } from "./capture/stageView";
+import { captureOverlayView, stageCapture } from "./capture/stageView";
+import { captureOverlayDraws } from "./capture/overlay";
+import { CaptureRequestError } from "./capture/request";
 import type { CaptureHost } from "./capture/handler";
 import { createPreviewHandler, type PreviewHandler } from "./capture/preview";
 
@@ -219,7 +221,7 @@ export function useConnection() {
             throw Error("Project changed during preview");
           return png;
         },
-        onScreenshot: async (session) => {
+        onScreenshot: async (session, request) => {
           const editor = active.current;
           if (!editor || client.current !== peer) return null;
           // The canvas route owns Pixi and every unsupported request shape.
@@ -231,18 +233,23 @@ export function useConnection() {
           if (!stage) return null;
           // The screenshot takes the camera the stage actually drew with, so a
           // zoom, pan or mirror reaches the capture instead of being refitted.
-          const ratio = Math.min(globalThis.devicePixelRatio || 1, 2);
-          const target = stageCapture(
-            stageView(
-              editor.camera,
-              editor.pixelsPerUnit,
-              stage.clientWidth || 1,
-              stage.clientHeight || 1,
-              ratio,
-              editor.mirrored,
-            ),
-            MAX_BRIDGE_CAPTURE_SIDE,
+          // The stage caps its device ratio to the renderer's texture limit, so
+          // the ratio comes from the backing store it presented rather than
+          // from the window's device ratio.
+          const ratio =
+            stage.clientWidth > 0 && stage.width > 0
+              ? stage.width / stage.clientWidth
+              : Math.min(globalThis.devicePixelRatio || 1, 2);
+          const presented = stageView(
+            editor.camera,
+            editor.pixelsPerUnit,
+            stage.clientWidth || 1,
+            stage.clientHeight || 1,
+            ratio,
+            editor.mirrored,
           );
+          const target = stageCapture(presented, MAX_BRIDGE_CAPTURE_SIDE);
+          const wantsOverlay = request.bones || request.overlays.length > 0;
           if (
             !window.confirm(
               "Share the current stage with the connected MCP client? This includes visible project artwork and stage overlays, but not the reference backdrop or editor panels.",
@@ -255,20 +262,47 @@ export function useConnection() {
             );
           }
           const { view } = editor;
+          const time_s = view.state.time_s;
           try {
+            // Requested overlays are built from the capture's own seek and
+            // camera, so they follow the frame the Rust pass renders rather
+            // than the presented overlay layer.
+            const overlay = wantsOverlay
+              ? captureOverlayDraws(
+                  {
+                    session,
+                    clip: editor.clip,
+                    skin: editor.skin,
+                    time_s,
+                    selected: view.state.joint ?? "",
+                    bones: request.bones,
+                    overlays: request.overlays,
+                    ...(request.node === undefined ? {} : { node: request.node }),
+                  },
+                  captureOverlayView(presented, target.factor),
+                )
+              : undefined;
             return await screenshot.screenshot({
               width: target.width,
               height: target.height,
               // The clean capture has no canvas to snapshot, so the playhead,
               // selection and revision are read here and named in the request.
-              time_s: view.state.time_s,
+              time_s,
               clip: editor.clip,
               skin: editor.skin,
               camera: target.camera,
+              ...(overlay === undefined ? {} : { overlay }),
             });
-          } catch {
-            // A missing package or adapter keeps the canvas screenshot route.
-            return null;
+          } catch (error) {
+            // A requested overlay the stage cannot draw is reported instead of
+            // returning a different picture; a missing package or adapter keeps
+            // the canvas screenshot route.
+            if (!wantsOverlay) return null;
+            const code =
+              error instanceof CaptureRequestError ? error.code : "capture_failed";
+            const message =
+              error instanceof Error ? error.message : "Cannot draw the requested overlay.";
+            return screenshotFailure(session.revision, code, message);
           }
         },
         onVideoExport: async (options, signal, progress) => {
@@ -276,9 +310,9 @@ export function useConnection() {
           if (!editor || client.current !== peer)
             throw Error("No active editor");
           const { session, images } = editor;
-          // The encoder stack is imported only when an export actually starts.
-          const { exportVideo } = await import("./video/exportVideo");
-          return exportVideo(session, images, options, signal, progress);
+          // The capture renderer is imported only when an export actually starts.
+          const { exportSelectedVideo } = await import("./video/capture/select");
+          return exportSelectedVideo({ session, images, options, signal, progress });
         },
         onConnectionStatus: ({ state }) => {
           if (client.current === peer) update(state);

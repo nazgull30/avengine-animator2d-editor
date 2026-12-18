@@ -80,7 +80,7 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `resize(width, height)` | follows the canvas backing store and reconfigures the surface without a document reload |
 | `presents_to_canvas`, `surface_format`, `canvas_alpha_mode`, `context_lost`, `device_is_lost`, `device_lost_message` | read-only presentation and loss state |
 | `read_pixels()` | async; `width * height * 4` top-down RGBA8 bytes, row padding removed; refuses on a canvas generation |
-| `prepared_frames`, `last_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters |
+| `prepared_frames`, `last_batches`, `missing_texture_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters; `missing_texture_batches` counts the batches the last `draw()` presented on the white texel because their artwork was never uploaded |
 
 `set_presentation` stores the presentation numbers a host derives from its own
 camera: the camera zoom times the device ratio, the world origin in device
@@ -313,6 +313,10 @@ again without reloading the document or the page.
   resource it holds die with the context, so the host owner creates a new
   renderer on the restored canvas. `recover_surface` therefore only rebuilds an
   outdated surface, and says so instead of pretending to recover a loss.
+  Those listeners belong to the generation and are removed before their
+  closures are freed, because the stage drops the surface (which reports a
+  loss) after it has detached the canvas: a listener left registered would call
+  a dropped wasm-bindgen closure.
 - A lost device is reported, not rebuilt here: the host owner creates a new
   renderer, which is what the editor does before falling back.
 - The browser canvas is configured with a non-srgb format the adapter offers, so
@@ -354,6 +358,11 @@ again without reloading the document or the page.
   Chromium: a canvas snapshot can lag the latest present. Plan pixels are
   measured through the same package's offscreen readback instead.
 - A frame prepared before its textures are resident must not be drawn: the
-  browser host asks for every textured batch's asset and a missing one traps the
-  WASM instance. The editor now marks a generation ready only after its uploads,
-  which is also why the first present is never a blank or partial frame.
+  editor marks a generation ready only after its uploads, which is also why the
+  first present is never a blank or partial frame.
+- A document may still name artwork the host never received: a missing file, a
+  failed decode or an image edited away. `RenderResources::batch_texture` reports
+  that case instead of erroring, every host binds its own white texel for it, and
+  the browser host counts those batches in `missing_texture_batches`. The PixiJS
+  stage draws the same attachment as an untextured silhouette, so the Rust stage
+  keeps a frame rather than trapping the WASM instance and falling back.

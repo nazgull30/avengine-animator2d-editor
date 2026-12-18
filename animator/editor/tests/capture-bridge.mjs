@@ -17,6 +17,11 @@
 //
 // Without a built package, Playwright or a usable adapter the run reports that
 // gap and exits zero; clean capture stays opt-in.
+//
+// The stage and the clean capture load the same prebuilt package directory, so
+// both must come from the current crate source: a stale package can fail to
+// restore the stage surface, fall back to PixiJS and leave only the canvas
+// route. The run below reports that fallback instead of its clear colour.
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -44,6 +49,10 @@ const pkg = resolve(
     ),
 );
 const BACKEND = process.env.AVENGINE_CAPTURE_BACKEND === "webgl2" ? "webgl2" : "webgpu";
+// Device pixel ratio the page runs at. The overlay camera is a device-pixel
+// camera, so running the same checks at ratio 2 proves requested overlays keep
+// the ratio the capture was made at instead of the CSS pixel grid.
+const DPR = Number(process.env.AVENGINE_CAPTURE_DPR ?? 1) === 2 ? 2 : 1;
 const CLEAR = [10, 13, 18, 255];
 
 const BUILD_HINT =
@@ -189,6 +198,94 @@ function aligned(label, screenshot, canvas) {
   return shot;
 }
 
+/**
+ * Pixels one requested overlay changed, as a count and a normalised bbox.
+ *
+ * The clean capture is the baseline, so the difference is exactly the overlay
+ * ink the Rust stage painted over its own pixels; a fallback that returned the
+ * canvas route or an unchanged frame leaves the count at zero.
+ */
+function changedPixels(before, after) {
+  assert.equal(before.width, after.width, "the overlay capture changed the target width");
+  assert.equal(before.height, after.height, "the overlay capture changed the target height");
+  let count = 0;
+  let minX = before.width;
+  let minY = before.height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < before.height; y += 1) {
+    for (let x = 0; x < before.width; x += 1) {
+      const at = (y * before.width + x) * 4;
+      const differs =
+        before.pixels[at] !== after.pixels[at] ||
+        before.pixels[at + 1] !== after.pixels[at + 1] ||
+        before.pixels[at + 2] !== after.pixels[at + 2] ||
+        before.pixels[at + 3] !== after.pixels[at + 3];
+      if (!differs) continue;
+      count += 1;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  return {
+    count,
+    share: count / (before.width * before.height),
+    bbox:
+      count === 0
+        ? [0, 0, 0, 0]
+        : [
+            minX / before.width,
+            minY / before.height,
+            (maxX + 1) / before.width,
+            (maxY + 1) / before.height,
+          ],
+  };
+}
+
+/**
+ * One canvas as the browser presents it, with no editor chrome on top.
+ *
+ * Playwright clips a page screenshot to the element box, so an element
+ * screenshot also carries every HUD layer painted above the canvas: the bone
+ * legend, the pose gizmo and the event panel. A clean capture paints none of
+ * those, so measuring them as artwork would compare the screenshot with the
+ * editor's own chrome. Hide every element that overlaps the canvas box and is
+ * neither the canvas nor one of its ancestors for the duration of the shot.
+ */
+async function presentedCanvasPng(page, canvas) {
+  const box = await canvas.boundingBox();
+  assert(box, "the stage canvas has no presentable box");
+  await page.evaluate((rect) => {
+    const target = document.querySelector('[data-renderer="webgpu"] canvas');
+    for (const element of document.body.querySelectorAll("*")) {
+      if (element === target || target.contains(element) || element.contains(target)) continue;
+      if (getComputedStyle(element).visibility === "hidden") continue;
+      const bounds = element.getBoundingClientRect();
+      if (
+        bounds.right <= rect.x ||
+        bounds.left >= rect.x + rect.width ||
+        bounds.bottom <= rect.y ||
+        bounds.top >= rect.y + rect.height
+      )
+        continue;
+      element.dataset.captureHidden = "1";
+      element.style.visibility = "hidden";
+    }
+  }, box);
+  try {
+    return await canvas.screenshot();
+  } finally {
+    await page.evaluate(() => {
+      for (const element of document.querySelectorAll("[data-capture-hidden]")) {
+        element.style.visibility = "";
+        delete element.dataset.captureHidden;
+      }
+    });
+  }
+}
+
 /** Next animation frames until the presented stage canvas settles. */
 async function stageMetrics(page) {
   const canvas = page.locator('[data-renderer="webgpu"] canvas').first();
@@ -199,11 +296,12 @@ async function stageMetrics(page) {
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
     // A WebGL2 drawing buffer is not guaranteed to survive compositing, so the
-    // fallback reads the canvas as the browser presents it. WebGPU keeps the
-    // exact backing-store PNG the earlier runs measured.
+    // fallback reads the canvas as the browser presents it, minus the editor
+    // HUD layers a page-region shot would otherwise fold into the artwork.
+    // WebGPU keeps the exact backing-store PNG the earlier runs measured.
     const metrics =
       BACKEND === "webgl2"
-        ? paintMetrics(decodePng(await canvas.screenshot()))
+        ? paintMetrics(decodePng(await presentedCanvasPng(page, canvas)))
         : paintMetrics(
             decodePng(
               Buffer.from(
@@ -279,7 +377,10 @@ try {
       `--ip-address-space-overrides=${host}:${vitePort}=public,${host}:${bridgePort}=public`,
     ],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: DPR,
+  });
   await page.context().grantPermissions(["local-network-access"], { origin });
   page.setDefaultTimeout(15000);
   page.on("pageerror", (error) => errors.push(error.message));
@@ -321,6 +422,33 @@ try {
       { timeout: 30000 },
     );
   }
+  if (BACKEND === "webgpu") {
+    // The clean capture runs only while the Rust stage is live. A package
+    // that cannot restore its canvas surface (for example a prebuilt one
+    // older than the source) falls back to PixiJS, and every request then
+    // takes the canvas route; report that instead of measuring its clear
+    // colour as if the clean capture produced it.
+    try {
+      await page.waitForFunction(
+        () =>
+          ["webgpu", "recovered"].includes(
+            document.querySelector("[data-renderer-status]")?.dataset
+              .rendererStatus ?? "",
+          ),
+        null,
+        { timeout: 30000 },
+      );
+    } catch {
+      const reason = await page.evaluate(() => {
+        const status = document.querySelector("[data-renderer-status]");
+        return status?.textContent?.trim() || null;
+      });
+      assert.fail(
+        `the WebGPU stage did not mount${reason ? `: ${reason}` : ""}; ` +
+          `rebuild the package with ${BUILD_HINT}`,
+      );
+    }
+  }
   await page.locator("canvas").first().waitFor();
   await page.addStyleTag({ content: ".animatorHint { display: none }" });
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -360,6 +488,57 @@ try {
     `clean screenshot r${inspect.revision}: ${shot0.width}x${shot0.height} at t=0 and t=0.5, ` +
       `${shotSeek.colours} colours, hashes ${shot0.sha256} != ${shotSeek.sha256}`,
   );
+
+  // --- requested overlays are painted onto the Rust capture
+  await tool("view", { time_s: 0.5 });
+  const bareImage = decodePng(Buffer.from(screenshotImage(await tool("screenshot")), "base64"));
+  const bonesAnswer = await tool("screenshot", { bones: true });
+  const bonesImage = decodePng(Buffer.from(screenshotImage(bonesAnswer), "base64"));
+  const bonesDiff = changedPixels(bareImage, bonesImage);
+  assert(
+    bonesDiff.count > 200,
+    `a bones screenshot changed only ${bonesDiff.count} pixels`,
+  );
+  assert(bonesDiff.share < 1, "a bones screenshot replaced the captured artwork");
+  // The corner still carries the shared Rust clear colour: the overlay is drawn
+  // over the capture, not captured from a different surface.
+  const bonesCorner = [
+    bonesImage.pixels[0],
+    bonesImage.pixels[1],
+    bonesImage.pixels[2],
+    bonesImage.pixels[3],
+  ];
+  assert.deepEqual(bonesCorner, CLEAR, `a bones screenshot corner is ${bonesCorner.join(",")}`);
+  console.log(
+    `bones screenshot ${bonesImage.width}x${bonesImage.height}: ` +
+      `${bonesDiff.count} pixels (${(bonesDiff.share * 100).toFixed(1)}%) changed, ` +
+      `bbox ${bonesDiff.bbox.map((n) => n.toFixed(3)).join("/")}, clear corner ${bonesCorner.join(",")}`,
+  );
+
+  // The requested overlay set is honoured, and an unsupported name is refused
+  // before any pixels are captured.
+  const viewBody = (await tool("view", { time_s: 0.5 })).body;
+  const overlayClip = viewBody.view?.clip ?? viewBody.clip ?? null;
+  if (overlayClip) {
+    const pathAnswer = await tool("screenshot", { overlays: ["speed_path"], node: "root" });
+    const pathDiff = changedPixels(
+      bareImage,
+      decodePng(Buffer.from(screenshotImage(pathAnswer), "base64")),
+    );
+    // A motion guide is a thin polyline over a short clip, so the floor is small
+    // but nonzero; a missing guide or a fallback capture leaves it at zero.
+    assert(pathDiff.count > 30, `a motion path screenshot changed only ${pathDiff.count} pixels`);
+    console.log(
+      `motion guide screenshot: ${pathDiff.count} pixels changed, ` +
+        `bbox ${pathDiff.bbox.map((n) => n.toFixed(3)).join("/")}`,
+    );
+  } else {
+    console.log("motion guide screenshot: skipped, the project has no selected clip");
+  }
+  const refusedOverlay = await tool("screenshot", { overlays: ["silhouette"] });
+  assert.equal(refusedOverlay.result.isError, true, "an unsupported overlay was not refused");
+  assert.equal(refusedOverlay.body.error.code, "parse_error");
+  console.log(`unsupported overlay refused: ${refusedOverlay.body.error.code}`);
 
   // --- an unsaved editor edit reaches the very next capture
   await page.locator(".trackNames").getByRole("button", { name: "Root", exact: true }).click();
@@ -450,9 +629,16 @@ try {
       `corner ${pixi.corner.join(",")}`,
   );
 
+  const pixiOverlay = await tool("screenshot", { bones: true });
+  assert.equal(pixiOverlay.result.isError, true, "the Pixi stage answered a requested overlay");
+  assert.equal(pixiOverlay.body.error.code, "unsupported");
+
   assert.deepEqual(errors, [], `page errors: ${errors.join("; ")}`);
   assert(!JSON.stringify(await page.context().storageState()).includes(secret), "the secret leaked into storage");
-  console.log("PASS clean preview and screenshot are wired to the Rust renderer; Pixi and overlays unchanged");
+  console.log(
+    `PASS clean preview and screenshot are wired to the Rust renderer at ratio ${DPR}; ` +
+      "requested overlays paint on the capture, Pixi refuses them",
+  );
 } finally {
   await browser?.close().catch(() => {});
   if (child) {

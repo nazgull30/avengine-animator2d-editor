@@ -9,8 +9,9 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use avengine_animator_render::{
-    BatchKey, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
-    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, Presentation, RenderResources,
+    BatchKey, BatchTexture, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches,
+    MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame,
+    Presentation, RenderResources,
     SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
@@ -183,9 +184,11 @@ pub struct BrowserRenderer {
     /// Set by the canvas `webglcontextlost` listener, cleared when it restores.
     #[cfg(feature = "webgl")]
     context_lost: Option<Arc<AtomicBool>>,
-    /// Canvas listeners, kept alive for this generation's lifetime.
+    /// Canvas listeners, kept alive for this generation's lifetime and detached
+    /// with it: a canvas outlives the renderer that watched it, so a listener
+    /// left registered would call a freed wasm-bindgen closure.
     #[cfg(feature = "webgl")]
-    context_listeners: Vec<Closure<dyn FnMut(web_sys::Event)>>,
+    context_listeners: Vec<CanvasListener>,
     /// Reason the browser reported the device lost, set once by the host callback.
     device_lost: Arc<Mutex<Option<String>>>,
     sampler: wgpu::Sampler,
@@ -200,7 +203,39 @@ pub struct BrowserRenderer {
     /// Host presentation for the next plan frame, or `None` for the recipe default.
     view: Option<PaneView>,
     frames: Vec<PreparedFrame>,
+    /// Batches the last [`BrowserRenderer::draw`] recorded.
     batches: Cell<u32>,
+    /// Textured batches the last [`BrowserRenderer::draw`] drew on the white
+    /// placeholder because their asset was never uploaded.
+    missing: Cell<u32>,
+}
+
+/// One canvas event listener: its event name, so [`Drop`] can detach it, and the
+/// wasm-bindgen closure the browser calls.
+#[cfg(feature = "webgl")]
+type CanvasListener = (&'static str, Closure<dyn FnMut(web_sys::Event)>);
+
+#[cfg(feature = "webgl")]
+impl Drop for BrowserRenderer {
+    /// Detach the canvas listeners before their closures are freed.
+    ///
+    /// The stage removes the canvas and frees the generation in that order, and
+    /// dropping the surface makes the browser report a lost context. A listener
+    /// still registered at that point would call a closure wasm-bindgen has
+    /// already dropped, which it rejects as "closure invoked recursively or
+    /// after being dropped" instead of presenting a frame.
+    fn drop(&mut self) {
+        let Some(canvas) = self.canvas.as_ref() else {
+            return;
+        };
+        let target: &web_sys::EventTarget = canvas.as_ref();
+        for (name, listener) in self.context_listeners.drain(..) {
+            let _ = target.remove_event_listener_with_callback(
+                name,
+                listener.as_ref().unchecked_ref(),
+            );
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -438,6 +473,7 @@ impl BrowserRenderer {
             #[cfg(feature = "webgl")]
             context_listeners: Vec::new(),
             batches: Cell::new(0),
+            missing: Cell::new(0),
         }
     }
 
@@ -599,6 +635,17 @@ impl BrowserRenderer {
     #[must_use]
     pub fn last_batches(&self) -> u32 {
         self.batches.get()
+    }
+
+    /// Textured batches the last [`BrowserRenderer::draw`] drew on the host's
+    /// white texel because their asset was never uploaded.
+    ///
+    /// A missing artwork file is reported here instead of failing the frame, so
+    /// a placeholder silhouette is visible in the receipt rather than silent.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn missing_texture_batches(&self) -> u32 {
+        self.missing.get()
     }
 
     /// Sample one clip, build its shared Rust frame and prepare its buffers.
@@ -827,6 +874,7 @@ impl BrowserRenderer {
             return 3;
         };
         self.batches.set(0);
+        self.missing.set(0);
         let target_px = [self.width as f32, self.height as f32];
         let host = BatchHost {
             device: &self.device,
@@ -836,6 +884,7 @@ impl BrowserRenderer {
             resources: &self.resources,
             target_px,
             batches: &self.batches,
+            missing: &self.missing,
         };
         let mut encoder = self
             .device
@@ -1209,11 +1258,12 @@ fn gl_instance() -> wgpu::Instance {
 ///
 /// The flag is shared with the renderer, so `draw` reports a loss instead of
 /// presenting into a context that no longer exists. The closures come back to the
-/// caller, which keeps them alive for as long as the listeners should fire.
+/// caller, which keeps them alive for as long as the listeners should fire and
+/// hands them to [`BrowserRenderer`], which detaches them when it is dropped.
 #[cfg(feature = "webgl")]
 fn watch_context_loss(
     canvas: &web_sys::HtmlCanvasElement,
-) -> Result<(Arc<AtomicBool>, Vec<Closure<dyn FnMut(web_sys::Event)>>), JsError> {
+) -> Result<(Arc<AtomicBool>, Vec<CanvasListener>), JsError> {
     let lost = Arc::new(AtomicBool::new(false));
     let target: &web_sys::EventTarget = canvas.as_ref();
     let mut listeners = Vec::with_capacity(2);
@@ -1230,7 +1280,7 @@ fn watch_context_loss(
         target
             .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
             .map_err(|error| JsError::new(&format!("no canvas {name} listener: {error:?}")))?;
-        listeners.push(listener);
+        listeners.push((name, listener));
     }
     Ok((lost, listeners))
 }
@@ -1635,6 +1685,7 @@ struct BatchHost<'a> {
     resources: &'a RenderResources,
     target_px: [f32; 2],
     batches: &'a Cell<u32>,
+    missing: &'a Cell<u32>,
 }
 
 impl HostBatches for BatchHost<'_> {
@@ -1647,13 +1698,17 @@ impl HostBatches for BatchHost<'_> {
     ) {
         self.batches.set(self.batches.get() + 1);
         let (view, texture_px) = match &key.texture {
-            Some(asset) => {
-                let texture = self
-                    .resources
-                    .require(asset)
-                    .expect("every textured batch has a resident asset");
-                (texture.view(), texture.size())
-            }
+            Some(asset) => match self.resources.batch_texture(asset) {
+                BatchTexture::Resident(texture) => (texture.view(), texture.size()),
+                // A document may name artwork this host never received. The
+                // PixiJS stage draws that attachment as an untextured
+                // silhouette, so the host binds its own white texel and counts
+                // the batch instead of trapping the whole frame.
+                BatchTexture::Missing(_) => {
+                    self.missing.set(self.missing.get() + 1);
+                    (&self.pipelines.white, [1, 1])
+                }
+            },
             None => (&self.pipelines.white, [1, 1]),
         };
         let uniforms = match kind {

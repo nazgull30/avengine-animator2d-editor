@@ -22,10 +22,13 @@
 //   and resident textures;
 // - a lost canvas context is acknowledged and the generation is rebuilt from
 //   the current document and playhead through `lifecycle.ts`;
-// - a lost device falls back to PixiJS with a localized sentence, because a
-//   device generation cannot be reused;
-// - a missing package, a missing adapter or an exception also fall back,
-//   leaving every edit untouched.
+// - a lost device is rebuilt on a fresh device: the cache never hands a dead
+//   generation to the next project, and the current document, plan and
+//   playhead are replayed into the replacement;
+// - the primary stage keeps its canvas, surface and device between project
+//   opens, so a remount only replaces the document and its textures;
+// - a missing package, a missing adapter or an exception fall back, leaving
+//   every edit untouched.
 
 import React from "react";
 import type { RendererFailure, RendererStatus } from "./choice";
@@ -45,10 +48,12 @@ import {
   type StageLifecycle,
   type StageSnapshot,
 } from "./lifecycle";
+import { keepStageHost, takeStageHost } from "./stageHost";
 import { uploadBytes } from "./textures";
 import type { DecodedImage } from "../decodedImage";
 import { pickDrawable } from "./pick";
 import {
+  boundedBackingRatio,
   presentationOf,
   screenToWorld,
   stageView,
@@ -137,10 +142,29 @@ export function WebGpuStage(props: WebGpuStageProps) {
   props_.current = props;
   const paints = React.useRef(0);
   const drag = React.useRef<{ camera: Camera; x: number; y: number } | null>(null);
+  /**
+   * Largest texture side the surface may use.
+   *
+   * The WebGL2 host negotiates the documented 2048 envelope, which a wide
+   * pane at ratio 2 can exceed; the renderer's own limit replaces this one as
+   * soon as it opens, so a WebGPU pane is only capped until it reports back.
+   */
+  const surfaceLimit = React.useRef(2048);
+
+  /** Device-pixel ratio the pane can actually present at, surface included. */
+  const backingRatio = () => {
+    const element = host.current;
+    return boundedBackingRatio(
+      ratio(),
+      surfaceLimit.current,
+      element?.clientWidth ?? 1,
+      element?.clientHeight ?? 1,
+    );
+  };
 
   const size = () => {
     const element = host.current;
-    const scale = ratio();
+    const scale = backingRatio();
     return {
       width: Math.max(1, Math.round((element?.clientWidth ?? 1) * scale)),
       height: Math.max(1, Math.round((element?.clientHeight ?? 1) * scale)),
@@ -156,7 +180,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       props_.current.pixels_per_unit,
       element?.clientWidth ?? 1,
       element?.clientHeight ?? 1,
-      ratio(),
+      backingRatio(),
       !!props_.current.mirrored,
     );
   };
@@ -180,7 +204,25 @@ export function WebGpuStage(props: WebGpuStageProps) {
     let media: MediaQueryList | undefined;
     let detach: (() => void) | undefined;
     let scheduled = 0;
+    let rebuilding = false;
+    // A rebuild that exists because the device went away: when it cannot
+    // produce a replacement, the fallback has to name the loss rather than the
+    // adapter error the replacement attempt happened to raise.
+    let replacingDevice = false;
     const alive = () => !stopped;
+
+    // A real loss cannot be recovered in place: rebuild the generation, which
+    // frees the dead host and requests a new device, then replays the editor's
+    // current document, plan and playhead into it.
+    const recoverDevice = () => {
+      if (rebuilding || !alive()) return;
+      rebuilding = true;
+      replacingDevice = true;
+      void life.current?.rebuild("device-lost").finally(() => {
+        rebuilding = false;
+        replacingDevice = false;
+      });
+    };
 
     const fail = (failure: RendererFailure, detail: string) => {
       if (!alive()) return;
@@ -235,6 +277,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
         paints.current += 1;
         host.current.dataset.paints = String(paints.current);
         host.current.dataset.meshes = String(receipt.meshes);
+        // A document may name artwork this stage never received; the count is
+        // published so a placeholder silhouette stays visible to a probe.
+        host.current.dataset.missingTextures = String(
+          generation.renderer.missing_texture_batches,
+        );
         host.current.dataset.view = JSON.stringify({
           width: frame.width,
           height: frame.height,
@@ -276,10 +323,10 @@ export function WebGpuStage(props: WebGpuStageProps) {
         // 3 no canvas texture, 4 device lost.
         record(receipt, code);
         if (code === 4) {
-          throw staged(
-            new Error(generation.renderer.device_lost_message),
-            "device-lost",
-          );
+          // The device is gone; request a replacement instead of staying on a
+          // lost generation or dropping the remembered renderer choice.
+          recoverDevice();
+          return code;
         }
         if (code !== 0) {
           // A lost or outdated surface costs one reconfigure, not a device.
@@ -295,9 +342,18 @@ export function WebGpuStage(props: WebGpuStageProps) {
         }
         return code;
       } catch (error) {
-        // A device, a surface and an exception differ only in the sentence the
-        // status line shows; the document is untouched by any of them.
-        throw staged(error, "surface-lost");
+        // A device destroyed between the plan and the draw throws before `draw`
+        // gets to report code 4, and the loss still owns the path: replace the
+        // device instead of ending the presentation on an exception.
+        if (generation.renderer.device_is_lost) {
+          recoverDevice();
+          return 4;
+        }
+        // A lost surface and a lost device come back as return codes; anything
+        // thrown here is neither. Naming it `surface-lost` would offer a
+        // reconfigure for a defect it cannot repair, so it is reported as the
+        // unexpected stop it is and the document stays untouched.
+        throw staged(error, "exception");
       }
     };
 
@@ -346,6 +402,18 @@ export function WebGpuStage(props: WebGpuStageProps) {
           capabilities: probeCapabilities(),
           size: { width, height },
           open: async (backend, target) => {
+            // A project open remounts this component: adopt the host the
+            // previous mount kept rather than creating a second device.
+            const cached = takeStageHost(backend);
+            if (cached) {
+              cached.canvas.className = "webgpuCanvas";
+              return {
+                ...cached,
+                canvas: cached.canvas,
+                uploaded: new Set<string>(),
+                ready: false,
+              };
+            }
             target.className = "webgpuCanvas";
             const opened = await openRustRenderer(backend, target, width, height);
             return { ...opened, canvas: target, uploaded: new Set(), ready: false };
@@ -355,6 +423,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
           throw new BackendPackageError(selection.failure, selection.detail);
         }
         const generation = selection.renderer;
+        // The surface, its backing store and the frame camera all follow this
+        // limit, so the next resize never asks for a texture the device rejects.
+        if (generation.renderer.max_texture_dimension > 0) {
+          surfaceLimit.current = generation.renderer.max_texture_dimension;
+        }
         // The pane presents one canvas at a time, and a rebuilt generation
         // replaces the surface of the one it replayed.
         container.replaceChildren(generation.canvas);
@@ -373,7 +446,13 @@ export function WebGpuStage(props: WebGpuStageProps) {
         assets: props_.current.assets.ids(),
       }),
       apply: async (generation, snapshot) => {
+        // A reused host still holds the previous project's document, plan and
+        // textures. Drop all three before the new project uploads its own.
+        generation.uploaded.clear();
+        generation.ready = false;
         generation.renderer.load_ron(snapshot.ron);
+        const sized = applySize(generation.canvas);
+        generation.renderer.resize(sized.width, sized.height);
         generation.renderer.set_plan(snapshot.plan);
         if (host.current) host.current.dataset.plan = snapshot.plan;
         uploads.current = uploadAll(generation);
@@ -389,12 +468,14 @@ export function WebGpuStage(props: WebGpuStageProps) {
         if (active.current === generation) active.current = null;
         detach?.();
         detach = undefined;
-        generation.canvas.remove();
-        try {
-          generation.renderer.free();
-        } catch {
-          // The device may already be gone; nothing to release.
-        }
+        // Keep the canvas, surface and device for the next project open. A
+        // lost generation is freed by the cache instead of being reused.
+        keepStageHost({
+          backend: generation.backend,
+          module: generation.module,
+          renderer: generation.renderer,
+          canvas: generation.canvas,
+        });
       },
       onStatus: (generation, state) => {
         const live = active.current;
@@ -413,7 +494,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
         }
         schedule();
       },
-      onFallback: (failure, detail) => fail(failure, detail),
+      onFallback: (failure, detail) =>
+        fail(replacingDevice ? "device-lost" : failure, detail),
     });
     life.current = lifecycle;
     void lifecycle.start();
@@ -423,9 +505,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
     const watchdog = setInterval(() => {
       const generation = active.current;
       if (!generation || !alive()) return;
-      if (generation.renderer.device_is_lost) {
-        fail("device-lost", generation.renderer.device_lost_message);
-      }
+      if (generation.renderer.device_is_lost) recoverDevice();
     }, 250);
 
     return () => {

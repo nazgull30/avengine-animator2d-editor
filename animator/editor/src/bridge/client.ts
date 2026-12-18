@@ -90,6 +90,15 @@ export type BridgePreviewRequest = {
   node?: string;
 };
 
+export type BridgeScreenshotRequest = {
+  /** Draw bones and joints over the captured artwork. */
+  bones: boolean;
+  /** Requested diagnostic overlays; empty keeps the clean default capture. */
+  overlays: string[];
+  /** Document node a requested motion path overlay follows. */
+  node?: string;
+};
+
 /**
  * Bridge-only video export adapter. The caller binds the active editor (session
  * and image assets) and runs the editor's own `exportVideo`; the bridge only
@@ -177,6 +186,7 @@ export type BrowserMcpBridgeOptions = {
    */
   onScreenshot?: (
     session: AnimatorSession,
+    request: BridgeScreenshotRequest,
   ) => Promise<BridgeToolResult | null>;
   /**
    * Optional bridge-only video exporter for `animator_export_video`. Omitting it
@@ -772,6 +782,74 @@ function parsePreviewArgs(args: Record<string, unknown>): PreviewArgsResult {
     ...(args.node !== undefined ? { node: args.node as string } : {}),
   };
   return { ok: true, request };
+}
+
+type ScreenshotArgsResult =
+  | { ok: true; request: BridgeScreenshotRequest }
+  | { ok: false; message: string };
+
+/** Overlays the Rust stage can draw over one captured frame. */
+const SCREENSHOT_OVERLAYS = new Set([
+  "bones",
+  "motion_path",
+  "speed_path",
+  "speed",
+]);
+
+/**
+ * Parse one stage screenshot request.
+ *
+ * An empty object stays the clean capture. `bones` and the supported overlay
+ * names ask the Rust stage to draw over the captured pixels; every other shape
+ * is refused here, before any approval prompt or device work.
+ */
+function parseScreenshotArgs(args: Record<string, unknown>): ScreenshotArgsResult {
+  for (const key of Object.keys(args)) {
+    if (key !== "bones" && key !== "overlays" && key !== "node") {
+      return { ok: false, message: `unknown field ${key}` };
+    }
+  }
+  if (args.bones !== undefined && typeof args.bones !== "boolean") {
+    return { ok: false, message: "bones must be a boolean" };
+  }
+  const overlays: string[] = [];
+  if (args.overlays !== undefined) {
+    if (
+      !Array.isArray(args.overlays) ||
+      args.overlays.length < 1 ||
+      args.overlays.length > 4
+    ) {
+      return { ok: false, message: "overlays must contain 1 to 4 overlay names" };
+    }
+    const seen = new Set<string>();
+    for (const name of args.overlays) {
+      if (typeof name !== "string" || !SCREENSHOT_OVERLAYS.has(name)) {
+        return { ok: false, message: `unknown screenshot overlay ${String(name)}` };
+      }
+      if (seen.has(name)) {
+        return { ok: false, message: `duplicate screenshot overlay ${name}` };
+      }
+      seen.add(name);
+      overlays.push(name);
+    }
+  }
+  if (args.node !== undefined) {
+    if (
+      typeof args.node !== "string" ||
+      args.node.length < 1 ||
+      args.node.length > 128
+    ) {
+      return { ok: false, message: "node must be a nonempty string of at most 128 characters" };
+    }
+  }
+  return {
+    ok: true,
+    request: {
+      bones: args.bones === true,
+      overlays,
+      ...(args.node !== undefined ? { node: args.node as string } : {}),
+    },
+  };
 }
 
 function isValidPngBase64(value: string): boolean {
@@ -1989,18 +2067,31 @@ export class BrowserMcpBridgeClient {
         content: [{ type: "text", text: JSON.stringify({ error: "Live assets unavailable" }) }],
       };
     } else if (name === "animator_screenshot") {
-      try {
-        const session = this.env.getSession();
-        // A clean capture renders no stage overlay, so it answers only when no
-        // overlay is in scope; otherwise the canvas route stays authoritative.
-        const clean = session ? await this.env.onScreenshot?.(session) : null;
-        result =
-          clean ??
-          (session
-            ? toolScreenshot(session, args)
-            : successText(failure(0, "not_loaded", "no active animator session")));
-      } catch (error) {
-        result = successText(failureFromError(error, 0));
+      const session = this.env.getSession();
+      const parsed = parseScreenshotArgs(args);
+      if (!parsed.ok) {
+        let revision = 0;
+        try {
+          revision = session && isLoaded(session) ? currentRevision(session) : 0;
+        } catch {}
+        result = successText(
+          failure(revision, "parse_error", `parse arguments: ${parsed.message}`),
+        );
+      } else {
+        try {
+          // The clean capture renders the requested overlays itself; the canvas
+          // route stays authoritative for an empty request.
+          const clean = session
+            ? await this.env.onScreenshot?.(session, parsed.request)
+            : null;
+          result =
+            clean ??
+            (session
+              ? toolScreenshot(session, args)
+              : successText(failure(0, "not_loaded", "no active animator session")));
+        } catch (error) {
+          result = successText(failureFromError(error, 0));
+        }
       }
     } else if (name === "animator_preview") {
       result = await executePreview(this.env, args);

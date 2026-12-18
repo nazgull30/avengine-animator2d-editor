@@ -11,7 +11,8 @@
 // scale and origin shrink by the same factor, so the image is exactly the
 // presented frame at a lower resolution.
 
-import type { StageView } from "../editorCamera";
+import { overlayTransform, type StageView } from "../editorCamera.ts";
+import { devicePixels, type ViewTransform } from "../renderer/overlays/transform.ts";
 import type { CaptureCamera } from "./request";
 
 /** Target size and camera a stage screenshot captures through. */
@@ -54,4 +55,17 @@ export function stageCapture(view: StageView, maxSide: number): StageCapture {
       ...(view.mirrored ? { mirror_x: true } : {}),
     },
   };
+}
+
+/**
+ * Overlay camera for one capture target.
+ *
+ * The captured frame is the stage backing store scaled by `factor`, so the
+ * overlay camera is the stage's own overlay transform at the ratio and shrink
+ * the target used. Its origin is the capture camera's origin, with the screen Y
+ * taken from the same flip, so bones and the motion guide land on the artwork
+ * pixels the Rust pass rendered rather than on a refitted view.
+ */
+export function captureOverlayView(view: StageView, factor: number): ViewTransform {
+  return devicePixels(overlayTransform(view), view.ratio * factor);
 }

@@ -23,8 +23,8 @@ export interface EncodeVideoRequest {
   transparent: boolean;
   /** Hard cap on the produced file size in bytes. */
   maxBytes?: number;
-  /** Repaints the whole canvas for each frame index, synchronously via Canvas2D. */
-  draw: (canvas: HTMLCanvasElement, index: number) => void;
+  /** Repaints the whole canvas for each frame; a clean capture source awaits its readback. */
+  draw: (canvas: HTMLCanvasElement, index: number) => void | Promise<void>;
   signal: AbortSignal;
   progress: (fraction: number) => void;
 }

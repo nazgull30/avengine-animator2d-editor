@@ -282,7 +282,7 @@ export async function encodeWebp(
   for (let index = 0; index < frameCount; index += 1) {
     throwIfAborted(signal);
     try {
-      options.draw(canvas, index);
+      await options.draw(canvas, index);
     } catch (error) {
       throw new VideoEncodeError(
         "frame_draw",

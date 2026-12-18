@@ -5,8 +5,8 @@ export interface CodecRequest {
   fps: number;
   frameCount: number;
   transparent: boolean;
-  /** Repaints the whole canvas for frame `index`. */
-  draw: (canvas: HTMLCanvasElement, index: number) => void;
+  /** Repaints the whole canvas for frame `index`; async sources may await. */
+  draw: (canvas: HTMLCanvasElement, index: number) => void | Promise<void>;
   signal: AbortSignal;
   progress: (fraction: number) => void;
 }

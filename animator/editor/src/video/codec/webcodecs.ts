@@ -170,7 +170,7 @@ export async function encodeFrames(
       if (failure) throw failure;
 
       try {
-        request.draw(canvas, index);
+        await request.draw(canvas, index);
       } catch (error) {
         throw new VideoEncodeError(
           "frame_draw",

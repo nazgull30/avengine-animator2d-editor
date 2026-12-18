@@ -52,6 +52,7 @@ import {
   RendererStatusLine,
 } from "./renderer/Status";
 import { WebGpuStage } from "./renderer/WebGpuStage";
+import { releaseStageHost } from "./renderer/stageHost";
 import { StageOverlays } from "./renderer/overlays/StageOverlays";
 import { MeshOverlays } from "./renderer/overlays/MeshOverlays";
 import { blendedCorrectiveOffsets, deformVertices } from "./renderer/overlays/meshPreview";
@@ -91,6 +92,7 @@ import { RigSetup, SetupBones } from "./RigSetup";
 import { RigSemantics } from "./RigSemantics";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
+import { createBundledPackAssets } from "./examples/bundledCharacters";
 import { requiredImageIds } from "./assets/ImageBindings";
 import { SlotSetup } from "./SlotSetup";
 import { keyedTranslationHandles, previewGesture } from "./gizmo/pose";
@@ -311,6 +313,12 @@ function AnimatorEditor({
     writeRendererChoice(browserRendererStorage(), choice);
     setRendererStatus(choice === "webgpu" ? { kind: "loading" } : { kind: "pixi" });
   };
+  // A fallback or an explicit switch to PixiJS must not keep a GPU device
+  // alive: the stage keeps it across project opens, the studio frees it when
+  // the Rust stage is no longer presenting.
+  React.useEffect(() => {
+    if (rendererChoice !== "webgpu") releaseStageHost();
+  }, [rendererChoice]);
   const gpuRon = React.useMemo(() => {
     if (!gpuStage) return "";
     try {
@@ -1295,11 +1303,11 @@ function AnimatorEditor({
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
-                // A failed preference is not remembered: the next session opens
-                // on PixiJS, and the banner keeps the explicit retry.
+                // A fallback ends this presentation, not the preference: the
+                // stored choice survives, so the next compatible project opens
+                // on the Rust stage again and the banner keeps the retry.
                 setRendererStatus({ kind: "fallback", failure, detail: "" });
-                setRendererChoice("pixi");
-                writeRendererChoice(browserRendererStorage(), "pixi");
+                releaseStageHost();
               }}
             />
             {sample && (
@@ -2099,10 +2107,23 @@ const container = document.getElementById("root")!;
 installTooltips(container);
 const root = createRoot(container);
 createAnimatorSession()
-  .then((session) => {
+  .then(async (session) => {
     try {
+      // Orbit's illustration ships as portable artwork in the `orbit` example
+      // pack, so the demo and the example draw the same document art instead of
+      // a renderer-owned painter. A build without the example tree, or a failed
+      // fetch, still opens the rig: unbound parts stay reported and nothing
+      // throws, exactly like a project with missing artwork.
+      let images: ImageAssets | undefined;
+      try {
+        images = await createBundledPackAssets(JSON.parse(orbit), "orbit");
+      } catch {
+        images = undefined;
+      }
       session.loadJson(orbit);
-      root.render(<Workspace initial={{ session, filename: "orbit.json" }} />);
+      root.render(
+        <Workspace initial={{ session, filename: "orbit.json", images }} />,
+      );
     } catch (error) {
       session.dispose();
       throw error;

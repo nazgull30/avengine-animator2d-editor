@@ -97,6 +97,29 @@ export function backingSize(widthCss: number, heightCss: number, ratio: number) 
   };
 }
 
+/**
+ * Device-pixel ratio a pane may actually use for its surface.
+ *
+ * The renderer publishes the largest texture side its device accepts, and the
+ * surface and the frame camera must share one ratio. A pane wide enough at
+ * ratio 2 to exceed that side is capped here instead of asking the renderer for
+ * a surface beyond its negotiated limits.
+ */
+export function boundedBackingRatio(
+  deviceRatio: number,
+  maxTextureDimension: number,
+  widthCss: number,
+  heightCss: number,
+): number {
+  if (!(deviceRatio > 0)) return deviceRatio;
+  if (!(Number.isFinite(maxTextureDimension) && maxTextureDimension > 0))
+    return deviceRatio;
+  return Math.min(
+    deviceRatio,
+    maxTextureDimension / Math.max(widthCss, heightCss, 1),
+  );
+}
+
 /** Build the shared presentation for one pane size, camera and mirror state. */
 export function stageView(
   camera: Camera,

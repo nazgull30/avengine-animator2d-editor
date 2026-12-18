@@ -1,99 +1,230 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { Application, Bounds } from "pixi.js";
-import { destroyApp } from "../pixiApp";
-import { scene, type Camera } from "../Stage";
-import type { ImageAssets } from "../imageAssets";
-import { toStageSample } from "../session";
-import type { Sample } from "../session/types";
+// Live rehearsal monitor drawn from the shared Rust offscreen renderer.
+//
+// One `<canvas>` presents every side of the rehearsal side by side, but the
+// artwork is no longer painted by a second PixiJS application: each side is a
+// real frame of the shared Rust renderer, read back from its own colour target
+// and blitted into the visible canvas. Bones are the same renderer-independent
+// Canvas2D overlay description the editing stage uses, projected through the
+// camera the frames were captured with.
+//
+// The camera fits one expanding document-space envelope per rehearse group, so
+// motion inside the same group never re-centres either half. A repaint is
+// generation-guarded: only the newest request reaches the canvas, and the
+// `data-request`/`data-paint` pair lets a browser check wait for real pixels.
 
-// One offscreen renderer; both halves are copied before the browser paints.
-// Keep a common, expanding envelope so motion cannot re-center either side.
-function painter(app: Application, canvas: HTMLCanvasElement, images: ImageAssets) {
-  const draw = scene(app);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw Error("Canvas unavailable");
-  const props = {
-    images, selected: "", select: () => {}, setCamera: () => {},
-    grid: false, bones: false, preview: true, pan: false,
-  };
-  let bounds = new Bounds();
-  let last = "";
-  return (samples: Sample[], group: string, bones: boolean) => {
-    const scale = Math.min(devicePixelRatio, 2);
-    const width = Math.floor(canvas.clientWidth * scale / samples.length);
-    const height = Math.floor(canvas.clientHeight * scale);
-    if (!width || !height) return;
-    if (canvas.width !== width * samples.length || canvas.height !== height) {
-      canvas.width = width * samples.length;
-      canvas.height = height;
+import { useLayoutEffect, useRef, useState } from "react";
+import type { ImageAssets } from "../imageAssets";
+import { toStageSample, type Sample } from "../session/types";
+import {
+  skeletonFromSample,
+  type SkeletonBoneLength,
+} from "../renderer/overlays/live";
+import { skeletalOverlay } from "../renderer/overlays/skeletal";
+import { paintOverlay } from "../renderer/overlays/canvas";
+import { RehearsalCapture, type RehearsalSide } from "./capture";
+
+/** The stage caps its backing store at two device pixels per CSS pixel. */
+const MAX_RATIO = 2;
+
+export type MonitorProps = {
+  images: ImageAssets;
+  /** Current document as RON; the offscreen renderer loads it once. */
+  ron: string;
+  /** Selected skin, used by a plan that names it. */
+  skin: string;
+  /** Document pixels per rig unit, multiplied in by the renderer. */
+  pixelsPerUnit: number;
+  /** One plan and playhead per side, in presentation order. */
+  sides: readonly RehearsalSide[];
+  /** The same poses, for the bones overlay. */
+  samples: readonly Sample[];
+  /** Envelope key: a new group resets the expanding fit. */
+  group: string;
+  bones: boolean;
+  /** Authored bone lengths, so the skeletal overlay draws real bones. */
+  skeleton?: readonly SkeletonBoneLength[];
+};
+
+function ratioNow() {
+  const ratio = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
+  return Math.min(Math.max(ratio, 1), MAX_RATIO);
+}
+
+/** Reusable cell canvas that blits one readback into the visible surface. */
+function blitter(ctx: CanvasRenderingContext2D) {
+  const cell = document.createElement("canvas");
+  const cellContext = cell.getContext("2d");
+  if (!cellContext) throw Error("Canvas unavailable");
+  return (rgba: Uint8Array, width: number, height: number, x: number) => {
+    if (cell.width !== width || cell.height !== height) {
+      cell.width = width;
+      cell.height = height;
     }
-    if (app.screen.width !== width || app.screen.height !== height) app.renderer.resize(width, height);
-    if (group !== last) {
-      last = group;
-      bounds = new Bounds();
-    }
-    const poses = samples.map(toStageSample);
-    const camera: Camera = { x: 0, y: 0, zoom: 1 };
-    for (const sample of poses) {
-      draw({ ...props, camera, sample });
-      const art = app.stage.getLocalBounds();
-      if (art.isValid) bounds.addBounds(art);
-      for (const { world } of sample.nodes) bounds.addFrame(world.tx, -world.ty, world.tx, -world.ty);
-    }
-    if (bounds.isValid) {
-      camera.center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-      camera.zoom = Math.min(width / Math.max(1, bounds.width), height / Math.max(1, bounds.height)) * .82;
-    }
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    poses.forEach((sample, i) => {
-      draw({ ...props, camera, sample, previewBones: bones || !sample.drawables.length });
-      ctx.drawImage(app.canvas, i * width, 0);
-    });
+    cellContext.putImageData(
+      new ImageData(new Uint8ClampedArray(rgba), width, height),
+      0,
+      0,
+    );
+    ctx.drawImage(cell, x, 0);
   };
 }
 
-export function Monitor({ images, samples, group, bones }: {
-  images: ImageAssets; samples: Sample[]; group: string; bones: boolean;
-}) {
+export function Monitor({
+  images,
+  ron,
+  skin,
+  pixelsPerUnit,
+  sides,
+  samples,
+  group,
+  bones,
+  skeleton,
+}: MonitorProps) {
   const surface = useRef<HTMLCanvasElement>(null);
-  const redraw = useRef<() => void>(() => {});
+  const capture = useRef<RehearsalCapture | null>(null);
   const [error, fail] = useState("");
-  const frame = useRef({ samples, group, bones });
+  const frame = useRef({ ron, skin, pixelsPerUnit, sides, samples, group, bones, skeleton });
+  const request = useRef(0);
+  /** One render runs at a time; a request during it asks for one more pass. */
+  const busy = useRef(false);
+  const dirty = useRef(false);
+
+  /**
+   * Repaint the monitor, coalescing requests.
+   *
+   * A rehearsal scrubs and plays faster than an offscreen frame is read back, so
+   * a queued render per request would fall minutes behind. Instead one render
+   * runs at a time and a request that arrives during it marks the monitor dirty:
+   * the loop then renders exactly one more frame, which is always the newest
+   * pose, so the queue never grows past one and the canvas never shows stale
+   * work.
+   */
+  async function paint() {
+    if (busy.current) {
+      dirty.current = true;
+      return;
+    }
+    busy.current = true;
+    try {
+      do {
+        dirty.current = false;
+        await render();
+      } while (dirty.current);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  async function render() {
+    const current = frame.current;
+    const canvas = surface.current;
+    const engine = capture.current;
+    if (!canvas || !engine || current.sides.length === 0) return;
+    const generation = request.current;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return fail("Canvas unavailable");
+    const ratio = ratioNow();
+    const count = current.sides.length;
+    const width = Math.floor(canvas.clientWidth * ratio / count);
+    const height = Math.floor(canvas.clientHeight * ratio);
+    if (!width || !height) return;
+    if (canvas.width !== width * count || canvas.height !== height) {
+      canvas.width = width * count;
+      canvas.height = height;
+    }
+    try {
+      const rendered = await engine.render(
+        {
+          ron: current.ron,
+          skin: current.skin,
+          sides: current.sides,
+          cell_width: width,
+          cell_height: height,
+          group: current.group,
+          assets: {
+            ids: () => images.ids(),
+            file: (id) => images.blob(id),
+            decoded: (id) => images.decoded(id),
+          },
+        },
+        current.pixelsPerUnit,
+      );
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const blit = blitter(ctx);
+      rendered.frames.forEach((frame, index) => {
+        const x = index * width;
+        blit(frame.rgba, frame.width, frame.height, x);
+        const sample = current.samples[index];
+        if (!sample) return;
+        // A rig without artwork still shows its skeleton, exactly like the
+        // canvas painter this replaced.
+        if (!current.bones && sample.drawables.length) return;
+        const { bones: drawn, joints } = skeletonFromSample(
+          toStageSample(sample),
+          current.skeleton,
+          "",
+        );
+        paintOverlay(
+          ctx,
+          skeletalOverlay({
+            view: {
+              x: rendered.camera.origin_px[0] + x,
+              // The renderer flips once around the cell height, so the overlay
+              // origin sits one cell height above the presentation offset.
+              y: height - rendered.camera.origin_px[1],
+              scale: rendered.unit,
+            },
+            bones: drawn,
+            joints,
+          }),
+          { ratio: 1 },
+        );
+      });
+      canvas.dataset.paint = String(generation);
+      canvas.dataset.backend = rendered.backend;
+      fail("");
+    } catch (cause) {
+      fail(String(cause));
+    }
+  }
+
+  /** Mark one new request and return the generation it owns. */
+  function schedule() {
+    request.current += 1;
+    const canvas = surface.current;
+    if (canvas) canvas.dataset.request = String(request.current);
+    void paint();
+    return request.current;
+  }
+
   useLayoutEffect(() => {
-    frame.current = { samples, group, bones };
-    redraw.current();
-  }, [samples, group, bones]);
+    frame.current = { ron, skin, pixelsPerUnit, sides, samples, group, bones, skeleton };
+    if (capture.current) schedule();
+  });
+
   useLayoutEffect(() => {
     const canvas = surface.current!;
-    const app = new Application();
-    let disposed = false, ready = false;
-    const observer = new ResizeObserver(() => redraw.current());
-    const unsubscribe = images.subscribe(() => redraw.current());
-    const destroy = () => destroyApp(app);
-    app.init({ preference: "webgl", autoStart: false, antialias: true, backgroundAlpha: 0, resolution: 1 })
-      .then(() => {
-        if (disposed) return destroy();
-        ready = true;
-        const paint = painter(app, canvas, images);
-        redraw.current = () => {
-          const { samples, group, bones } = frame.current;
-          try {
-            paint(samples, group, bones);
-          } catch (e) {
-            fail(String(e));
-          }
-        };
-        observer.observe(canvas);
-        redraw.current();
-      }).catch(e => { if (!disposed) fail(String(e)); });
+    const engine = new RehearsalCapture();
+    capture.current = engine;
+    const observer = new ResizeObserver(() => schedule());
+    const unsubscribe = images.subscribe(() => {
+      engine.invalidate();
+      schedule();
+    });
+    observer.observe(canvas);
+    schedule();
     return () => {
-      disposed = true;
       observer.disconnect();
       unsubscribe();
-      redraw.current = () => {};
-      if (ready) destroy();
+      engine.close();
+      capture.current = null;
     };
+    // The engine lives for the component's lifetime; documents, poses and the
+    // toggles reach it through `frame.current`, so this effect never reopens a
+    // device just because a clip, playhead or skin changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [images]);
+
   return <div className="rhMonitor">
     <canvas ref={surface} aria-label="Character preview" />
     {samples.length === 2 && <div className="rhDivider" />}

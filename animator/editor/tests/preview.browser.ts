@@ -1,5 +1,10 @@
 import { ImageAssets } from "../src/imageAssets";
-import { renderComparisonPreview, renderPreview, type PreviewOptions } from "../src/preview";
+import {
+  previewDeviceStats,
+  renderComparisonPreview,
+  renderPreview,
+  type PreviewOptions,
+} from "../src/preview";
 import { createAnimatorSession } from "../src/session";
 
 function check(ok: unknown, reason: string): asserts ok {
@@ -60,7 +65,7 @@ function comparisonDoc(withTail: boolean) {
   };
 }
 
-export async function test([orbit, ik]: string[]) {
+export async function test([orbit, ik]: string[], backend = "webgpu") {
   const session = await createAnimatorSession();
   const images = new ImageAssets();
   const captures: Record<string, string> = {};
@@ -69,6 +74,16 @@ export async function test([orbit, ik]: string[]) {
   live.fillRect(0, 0, 10, 10);
   const untouched = active.toDataURL();
   const current = Object.freeze({ clip: "wave", skin: "orbit" });
+  // One sheet is one offscreen device: the checks assert that every render opens
+  // exactly one and releases it again, so a preview never accumulates devices.
+  function oneDevice(
+    before: ReturnType<typeof previewDeviceStats>,
+    after: ReturnType<typeof previewDeviceStats>,
+  ) {
+    check(after.opened - before.opened === 1, "a sheet did not use exactly one device");
+    check(after.closed === after.opened, "an offscreen device was not released");
+    check(after.backend === backend, `preview used ${after.backend}, expected ${backend}`);
+  }
   async function capture(name: string, overrides: Partial<PreviewOptions>) {
     const options = {
       times_s: [0.75],
@@ -79,7 +94,9 @@ export async function test([orbit, ik]: string[]) {
       ...overrides,
     };
     const before = JSON.stringify(session.snapshot());
+    const devices = previewDeviceStats();
     const data = await renderPreview(session, images, current, options);
+    oneDevice(devices, previewDeviceStats());
     check(data.startsWith("iVBORw0KGgo"), "not raw PNG base64");
     check(before === JSON.stringify(session.snapshot()), "session changed");
     check(
@@ -129,6 +146,16 @@ export async function test([orbit, ik]: string[]) {
   try {
     session.loadJson(orbit);
     await capture("single", {});
+    // The same request renders the same bytes: the sheet depends only on the
+    // document, the poses and the fitted camera, never on device state.
+    const repeated = await renderPreview(session, images, current, {
+      times_s: [0.75],
+      cell_width: 216,
+      cell_height: 240,
+      columns: 3,
+      bones: false,
+    });
+    check(repeated === captures.single, "repeated preview differs");
     await capture("bones", { bones: true });
     check(captures.single !== captures.bones, "bones invisible");
     const frames = await capture("wave", {
@@ -264,12 +291,14 @@ export async function test([orbit, ik]: string[]) {
     second.loadJson(orbit);
     const liveBefore = JSON.stringify(session.snapshot());
     const otherBefore = JSON.stringify(second.snapshot());
+    const comparisonDevices = previewDeviceStats();
     const editedPng = await renderComparisonPreview(
       [{ session, label: "edited" }, { session: second, label: "original" }],
       images,
       { clip: "wave", skin: "orbit" },
       { times_s: [0.25, 0.75], cell_width: 192, cell_height: 192, columns: 2, bones: false },
     );
+    oneDevice(comparisonDevices, previewDeviceStats());
     check(editedPng.startsWith("iVBORw0KGgo"), "comparison not PNG");
     captures["comparison-orbit"] = editedPng;
     check(JSON.stringify(session.snapshot()) === liveBefore, "live document changed");
@@ -285,6 +314,7 @@ export async function test([orbit, ik]: string[]) {
     second.loadJson(JSON.stringify(comparisonDoc(true)));
     const syntheticBefore = JSON.stringify(session.snapshot());
     const otherSyntheticBefore = JSON.stringify(second.snapshot());
+    const syntheticDevices = previewDeviceStats();
     const comparison = await renderComparisonPreview(
       [{ session, label: "before" }, { session: second, label: "after" }],
       images,
@@ -293,12 +323,15 @@ export async function test([orbit, ik]: string[]) {
     );
     check(JSON.stringify(session.snapshot()) === syntheticBefore, "synthetic live document changed");
     check(JSON.stringify(second.snapshot()) === otherSyntheticBefore, "synthetic second version changed");
+    oneDevice(syntheticDevices, previewDeviceStats());
+    const standaloneDevices = previewDeviceStats();
     const standalone = await renderPreview(
       session,
       images,
       { clip: "hold", skin: "default" },
       { times_s: [0], cell_width: 256, cell_height: 256, columns: 1, bones: false },
     );
+    oneDevice(standaloneDevices, previewDeviceStats());
     async function decodePng(data: string) {
       const image = new Image();
       image.src = `data:image/png;base64,${data}`;
@@ -325,14 +358,20 @@ export async function test([orbit, ik]: string[]) {
     }
     const sameBytes = (a: Uint8Array, b: Uint8Array) =>
       a.length === b.length && a.every((value, index) => value === b[index]);
+    // Artwork against the sheet backdrop: the Rust renderer draws an
+    // untextured attachment with the slot tint, so the check measures any
+    // pixel that is not the sheet colour instead of one placeholder blue.
+    // The comparison chip occupies the top rows on the left, so the scan
+    // starts below it.
     function measureCell(img: Decoded, x0: number, y0: number, viewport: number) {
       let minX = 256, maxX = -1, minY = viewport, maxY = -1, count = 0, maxRun = 0;
-      for (let y = 0; y < viewport; y++) {
+      for (let y = 24; y < viewport; y++) {
         let run = 0;
         for (let x = 0; x < 256; x++) {
           const at = ((y0 + y) * img.width + x0 + x) * 4;
           const r = img.data[at], g = img.data[at + 1], b = img.data[at + 2];
-          if (r > 100 && r < 180 && g > 140 && g < 215 && b > 230) {
+          const distance = Math.abs(r - 32) + Math.abs(g - 36) + Math.abs(b - 44);
+          if (distance > 24) {
             count++;
             run++;
             if (run > maxRun) maxRun = run;
@@ -375,7 +414,10 @@ export async function test([orbit, ik]: string[]) {
     check(Math.abs(a0.maxRun - a1.maxRun) <= 1 && Math.abs(b0.maxRun - b1.maxRun) <= 1, "pixel scale differs across times");
     const soloImg = await decodePng(standalone);
     const solo = measureCell(soloImg, 0, 0, 256);
-    check(solo.maxRun > a0.maxRun + 100, "comparison ignored the common union scale");
+    // A lone version fits its own artwork, while the comparison shares the
+    // union scale of both versions. The renderer caps a camera scale at 64, so
+    // the check compares the two fitted widths instead of an absolute gain.
+    check(solo.maxRun > a0.maxRun * 1.4, "comparison ignored the common union scale");
     return captures;
   } finally {
     second?.dispose();

@@ -85,12 +85,15 @@ size without a per-frame readback.
 | No build package | Fallback: the manifest is missing from this build |
 | Adapter request fails | Fallback: "No usable WebGPU adapter", then the next generation |
 | Surface lost or outdated | Reconfigured in place; prepared frames and textures are kept |
-| Canvas context lost, then restored | The generation is rebuilt and the current document, plan and playhead are replayed into it |
-| Device lost | Fallback with the reason; a device generation cannot be reused |
+| Canvas context lost, then restored | The lost host is discarded and a new generation is built on a fresh canvas with the current document, plan and playhead |
+| Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
+| Device lost and no replacement offered | Fallback with the device-lost sentence; the stored preference stays, so the banner keeps its **Try WebGPU** retry |
 | Import or exception | Fallback with the exception message |
 
-A fallback writes `pixi` to the stored preference, so a failed choice does not
-greet the next session, and the banner keeps an explicit **Try WebGPU** button.
+A fallback ends the current presentation only: the stored preference is left
+alone, so the next compatible project opens on the Rust stage again. The
+banner keeps an explicit **Try WebGPU** button for a retry in place, and
+choosing PixiJS in the select is the explicit way to forget the choice.
 The status line follows the Help language toggle.
 
 ## Independent backend selection and lifecycle
@@ -121,6 +124,16 @@ generation through `selectBackend` with `openRustRenderer` from
 given, and paints through the lifecycle's `present()`. Selection, the package
 openers and the generation rules therefore stay testable without the
 component, and the component keeps no copy of them.
+
+[`stageHost.ts`](stageHost.ts) keeps the primary stage's generation across a
+project open. Opening a project remounts the editor, so the component and its
+host element are replaced; the canvas, surface and device are taken back from
+the cache instead of being created again, and the new document, plan and
+texture set replace the previous ones on the same device. Only the primary
+stage uses the cache; previews and captures own their renderers. A host whose
+device or WebGL2 canvas context is lost is freed rather than reused, so a real
+loss always creates a new device, and leaving the Rust stage frees the kept
+host.
 
 
 ## Evaluation plan
@@ -189,7 +202,9 @@ webgpu canvas pixels: 760x196, 144 colours, 20.4% non-uniform, 100.0% opaque
 repeat switch:  144 colours, 20.4% non-uniform
 unsaved edit:   note survived both switches, document name unchanged
 fallback copy:  93 characters with neither backend; WebGL2 takes over when
-                 WebGPU is missing or refused; a lost device: 90 characters
+                 WebGPU is missing or refused; a lost device rebuilds on one
+                 replacement device with 506 colours presented again; a device
+                 with no replacement keeps the preference and presents PixiJS
 webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
                  seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 camera and pick: 7 Node checks at DPR 1, 1.5, 2, 2.625, zoom, pan, mirror
@@ -245,9 +260,10 @@ default, overlay requests and any capture failure keep the canvas route.
   agree, reports whether an earlier capture differed, and never sleeps for
   alignment. A painted-but-unpicked block is retried once after a fresh paint;
   only a stable mismatch fails.
-- One device and one surface per generation. A lost device falls back rather
-  than rebuilding in place; a surface loss is recovered in place; a lost canvas
-  context is rebuilt through the lifecycle from the current document.
+- One device and one surface per generation. The primary stage keeps that
+generation across compatible project opens through `stageHost.ts`; a lost
+device is replaced on a fresh device and a lost WebGL2 context is rebuilt on a
+fresh canvas, without changing the remembered renderer choice.
 - Rust mode is one remembered choice (`?renderer=webgpu`) over two backends.
   WebGPU is attempted first and the WebGL2 package presents on a canvas of its
   own when WebGPU is missing or refuses; the status line names the backend that

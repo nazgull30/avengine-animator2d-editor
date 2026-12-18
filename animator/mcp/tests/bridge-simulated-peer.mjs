@@ -1321,6 +1321,49 @@ test("screenshot results keep the text-plus-bounded-PNG shape", async (t) => {
   });
 });
 
+test("screenshot overlay arguments reach the editor and accept an image", async (t) => {
+  const { bridge } = await startBridge(t);
+  const peer = await authenticatedPeer(bridge);
+  const args = { bones: true, overlays: ["motion_path"], node: "arm" };
+  const { pending, request } = await callAndReply(
+    bridge,
+    peer,
+    "animator_screenshot",
+    args,
+    screenshotResult({ revision: 3, width: 640, height: 360 }),
+  );
+  // The request shape the editor validated is the request the editor receives.
+  assert.deepEqual(request.arguments, args);
+  const result = await pending;
+  assert.equal(result.isError, false);
+  assert.equal(result.content.length, 2);
+  assert.equal(result.content[1].mimeType, "image/png");
+});
+
+test("screenshot overlay arguments outside the schema refuse a success", async (t) => {
+  // An unsupported overlay name, a duplicate, an unknown key, a non-boolean
+  // `bones` and an empty overlay list all reach the editor, which reports them
+  // as an error; a success image for any of them is a protocol error.
+  for (const args of [
+    { overlays: ["silhouette_balance"] },
+    { overlays: ["bones", "bones"] },
+    { overlays: ["bones"], width: 640 },
+    { bones: "yes" },
+    { overlays: [] },
+  ]) {
+    const attempt = await startBridge(t);
+    const peerForCase = await authenticatedPeer(attempt.bridge);
+    const { pending } = await callAndReply(
+      attempt.bridge,
+      peerForCase,
+      "animator_screenshot",
+      args,
+      screenshotResult(),
+    );
+    await assert.rejects(pending, /invalid tool result/);
+  }
+});
+
 test("a screenshot success for invalid arguments is a protocol error", async (t) => {
   const { bridge } = await startBridge(t);
   const peer = await authenticatedPeer(bridge);
