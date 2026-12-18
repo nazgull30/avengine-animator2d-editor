@@ -224,13 +224,21 @@ export function useConnection() {
         onScreenshot: async (session, request) => {
           const editor = active.current;
           if (!editor || client.current !== peer) return null;
-          // The canvas route owns Pixi and every unsupported request shape.
-          if (editor.renderer !== "webgpu" || !session.loaded) return null;
-          const stage =
-            document.querySelector<HTMLCanvasElement>(
-              '[data-renderer="webgpu"] canvas',
-            ) ?? document.querySelector<HTMLCanvasElement>(".stage > canvas");
-          if (!stage) return null;
+          if (!session.loaded) return null;
+          // Every screenshot is rendered by the shared clean capture path from
+          // the document text; the presented Rust canvas only supplies the
+          // camera and device ratio the stage actually drew with. A missing
+          // canvas is reported instead of silently copying a DOM surface.
+          const stage = document.querySelector<HTMLCanvasElement>(
+            '[data-renderer="webgpu"] canvas',
+          );
+          if (!stage) {
+            return screenshotFailure(
+              session.revision,
+              "stage_unavailable",
+              "A single visible editor stage is required.",
+            );
+          }
           // The screenshot takes the camera the stage actually drew with, so a
           // zoom, pan or mirror reaches the capture instead of being refitted.
           // The stage caps its device ratio to the renderer's texture limit, so
@@ -294,10 +302,9 @@ export function useConnection() {
               ...(overlay === undefined ? {} : { overlay }),
             });
           } catch (error) {
-            // A requested overlay the stage cannot draw is reported instead of
-            // returning a different picture; a missing package or adapter keeps
-            // the canvas screenshot route.
-            if (!wantsOverlay) return null;
+            // A requested overlay the capture cannot draw, or an unusable
+            // package or adapter, is reported instead of returning a different
+            // picture.
             const code =
               error instanceof CaptureRequestError ? error.code : "capture_failed";
             const message =

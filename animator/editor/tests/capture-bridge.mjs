@@ -7,21 +7,21 @@
 // peer is the real MCP stdio server in bridge mode and every request below is
 // an `animator_preview` or `animator_screenshot` tools/call. The checks read
 // decoded PNG metrics only, so a capture cannot pass by looking plausible:
-// a clean frame carries the shared Rust clear colour, which the Pixi canvas
-// route never paints.
+// a clean frame carries the shared Rust clear colour, which no presented DOM
+// surface provides.
 //
 // `AVENGINE_CAPTURE_BACKEND=webgl2` hides `navigator.gpu` before any page script
 // runs, so the stage and every clean capture must use the WebGL2 fallback
 // package and its own offscreen device. Both runs assert the same pixels, seek,
-// mirror and revision, so one request cannot quietly drop to the canvas route.
+// mirror and revision, so one request cannot quietly drop to a presented canvas.
 //
 // Without a built package, Playwright or a usable adapter the run reports that
 // gap and exits zero; clean capture stays opt-in.
 //
 // The stage and the clean capture load the same prebuilt package directory, so
 // both must come from the current crate source: a stale package can fail to
-// restore the stage surface, fall back to PixiJS and leave only the canvas
-// route. The run below reports that fallback instead of its clear colour.
+// restore the stage surface and leave no Rust canvas for the camera below. The
+// run below reports that failure instead of its clear colour.
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -423,11 +423,10 @@ try {
     );
   }
   if (BACKEND === "webgpu") {
-    // The clean capture runs only while the Rust stage is live. A package
-    // that cannot restore its canvas surface (for example a prebuilt one
-    // older than the source) falls back to PixiJS, and every request then
-    // takes the canvas route; report that instead of measuring its clear
-    // colour as if the clean capture produced it.
+    // The screenshot route needs the Rust stage the camera is read from. A
+    // package that cannot restore its canvas surface (for example a prebuilt
+    // one older than the source) leaves no Rust canvas, so report that instead
+    // of measuring its clear colour as if a capture produced it.
     try {
       await page.waitForFunction(
         () =>
@@ -604,10 +603,10 @@ try {
     `mirrored screenshot ${mirrorShot.metrics.width}x${mirrorShot.metrics.height}: ` +
       `aligned with the mirrored canvas, pinned pose unavailable on the ${BACKEND} stage`,
   );
-  // Leave the preview toggles so the overlay and PixiJS routes run unchanged.
+  // Leave the preview toggles so the screenshot route runs unchanged.
   await button("Animate").click();
 
-  // --- overlays keep the existing canvas route
+  // --- a preview overlay still uses the editor's own preview canvas
   const bones = metrics(previewImage(await preview([0.5], { bones: true })));
   assert(!clean(bones), "a bones preview came from the clean capture path");
   assert.notEqual(bones.sha256, previewEdit.sha256, "a bones preview did not differ");
@@ -618,26 +617,11 @@ try {
       `overlays ${overlays.colours} colours`,
   );
 
-  // --- the default PixiJS renderer keeps the canvas screenshot route
-  await page.getByLabel("Renderer").selectOption("pixi");
-  await page.locator(".stage > canvas").first().waitFor();
-  const pixi = metrics(screenshotImage(await tool("screenshot")));
-  assert(!clean(pixi), "the PixiJS renderer still answered from the clean capture path");
-  assert(pixi.colours > 1, "the PixiJS screenshot is blank");
-  console.log(
-    `pixi route preserved: ${pixi.width}x${pixi.height}, ${pixi.colours} colours, ` +
-      `corner ${pixi.corner.join(",")}`,
-  );
-
-  const pixiOverlay = await tool("screenshot", { bones: true });
-  assert.equal(pixiOverlay.result.isError, true, "the Pixi stage answered a requested overlay");
-  assert.equal(pixiOverlay.body.error.code, "unsupported");
-
   assert.deepEqual(errors, [], `page errors: ${errors.join("; ")}`);
   assert(!JSON.stringify(await page.context().storageState()).includes(secret), "the secret leaked into storage");
   console.log(
     `PASS clean preview and screenshot are wired to the Rust renderer at ratio ${DPR}; ` +
-      "requested overlays paint on the capture, Pixi refuses them",
+      "requested overlays paint on the capture, unsupported names are refused",
   );
 } finally {
   await browser?.close().catch(() => {});
