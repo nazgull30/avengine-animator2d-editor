@@ -68,6 +68,8 @@ A **Bone path** or **Weighted path** modifier also shows **Path keys** in its ex
 
 Build the [generated WASM package](../crates/wasm/README.md) first. Use Node 22.12+ in `animator/editor`: run `npm ci`, then `npm run dev`. `npm run build` type-checks and bundles the editor; `npm run preview` serves that build. Use a desktop browser with WebGL.
 
+The shell in [`index.html`](index.html) declares an icon at `/favicon.svg`, shipped from [`public/`](public/). Without that declaration a full Chromium asks for `/favicon.ico` on its own, and the [launcher](../launcher/server.mjs) refuses an unlisted file, so the refusal reaches the page as a console error that fails any test asserting a clean console. The href stays root-absolute so a document served from a nested path resolves the same file instead of a copy beside itself. `node --test tests/editor-shell.mjs` checks the declaration, the shipped SVG and both served paths through the real launcher, without a browser or a build.
+
 Select joints in the hierarchy, on the canvas or by track name. In the local transform inspector, **Key** shows the authored value at the exact playhead time. If the modifier stack changes it, **Solved local** shows the read-only result used on stage. **Sampled** means no key at this time: the field starts with the runtime sample after the stack. Position and length use rig units (`u`), not screen pixels. Rotation uses degrees. Edits retain interpolation and the other vector component.
 
 **Auto Key · On/Off** sits in the Inspector heading outside Setup and starts On for each opened project; it is not stored in the document, its undo history or a download. On, committing a changed value at the playhead writes a key there, stepped when new and keeping that key’s interpolation when one already exists; untouched fields do nothing and Escape cancels. Off, only channels that already have a key at the playhead are editable, and sampled channels are read-only with **Key Position**, **Key Rotation** and **Key Scale** buttons that insert the sampled value as a stepped key. Graph edits, batch key operations and explicit inserts always write, so they are unaffected by the switch.
@@ -462,8 +464,11 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 The stage toolbar offers **PixiJS** (default) and **WebGPU (preview)**. The
 choice is remembered per browser, never enters the document, and never reloads
 the project, so switching or falling back keeps unsaved edits, history and the
-selection. A WebGPU start lazily loads the optional package that emits beside the
-bundle; a PixiJS start downloads no GPU code at all. See
+selection. Both renderers use the editor camera, so zoom, pan, Fit, resize, the
+device pixel ratio and the preview mirror place the artwork identically, and the
+WebGPU canvas selects joints and pans with the same pointer rules as PixiJS. A
+WebGPU start lazily loads the optional package that emits beside the bundle; a
+PixiJS start downloads no GPU code at all. See
 [`src/renderer/README.md`](src/renderer/README.md) for the module map,
 presentation, fallback, recovery, the evaluation plan and the single transport
 clock rules.
@@ -471,8 +476,10 @@ clock rules.
 ```sh
 node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
 npm run build:pages                     # emits dist/webgpu/ when the package exists
+node --test tests/editor-camera.mjs     # camera, picking, DPR, mirror, pan
 node tests/webgpu-stage.mjs             # production pixels, both switches, failures
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
 
 ## Sampled stage

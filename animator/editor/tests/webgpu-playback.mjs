@@ -81,7 +81,9 @@ async function waitForPixels(canvas, page) {
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
     metrics = captureMetrics(decodePng(await canvas.screenshot()));
-    if (metrics.opaque > 0.95 && metrics.nonUniform > 0.005) return metrics;
+    // The stage now draws through the editor camera, so a fitted character
+    // covers its real on-stage share instead of the old full-pane default.
+    if (metrics.opaque > 0.95 && metrics.nonUniform > 0.002) return metrics;
     await page.waitForTimeout(100);
   }
   assert.fail(`the WebGPU canvas stayed blank: ${JSON.stringify(metrics)}`);
@@ -182,7 +184,7 @@ try {
   const blinkEnd = await lastFrame();
   await seek(0, blinkEnd);
   const painted = await waitForPixels(canvas, page);
-  assert.ok(painted.nonUniform > 0.02, "the blue outfit draws on the canvas");
+  assert.ok(painted.nonUniform > 0.002, "the blue outfit draws on the canvas");
   assert.equal(await host.getAttribute("data-draw-code"), "0", "the surface presented");
   assert.ok(Number(await host.getAttribute("data-meshes")) > 0, "mesh slots draw");
   assert.ok(Math.abs(await frameTime()) < 1e-9, "frame 0 samples 0 s");
@@ -251,7 +253,7 @@ try {
   const vineEnd = await lastFrame();
   await seek(Math.floor(vineEnd * 0.75), vineEnd);
   const vine = await waitForPixels(canvas, page);
-  assert.ok(vine.nonUniform > 0.005, `the vine draws (${(vine.nonUniform * 100).toFixed(1)}%)`);
+  assert.ok(vine.nonUniform > 0.002, `the vine draws (${(vine.nonUniform * 100).toFixed(1)}%)`);
   assert.ok(Number(await host.getAttribute("data-items")) > 0, "the vine plan encodes");
 
   assert.deepEqual(errors, [], "no page errors during playback");

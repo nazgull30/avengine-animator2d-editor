@@ -28,7 +28,8 @@ import {
   type GpuModule,
   type GpuRenderer,
 } from "./gpuPackage";
-import { decodeRgba8 } from "./textures";
+import { uploadBytes } from "./textures";
+import type { DecodedImage } from "../decodedImage";
 import { pickDrawable } from "./pick";
 import {
   presentationOf,
@@ -57,7 +58,7 @@ export type WebGpuStageProps = {
   /** Image assets the document may reference. */
   assets: {
     ids(): readonly string[];
-    file(id: string): Blob | undefined;
+    decoded(id: string): DecodedImage | undefined;
   };
   /** Editor camera shared with the PixiJS stage and the hit test. */
   camera: Camera;
@@ -97,6 +98,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
   const present = React.useRef<() => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
+  const paints = React.useRef(0);
   const drag = React.useRef<{ camera: Camera; x: number; y: number } | null>(null);
 
   const size = () => {
@@ -162,21 +164,28 @@ export function WebGpuStage(props: WebGpuStageProps) {
       props_.current.onFallback(failure, detail);
     };
 
+    // One decoded image per asset feeds both the GPU upload and the Pixi
+    // adapter, so this path never decodes the file a second time.
+    const upload = async (current: Generation, id: string) => {
+      const image = props_.current.assets.decoded(id);
+      if (!image) return;
+      const bytes = await uploadBytes(image);
+      if (!alive() || generation.current !== current) return;
+      current.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
+      current.uploaded.add(id);
+    };
+
     // Upload every asset once per generation; a document reload resets the set.
     const uploadAll = async (current: Generation) => {
       for (const id of props_.current.assets.ids()) {
         if (current.uploaded.has(id)) continue;
-        const file = props_.current.assets.file(id);
-        if (!file) continue;
         try {
-          const image = await decodeRgba8(file);
-          if (!alive() || generation.current !== current) return;
-          current.renderer.upload_texture(id, image.width, image.height, image.data);
-          current.uploaded.add(id);
+          await upload(current, id);
         } catch (error) {
           fail("exception", String(error));
           return;
         }
+        if (!alive() || generation.current !== current) return;
       }
     };
 
@@ -194,6 +203,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
         host.current.dataset.drawCode = String(code);
         host.current.dataset.frameTime = String(receipt.time_s);
         host.current.dataset.items = String(receipt.items);
+        paints.current += 1;
+        host.current.dataset.paints = String(paints.current);
         host.current.dataset.meshes = String(receipt.meshes);
         host.current.dataset.view = JSON.stringify({
           width: frame.width,
@@ -395,11 +406,12 @@ export function WebGpuStage(props: WebGpuStageProps) {
           return props_.current.assets.ids().reduce(async (chain, id) => {
             await chain;
             if (generation.current !== current) return;
-            const file = props_.current.assets.file(id);
-            if (!file || current.uploaded.has(id)) return;
-            const image = await decodeRgba8(file);
+            if (current.uploaded.has(id)) return;
+            const image = props_.current.assets.decoded(id);
+            if (!image) return;
+            const bytes = await uploadBytes(image);
             if (generation.current !== current) return;
-            current.renderer.upload_texture(id, image.width, image.height, image.data);
+            current.renderer.upload_texture(id, bytes.width, bytes.height, bytes.data);
             current.uploaded.add(id);
           }, Promise.resolve());
         })
@@ -478,30 +490,6 @@ export function WebGpuStage(props: WebGpuStageProps) {
         x: at.x,
         y: at.y,
         world: [world.x, world.y],
-        originY: shared.originY,
-        unit: shared.unit,
-        zoom: shared.zoom,
-        count: props.sample.drawables.length,
-        time: props.time_s,
-        nearest: (() => {
-          let best = null;
-          for (const drawable of props.sample.drawables) {
-            const m = drawable.attachment_world;
-            const distance = Math.hypot(m.tx - world.x, m.ty - world.y);
-            if (!best || distance < best.distance) {
-              best = {
-                distance: Math.round(distance * 10) / 10,
-                kind: drawable.kind.kind,
-                size:
-                  drawable.kind.kind === "rect" || drawable.kind.kind === "image"
-                    ? [drawable.kind.size.x, drawable.kind.size.y]
-                    : null,
-                origin: [Math.round(m.tx), Math.round(m.ty)],
-              };
-            }
-          }
-          return best;
-        })(),
       });
     }
     if (hit?.slot.bone) props.select(hit.slot.bone);
