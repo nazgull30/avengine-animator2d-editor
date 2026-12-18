@@ -3,8 +3,8 @@
 //
 //   node --test tests/mesh-stage.mjs
 //
-// The shared Pixi stage consumes one `StageSample`: an ordinary runtime sample
-// plus, only for frames that actually draw a mesh, the matching mesh geometry.
+// The shared stage consumes one `StageSample`: an ordinary runtime sample plus,
+// only for frames that actually draw a mesh, the matching mesh geometry.
 // Angle-modifier and mixed poses are evaluated by Rust, so this test drives the
 // real generated WASM package (`animator/crates/wasm/pkg`) through the same
 // envelopes the editor session uses and checks that:

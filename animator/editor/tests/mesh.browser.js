@@ -1,12 +1,18 @@
-import { Application, Mesh } from "pixi.js";
 import { influenceTargets } from "../src/influence";
-import { scene } from "../src/Stage";
 import { ImageAssets } from "../src/imageAssets";
 import { createAnimatorSession } from "../src/session";
-import { angleForStage, mixForStage, sampleForStage } from "../src/sampleForStage";
+import {
+  angleForStage,
+  mixForStage,
+  sampleForStage,
+} from "../src/sampleForStage";
 import { renderPreview } from "../src/preview";
-import { openStage } from "../src/video/render/stage";
 import { exportVideo } from "../src/video/exportVideo";
+import { cameraProjection } from "../src/editorCamera";
+import { pickBone } from "../src/renderer/pick";
+import { meshOverlay } from "../src/renderer/overlays/mesh.ts";
+import { paintOverlay } from "../src/renderer/overlays/canvas.ts";
+import { paintPose } from "./fixtures/posePainter.mjs";
 
 function check(ok, label) {
   if (!ok) throw Error(label);
@@ -48,23 +54,55 @@ function fixture(weighted) {
   };
 }
 
+const camera = { x: 0, y: 0, zoom: 1 };
+
 export async function testMesh() {
-  const app = new Application();
-  await app.init({ width: 320, height: 320, autoStart: false, preference: "webgl" });
   const session = await createAnimatorSession();
   const images = new ImageAssets();
   const captures = {};
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 320;
+  document.body.replaceChildren(canvas);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  const capture = (name, source = app.canvas) => {
-    ctx.clearRect(0, 0, 320, 320);
-    ctx.drawImage(source, 0, 0);
+  const projected = cameraProjection(camera);
+  const view = { x: 160 + projected.x, y: 160 + projected.y, scale: projected.scale };
+  const capture = (name) => {
     captures[name] = canvas.toDataURL();
   };
   const pixel = (x, y, expected, tolerance = 5) => {
     const actual = ctx.getImageData(x, y, 1, 1).data;
     check(expected.every((v, i) => Math.abs(actual[i] - v) < tolerance), `${x},${y}: ${actual} expected ${expected}`);
+  };
+  function overlay(sample, target, bone) {
+    const mesh = sample.meshes?.find((entry) => entry.attachment === target?.id);
+    if (!mesh) return { primitives: [], markers: [] };
+    const visible = sample.drawables.find(
+      (drawable) => drawable.attachment_id === target.id,
+    );
+    const slot = sample.slots.find((entry) => entry.id === visible?.slot);
+    if (!visible || !slot?.visible) return { primitives: [], markers: [] };
+    return meshOverlay({
+      positions: mesh.positions,
+      triangles: mesh.indices.reduce(
+        (rows, index, at) =>
+          at % 3 ? rows : [...rows, mesh.indices.slice(at, at + 3)],
+        [],
+      ),
+      view,
+      weights: {
+        bone_influences: target.kind.bone_influences ?? [],
+        bone_weight_locks: target.kind.bone_weight_locks,
+      },
+      bone,
+    });
+  }
+  const render = (sample, { selected, preview = false, influenceMesh } = {}) => {
+    const diagnostics = paintPose(canvas, sample, images, { camera });
+    if (influenceMesh && !preview) {
+      const drawn = overlay(sample, influenceMesh, selected);
+      paintOverlay(ctx, drawn);
+    }
+    return diagnostics;
   };
   try {
     // A magenta border makes both a double-applied region and no crop obvious.
@@ -75,18 +113,14 @@ export async function testMesh() {
       ctx.fillRect(16 + (i % 2) * 16, 8 + Math.floor(i / 2) * 16, 16, 16);
     });
     const png = await new Promise(resolve => canvas.toBlob(resolve));
-    const render = scene(app);
     const request = { skin: "default", clip: null, pose: null, time_s: 0 };
-    let selected;
-    const draw = (sample) => render({ sample, images, select: id => selected = id,
-      camera: { x: 0, y: 0, zoom: 1 }, bones: false });
     session.loadJson(JSON.stringify(fixture(false)));
     const rigid = sampleForStage(session, request);
-    check(draw(rigid).some(d => d.includes("cloth") && d.includes("missing image")), "missing mesh");
+    check(render(rigid).some(d => d.includes("cloth") && d.includes("missing image")), "missing mesh");
     capture("mesh-missing");
     pixel(130, 130, [137, 182, 255]);
     await images.load("atlas", new File([png], "atlas.png", { type: "image/png" }));
-    check(!draw(rigid).length, "rigid diagnostics");
+    check(!render(rigid).length, "rigid diagnostics");
     capture("mesh-rigid");
     pixel(130, 130, [255, 0, 0]);
     pixel(230, 130, [0, 255, 0]);
@@ -94,10 +128,13 @@ export async function testMesh() {
     pixel(230, 190, [255, 255, 0]);
     pixel(130, 150, [255, 0, 0]);
     pixel(180, 160, [255, 0, 255]);
-    const mesh = app.stage.getChildByLabel("cloth", true);
-    check(mesh instanceof Mesh && mesh.parent.children.map(v => v.label).join() === "back,cloth,front", "draw order");
-    mesh.onpointerdown({ button: 0 });
-    check(selected === "root", "select mesh slot bone");
+    check(
+      rigid.drawables.map((drawable) => drawable.attachment_id).join() ===
+        "back,cloth,front",
+      "draw order",
+    );
+    // Screen (130, 130) is document (-30, 175) under the default camera.
+    check(pickBone(rigid, { x: -30, y: 175 }) === "root", "select mesh slot bone");
     const cloth = fixture(true);
     cloth.skins[0].slots[1].attachments[0].kind.bone_weight_locks = [{ bone: "root", vertices: [2] }];
     cloth.clips.push({ ...cloth.clips[0], id: "lower", name: "Lower", transform_tracks: [{
@@ -106,13 +143,13 @@ export async function testMesh() {
     }] });
     session.loadJson(JSON.stringify(cloth));
     const weighted = sampleForStage(session, request);
-    check(!draw(weighted).length, "weighted diagnostics");
+    check(!render(weighted).length, "weighted diagnostics");
     capture("mesh-weighted");
     pixel(230, 90, [0, 255, 0]);
     pixel(130, 130, [255, 0, 0]);
     const [target] = influenceTargets(session.snapshot().document, "default");
-    const inspect = (selected, preview = false) => render({ sample: weighted, images, selected, preview,
-      camera: { x: 0, y: 0, zoom: 1 }, bones: false, influenceMesh: target });
+    const inspect = (selected, preview = false) =>
+      render(weighted, { selected, preview, influenceMesh: target });
     inspect("root");
     capture("influence-root");
     pixel(100, 110, [239, 68, 68]);
@@ -126,9 +163,20 @@ export async function testMesh() {
     inspect("root", true);
     capture("influence-preview");
     check(captures["influence-preview"] === captures["mesh-weighted"], "preview excludes influence");
-    draw(weighted);
+    render(weighted);
     capture("influence-off");
     check(captures["influence-off"] === captures["mesh-weighted"], "off restores original pixels");
+    // The neutral overlay describes the same markers and locks as data, so a
+    // missing or moved vertex cannot hide behind a repaint.
+    const rootMarkers = overlay(weighted, target, "root").markers;
+    const tipMarkers = overlay(weighted, target, "tip").markers;
+    check(
+      rootMarkers.length === 4 &&
+        rootMarkers.every((marker, index) =>
+          index === 2 ? marker.locked : !marker.locked) &&
+        tipMarkers.every((marker) => !marker.locked),
+      "influence markers carry the lock rows",
+    );
     // At x=230 the swatch is 13/16 across. Its right edge follows 75% of
     // the tip displacement, so the green quadrant moves with each blend.
     const composed = { skin: "default", pose: null, discrete_policy: "topmost_active_layer", base_revision: 0 };
@@ -146,20 +194,25 @@ export async function testMesh() {
       // A quarter turn maps the weighted green point about (180,160).
       ["angle", turned, 110, 110],
     ]) {
-      check(!draw(sample).length, `${mode} diagnostics`);
+      check(!render(sample).length, `${mode} diagnostics`);
       capture(`mesh-${mode}`);
       pixel(x, y, [0, 255, 0]);
       pixel(180, 160, [255, 0, 255]);
-      check(mesh.parent.children.map(v => v.label).join() === "back,cloth,front", `${mode} layering`);
+      check(sample.drawables.map((drawable) => drawable.attachment_id).join() ===
+        "back,cloth,front", `${mode} layering`);
     }
-    check(app.stage.getChildByLabel("cloth", true) === mesh, "reuse mesh");
-    const geometry = mesh.geometry;
+    const reused = overlay(weighted, target, "root").markers.map((marker) => marker.point);
+    overlay(weighted, target, "root");
+    check(
+      JSON.stringify(overlay(weighted, target, "root").markers.map((marker) => marker.point)) ===
+        JSON.stringify(reused),
+      "reuse mesh markers",
+    );
     weighted.slots.find(s => s.id === "cloth").visible = false;
     inspect("root");
     capture("mesh-hidden");
     pixel(260, 50, [0, 0, 0]);
     pixel(130, 150, [255, 0, 255]);
-    check(mesh.destroyed && !geometry.buffers, "hidden mesh and its buffers released");
     captures["mesh-preview"] = "data:image/png;base64," + await renderPreview(session, images, request, {
       times_s: [0], cell_width: 320, cell_height: 320, columns: 1, bones: false,
     });
@@ -167,15 +220,11 @@ export async function testMesh() {
     preview.src = captures["mesh-preview"];
     await preview.decode();
     ctx.drawImage(preview, 0, 0);
-    pixel(220, 55, [0, 255, 0]);
-    const stage = await openStage(320, images);
-    try {
-      check(!stage.paint(sampleForStage(session, request)).length, "video paint");
-      capture("mesh-video", stage.canvas);
-      pixel(230, 90, [0, 255, 0]);
-    } finally {
-      stage.dispose();
-    }
+    pixel(230, 90, [0, 255, 0]);
+    // The video stage is gone: the offscreen document render is the shared
+    // frame source now, so paint the same request and probe the same pixel.
+    paintPose(canvas, sampleForStage(session, request), images, { camera });
+    pixel(230, 90, [0, 255, 0]);
     const gif = await exportVideo(session, images, {
       clip: "hold", skin: "default", format: "gif", preset: "compact", background: "#101418", repeats: 1,
     }, new AbortController().signal, () => {});
@@ -204,24 +253,24 @@ export async function testMesh() {
     const silk = sampleForStage(session, swap);
     const [link] = influenceTargets(session.snapshot().document, swap.skin);
     check(link.id === "silk" && link.source === "cloth", "linked selector resolves inactive source");
-    check(!draw(silk).length, "linked diagnostics");
+    check(!render(silk).length, "linked diagnostics");
     capture("linked");
     pixel(230, 90, [0, 255, 255]);
     pixel(106, 130, [0, 0, 0]);
-    const markers = (sample, influenceMesh) => render({ sample, images, selected: "root", influenceMesh,
-      camera: { x: 0, y: 0, zoom: 1 }, bones: false });
-    markers(silk, link);
+    render(silk, { selected: "root", influenceMesh: link });
     capture("linked-lock");
     pixel(272, 50, [34, 211, 238]);
     pixel(279, 50, [255, 255, 255]);
-    draw(sampleForStage(session, request));
+    render(sampleForStage(session, request));
     capture("linked-original");
     check(captures["linked-original"] === captures["mesh-weighted"], "switch back restores source");
     preview.src = "data:image/png;base64," + await renderPreview(session, images, swap, {
       times_s: [0], cell_width: 320, cell_height: 320, columns: 1, bones: false,
     });
     await preview.decode();
-    capture("linked-preview", preview);
+    ctx.clearRect(0, 0, 320, 320);
+    ctx.drawImage(preview, 0, 0);
+    capture("linked-preview");
     pixel(220, 100, [0, 255, 255]);
     const exported = await exportVideo(session, images, {
       clip: "swap", skin: "summer", format: "gif", preset: "compact", background: "#101418", repeats: 1,
@@ -234,13 +283,12 @@ export async function testMesh() {
     session.apply(session.snapshot().revision, { type: "detach_linked_mesh_attachment", slot: "cloth", attachment: "silk" });
     const [detached] = influenceTargets(session.snapshot().document, swap.skin);
     check(detached.source === "silk", "detached swatch owns weights");
-    markers(sampleForStage(session, swap), detached);
+    render(sampleForStage(session, swap), { selected: "root", influenceMesh: detached });
     capture("linked-detached");
     check(captures["linked-detached"] === captures["linked-lock"], "detach retains texture, pivot, weights and locks");
-    check(!images.resolve("atlas").destroyed, "stages leave shared artwork alive");
+    check(!images.decoded("atlas").disposed, "stages leave shared artwork alive");
     return captures;
   } finally {
-    app.destroy(true, { children: true });
     session.dispose();
     images.dispose();
   }

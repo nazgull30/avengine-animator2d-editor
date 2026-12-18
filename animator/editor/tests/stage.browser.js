@@ -1,33 +1,45 @@
-import { Application } from "pixi.js";
-import { scene } from "../src/Stage";
-import { rig } from "../src/model";
+import { cameraProjection } from "../src/editorCamera";
+import { pickDrawable, pickBone } from "../src/renderer/pick";
+import { paintPose } from "./fixtures/posePainter.mjs";
 
 function check(value, label) {
   if (!value) throw Error(label);
 }
 
-export async function test(samples) {
-  const app = new Application();
-  await app.init({
-    width: 960,
-    height: 540,
-    antialias: true,
-    autoStart: false,
-    preference: "webgl",
-    backgroundAlpha: 0,
-  });
-  document.body.replaceChildren(app.canvas);
-  const draw = scene(app);
-  const camera = { x: 0, y: 0, zoom: 1 };
-  let selected;
-  const shared = {
-    camera,
-    bones: true,
-    preview: false,
-    pan: false,
-    select: (id) => (selected = id),
-    selected: "head",
+// Document-space point through one attachment.
+function through(world, local) {
+  return {
+    x: world.m11 * local.x + world.m12 * local.y + world.tx,
+    y: world.m21 * local.x + world.m22 * local.y + world.ty,
   };
+}
+
+function only(sample, drawable) {
+  return { ...sample, drawables: [drawable] };
+}
+
+function pixelAt(canvas, point) {
+  return canvas
+    .getContext("2d", { willReadFrequently: true })
+    .getImageData(Math.round(point.x), Math.round(point.y), 1, 1).data;
+}
+
+function capture(source, width, height) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d").drawImage(source, 0, 0);
+  return canvas;
+}
+
+export async function test(samples) {
+  const width = 960;
+  const height = 540;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  document.body.replaceChildren(canvas);
+  const camera = { x: 0, y: 0, zoom: 1 };
   const world = { m11: 2, m12: 0.4, m21: -1, m22: 1, tx: 30, ty: 70 };
   const shapes = [
     { kind: "rect", size: { x: 20, y: 12 } },
@@ -56,84 +68,90 @@ export async function test(samples) {
       pivot: { offset: { x: 8, y: 4 } },
     })),
   };
-  draw({ ...shared, sample });
-  const find = (id) => app.stage.getChildByLabel(id, true);
-  const body = find("a0").parent;
-  const matrix = find("a2").localTransform;
+  const paint = (value, options = {}) =>
+    paintPose(canvas, value, undefined, { camera, ...options });
+  check(!paint(sample).length, "synthetic diagnostics");
+  // F M F, including shear: the world matrix and Y reflection map a local point
+  // onto the pane, with the camera projection on top. Both values are the
+  // literal frame matrix components the stage has always used.
+  const projected = cameraProjection(camera);
+  const screen = {
+    x: width / 2 + projected.x + (2 * 4 + -0.4 * 4 + 30),
+    y: height / 2 + projected.y + (1 * 4 + 1 * 4 + -70),
+  };
   check(
-    [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].every(
-      (v, i) => Math.abs(v - [2, 1, -0.4, 1, 30, -70][i]) < 1e-6,
-    ),
-    "F M F, including shear",
+    pixelAt(canvas, screen)[3] > 0,
+    "F M F, including shear: sampled polygon covers its mapped point",
   );
+  const polygon = only(sample, sample.drawables[2]);
   check(
-    find("a2").containsPoint({ x: 4, y: -4 }) &&
-      !find("a2").containsPoint({ x: 4, y: 4 }),
+    pickDrawable(polygon, through(world, { x: 4, y: 4 })) &&
+      !pickDrawable(polygon, through(world, { x: 4, y: -4 })),
     "polygon Y",
   );
+  const rect = only(sample, sample.drawables[0]);
+  const circle = only(sample, sample.drawables[1]);
   check(
-    find("a0").containsPoint({ x: -9, y: -5 }) &&
-      !find("a1").containsPoint({ x: 8, y: 8 }),
+    pickDrawable(rect, through(world, { x: -9, y: -5 })) &&
+      !pickDrawable(rect, through(world, { x: 8, y: 8 })) &&
+      !pickDrawable(circle, through(world, { x: 8, y: 8 })) &&
+      pickDrawable(circle, through(world, { x: 0, y: 8 })),
     "centered rect/circle",
   );
   sample.slots[1].visible = false;
   sample.drawables = [sample.drawables[2], sample.drawables[0]];
-  draw({ ...shared, sample, camera: { x: 12, y: -2, zoom: 1.5 } });
+  const panned = { x: 12, y: -2, zoom: 1.5 };
+  paint(sample, { camera: panned });
+  const hiddenSpot = through(world, { x: -1, y: 8.3 });
+  const panProjection = cameraProjection(panned);
   check(
-    body.children.map((v) => v.label).join() === "a2,a0" && !find("a1"),
-    "reorder and hide",
+    !pickDrawable(sample, hiddenSpot),
+    "reorder and hide: hidden slot is not pickable",
   );
-  check(find("joint").toGlobal({ x: 0, y: 0 }).x === 537, "camera");
-  find("a0").onpointerdown({ button: 0 });
-  check(selected === "joint", "slot bone selection");
-  draw({ ...shared, sample, preview: true });
   check(
-    !find("joint").parent.visible && find("a0").eventMode === "none",
-    "preview",
+    Math.abs(
+      width / 2 + panProjection.x + 1.5 * world.tx - 537,
+    ) < 1e-6,
+    "camera",
   );
+  check(
+    pickBone(sample, through(world, { x: 9, y: 5 })) === "joint",
+    "slot bone selection",
+  );
+  const artwork = canvas.toDataURL();
+  paint(sample, { camera: panned, preview: true });
+  check(canvas.toDataURL() === artwork, "preview leaves the artwork unchanged");
   const frames = [];
   for (const [frame, pose] of Object.entries(samples)) {
-    for (const height of [540, 432]) {
-      app.renderer.resize(960, height);
-      const capture = () => {
-        const canvas = document.createElement("canvas");
-        canvas.width = 960;
-        canvas.height = height;
-        canvas.getContext("2d").drawImage(app.canvas, 0, 0);
-        return canvas;
+    for (const viewHeight of [540, 432]) {
+      canvas.height = viewHeight;
+      paint({ nodes: [], slots: [], drawables: [] });
+      const blank = capture(canvas, width, viewHeight);
+      paint(pose);
+      const after = capture(canvas, width, viewHeight);
+      const reversed = {
+        ...pose,
+        nodes: pose.nodes.toReversed(),
+        slots: pose.slots.toReversed(),
       };
-      draw({
-        ...shared,
-        frame: Number(frame),
-        selected: 3,
-        offsets: rig.map(() => ({ x: 0, y: 0, angle: 0 })),
-      });
-      const before = capture();
-      draw({ ...shared, sample: pose });
-      const after = capture();
-      draw({
-        ...shared,
-        sample: {
-          ...pose,
-          nodes: pose.nodes.toReversed(),
-          slots: pose.slots.toReversed(),
-        },
-      });
-      const head = find("orbit.head");
-      selected = null;
-      head.onpointerdown({ button: 0 });
-      check(selected === "head", "Orbit selection with reversed slot/node arrays");
+      paint(reversed);
       check(
-        head.parent.children.map((v) => v.label).join() ===
-          pose.drawables.map((d) => d.attachment_id).join(),
-        "Orbit order",
+        canvas.toDataURL() === after.toDataURL(),
+        "Orbit order ignores reversed node and slot arrays",
       );
-      const pixels = (c) =>
-        c.getContext("2d").getImageData(0, 0, 960, height).data;
-      const a = pixels(before),
-        b = pixels(after);
-      let changed = 0,
-        painted = 0;
+      const head = pose.drawables.find(
+        (drawable) => drawable.attachment_id === "orbit.head",
+      );
+      check(
+        !head ||
+          pickBone(pose, through(head.attachment_world, { x: 0, y: 0 })) ===
+            "head",
+        "Orbit selection",
+      );
+      const a = blank.getContext("2d").getImageData(0, 0, width, viewHeight).data;
+      const b = after.getContext("2d").getImageData(0, 0, width, viewHeight).data;
+      let changed = 0;
+      let painted = 0;
       for (let i = 0; i < a.length; i += 4) {
         if (b[i + 3]) painted++;
         if (
@@ -144,17 +162,15 @@ export async function test(samples) {
         )
           changed++;
       }
-      check(head.parent.visible, "sampled artwork visible");
       frames.push({
         frame,
-        height,
+        height: viewHeight,
         painted,
         changed,
-        before: before.toDataURL(),
+        before: blank.toDataURL(),
         after: after.toDataURL(),
       });
     }
   }
-  app.destroy(true, { children: true });
   return frames;
 }

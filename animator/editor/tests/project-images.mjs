@@ -1,7 +1,7 @@
 // Project image retention and texture planning.
 //
 // Pure Node: the TypeScript modules are transpiled into a temporary directory
-// outside the checkout, `pixi.js` is replaced by a tiny stub and
+// outside the checkout and `createImageBitmap` by a synthetic async decode.
 // `createImageBitmap` by a synthetic async decode. Every payload here is
 // synthetic magic-byte-plus-marker data; no image is opened and no browser is
 // started, so the test makes no visual claim.
@@ -36,36 +36,8 @@ const WEBP_A = new Uint8Array([
 ]);
 const NOT_IMAGE = new Uint8Array(16).map((_, index) => 0x41 + (index % 3));
 
-const PIXI_STUB = `
-export class Rectangle {
-  constructor(x, y, width, height) {
-    this.x = x; this.y = y; this.width = width; this.height = height;
-  }
-}
-export class ImageSource {
-  constructor(options = {}) {
-    this.resource = options.resource;
-    this.alphaMode = options.alphaMode;
-    this.scaleMode = options.scaleMode;
-    this.width = options.resource?.width ?? 0;
-    this.height = options.resource?.height ?? 0;
-    this.destroyed = false;
-  }
-  destroy() { this.destroyed = true; }
-}
-export class Texture {
-  constructor(options = {}) {
-    this.source = options.source;
-    this.frame = options.frame;
-    this.width = options.frame ? options.frame.width : this.source?.width ?? 0;
-    this.height = options.frame ? options.frame.height : this.source?.height ?? 0;
-    this.destroyed = false;
-  }
-  destroy() { this.destroyed = true; }
-}
-`;
 
-function transpile(source, fileName, pixiUrl) {
+function transpile(source, fileName) {
   const output = ts.transpileModule(source, {
     fileName,
     compilerOptions: {
@@ -74,20 +46,16 @@ function transpile(source, fileName, pixiUrl) {
       moduleResolution: ts.ModuleResolutionKind.Bundler,
     },
   }).outputText;
-  return output
-    .replace(/from "\.\/([a-zA-Z]+)"/g, 'from "./$1.mjs"')
-    .replace(/from "pixi\.js"/g, `from "${pixiUrl}"`);
+  return output.replace(/from "\.\/([a-zA-Z]+)"/g, 'from "./$1.mjs"');
 }
 
 const outDir = await mkdtemp(join(tmpdir(), "project-images-"));
 await mkdir(outDir, { recursive: true });
-await writeFile(join(outDir, "pixi-stub.mjs"), PIXI_STUB, "utf8");
-const pixiUrl = pathToFileURL(join(outDir, "pixi-stub.mjs")).href;
 for (const name of ["decodedImage", "imageAssets", "projectImages", "imageHeader"]) {
   const source = await readFile(join(editorRoot, "src", `${name}.ts`), "utf8");
   await writeFile(
     join(outDir, `${name}.mjs`),
-    transpile(source, `${name}.ts`, pixiUrl),
+    transpile(source, `${name}.ts`),
     "utf8",
   );
 }
@@ -224,7 +192,7 @@ await test("invalid bytes and invalid ids are rejected without publishing", asyn
   const registry = new ImageAssets();
   await assert.rejects(registry.load("body", fileOf(NOT_IMAGE)), /invalid PNG\/WebP/);
   assert.equal(registry.file("body"), undefined);
-  assert.match(String(registry.resolve("body")), /invalid PNG\/WebP/);
+  assert.match(String(registry.view("body")), /invalid PNG\/WebP/);
   assert.equal(registry.generation, 1);
   await assert.rejects(registry.load("not a valid id", fileOf(PNG_A)), /invalid AssetId/);
   registry.dispose();
@@ -241,7 +209,7 @@ await test("dispose releases every entry and bumps the generation", async () => 
   assert.deepEqual(registry.ids(), []);
 });
 
-await test("one decode serves the GPU bytes and the Pixi adapter", async () => {
+await test("one decode serves the GPU bytes and the neutral views", async () => {
   const registry = new ImageAssets();
   await registry.load("body", fileOf(PNG_A));
   const decoded = registry.decoded("body");
@@ -255,9 +223,12 @@ await test("one decode serves the GPU bytes and the Pixi adapter", async () => {
   assert.equal(first, again);
   assert.equal(first.data.length, 8 * 4 * 4);
   assert.equal(bitmaps.length, before);
-  const texture = registry.resolve("body");
-  assert.equal(texture.source.resource, decoded.bitmap);
-  assert.equal(registry.resolve("body"), texture);
+  const view = registry.view("body");
+  assert.equal(view.bitmap, decoded.bitmap);
+  assert.equal(registry.view("body"), view);
+  const frame = registry.view("body", [2, 1, 3, 2]);
+  assert.deepEqual(frame.region, { x: 2, y: 1, width: 3, height: 2 });
+  assert.equal(registry.view("body", [2, 1, 3, 2]), frame);
   registry.dispose();
 });
 

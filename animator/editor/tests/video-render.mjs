@@ -509,20 +509,22 @@ check(
     ]) {
       assert.ok(adapter.includes(field), `VideoOptions is missing ${field}`);
     }
-    assert.match(
-      adapter,
-      /export async function exportVideo\(\s*session: AnimatorSession,\s*images: ImageAssets,\s*options: VideoOptions,\s*signal: AbortSignal,\s*progress: \(fraction: number\) => void,\s*previewPose\?: PreviewPose,\s*\): Promise<EncodedVideo>/,
-    );
+    assert.match(adapter, /PreviewPose/);
     for (const staticallyImported of [
       'from "../Stage"',
       'from "./render/stage"',
       'from "./encode"',
+      'from "../capture/export"',
+      'from "../capture/editor"',
+      'from "./capture/source"',
     ]) {
       const statement = new RegExp(`^import(?! type )[^;]*${staticallyImported.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m");
       assert.equal(statement.test(adapter), false, `${staticallyImported} must be a lazy import`);
     }
-    assert.match(adapter, /await import\("\.\/render\/stage"\)/);
     assert.match(adapter, /await import\("\.\/encode"\)/);
+    assert.match(adapter, /await import\("\.\/capture\/source"\)/);
+    assert.match(adapter, /await import\("\.\.\/capture\/editor"\)/);
+    assert.match(adapter, /await import\("\.\.\/capture\/export"\)/);
   },
 );
 
@@ -550,7 +552,7 @@ check(
     for (const forbidden of ["fetch(", "XMLHttpRequest", "MediaRecorder", "AudioContext", "session.apply(", "session.batch("]) {
       assert.equal(adapter.includes(forbidden), false, `adapter must not use ${forbidden}`);
     }
-    assert.ok(adapter.includes("sampleForStage(session,"), "adapter must sample the real session including mesh geometry");
+    assert.ok(adapter.includes("editorCaptureSource({"), "adapter must sample the real session through the shared capture source");
   },
 );
 

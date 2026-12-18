@@ -1,10 +1,9 @@
-import { Application } from "pixi.js";
-import { scene } from "../src/Stage";
 import { ImageAssets } from "../src/imageAssets";
 import { createAnimatorSession } from "../src/session";
-import { sampleForStage } from "../src/sampleForStage";
 import { renderPreview } from "../src/preview";
+import { sampleForStage } from "../src/sampleForStage";
 import { exportVideo } from "../src/video/exportVideo";
+import { paintPose } from "./fixtures/posePainter.mjs";
 
 const pt = (x, y) => ({ x, y });
 const colors = ["#ffffff", "#0000ff", "#ff0000", "#00ff00"];
@@ -103,10 +102,6 @@ async function decode(blob, ctx, count) {
 export async function compare(authored) {
   const session = await createAnimatorSession();
   const images = new ImageAssets();
-  const options = { width: 360, height: 360, autoStart: false, preference: "webgl", antialias: true, backgroundAlpha: 0 };
-  let app = new Application();
-  await app.init(options);
-  let draw = scene(app);
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const results = [];
@@ -119,26 +114,38 @@ export async function compare(authored) {
       await images.load(slot.id, new File([png], `${slot.id}.png`, { type: "image/png" }));
     }
     canvas.width = canvas.height = 360;
-    checkMotion();
-    for (const mode of ["normal", "inverse", "legacy"]) {
-      session.loadJson(JSON.stringify(fixture(mode)));
-      const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s: 0 });
-      const diagnostics = draw({ sample, images, preview: true, bones: false,
-        camera: { x: 0, y: 0, zoom: 1, center: pt(0, 0) } });
-      if (diagnostics.length) throw Error(diagnostics.join("; "));
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(0, 0, 360, 360);
-      ctx.drawImage(app.canvas, 0, 0);
-      const preview = ctx.getImageData(0, 0, 360, 360).data;
-      // PNG preview has 8px rather than 11px margins. Keep the same unit zoom.
+    // The offscreen document render is the only frame source left. A 354 px
+    // cell drawn at 3,3 keeps the framing the deleted live stage produced.
+    const sheetOf = async (request) => {
       const png = new Image();
-      png.src = "data:image/png;base64," + await renderPreview(session, images, { skin: "default", clip: "hold" }, {
+      png.src = "data:image/png;base64," + await renderPreview(session, images, request, {
         times_s: [0], cell_width: 354, cell_height: 354, columns: 1, bones: false,
       });
       await png.decode();
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, 360, 360);
       ctx.drawImage(png, 3, 3);
-      const sheet = ctx.getImageData(0, 0, 360, 360).data;
-      // Probe both sides of both sloping edges and both untagged slots.
+      return ctx.getImageData(0, 0, 360, 360).data;
+    };
+    // The default live preview is replaced by the neutral Canvas2D painter, which
+    // shares only the sample and the camera: the probes below stay independent
+    // expectations, and the encoded frame is compared against this surface.
+    const previewCanvas = document.createElement("canvas");
+    previewCanvas.width = previewCanvas.height = 360;
+    const previewOf = (time_s) => {
+      const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s });
+      paintPose(previewCanvas, sample, images, {
+        camera: { x: 0, y: 0, zoom: 1, center: pt(0, 0) },
+      });
+      return previewCanvas.getContext("2d").getImageData(0, 0, 360, 360).data;
+    };
+    checkMotion();
+    for (const mode of ["normal", "inverse", "legacy"]) {
+      session.loadJson(JSON.stringify(fixture(mode)));
+      const request = { skin: "default", clip: "hold" };
+      const preview = previewOf(0);
+      // Probe both sides of both sloping edges and both untagged slots, on the
+      // painter surface and on the PNG sheet.
       for (const [x, y, color] of [[45, 130, 3], [340, 140, 0], [100, 130, 1], [260, 130, 2],
         [100, 225, 1], [260, 225, 2], [160, 170, 1], [210, 170, 2]]) {
         const inside = y > 200 || Math.abs(x - 190) <= 30;
@@ -158,11 +165,6 @@ export async function compare(authored) {
       comparePixels(mode, preview, frame);
     }
 
-    // Use a fresh stage for the new texture set after the static export passes.
-    app.destroy(true, { children: true });
-    app = new Application();
-    await app.init(options);
-    draw = scene(app);
     // Gray backing makes multiply, screen and additive distinguishable from normal.
     ctx.fillStyle = "#808080";
     ctx.fillRect(0, 0, 360, 360);
@@ -176,13 +178,7 @@ export async function compare(authored) {
     session.loadRon(session.exportRon().document);
     const previews = [];
     for (const time_s of [0, 1 / 24, 2 / 24]) {
-      const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s });
-      draw({ sample, images, preview: true, bones: false,
-        camera: { x: 0, y: 0, zoom: 1, center: pt(0, 0) } });
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(0, 0, 360, 360);
-      ctx.drawImage(app.canvas, 0, 0);
-      const preview = ctx.getImageData(0, 0, 360, 360).data;
+      const preview = previewOf(time_s);
       for (const [x, expected] of [[45, "128,255,128"], [340, "128,128,128"],
         [160, time_s === 0 ? "0,0,128" : "128,128,128"],
         [270, time_s === 0 ? "128,128,128" : "255,128,128"]]) {
@@ -198,7 +194,6 @@ export async function compare(authored) {
     frames.forEach((frame, i) => comparePixels("moving blends", previews[i], frame));
     return results;
   } finally {
-    app.destroy(true, { children: true });
     images.dispose();
     session.dispose();
   }
@@ -219,16 +214,14 @@ export async function compare(authored) {
     results.push({ mode, mediaTime, mae, different });
   }
 
-  function checkMotion() {
+  async function checkMotion() {
     session.loadJson(JSON.stringify(authored));
     for (const time_s of [0, 0.125]) {
-      const sample = sampleForStage(session, { skin: "default", clip: "hold", pose: null, time_s });
-      draw({ sample, images, preview: true, bones: false,
-        camera: { x: 0, y: 0, zoom: 1, center: pt(0, 0) } });
-      ctx.drawImage(app.canvas, 0, 0);
+      const preview = previewOf(time_s);
       for (const [x, y, expected] of [[45, 130, "0,255,0"], [340, 140, "255,255,255"],
         [160, 170, time_s ? "255,255,255" : "0,0,255"]]) {
-        const rgb = ctx.getImageData(x, y, 1, 1).data.slice(0, 3);
+        const at = (y * 360 + x) * 4;
+        const rgb = preview.slice(at, at + 3);
         if (String(rgb) !== expected) throw Error(`Animated ${time_s} at ${x},${y}: ${rgb}`);
       }
     }
