@@ -347,7 +347,18 @@ export function createGuideBrowserLayer(
  * layer, which owns it from then on; a handle that never reaches a layer is
  * released directly.
  */
-export function createGuideMedia(source: ReferenceMediaSource): GuideMedia {
+export type GuideMediaOptions = {
+  /**
+   * Runs before the source is assigned, so a listener never misses a decode
+   * that the browser finishes in the same task.
+   */
+  attach?(element: HTMLImageElement | HTMLVideoElement): void;
+};
+
+export function createGuideMedia(
+  source: ReferenceMediaSource,
+  options: GuideMediaOptions = {},
+): GuideMedia {
   const url = source.url ?? "";
   if (source.kind === "video") {
     const video = document.createElement("video");
@@ -357,6 +368,7 @@ export function createGuideMedia(source: ReferenceMediaSource): GuideMedia {
     video.disablePictureInPicture = true;
     video.setAttribute("aria-hidden", "true");
     video.pause();
+    options.attach?.(video);
     if (url) video.src = url;
     return { source, element: video };
   }
@@ -365,6 +377,7 @@ export function createGuideMedia(source: ReferenceMediaSource): GuideMedia {
   image.draggable = false;
   image.decoding = "async";
   image.setAttribute("aria-hidden", "true");
+  options.attach?.(image);
   if (url) image.src = url;
   return { source, element: image };
 }

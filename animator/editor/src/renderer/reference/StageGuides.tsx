@@ -164,35 +164,18 @@ export function StageGuides(props: StageGuidesProps) {
     layer.resize({ width: size.width, height: size.height }, ratio);
   }, [layer, size.width, size.height, ratio]);
 
-  // A source change builds one detached element and hands it to the layer,
-  // which owns and releases it; the stage host keeps it addressable for the
-  // paused seeker and for the reference controls' visibility toggle.
+  // A source change builds one detached element, attaches its decode listeners
+  // before the browser can see the source, and hands it to the layer, which
+  // owns and releases it. Nothing mounts it in the page.
   useEffect(() => {
     if (!props.source) {
       setMedia(undefined);
-      return;
-    }
-    const created = createGuideMedia({
-      name: props.source.name,
-      kind: props.source.kind,
-      url: props.source.url,
-    });
-    setMedia(created);
-    return () => {
-      setMedia(undefined);
-      disposeGuideMedia(created);
-    };
-  }, [props.source?.url, props.source?.kind, props.source?.name]);
-
-  // Intrinsic size and duration are only known after decode or metadata.
-  useEffect(() => {
-    const element = media?.element;
-    if (!element) {
       setNatural(undefined);
       setDuration(0);
       return;
     }
-    const read = () => {
+    const url = props.source.url;
+    const read = (element: HTMLImageElement | HTMLVideoElement) => () => {
       if (element instanceof HTMLVideoElement) {
         if (element.videoWidth > 0 && element.videoHeight > 0)
           setNatural({ width: element.videoWidth, height: element.videoHeight });
@@ -201,32 +184,45 @@ export function StageGuides(props: StageGuidesProps) {
             ? element.duration
             : 0,
         );
-      } else if (
-        element instanceof HTMLImageElement &&
-        element.naturalWidth > 0 &&
-        element.naturalHeight > 0
-      ) {
-        setNatural({
-          width: element.naturalWidth,
-          height: element.naturalHeight,
-        });
+      } else if (element.naturalWidth > 0 && element.naturalHeight > 0) {
+        setNatural({ width: element.naturalWidth, height: element.naturalHeight });
         setDuration(0);
       }
     };
-    const fail = () => {
+    const fail = (element: HTMLImageElement | HTMLVideoElement) => () => {
       // A released source is not a decode failure.
       if (!element.getAttribute("src")) return;
-      props.fail?.(props.source?.url ?? "");
+      props.fail?.(url);
     };
     const events = ["load", "loadedmetadata", "loadeddata", "durationchange"];
-    for (const event of events) element.addEventListener(event, read);
-    element.addEventListener("error", fail);
-    read();
+    let handlers: Array<() => void> = [];
+    const created = createGuideMedia(
+      { name: props.source.name, kind: props.source.kind, url },
+      {
+        attach(element) {
+          const loaded = read(element);
+          const failed = fail(element);
+          for (const event of events) element.addEventListener(event, loaded);
+          element.addEventListener("error", failed);
+          handlers = [
+            () => {
+              for (const event of events)
+                element.removeEventListener(event, loaded);
+              element.removeEventListener("error", failed);
+            },
+            () => loaded(),
+          ];
+        },
+      },
+    );
+    handlers[1]?.();
+    setMedia(created);
     return () => {
-      for (const event of events) element.removeEventListener(event, read);
-      element.removeEventListener("error", fail);
+      for (const handler of handlers) handler();
+      setMedia(undefined);
+      disposeGuideMedia(created);
     };
-  }, [media, props.fail, props.source?.url]);
+  }, [props.source?.url, props.source?.kind, props.source?.name]);
 
   useEffect(() => {
     if (!layer) return;
@@ -301,15 +297,24 @@ export function StageGuides(props: StageGuidesProps) {
       element.dataset.ghosts = String(plan.ghosts.length);
       element.dataset.pinned = String(!!plan.pinned);
       element.dataset.ratio = String(layer.ratio);
+      element.dataset.source = props.source ? props.source.kind : "none";
+      element.dataset.media = natural
+        ? `${natural.width}x${natural.height}`
+        : "none";
+      element.dataset.duration = String(duration);
     }
-  }, [layer, plan, view, media, props.preview]);
+  }, [layer, plan, view, media, props.preview, natural, duration, props.source]);
 
   // A video plan owns the paused frame: wait for the decode, seek once and draw.
   useEffect(() => {
     if (!layer || !media || props.preview) return;
     if (plan.media?.kind !== "video" || plan.media.seek_s === undefined) return;
     let cancelled = false;
-    void layer.present(plan).then(() => {
+    const element = host.current;
+    if (element) element.dataset.seek = "pending";
+    void layer.present(plan).then((presented) => {
+      if (element)
+        element.dataset.seek = presented ? String(plan.media?.seek_s ?? "") : "failed";
       const next = latest.current;
       if (!cancelled && next && next !== plan) void layer.present(next);
     });

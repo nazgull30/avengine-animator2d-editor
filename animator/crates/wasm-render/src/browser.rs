@@ -899,18 +899,18 @@ impl BrowserRenderer {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // A canvas surface clears transparent so editing guides
-                        // sit behind the artwork; an offscreen target keeps the
-                        // opaque stage colour an exported frame expects.
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: recipe::CLEAR[0],
-                            g: recipe::CLEAR[1],
-                            b: recipe::CLEAR[2],
-                            a: if self.surface.is_some() {
-                                0.0
-                            } else {
-                                recipe::CLEAR[3]
-                            },
+                        // A canvas surface clears premultiplied transparent black
+                        // so editing guides sit behind the artwork; an offscreen
+                        // target keeps the opaque stage colour an export expects.
+                        load: wgpu::LoadOp::Clear(if self.surface.is_some() {
+                            wgpu::Color::TRANSPARENT
+                        } else {
+                            wgpu::Color {
+                                r: recipe::CLEAR[0],
+                                g: recipe::CLEAR[1],
+                                b: recipe::CLEAR[2],
+                                a: recipe::CLEAR[3],
+                            }
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1445,19 +1445,11 @@ fn configure_existing_surface(
     config.format = format;
     config.present_mode = wgpu::PresentMode::Fifo;
     // A transparent canvas lets the editor draw reference guides behind the
-    // artwork: the page composites the cleared alpha, so prefer a premultiplied
-    // surface and keep the opaque mode only as the fallback race.
-    if capabilities
-        .alpha_modes
-        .contains(&CompositeAlphaMode::PreMultiplied)
-    {
-        config.alpha_mode = CompositeAlphaMode::PreMultiplied;
-    } else if capabilities
-        .alpha_modes
-        .contains(&CompositeAlphaMode::Opaque)
-    {
-        config.alpha_mode = CompositeAlphaMode::Opaque;
-    }
+    // artwork: the page composites the cleared alpha. A canvas context presents
+    // premultiplied alpha by default in the WebGPU spec even when the adapter
+    // does not advertise it, so the surface asks for it directly instead of
+    // trusting the capability list; an offscreen target is unaffected.
+    config.alpha_mode = CompositeAlphaMode::PreMultiplied;
     let alpha = config.alpha_mode;
     surface.configure(device, &config);
     Ok((format, alpha))
