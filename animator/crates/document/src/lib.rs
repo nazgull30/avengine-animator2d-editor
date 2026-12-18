@@ -90,11 +90,12 @@ use avengine_animator_runtime::{
 use avengine_animator_schema::{
     AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
-    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack, NodeId,
+    DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedKey, LockedTimeRange, LockedTrack,
+    MaskClipKey, MaskClipTrack, NodeId,
     NodeTransformTrack, ObjectRef, PathDeform, PathDeformKey, PathKeyChannel, PathPointOffset,
     PathTopologyBinding, PathTrack, Pivot, PoseId, SCHEMA_VERSION,
     SCHEMA_VERSION_V2, SCHEMA_VERSION_V3, SCHEMA_VERSION_V4, SCHEMA_VERSION_V6, SCHEMA_VERSION_V7,
-    SCHEMA_VERSION_V8, ScalarKey, SkinId,
+    SCHEMA_VERSION_V8, SCHEMA_VERSION_V9, ScalarKey, SkinId,
     SlotColor, SlotColorKey, SlotColorTrack, SlotId, SlotRange, SlotRangeMask, SlotSkin,
     SlotTintLayer, Transform2d,
     ValidationError, Vec2, Vec2Key,
@@ -414,6 +415,32 @@ pub enum Command {
     },
     /// Remove one slot range clipping mask; an unknown id is `unknown_id`.
     RemoveSlotRangeMask { id: ClipMaskId },
+    /// Upsert one animated key of a slot range clipping mask inside one clip.
+    ///
+    /// The key steps the mask's `active` flag and adds `offsets` to the static
+    /// polygon vertices. `offsets` is empty (the static outline is reused) or
+    /// exactly as long as the mask polygon, and every component must be finite.
+    /// Keys are stored in time order and a repeated time replaces the existing
+    /// key. The mask and clip must exist, and a key inside a locked time range
+    /// is refused like a transform key. Requires schema v9 and upgrades an older
+    /// document in the same revision.
+    SetMaskKey {
+        mask: ClipMaskId,
+        clip: ClipId,
+        time_s: f64,
+        #[serde(default = "default_mask_key_active")]
+        active: bool,
+        #[serde(default)]
+        offsets: Vec<Vec2>,
+    },
+    /// Remove one animated mask key by exact time. The per-clip track is pruned
+    /// once its last key is gone, because the schema rejects an empty track, and
+    /// the mask's other clip tracks are untouched.
+    RemoveMaskKey {
+        mask: ClipMaskId,
+        clip: ClipId,
+        time_s: f64,
+    },
     /// Set one slot's static RGBA tint (the base multiplier a keyed color track
     /// overrides). Every channel must be finite and within `0..=1`;
     /// `SlotColor::WHITE` with alpha 1 is the identity and is stored by
@@ -1021,6 +1048,10 @@ pub enum CommandMetricDetail {
 
 fn default_blend() -> f64 {
     DEFAULT_BLEND
+}
+
+fn default_mask_key_active() -> bool {
+    true
 }
 
 fn motion_filter_default_passes() -> u32 {
@@ -1842,6 +1873,42 @@ pub(crate) fn apply_command_unlocked(
                 .position(|entry| entry.id == id)
                 .ok_or_else(|| CommandError::unknown_id("clip_mask", id.as_str()))?;
             document.slot_range_masks.remove(index);
+            Ok(())
+        }
+        Command::SetMaskKey {
+            mask,
+            clip,
+            time_s,
+            active,
+            offsets,
+        } => {
+            check_finite_time("time_s", time_s)?;
+            check_clip_exists(document, &clip)?;
+            let entry = find_clip_mask_mut(document, &mask)?;
+            let offsets = canonical_mask_offsets(offsets, entry.polygon.len())?;
+            let track = find_or_create_mask_track(entry, &clip);
+            upsert_mask_key(
+                &mut track.keys,
+                MaskClipKey {
+                    time_s,
+                    active,
+                    offsets,
+                },
+            );
+            Ok(())
+        }
+        Command::RemoveMaskKey { mask, clip, time_s } => {
+            check_finite_time("time_s", time_s)?;
+            let entry = find_clip_mask_mut(document, &mask)?;
+            let index = entry
+                .clip_tracks
+                .iter()
+                .position(|track| track.clip == clip)
+                .ok_or_else(|| CommandError::unknown_id("mask track for clip", clip.as_str()))?;
+            remove_mask_key(&mut entry.clip_tracks[index].keys, time_s)?;
+            if entry.clip_tracks[index].keys.is_empty() {
+                entry.clip_tracks.remove(index);
+            }
             Ok(())
         }
         Command::SetSlotTint { slot, tint } => {
@@ -2784,6 +2851,9 @@ fn command_required_schema_version(command: &Command) -> u32 {
         // A slot range clipping mask is the only v4 construct. Removing one
         // upgrades nothing: the document keeps the version it already carries.
         Command::SetSlotRangeMask { .. } => SCHEMA_VERSION_V4,
+        // Animated mask keys are the v9 extension of a v4 slot range mask.
+        // Removing one upgrades nothing: the document keeps its version.
+        Command::SetMaskKey { .. } => SCHEMA_VERSION_V9,
         // Per-slot RGBA tint and color keys are a v6 clip/slot extension.
         Command::SetSlotTint { .. } | Command::SetSlotColorKey { .. } => SCHEMA_VERSION_V7,
         // A keyed path start, spacing or sparse deformation is a v8 clip
@@ -3880,6 +3950,83 @@ pub(crate) fn check_node_exists(document: &AnimDocument, node: &NodeId) -> Resul
     } else {
         Err(CommandError::unknown_id("node", node.as_str()))
     }
+}
+
+fn check_clip_exists(document: &AnimDocument, clip: &ClipId) -> Result<(), CommandError> {
+    if document.clips.iter().any(|entry| &entry.id == clip) {
+        Ok(())
+    } else {
+        Err(CommandError::unknown_id("clip", clip.as_str()))
+    }
+}
+
+fn find_clip_mask_mut<'a>(
+    document: &'a mut AnimDocument,
+    mask: &ClipMaskId,
+) -> Result<&'a mut SlotRangeMask, CommandError> {
+    document
+        .slot_range_masks
+        .iter_mut()
+        .find(|entry| &entry.id == mask)
+        .ok_or_else(|| CommandError::unknown_id("clip_mask", mask.as_str()))
+}
+
+fn find_or_create_mask_track<'a>(
+    mask: &'a mut SlotRangeMask,
+    clip: &ClipId,
+) -> &'a mut MaskClipTrack {
+    if let Some(index) = mask
+        .clip_tracks
+        .iter()
+        .position(|track| &track.clip == clip)
+    {
+        return &mut mask.clip_tracks[index];
+    }
+    mask.clip_tracks.push(MaskClipTrack {
+        clip: clip.clone(),
+        keys: Vec::new(),
+    });
+    mask.clip_tracks
+        .last_mut()
+        .expect("the mask track was just pushed")
+}
+
+/// Reject offsets that are not either absent or one per polygon vertex.
+fn canonical_mask_offsets(
+    offsets: Vec<Vec2>,
+    polygon_len: usize,
+) -> Result<Vec<Vec2>, CommandError> {
+    if !offsets.is_empty() && offsets.len() != polygon_len {
+        return Err(CommandError::invalid_argument(format!(
+            "mask key needs 0 or {polygon_len} offsets to match the mask polygon"
+        )));
+    }
+    for (index, offset) in offsets.iter().enumerate() {
+        if !offset.x.is_finite() || !offset.y.is_finite() {
+            return Err(CommandError::invalid_argument(format!(
+                "mask key offset {index} must be finite"
+            )));
+        }
+    }
+    Ok(offsets)
+}
+
+fn upsert_mask_key(keys: &mut Vec<MaskClipKey>, key: MaskClipKey) {
+    if let Some(existing) = keys.iter_mut().find(|entry| entry.time_s == key.time_s) {
+        *existing = key;
+    } else {
+        keys.push(key);
+        keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    }
+}
+
+fn remove_mask_key(keys: &mut Vec<MaskClipKey>, time_s: f64) -> Result<(), CommandError> {
+    let index = keys
+        .iter()
+        .position(|key| key.time_s == time_s)
+        .ok_or_else(|| CommandError::unknown_id("mask keyframe at time", frame_time(time_s)))?;
+    keys.remove(index);
+    Ok(())
 }
 
 fn find_clip_mut<'a>(

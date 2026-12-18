@@ -1289,6 +1289,11 @@ Per-clip influence (v2):
   A layered `mix` or `crossfade` selects the whole sample from one layer's
   clip under its `discrete_policy` instead of blending between clips, and a
   clip without a track for the mask keeps the static outline.
+  The keys are authored with the typed
+  [`set_mask_key` and `remove_mask_key`](crates/document/README.md#slot-range-clipping-masks)
+  commands, which upgrade the document to schema v9 in one revision and prune a
+  clip's track when its last key is removed. A mask key time inside a locked
+  time range is refused like a transform key.
 
 ### Clips, keys, events and discrete tracks
 

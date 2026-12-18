@@ -3282,3 +3282,90 @@ fn path_deformation_commands_round_trip_through_the_adapter() {
     // An empty track list is omitted from the document, so the key is absent.
     assert!(pruned["document"]["clips"][0].get("path_tracks").is_none());
 }
+
+#[test]
+fn mask_key_commands_upgrade_validate_lock_and_round_trip_through_ron() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(ORBIT_JSON))["ok"], true);
+
+    // A v4 mask first, then one animated key that upgrades to v9.
+    let authored = parse(&animator.apply_command_json(
+        r#"{"base_revision":0,"command":{"type":"set_slot_range_mask","id":"clip_body","name":"Body","bone":"pelvis","polygon":[{"x":-1.0,"y":-1.0},{"x":1.0,"y":-1.0},{"x":1.0,"y":1.0},{"x":-1.0,"y":1.0}],"first":"slot.pelvis","last":"slot.chest"}}"#,
+    ));
+    assert_eq!(authored["ok"], true);
+    assert_eq!(authored["revision"], 1);
+    assert_eq!(
+        parse(&animator.snapshot_json())["document"]["schema_version"],
+        4
+    );
+
+    let keyed = parse(&animator.apply_command_json(
+        r#"{"base_revision":1,"command":{"type":"set_mask_key","mask":"clip_body","clip":"wave","time_s":0.5,"active":true,"offsets":[{"x":0.5,"y":0.0},{"x":0.5,"y":0.0},{"x":0.5,"y":0.0},{"x":0.5,"y":0.0}]}}"#,
+    ));
+    assert_eq!(keyed["ok"], true);
+    assert_eq!(keyed["revision"], 2);
+    let snapshot = parse(&animator.snapshot_json());
+    assert_eq!(snapshot["document"]["schema_version"], 9);
+    let keys = &snapshot["document"]["slot_range_masks"][0]["clip_tracks"][0]["keys"];
+    assert_eq!(keys[0]["time_s"], 0.5);
+    assert_eq!(keys[0]["active"], true);
+    assert_eq!(keys[0]["offsets"].as_array().unwrap().len(), 4);
+
+    // A stale revision and mismatched offsets write no revision.
+    let stale = parse(&animator.apply_command_json(
+        r#"{"base_revision":1,"command":{"type":"set_mask_key","mask":"clip_body","clip":"wave","time_s":0.75,"offsets":[]}}"#,
+    ));
+    assert_eq!(stale["error"]["code"], "stale_revision");
+    let mismatched = parse(&animator.apply_command_json(
+        r#"{"base_revision":2,"command":{"type":"set_mask_key","mask":"clip_body","clip":"wave","time_s":0.75,"offsets":[{"x":1.0,"y":0.0}]}}"#,
+    ));
+    assert_eq!(mismatched["ok"], false);
+    assert_eq!(mismatched["error"]["code"], "invalid_argument");
+    assert_eq!(animator.revision(), 2.0);
+
+    // A locked time range refuses a mask key inserted inside its bounds.
+    assert_eq!(
+        parse(&animator.apply_command_json(
+            r#"{"base_revision":2,"command":{"type":"set_locked_time_ranges","ranges":[{"clip":"wave","start_s":0.25,"end_s":0.75}]}}"#,
+        ))["revision"],
+        3
+    );
+    let locked = parse(&animator.apply_command_json(
+        r#"{"base_revision":3,"command":{"type":"set_mask_key","mask":"clip_body","clip":"wave","time_s":0.4}}"#,
+    ));
+    assert_eq!(locked["ok"], false);
+    assert_eq!(locked["error"]["code"], "invalid_argument");
+
+    // Undo drops the lock, redo restores it, and the keyed mask is untouched.
+    assert_eq!(parse(&animator.undo(3.0))["revision"], 4);
+    let unlocked = parse(&animator.snapshot_json());
+    assert!(
+        unlocked["document"]["locked_time_ranges"]
+            .as_array()
+            .map_or(true, Vec::is_empty)
+    );
+    assert_eq!(
+        unlocked["document"]["slot_range_masks"][0]["clip_tracks"][0]["keys"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(parse(&animator.redo(4.0))["revision"], 5);
+    let sample =
+        parse(&animator.sample_json(r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#));
+    assert_eq!(sample["ok"], true);
+
+    // The keyed mask survives RON export and reimport.
+    let exported = parse(&animator.export_ron());
+    assert_eq!(exported["ok"], true);
+    let ron = exported["document"].as_str().unwrap();
+    assert!(ron.contains("clip_tracks:"), "{ron}");
+    let mut reimported = AnimatorWasm::new();
+    assert_eq!(parse(&reimported.load_ron(ron))["ok"], true);
+    let reimported_snapshot = parse(&reimported.snapshot_json());
+    assert_eq!(
+        reimported_snapshot["document"]["slot_range_masks"],
+        parse(&animator.snapshot_json())["document"]["slot_range_masks"]
+    );
+}

@@ -154,8 +154,11 @@ RON:
   `invalid_argument` naming the changed key and the range, with the document,
   revision and both history stacks unchanged. A key at exactly `start_s` or
   `end_s` is protected; keys outside every range and value edits at an already
-  keyed in-range time stay editable. The check compares the staged clone with
-  the state before the command, so a `bake_procedural_motion` or a whole
+  keyed in-range time stay editable. The same guard covers the animated slot
+  range mask keys described below: a mask key is addressed by its mask and the
+  clip whose track stores it, so inserting or removing one inside the range is
+  rejected the same way. The check compares the staged clone with the
+  state before the command, so a `bake_procedural_motion` or a whole
   `replace_document` cannot bypass it. `set_locked_time_ranges` is the explicit
   unlock path and is never refused by an existing lock, and a batch applies
   its commands in order on one clone, so an unlock, a retime and a re-lock
@@ -352,6 +355,30 @@ A mask is inspected from the ordinary `snapshot` document (`schema_version` and
 the `slot_range_masks` array) and resolved by sampling
 (`slot_clips` plus each drawable's `clip_mask`), so no separate read command
 exists.
+
+Two schema v9 commands animate one mask inside one clip. Each stores a track in
+`SlotRangeMask::clip_tracks`, at most one per clip, so animating a mask in one
+clip never changes another clip:
+
+- `set_mask_key { mask, clip, time_s, active?, offsets? }` — upsert the key at
+  that exact time, sorted by time. `active` defaults to `true` and is stepped:
+  the last key at or before a sample time holds until the next key. `offsets` is
+  empty (the static polygon is reused) or exactly as long as the mask polygon;
+  every component must be finite and is added to the static vertices, then
+  interpolated linearly between keys. The mask and clip must exist (`unknown_id`),
+  a mismatched offset count or a non-finite value is `invalid_argument`, and a
+  key outside `0..=duration_s` is `invalid_document` from staged validation.
+  Authoring a key upgrades a v4 document to `schema_version: 9` in the same
+  revision.
+- `remove_mask_key { mask, clip, time_s }` — remove exactly that key; an unknown
+  time or clip track is `unknown_id`. Removing the last key of that clip prunes
+  its track, because the schema rejects an empty track, and leaves the mask and
+  every other clip track untouched. Removal never downgrades the version.
+
+A `set_slot_range_mask` that changes the polygon length while keys carry offsets
+is refused as `invalid_document`, so a keyed outline always matches its mask.
+Both key commands are ordinary staged commands, so a batch of them is one
+revision and one undo step.
 
 ### Modifier-stack constraints
 

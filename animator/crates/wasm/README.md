@@ -218,7 +218,11 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `{ base_revision, command }` (see `animator/README.md`). That includes the
   existing `set_symmetric_pair { left, right }` and
   `remove_symmetric_pair { left, right }` commands through the same validated
-  store path, singly or inside one atomic `batch`. Stale revisions
+  store path, singly or inside one atomic `batch`. Mask authoring is the same
+  route: `set_slot_range_mask` / `remove_slot_range_mask` write the static
+  outline and `set_mask_key` / `remove_mask_key` upsert or remove one per-clip
+  activation and offset key, upgrading to schema v9 and enforcing locked time
+  ranges without a separate adapter surface. Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return
   `invalid_document` with `variant`; malformed requests return `parse_error`.
 - `undo` / `redo` take the JS revision number as a `base_revision` check and

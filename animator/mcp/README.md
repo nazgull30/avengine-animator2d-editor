@@ -1317,6 +1317,36 @@ inheritance flags of that bone take effect. Semantics are specified in
 [`../crates/document/README.md`](../crates/document/README.md) and
 [`../crates/runtime/README.md`](../crates/runtime/README.md).
 
+## Animated slot mask keys over MCP
+
+A schema v9 mask may be keyed per clip. `animator_apply` carries the two closed
+commands, and the mask itself is authored or retargeted through
+`animator_patch`:
+
+```json
+{"base_revision": 2, "command": {"type": "set_mask_key", "mask": "clip_body", "clip": "wave", "time_s": 0.5, "active": true, "offsets": [{"x": 0.5, "y": 0.0}, {"x": 0.5, "y": 0.0}, {"x": 0.5, "y": 0.0}, {"x": 0.5, "y": 0.0}]}}
+{"base_revision": 3, "command": {"type": "remove_mask_key", "mask": "clip_body", "clip": "wave", "time_s": 0.5}}
+```
+
+`set_mask_key` upserts by exact time; `active` defaults to `true` and is
+stepped, `offsets` is empty or exactly as long as the polygon and is
+interpolated linearly. A mismatched offset count or non-finite value is
+`invalid_argument`, an unknown mask or clip is `unknown_id`, a time outside the
+clip is `invalid_document`, and a time inside a locked time range is
+`invalid_argument`. Authoring a key upgrades the document to
+`schema_version: 9` in the same revision. `remove_mask_key` removes that key and
+prunes the clip's track once its last key is gone; other clip tracks survive.
+
+`animator_select { kinds: ["clip_mask"] }` reads the compact target
+`{ kind, id, name, bone, polygon, range, invert, clip_tracks }`, where each
+`clip_tracks` row is `{ clip, keys: [{ time_s, active, offsets }] }`.
+`animator_patch` supports `clip_mask` `create`, `update` and `delete` with the
+flat fields `id`, `name`, `bone`, `polygon`, `first`, `last` and `invert`; a
+new mask upgrades the document to v4, a keyed track keeps it at v9, and a
+polygon edit that no longer matches the keyed offsets is refused without a
+revision. `animator_sample` still resolves `slot_clips` plus each drawable's
+`clip_mask`, so activation and outline changes are visible in one sample.
+
 ## Contact and support points over MCP
 
 The standalone server authors user-defined local contact and support points
