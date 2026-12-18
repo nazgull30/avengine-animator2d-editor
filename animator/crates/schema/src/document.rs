@@ -76,8 +76,16 @@ pub const SCHEMA_VERSION_V7: u32 = 7;
 /// position or the `spacing` of a path constraint.
 pub const SCHEMA_VERSION_V8: u32 = 8;
 
+/// Opt-in animated slot mask schema version.
+///
+/// v9 is strictly additive over v1 to v8: every earlier document keeps
+/// parsing, validating and serializing byte-compatibly, and only a v9
+/// document may carry a [`SlotRangeMask::clip_tracks`] entry that steps a
+/// mask's activation or interpolates its polygon offsets inside one clip.
+pub const SCHEMA_VERSION_V9: u32 = 9;
+
 /// Every schema version this crate parses and validates, oldest first.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 8] = [
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 9] = [
     SCHEMA_VERSION,
     SCHEMA_VERSION_V2,
     SCHEMA_VERSION_V3,
@@ -86,6 +94,7 @@ pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 8] = [
     SCHEMA_VERSION_V6,
     SCHEMA_VERSION_V7,
     SCHEMA_VERSION_V8,
+    SCHEMA_VERSION_V9,
 ];
 
 /// Smallest accepted `SpringHistory::capacity`.
@@ -623,6 +632,37 @@ pub struct SlotRangeMask {
     pub polygon: Vec<Vec2>,
     pub range: SlotRange,
     pub invert: bool,
+    /// Per-clip animation of this mask, at most one track per clip. Omitted by
+    /// default so documents without animated masks serialize exactly as
+    /// before. Requires schema v9.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_tracks: Vec<MaskClipTrack>,
+}
+
+/// Animated state of one [`SlotRangeMask`] inside one clip (schema v9 only).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaskClipTrack {
+    pub clip: ClipId,
+    #[serde(default)]
+    pub keys: Vec<MaskClipKey>,
+}
+
+/// One mask key inside a clip.
+///
+/// `active` is stepped: the last key at or before the sample time holds until
+/// the next key. `offsets` are added to the mask's static polygon vertices and
+/// interpolated linearly between keys; an empty list means no movement, so the
+/// static outline is reused. When both lists are empty the key only toggles
+/// activation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaskClipKey {
+    pub time_s: f64,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offsets: Vec<Vec2>,
 }
 
 /// Constraint applied in document order during sampling.

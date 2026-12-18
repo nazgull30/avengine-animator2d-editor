@@ -1768,6 +1768,12 @@ pub(crate) fn apply_command_unlocked(
             last,
             invert,
         } => {
+            let clip_tracks = document
+                .slot_range_masks
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.clip_tracks.clone())
+                .unwrap_or_default();
             let mask = SlotRangeMask {
                 id: id.clone(),
                 name,
@@ -1775,6 +1781,7 @@ pub(crate) fn apply_command_unlocked(
                 polygon,
                 range: SlotRange { first, last },
                 invert,
+                clip_tracks,
             };
             match document
                 .slot_range_masks

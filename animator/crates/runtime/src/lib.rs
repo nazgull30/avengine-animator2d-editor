@@ -39,9 +39,10 @@ use std::fmt;
 
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, BlendMode, Clip, ClipId, ClipMaskId, Constraint,
-    ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, Node, NodeId,
+    ConstraintId, ConstraintKind, InfluenceTrack, Interpolation, LayerId, Mask, MaskClipKey, Node,
+    NodeId,
     PathTrack, Pivot, PoseId,
-    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, Transform2d, Vec2, Vec2Key,
+    ScalarKey, SkinId, SlotColor, SlotColorKey, SlotId, SlotRange, SlotRangeMask, Transform2d, Vec2, Vec2Key,
 };
 use serde::{Deserialize, Serialize};
 use clip_time::source_time;
@@ -696,7 +697,7 @@ impl Sample {
         apply_constraints(document, &mut locals, Some(influence))?;
 
         let nodes = forward_kinematics(document, &locals);
-        let discrete = clip_discrete_tracks(clip, clip_mask, time_s);
+        let discrete = clip_discrete_tracks(document, clip, clip_mask, time_s);
         let (slots, drawables, slot_clips) = resolve_slots(document, skin, &nodes, &discrete);
         Ok(Sample {
             time_s: normalized_time,
@@ -2275,9 +2276,29 @@ struct DiscreteTracks {
     attachments: HashMap<SlotId, Option<AttachmentId>>,
     draw_orders: HashMap<SlotId, i32>,
     colors: HashMap<SlotId, SlotColor>,
+    masks: HashMap<ClipMaskId, ResolvedMask>,
 }
 
+/// One slot range mask resolved at a sample time.
+///
+/// `polygon` is still in the mask bone's local space; [`resolve_slots`]
+/// transforms it into document space. An inactive mask contributes no clip
+/// association and no [`SlotClip`] for this sample.
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedMask {
+    active: bool,
+    polygon: Vec<Vec2>,
+}
+
+/// Smallest accepted absolute area of an animated mask outline.
+///
+/// An outline at or below this area cannot bound a surface, so sampling falls
+/// back to the mask's static polygon instead of emitting a clip the renderer
+/// would reject.
+const MIN_MASK_POLYGON_AREA: f64 = 1e-12;
+
 fn clip_discrete_tracks(
+    document: &AnimDocument,
     clip: Option<&Clip>,
     clip_mask: Option<&Mask>,
     time_s: f64,
@@ -2314,7 +2335,81 @@ fn clip_discrete_tracks(
             .colors
             .insert(track.slot.clone(), sample_slot_color_channel(&track.keys, time_s));
     }
+    for mask in &document.slot_range_masks {
+        let Some(track) = mask.clip_tracks.iter().find(|track| track.clip == clip.id) else {
+            continue;
+        };
+        tracks
+            .masks
+            .insert(mask.id.clone(), sample_mask_track(mask, &track.keys, time_s));
+    }
     tracks
+}
+
+/// Resolve one clip's mask keys into a stepped activation flag and an
+/// interpolated local-space polygon.
+///
+/// The last key at or before `time_s` supplies the activation flag, so a key
+/// flips it for every following sample until the next key. Vertex offsets are
+/// added to the static polygon and interpolated linearly; an empty offset list
+/// on a key means zero offsets. An outline that becomes empty, non-finite or
+/// area-less falls back to the static polygon, so seeking across a degenerate
+/// pose yields a usable clip instead of a renderer error.
+fn sample_mask_track(mask: &SlotRangeMask, keys: &[MaskClipKey], time_s: f64) -> ResolvedMask {
+    debug_assert!(!keys.is_empty(), "validated mask tracks have keys");
+    let first = &keys[0];
+    let last = &keys[keys.len() - 1];
+    let (left, right, u) = if time_s <= first.time_s {
+        (first, first, 0.0)
+    } else if time_s >= last.time_s {
+        (last, last, 0.0)
+    } else {
+        let index = keys
+            .iter()
+            .position(|key| key.time_s > time_s)
+            .expect("time inside mask key range");
+        let left = &keys[index - 1];
+        let right = &keys[index];
+        let u = (time_s - left.time_s) / (right.time_s - left.time_s);
+        (left, right, u)
+    };
+    let polygon = if left.offsets.is_empty() && right.offsets.is_empty() {
+        mask.polygon.clone()
+    } else {
+        mask.polygon
+            .iter()
+            .enumerate()
+            .map(|(i, point)| {
+                let from = left.offsets.get(i).copied().unwrap_or(Vec2::ZERO);
+                let to = right.offsets.get(i).copied().unwrap_or(Vec2::ZERO);
+                Vec2::new(
+                    point.x + from.x + (to.x - from.x) * u,
+                    point.y + from.y + (to.y - from.y) * u,
+                )
+            })
+            .collect()
+    };
+    let polygon = if mask_polygon_is_usable(&polygon) {
+        polygon
+    } else {
+        mask.polygon.clone()
+    };
+    ResolvedMask {
+        active: left.active,
+        polygon,
+    }
+}
+
+fn mask_polygon_is_usable(polygon: &[Vec2]) -> bool {
+    if polygon.len() < 3 || polygon.iter().any(|point| !point.is_finite()) {
+        return false;
+    }
+    let mut area = 0.0;
+    for (i, point) in polygon.iter().enumerate() {
+        let next = &polygon[(i + 1) % polygon.len()];
+        area += point.x * next.y - next.x * point.y;
+    }
+    (area * 0.5).abs() > MIN_MASK_POLYGON_AREA
 }
 
 fn resolve_slots(
@@ -2361,6 +2456,13 @@ fn resolve_slots(
     let mut slot_clips = Vec::with_capacity(document.slot_range_masks.len());
     let mut clip_by_position: HashMap<usize, ClipMaskId> = HashMap::new();
     for mask in &document.slot_range_masks {
+        let resolved = discrete.masks.get(&mask.id);
+        if resolved.is_some_and(|resolved| !resolved.active) {
+            continue;
+        }
+        let polygon = resolved.map_or(mask.polygon.as_slice(), |resolved| {
+            resolved.polygon.as_slice()
+        });
         let bone_world = nodes[*node_index
             .get(mask.bone.as_str())
             .expect("validated slot range mask bone must exist")]
@@ -2383,8 +2485,7 @@ fn resolve_slots(
             bone: mask.bone.clone(),
             range: mask.range.clone(),
             invert: mask.invert,
-            polygon: mask
-                .polygon
+            polygon: polygon
                 .iter()
                 .map(|point| bone_world.transform_point(*point))
                 .collect(),

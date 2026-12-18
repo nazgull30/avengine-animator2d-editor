@@ -1062,6 +1062,7 @@ fn masked_document(document: &AnimDocument) -> Result<AnimDocument, String> {
             last: "cloth".into(),
         },
         invert: false,
+        clip_tracks: Vec::new(),
     });
     masked
         .validate()

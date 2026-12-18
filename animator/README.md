@@ -295,6 +295,11 @@ suites live in `animator/mcp/tests` and are listed in the
   [Keyed path position and spacing](#keyed-path-position-and-spacing-v8). It is
   skipped when empty, and an older document that carries a track is rejected
   with `VersionRestricted { minimum_version: 8, .. }`.
+- v9 is strictly additive over v1 to v8 and adds `SlotRangeMask::clip_tracks`,
+  described under
+  [Slot range clipping masks](#slot-range-clipping-masks). It is skipped when
+  empty, and an older document that keys a mask is rejected with
+  `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
   versions they do not know. There are ten deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
@@ -1194,7 +1199,8 @@ Per-clip influence (v2):
 - `Clip.mask` selects nodes/slots the clip may animate. A layer's `mask`
   restricts which slots render on that layer.
 - A v4 `SlotRangeMask { id: ClipMaskId, name, bone: NodeId, polygon: Vec<Vec2>,
-  range: SlotRange { first: SlotId, last: SlotId }, invert }` clips drawing of
+  range: SlotRange { first: SlotId, last: SlotId }, invert, clip_tracks }`
+  clips drawing of
   one contiguous slot run. `polygon` holds at least three finite points in rig
   units relative to `bone`; `first` and `last` name existing slots and must not
   be reversed in `slots` array order. Ranges of different masks may not overlap,
@@ -1206,6 +1212,17 @@ Per-clip influence (v2):
   commands, which upgrade the document to schema v4 in one revision; the mask
   bone's own `inherit_rotation` and `inherit_scale` flags shape the resolved
   outline, as for any other node.
+- A v9 `clip_tracks: Vec<MaskClipTrack>` on a mask animates it inside one or
+  more clips. Each `MaskClipTrack { clip, keys: Vec<MaskClipKey> }` names an
+  existing clip once, and every key has `time_s` in that clip's
+  `0..=duration_s` range with strictly increasing times. `MaskClipKey::active`
+  defaults to `true` and is stepped: the last key at or before the sample time
+  holds. `offsets` are added to the static polygon vertices and interpolated
+  linearly between keys; an empty list means the static outline, and the list
+  must be empty or exactly as long as `polygon`. An inactive mask contributes
+  no clip association for that sample, and an animated outline that becomes
+  empty or area-less falls back to the static polygon, so seeking never emits
+  an unusable clip.
 
 ### Clips, keys, events and discrete tracks
 
