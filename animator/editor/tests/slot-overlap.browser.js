@@ -2,6 +2,7 @@ import { ImageAssets } from "../src/imageAssets";
 import { createAnimatorSession } from "../src/session";
 import { renderPreview } from "../src/preview";
 import { exportVideo } from "../src/video/exportVideo";
+import { CAPTURE_CLEAR_RGBA8 } from "../src/capture/request";
 
 const back = [32, 96, 224], front = [224, 160, 32];
 const alpha = [0, 128, 255];
@@ -24,18 +25,26 @@ const rig = {
 };
 
 // Straight RGBA oracle, independent of any renderer and browser compositing.
+//
+// The shared capture pass clears its target to one opaque colour, so both slots
+// composite over that base instead of over transparent black. Only a pixel no
+// artwork touched stays exactly the clear colour, and the export's transparent
+// alpha pass turns it into the caller fill; everything else stays opaque.
 function reference(mode, x, y, background) {
   const f = alpha[y] / 255, b = alpha[x] / 255;
-  const a = mode === "additive" ? Math.min(1, f + b) : f + b * (1 - f);
+  const clear = CAPTURE_CLEAR_RGBA8.map((value) => value / 255);
+  const dst = clear.map((base, i) => (back[i] / 255) * b + base * (1 - b));
   const rgb = front.map((v, i) => {
-    const w = back[i];
-    const mixed = mode === "multiply" ? v * w / 255 :
-      mode === "screen" ? v + w - v * w / 255 : v;
-    const c = mode === "additive" ? Math.min(255, v * f + w * b) :
-      mixed * f * b + v * f * (1 - b) + w * b * (1 - f);
-    return Math.round(background ? c + background[i] * (1 - a) : a ? c / a : 0);
+    const src = (v / 255) * f;
+    const d = dst[i];
+    const c = mode === "normal" ? src + d * (1 - f) :
+      mode === "additive" ? Math.min(1, src + d) :
+      mode === "multiply" ? d * (src + 1 - f) :
+      1 - (1 - d) * (1 - src);
+    return Math.round(255 * c);
   });
-  return [...rgb, background ? 255 : Math.round(255 * a)];
+  if (f === 0 && b === 0) return background ? [...background, 255] : [0, 0, 0, 0];
+  return [...rgb, 255];
 }
 
 export async function testOverlap(video) {

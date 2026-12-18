@@ -93,8 +93,8 @@ try {
     ),
     files: ids.map((id) => window.fixture.images.file(id)?.name),
     dimensions: ids.map((id) => {
-      const texture = window.fixture.images.resolve(id);
-      return [texture.width, texture.height];
+      const view = window.fixture.images.view(id);
+      return [view.width, view.height];
     }),
     alpha: await Promise.all(
       ids.map((id, index) =>
@@ -137,12 +137,12 @@ try {
   ]);
   await page.waitForFunction(() =>
     window.fixture.images.file("hero") &&
-    typeof window.fixture.images.resolve("cape") === "string" &&
+    typeof window.fixture.images.view("cape") === "string" &&
     window.fixture.images.file("clear"),
   );
   const invalid = await page.evaluate(async (ids) => ({
     files: ids.map((id) => window.fixture.images.file(id)?.name),
-    error: window.fixture.images.resolve("cape"),
+    error: window.fixture.images.view("cape"),
     notice: document.querySelector(".ib-batch")?.textContent,
   }), ids);
   assert.deepEqual(invalid.files, ["hero.png", undefined, "clear.png"]);
@@ -167,8 +167,8 @@ try {
   const mixed = await page.evaluate(async (ids) => ({
     files: ids.map((id) => window.fixture.images.file(id)?.name),
     dimensions: ids.map((id) => {
-      const texture = window.fixture.images.resolve(id);
-      return [texture.width, texture.height];
+      const view = window.fixture.images.view(id);
+      return [view.width, view.height];
     }),
     alpha: await Promise.all([
       window.fixture.alphaAt(window.fixture.images.file("cape"), [[0, 0], [7, 0]]),
@@ -210,8 +210,8 @@ try {
       );
       const files = ids.map((id) => reopened.file(id)?.name);
       const dimensions = ids.map((id) => {
-        const texture = reopened.resolve(id);
-        return [texture.width, texture.height];
+        const view = reopened.view(id);
+        return [view.width, view.height];
       });
       const alpha = await Promise.all(
         ids.map((id, index) =>
