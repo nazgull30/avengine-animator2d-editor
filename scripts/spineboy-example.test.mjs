@@ -7,9 +7,8 @@
 // span instead of fading in and out. This suite reads the committed document
 // through the prebuilt WASM store, so it needs no browser and no Cargo build:
 //
-//   1. the document is schema v7, only `shoot` carries colour tracks, and each
-//      of the six upstream tracks keeps its exact key times, colours and
-//      Bézier handles, with the authored rest tints in the setup pose;
+//   1. schema v7 carries six shoot tints with normalized easing and one
+//      portal-only mouth opacity step, leaving setup colours intact;
 //   2. sampling `shoot` shows the glow rising from transparent to a red-orange
 //      flash and back to transparent, the rings fading over their authored
 //      alpha curve, and the muzzle dimming while its frames still show;
@@ -100,7 +99,7 @@ describe("spineboy example shoot tints and portal reveals", () => {
     document = JSON.parse(envelope(await tools.call("animator_export", { format: "json" })).document);
   };
 
-  test("document is schema v7 with only the shoot colour tracks", async () => {
+  test("only shoot and the portal mouth override setup colours", async () => {
     await before();
     assert.equal(document.schema_version, 7, "the tint tracks need schema v7");
     for (const [id, expected] of Object.entries(CLIP_KEYS)) {
@@ -110,8 +109,15 @@ describe("spineboy example shoot tints and portal reveals", () => {
         0,
       );
       assert.equal(keys, expected, `${id} keeps its ${expected} transform keys`);
-      if (id !== "shoot") assert.deepEqual(clip.color_tracks ?? [], [], `${id} carries no slot colour track`);
-      else assert.equal(clip.color_tracks.length, 6, "shoot carries the six upstream tint tracks");
+      if (id === "shoot") assert.equal(clip.color_tracks.length, 6);
+      else {
+        assert.deepEqual((clip.color_tracks ?? []).map(({ slot }) => slot), id === "portal" ? ["mouth"] : []);
+        const pose = await sample(id, clip.duration_s / 2);
+        for (const slot of [...MUZZLE, "mouth"]) {
+          const setup = document.slots.find((entry) => entry.id === slot);
+          assert.deepEqual(tintOf(pose.slots.find((entry) => entry.id === slot)), tintOf(setup), `${id}: ${slot}`);
+        }
+      }
     }
     await tools.close();
   });
@@ -139,25 +145,13 @@ describe("spineboy example shoot tints and portal reveals", () => {
         }
       });
     }
-    // The exact upstream Bézier handles, so a later edit cannot flatten them.
-    const glow = shoot.color_tracks.find((entry) => entry.slot === "muzzle-glow").keys[1].interpolation;
-    assert.deepEqual(glow, {
-      mode: "cubic_bezier",
-      control1: { x: 0.2548387, y: 0.764635 },
-      control2: { x: 0.2731183, y: 0.3981355 },
-    });
-    assert.deepEqual(shoot.color_tracks.find((entry) => entry.slot === "muzzle-ring").keys[0].interpolation, {
-      mode: "cubic_bezier",
-      control1: { x: 0.20246167, y: 0.9962264 },
-      control2: { x: 0.2138418, y: 0.21132076 },
-    });
-    for (const slot of RINGS.slice(1)) {
-      assert.deepEqual(shoot.color_tracks.find((entry) => entry.slot === slot).keys[0].interpolation, {
-        mode: "cubic_bezier",
-        control1: { x: 0.17427363, y: 0.9962264 },
-        control2: { x: 0.18375705, y: 0.21132076 },
-      });
-    }
+    // Spine's handles use absolute seconds and channel values. Check the
+    // resulting curves at 4/30 s, not the raw handles as normalized easing.
+    const pose = await sample("shoot", 4 / 30);
+    const tint = (id) => tintOf(pose.slots.find((entry) => entry.id === id));
+    assert.ok(close(tint("muzzle-glow").g, 0.74634, 1e-4));
+    assert.ok(close(tint("muzzle-ring").a, 0.87144, 1e-4));
+    for (const slot of RINGS.slice(1)) assert.ok(close(tint(slot).a, 0.79795, 1e-4), slot);
     await tools.close();
   });
 
@@ -231,6 +225,11 @@ describe("spineboy example shoot tints and portal reveals", () => {
     const mouth = track(portal, "mouth");
     assert.deepEqual(mouth.keys.map((key) => key.time_s), [0, 0.9, 2.266667], "the mouth reveal no longer drifts to 1.225 s");
     assert.deepEqual(mouth.keys.map((key) => key.attachment), [null, "mouth.mouth-grind", "mouth.mouth-smile"]);
+    const headReveal = track(portal, "head").keys.find((key) => key.attachment).time_s;
+    for (const time of [0.9, 1.1, headReveal - 0.001]) {
+      assert.equal(tintOf(await slotAt("portal", time, "mouth")).a, 0, `no detached mouth at ${time}`);
+    }
+    assert.equal(tintOf(await slotAt("portal", headReveal, "mouth")).a, 1);
     const reveals = portal.attachment_tracks
       .filter((entry) => entry.slot !== "mouth" && entry.keys.some((key) => key.time_s > 1 && key.time_s < 2))
       .map((entry) => Math.min(...entry.keys.filter((key) => key.attachment).map((key) => key.time_s)))

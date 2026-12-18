@@ -144,15 +144,13 @@ try {
   assert.ok(flashPixels > 20000, `the muzzle flash reaches the stage (${flashPixels} pixels)`);
 
   // At 0.15-0.2 s the upstream tracks fade the rings and dim the muzzle while
-  // the attachments still draw. Before the tints existed this frame measured
-  // 86620 differing and 5912 warm pixels; with the authored alpha curves it
-  // measures about 82863 and 3735, so the thresholds below separate them.
+  // the attachments still draw. Count warm pixels rather than relying on
+  // a shrinking silhouette: the gun rotates away from its starting pose.
   const fadeFrame = Math.max(flashFrame + 1, Math.round(shootEnd * 0.25));
   await seek(fadeFrame, shootEnd);
   const faded = await stageMask(page, canvas, `${dir}/spineboy-shoot-fade.png`);
   const fadedPixels = differing(shootStart, faded);
   assert.ok(faded.warm <= 4600, `the rings fade (${faded.warm} warm pixels)`);
-  assert.ok(fadedPixels <= 84000, `the muzzle no longer overdraws (${fadedPixels} pixels differ)`);
   assert.ok(flash.warm >= 11000, `the flash still peaks warm (${flash.warm} warm pixels)`);
   assert.ok(faded.warm < flash.warm * 0.4, `${faded.warm} warm pixels fade from ${flash.warm}`);
 
@@ -166,6 +164,11 @@ try {
   assert.ok(portalEnd > 60, `Portal spans the reveal (${portalEnd} frames)`);
   await seek(0, portalEnd);
   const portalStart = await stageMask(page, canvas, `${dir}/spineboy-portal-000.png`);
+  // At 26/24 s the mouth attachment is active but still behind the portal.
+  // The blue portal alone has no warm pixels; a detached mouth adds ~900.
+  assert.equal(await seek(26, portalEnd), 26);
+  const entering = await stageMask(page, canvas, `${dir}/spineboy-portal-entering.png`);
+  assert.ok(entering.warm < 50, `no floating mouth (${entering.warm} warm pixels)`);
   await seek(Math.round(portalEnd * 0.5), portalEnd);
   const portalOpen = await stageMask(page, canvas, `${dir}/spineboy-portal-open.png`);
   const portalPixels = differing(portalStart, portalOpen);
