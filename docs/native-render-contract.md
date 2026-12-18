@@ -62,7 +62,12 @@ mesh slot: `positions` are document-space, Y-up, already skinned, so the adapter
 places them under an identity transform and never re-applies
 `attachment_world`; `uvs` are region-relative `0..=1` with the region's top-left
 at `(0,0)` and Y down; `indices` are counter-clockwise triples; `source_attachment`
-addresses shared geometry of a linked mesh.
+addresses shared geometry of a linked mesh. An adapter draws them as indexed
+triangle lists from one shared vertex buffer of `position_px` and `uv` pairs plus
+one `Uint32` index buffer, never welded by position, so a seam vertex stays two
+vertices with two UVs. A linked mesh draws the source geometry and weights with
+its own asset, region and pivot; a corrective or keyed deformation is already
+folded into `positions`.
 
 `Sample::slot_clips` holds each active mask as `{ id, bone, range, invert,
 polygon }` with the polygon already transformed into document space by the mask
@@ -130,7 +135,12 @@ Rules an adapter must keep:
 5. **No optional hardware.** Vertex and fragment stages only; no compute, no
    storage buffers or textures, no binding arrays, no indirect draws, no MSAA,
    no depth/stencil, one mip level, no anisotropic filtering.
-6. **Present mode and backend belong to the host.** Avengine does this already:
+6. **Winding.** The presentation's single Y flip reverses the triangle winding
+   in presentation pixels, and a pixel-to-clip vertex stage flips it back, so a
+   document counter-clockwise triangle is front-facing to `FrontFace::Ccw`.
+   Back-face culling with `Ccw` therefore keeps animator meshes; a host that
+   names `Cw` culls every one of them. Draws are triangle lists, never strips.
+7. **Present mode and backend belong to the host.** Avengine does this already:
    `avengine-render/src/backends.rs` picks `METAL` on Apple,
    `VULKAN | DX12` on Windows and `VULKAN | GL` elsewhere, overridable by
    `AVENGINE_WGPU_BACKEND` or a `--metal`/`--vulkan`/`--dx12`/`--gles` flag, then
@@ -216,10 +226,11 @@ changes.
   Upload format stays non-sRGB even for encoded sRGB bytes, which is separate
   from the target format, still rejected as sRGB. Bilinear filtering at an
   interior region edge would blend a neighbouring atlas texel, so the crate
-  publishes a reference sprite shader (`SPRITE_WGSL`, always available) and a
-  per-draw `SpriteUniforms` region uniform: the fragment stage maps the
-  interpolated region-relative UV into the atlas and clamps it to the region's
-  outer texel centres. The interior UVs are untouched and a one-texel region
+  publishes a reference sprite shader (`SPRITE_WGSL`, always available), a
+  reference indexed-mesh shader (`MESH_WGSL` with `MESH_VERTEX_ATTRIBUTES`) and
+  a per-draw `SpriteUniforms` region uniform the two passes share: both fragment
+  stages map the interpolated region-relative UV into the atlas and clamp it to
+  the region's outer texel centres. The interior UVs are untouched and a one-texel region
   collapses to that texel's centre. A host that writes its own shader must keep
   the clamp or upload gutters.
 - Size limits: the Avengine resolver caps a resource dimension at
@@ -395,9 +406,11 @@ cargo test --locked -p avengine-render backends
   by the envelope and untested.
 - `multiply` and `screen` blend modes have no reference-host blend state.
   Implementations must declare support and reject the rest.
-- The sprite pass is a reference shader and uniform only: the crate publishes
-  `SPRITE_WGSL`, `SpriteUniforms` and the 48-byte instance layout, and the host
-  still owns the pipeline, bind group, sampler, blend state, target and pass.
+- The sprite and mesh passes are reference shaders and layouts only: the crate
+  publishes `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, the 48-byte instance
+  layout and the 16-byte mesh vertex layout, and the host still owns the
+  pipeline, bind groups, sampler, blend state, target and pass. The mesh pass
+  carries no per-draw tint yet.
   Pixels were read back on `Apple M1 (Metal)` through a test host; no Avengine,
   VFX, Vulkan, GLES or DX12 receipt exists.
 - Orbit contains no texture bytes and no image attachments, so its pixel receipt
