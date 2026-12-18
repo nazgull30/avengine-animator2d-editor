@@ -89,8 +89,10 @@ size without a per-frame readback.
 | Device lost | The stage requests a replacement device and replays the current document, plan and playhead; the renderer preference is untouched |
 | Import or exception | Fallback with the exception message |
 
-A fallback writes `pixi` to the stored preference, so a failed choice does not
-greet the next session, and the banner keeps an explicit **Try WebGPU** button.
+A fallback ends the current presentation only: the stored preference is left
+alone, so the next compatible project opens on the Rust stage again. The
+banner keeps an explicit **Try WebGPU** button for a retry in place, and
+choosing PixiJS in the select is the explicit way to forget the choice.
 The status line follows the Help language toggle.
 
 ## Independent backend selection and lifecycle

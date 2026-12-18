@@ -1016,6 +1016,88 @@ try {
     await context.close();
   }
 
+  // 7d. A temporary fallback with the Rust stage selected ends this
+  // presentation only: both backends are declined for one mount, the stored
+  // choice survives, and the next compatible project open presents on the
+  // Rust stage again with one fresh device on the recovered backend.
+  {
+    const chooseRust = () => {
+      try {
+        globalThis.localStorage.setItem("avengine.animator.renderer", "webgpu");
+      } catch {
+        // The first document is about:blank, where storage is unavailable.
+      }
+    };
+    // Decline both Rust backends until the page restores them, the way a
+    // transient driver or package failure does on one project.
+    const temporaryFailure = () => {
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      const gpu = navigator.gpu;
+      const requestAdapter = gpu ? gpu.requestAdapter.bind(gpu) : null;
+      globalThis.__compatRestoreRenderers = () => {
+        HTMLCanvasElement.prototype.getContext = getContext;
+        if (gpu && requestAdapter) gpu.requestAdapter = requestAdapter;
+      };
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        if (type === "webgl2") return null;
+        return getContext.call(this, type, ...rest);
+      };
+      if (gpu && requestAdapter) {
+        gpu.requestAdapter = async () => {
+          throw new Error("compatibility matrix: temporary adapter failure");
+        };
+      }
+    };
+    const { context, page, own } = await open(countDevices, chooseRust, temporaryFailure);
+    const stored = () =>
+      page.evaluate(() => globalThis.localStorage.getItem("avengine.animator.renderer"));
+    await page.goto(entry);
+    await waitRenderer(page, "fallback");
+    assert.equal(await stored(), "webgpu", "a temporary fallback keeps the stored choice");
+    assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+    assert.equal(await pixiHidden(page), false, "the temporary fallback presents on PixiJS");
+    const stage = page.locator(".stage canvas").first();
+    await stage.waitFor();
+    const fallbackPixels = await pixels(stage, page);
+
+    // The environment recovers without a reload: the next project open tries
+    // the remembered Rust stage again instead of staying on PixiJS.
+    await page.evaluate(() => globalThis.__compatRestoreRenderers());
+    const before = await devices(page);
+    await openExample(page, "fabric");
+    await page.waitForFunction(
+      () => document.querySelector('select[aria-label="Skin"]')?.value === "fabric",
+      undefined,
+      { timeout: 90_000 },
+    );
+    await waitStage(page);
+    const status = page.locator("[data-renderer-status]");
+    const backend = await status.getAttribute("data-renderer-backend");
+    assert.ok(
+      backend === "webgpu" || backend === "webgl2",
+      `the next project presents on the Rust stage again: ${backend}`,
+    );
+    assert.equal(await stored(), "webgpu", "the retried project never rewrites the choice");
+    assert.equal(await pixiHidden(page), true);
+    const after = await devices(page);
+    assert.equal(
+      after[backend] - before[backend],
+      1,
+      `the retried project creates one ${backend} device`,
+    );
+    evidence.coverage.temporaryFallback = {
+      choice: await stored(),
+      backend,
+      fallbackPixels,
+    };
+    note(
+      `temporary fallback: storage ${await stored()}, PixiJS ${fallbackPixels.colours} colours, ` +
+        `the next project presents on ${backend}`,
+    );
+    assert.deepEqual(own, [], "no page error while a temporary fallback recovers");
+    await context.close();
+  }
+
   // 8. The default start downloads neither GPU package and stays on PixiJS.
   {
     const { context, page } = await open();

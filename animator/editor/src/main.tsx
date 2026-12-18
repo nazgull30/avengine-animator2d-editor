@@ -1302,11 +1302,11 @@ function AnimatorEditor({
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
-                // A failed preference is not remembered: the next session opens
-                // on PixiJS, and the banner keeps the explicit retry.
+                // A fallback ends this presentation, not the preference: the
+                // stored choice survives, so the next compatible project opens
+                // on the Rust stage again and the banner keeps the retry.
                 setRendererStatus({ kind: "fallback", failure, detail: "" });
-                setRendererChoice("pixi");
-                writeRendererChoice(browserRendererStorage(), "pixi");
+                releaseStageHost();
               }}
             />
             {sample && (

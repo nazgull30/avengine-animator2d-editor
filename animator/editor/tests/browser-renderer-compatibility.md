@@ -41,6 +41,7 @@ the switching and recovery rows come from one full run.
 | Three opens in one burst on WebGL2 (superseded builds) | WebGL2 | 0 devices requested, one canvas, a presented frame, no page error |
 | A lost context and a project open racing the restore | WebGL2 | the new stage presents on WebGL2, no fallback, no page error |
 | Stored `webgpu` choice, no query override, then a project open | WebGL2 | backend unchanged, storage still `webgpu` |
+| Temporary fallback with `webgpu` stored, then the environment recovers | WebGPU | PixiJS during the fallback, storage still `webgpu`, the next project retries the Rust stage on one fresh device |
 | Default start | PixiJS | no GPU package requested |
 
 The `webgpu/` package is fetched once on the WebGPU path and never on the
@@ -80,9 +81,13 @@ Rust canvas cannot be masked by PixiJS.
   With `avengine.animator.renderer` set to `webgpu` and no `?renderer=`
   override, opening another project keeps the WebGL2 stage and leaves the
   stored value alone. A test that starts without either is initialization, not
-  preference loss. A fallback does write `pixi` to storage (`onFallback` in
-  `main.tsx`), so a fixture the host cannot replay reports `exception` and
-  forgets the choice; the harness distinguishes the two by reading storage.
+  preference loss.
+- **A temporary fallback ends only the current presentation.** With `webgpu`
+  stored and both Rust backends declined for one mount, the editor presents
+  PixiJS and writes nothing to storage. Once the environment recovers, the
+  next project open presents on the Rust stage again on one fresh device, so
+  a transient failure no longer forgets the choice; only the explicit PixiJS
+  selection clears it.
 - **A lost WebGPU device now returns on a fresh device.** It used to fall back
   to PixiJS even when WebGL2 was available; the replacement path keeps the
   requested backend because the remembered preference stays `webgpu`.
